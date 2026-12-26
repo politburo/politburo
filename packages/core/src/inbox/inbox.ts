@@ -64,7 +64,8 @@ export type InboxState = "created" | "handed_over" | "receipt_acked" | "done";
 
 /**
  * A state a row of the inbox can hold: one a mailbox shows, or `returned`,
- * for a delivery returned to its sender once its position's drain ended. No
+ * for a delivery returned to its sender once its position's drain ended or,
+ * for one session's mail, once a later session was bound. No
  * read of a mailbox gives a returned delivery: it is no longer the
  * recipient's, and the sender's mailbox lists the return instead.
  */
@@ -109,7 +110,8 @@ export type InboxPage = { readonly entries: readonly InboxEntry[]; readonly next
 
 /**
  * One delivery returned to its sender, as the sender's mailbox will list it:
- * a position's whose drain ended with the delivery uncollected, never a
+ * a position's whose drain ended with the delivery uncollected, or one
+ * session's that a later binding or the drain's end found not done, never a
  * person's.
  */
 export type ReturnEntry = {
@@ -117,7 +119,7 @@ export type ReturnEntry = {
   readonly cursor: number;
   readonly delivery: DeliveryId;
   readonly message: MessageId;
-  /** The position whose drain ended with the delivery in its mailbox. */
+  /** The position the delivery was to, or whose session it was to: one whose drain ended, or a later session of which was bound. */
   readonly recipient: PositionId;
   readonly sender: MessageSender;
   readonly kind: MessageKind;
@@ -213,8 +215,9 @@ export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<Inbo
 // A returned delivery is the sender's to hear of, not the recipient's to
 // read: every read of a mailbox passes over it. Only a retired position's
 // mail, and mail to a session a later binding replaced, is returned, and
-// neither session is let read, so this changes no answer a caller can get; an owner's count of unread mail names the states
-// it counts, which leave it out too.
+// neither session is let read, so this changes no answer a caller can get;
+// an owner's count of unread mail names the states it counts, which leave it
+// out too.
 const NOT_RETURNED = ` AND state <> '${"returned" satisfies StoredState}'`;
 
 /**

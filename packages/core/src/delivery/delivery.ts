@@ -354,7 +354,8 @@ const deliveryEvents = z.discriminatedUnion("type", [
  * acked from its first receipt and processing acked from its processing
  * ack, which ends it; a handover after an ack leaves it as it is. The
  * receipt is the latest: a later session's replaces an earlier one's. A
- * return ends a delivery no session acked receipt of.
+ * return ends a position's delivery no session acked receipt of, or one
+ * session's delivery that session is not done with.
  */
 export type DeliveryState =
   | { readonly status: "absent" }

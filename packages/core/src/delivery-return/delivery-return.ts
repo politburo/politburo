@@ -15,13 +15,16 @@ import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
-// Once a position's drain ends, the mail no session of it acked receipt of
-// goes back to its senders (23 Dec 2026, #259): a delivery handed over and
-// not acked is returned too, since nobody said they had it. Mail a session
-// acked receipt of stays where it is, its sender's to follow up. A position
-// an apply retired with no session bound gives its mail back too, as
-// `no_session` (24 Dec 2026, #259). Each return is a command of its own on
-// the delivery's stream, as each handover is.
+// Once a position's drain ends, the position's mail no session of it acked
+// receipt of goes back to its senders (23 Dec 2026, #259): a delivery handed
+// over and not acked is returned too, since nobody said they had it. A
+// position's mail a session acked receipt of stays where it is, its sender's
+// to follow up. Mail to one session goes back once a later session is bound,
+// or once the drain ends, whether or not that session acked receipt, since no
+// later session can take it (26 Dec 2026, #360, part 4). A position an apply
+// retired with no session bound gives its mail back too, as `no_session` (24
+// Dec 2026, #259). Each return is a command of its own on the delivery's
+// stream, as each handover is.
 
 const returnError: z.ZodType<ReturnError> = z.strictObject({ code: z.literal("delivery_already_returned") });
 
@@ -98,7 +101,8 @@ function endedBy(read: {
 
 /**
  * Return to their senders the deliveries in `position`'s mailbox that no
- * session acked receipt of, once it has retired, by its drain's end or by
+ * session acked receipt of, and those to one of its sessions that the session
+ * is not done with, a receipt included, once it has retired, by its drain's end or by
  * an apply with no session bound; before then it returns nothing. The mailbox is read in a
  * transaction of its own, then each delivery is returned by a command of its
  * own with an id from the call context.

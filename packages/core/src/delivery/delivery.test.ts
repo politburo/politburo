@@ -1229,9 +1229,9 @@ describe("deciding on a returned delivery", () => {
     });
   });
 
-  // Only a retired position's mail, and mail to a session a later binding
-  // replaced, is returned, and both sessions are refused before the delivery
-  // is looked at, so a recipient that reaches a returned delivery is a bug.
+  // A position's mail is returned only once the position retires, and its
+  // sessions are refused before the delivery is looked at, so a recipient
+  // that reaches a returned delivery is a bug.
   it("throws on a handover, a receipt or a processing ack by a recipient that was let call", () => {
     const delivery = deliveryOf(...RETURNED);
 
