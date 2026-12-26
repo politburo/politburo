@@ -72,7 +72,7 @@ Then run the same command without `--dry-run`, and set `DEPLOYMENT_SECRET` and t
 
 **What goes wrong.** The example serves the Worker on a custom domain, which must be a zone in the same Cloudflare account as the Worker. A relative path to the configuration is read from the package's folder, not from where you typed it, so give it as `~/...` or absolute.
 
-**What would take this step away.** Everything above exists to build one Worker from source. A built Worker published with each release, with a command that deploys it and sets both secrets, such as a `deploy` command in the CLI or a deploy button, would leave no checkout, no `pnpm` and no copied file, only a domain and an account.
+**What would take this step away.** Everything above exists to build one Worker from source. A built Worker published with each release, with a command that deploys it and sets both secrets, such as a `deploy` command in the CLI or a deploy button, would leave no checkout, no `pnpm` and no copied file, only a domain and an account. That command is being built as a package of the host's own ([#375](https://github.com/politburo/politburo/issues/375)); until a version of it is published, this step is the way.
 
 ## 2. Point the CLI at your server
 

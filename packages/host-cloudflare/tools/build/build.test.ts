@@ -7,11 +7,13 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
 import {
+  BUILT_COMMAND,
   BUILT_NOTICES,
   BUILT_SETTINGS,
   BUILT_WORKER,
   buildHostPackage,
   bundledNotices,
+  COMMAND_NAME,
   unpublishable,
   workerSettings,
 } from "./build.ts";
@@ -75,15 +77,52 @@ beforeAll(async () => {
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe("the host's package", () => {
-  it("holds only the built Worker, its settings, the licence and the readme, beside the manifest", () => {
+  it("holds only the built Worker, its settings, the command, the licence, the readme and the shrinkwrap, beside the manifest", () => {
     expect([...packed].sort()).toEqual([
       "LICENSE",
       "README.md",
+      BUILT_COMMAND,
       BUILT_NOTICES,
       BUILT_SETTINGS,
       BUILT_WORKER,
+      "npm-shrinkwrap.json",
       "package.json",
     ]);
+  });
+
+  it("has a command that imports only Node's own modules, and runs from the package as it was built", async () => {
+    const command = readFileSync(join(out, BUILT_COMMAND), "utf8");
+    expect(command.startsWith("#!/usr/bin/env node\n")).toBe(true);
+    const imports = [...command.matchAll(/^import .* from "([^"]+)";$/gm)].map((match) => match[1]);
+    expect(imports.length).toBeGreaterThan(0);
+    expect(imports.filter((path) => !path?.startsWith("node:"))).toEqual([]);
+    // Its usage error needs no Wrangler and no account, and names the version the package was built for.
+    const usage = await run(process.execPath, [join(out, BUILT_COMMAND)], { env: { PATH: "", HOME: home } }).catch(
+      (error: unknown) => error,
+    );
+    expect(Reflect.get(Object(usage), "code")).toBe(2);
+    expect(String(Reflect.get(Object(usage), "stderr"))).toContain("The one command is deploy.");
+  });
+
+  it("locks Wrangler's tree as the lockfile resolves it, with each command npm must link", () => {
+    const shrinkwrap: unknown = JSON.parse(readFileSync(join(out, "npm-shrinkwrap.json"), "utf8"));
+    const packages = Object(Reflect.get(Object(shrinkwrap), "packages"));
+    const source: unknown = JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8"));
+    const wrangler = Reflect.get(Reflect.get(Object(source), "devDependencies"), "wrangler");
+    expect(Reflect.get(Object(shrinkwrap), "lockfileVersion")).toBe(3);
+    expect(packages[""]).toEqual({ name: "@politburo/host-cloudflare", version: VERSION, dependencies: { wrangler } });
+    expect(packages["node_modules/wrangler"]).toMatchObject({
+      version: wrangler,
+      resolved: `https://registry.npmjs.org/wrangler/-/wrangler-${wrangler}.tgz`,
+      integrity: expect.stringMatching(/^sha512-/),
+      bin: { wrangler: "./bin/wrangler.js" },
+    });
+    // Every entry is a registry tarball with its integrity, so npm resolves nothing afresh.
+    for (const [path, entry] of Object.entries(packages)) {
+      if (path === "") continue;
+      expect(Reflect.get(Object(entry), "resolved"), path).toMatch(/^https:\/\/registry\.npmjs\.org\//);
+      expect(Reflect.get(Object(entry), "integrity"), path).toMatch(/^sha(512|1)-/);
+    }
   });
 
   it("carries the licence of Zod, which the Worker bundles, as Zod's own file has it", () => {
@@ -111,7 +150,8 @@ describe("the host's package", () => {
       description: Reflect.get(Object(source), "description"),
       license: "Apache-2.0",
       type: "module",
-      files: ["dist"],
+      bin: { [COMMAND_NAME]: BUILT_COMMAND },
+      files: ["dist", "npm-shrinkwrap.json"],
       engines: Reflect.get(Object(root), "engines"),
       repository: {
         type: "git",
@@ -156,22 +196,24 @@ describe("the host's package", () => {
     const strayed = join(PACKAGE, name);
     if (existsSync(strayed)) throw new Error(`${strayed} is there already: take it away before running this test`);
     try {
-      // The package has no command and no shrinkwrap until step 4, so the script builds it and then refuses it.
-      const refused = await run(
+      const built = await run(
         process.execPath,
         [join(import.meta.dirname, "build.ts"), "--version", VERSION, "--out", name],
-        { cwd: elsewhere, env: { PATH: process.env.PATH ?? "", HOME: home } },
-      ).then(
-        () => undefined,
-        (error: unknown) => error,
+        {
+          cwd: elsewhere,
+          env: { PATH: process.env.PATH ?? "", HOME: home },
+        },
       );
-      expect(Reflect.get(Object(refused), "code")).toBe(1);
-      expect(Reflect.get(Object(refused), "stdout")).toBe("");
-      expect(Reflect.get(Object(refused), "stderr")).toContain(
-        `Built @politburo/host-cloudflare ${VERSION} in ${name}, but not to publish: it lacks a command and a shrinkwrap the manifest names`,
-      );
+      expect(built.stdout).toBe(`Built @politburo/host-cloudflare ${VERSION} in ${name}.\n`);
 
-      for (const file of ["package.json", BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER]) {
+      for (const file of [
+        "package.json",
+        "npm-shrinkwrap.json",
+        BUILT_COMMAND,
+        BUILT_NOTICES,
+        BUILT_SETTINGS,
+        BUILT_WORKER,
+      ]) {
         expect(existsSync(join(elsewhere, name, file)), file).toBe(true);
       }
       expect(existsSync(strayed)).toBe(false);
@@ -180,29 +222,85 @@ describe("the host's package", () => {
     }
   }, 60_000);
 
-  it("is not one to publish until it has a command and a shrinkwrap the manifest names", () => {
-    expect(unpublishable(out)).toEqual(["a command", "a shrinkwrap the manifest names"]);
+  it("is one to publish as it is built, and not once its command or its shrinkwrap is hollow", () => {
+    expect(unpublishable(out)).toEqual([]);
 
-    // A package that has both is one to publish, and one that lacks either part is not.
     const manifest: unknown = JSON.parse(readFileSync(join(out, "package.json"), "utf8"));
-    const given = (name: string, edit: Readonly<Record<string, unknown>>, shrinkwrap: "kept" | "absent"): string => {
+    const built: unknown = JSON.parse(readFileSync(join(out, "npm-shrinkwrap.json"), "utf8"));
+    const given = (
+      name: string,
+      edit: Readonly<Record<string, unknown>>,
+      shrinkwrap: unknown,
+      command: "kept" | "absent" | "folder" = "kept",
+    ): string => {
       const folder = join(scratch, `publishable-${name}`);
-      mkdirSync(folder);
+      mkdirSync(join(folder, "dist"), { recursive: true });
       writeFileSync(join(folder, "package.json"), JSON.stringify({ ...Object(manifest), ...edit }));
-      if (shrinkwrap === "kept") writeFileSync(join(folder, "npm-shrinkwrap.json"), "{}");
+      if (shrinkwrap !== undefined) writeFileSync(join(folder, "npm-shrinkwrap.json"), JSON.stringify(shrinkwrap));
+      if (command === "kept") writeFileSync(join(folder, BUILT_COMMAND), "");
+      if (command === "folder") mkdirSync(join(folder, BUILT_COMMAND));
       return folder;
     };
-    const whole = { bin: { "politburo-host": "dist/deploy.js" }, files: ["dist", "npm-shrinkwrap.json"] };
-    expect(unpublishable(given("whole", whole, "kept"))).toEqual([]);
-    expect(unpublishable(given("bin-path", { ...whole, bin: "dist/deploy.js" }, "kept"))).toEqual([]);
-    expect(unpublishable(given("no-bin", { files: whole.files }, "kept"))).toEqual(["a command"]);
-    expect(unpublishable(given("empty-bin", { ...whole, bin: {} }, "kept"))).toEqual(["a command"]);
-    expect(unpublishable(given("blank-bin", { ...whole, bin: "" }, "kept"))).toEqual(["a command"]);
-    expect(unpublishable(given("no-file", whole, "absent"))).toEqual(["a shrinkwrap the manifest names"]);
+    const command = ["a command that names a file the package holds"];
+    const unnamed = ["a shrinkwrap the manifest names"];
+    const hollow = ["a shrinkwrap that locks the manifest's dependencies"];
+    const packages = Object(Reflect.get(Object(built), "packages"));
+    const withPackages = (edit: Readonly<Record<string, unknown>>) => ({
+      ...Object(built),
+      packages: { ...packages, ...edit },
+    });
+
+    expect(unpublishable(given("whole", {}, built))).toEqual([]);
+    expect(unpublishable(given("bin-path", { bin: BUILT_COMMAND }, built))).toEqual([]);
+    expect(unpublishable(given("no-bin", { bin: undefined }, built))).toEqual(command);
+    expect(unpublishable(given("empty-bin", { bin: {} }, built))).toEqual(command);
+    expect(unpublishable(given("blank-bin", { bin: "" }, built))).toEqual(command);
+    expect(unpublishable(given("blank-path", { bin: { [COMMAND_NAME]: "" } }, built))).toEqual(command);
+    expect(unpublishable(given("number-path", { bin: { [COMMAND_NAME]: 1 } }, built))).toEqual(command);
+    expect(unpublishable(given("unbuilt", {}, built, "absent"))).toEqual(command);
+    expect(unpublishable(given("folder", {}, built, "folder"))).toEqual(command);
+    expect(
+      unpublishable(given("one-unbuilt", { bin: { [COMMAND_NAME]: BUILT_COMMAND, other: "dist/other.js" } }, built)),
+    ).toEqual(command);
+    expect(unpublishable(given("no-file", {}, undefined))).toEqual(unnamed);
     // npm pack leaves a shrinkwrap out of the tarball unless the manifest's files name it.
-    expect(unpublishable(given("unnamed", { ...whole, files: ["dist"] }, "kept"))).toEqual([
-      "a shrinkwrap the manifest names",
-    ]);
+    expect(unpublishable(given("unnamed", { files: ["dist"] }, built))).toEqual(unnamed);
+    expect(unpublishable(given("empty", {}, {}))).toEqual(hollow);
+    expect(unpublishable(given("version-2", {}, { ...Object(built), lockfileVersion: 2 }))).toEqual(hollow);
+    expect(unpublishable(given("other-name", {}, { ...Object(built), name: "other" }))).toEqual(hollow);
+    expect(unpublishable(given("other-version", {}, { ...Object(built), version: "9.9.9" }))).toEqual(hollow);
+    expect(unpublishable(given("other-root", {}, withPackages({ "": { ...packages[""], version: "9.9.9" } })))).toEqual(
+      hollow,
+    );
+    expect(
+      unpublishable(given("other-dependencies", {}, withPackages({ "": { ...packages[""], dependencies: {} } }))),
+    ).toEqual(hollow);
+    expect(unpublishable(given("no-wrangler", {}, withPackages({ "node_modules/wrangler": undefined })))).toEqual(
+      hollow,
+    );
+    expect(
+      unpublishable(
+        given(
+          "other-wrangler",
+          {},
+          withPackages({ "node_modules/wrangler": { ...packages["node_modules/wrangler"], version: "0.0.1" } }),
+        ),
+      ),
+    ).toEqual(hollow);
+    expect(
+      unpublishable(
+        given(
+          "no-integrity",
+          {},
+          withPackages({ "node_modules/wrangler": { ...packages["node_modules/wrangler"], integrity: undefined } }),
+        ),
+      ),
+    ).toEqual(hollow);
+    expect(
+      unpublishable(
+        given("no-dependencies", { dependencies: {} }, withPackages({ "": { ...packages[""], dependencies: {} } })),
+      ),
+    ).toEqual(hollow);
   });
 
   it("refuses a version that is not one to publish", async () => {

@@ -1,0 +1,637 @@
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { isReleaseVersion } from "../../src/release-version/release-version.ts";
+import { compareReleaseVersions } from "./release-order.ts";
+
+// The host package's `deploy` command (#375, step 4): it deploys the Worker
+// this package carries, with Wrangler, and keeps what a later run needs to
+// upgrade it in a folder of the deployment's own, outside any repository.
+// The order of a first deploy is the proposal's (issue #375): the file is
+// written first, so a run that fails anywhere after it leaves something a
+// second run reads; the Worker is deployed; then each secret that is not
+// already set is set, the deployment secret before the owner token, whose
+// file is written before the token is set, so a token the Worker holds is
+// never one nobody kept.
+
+/** The settings a deployment keeps between runs. It holds no secret. */
+type Kept = {
+  readonly name: string;
+  readonly ownerPersonId: string;
+  readonly holdLimitMs?: number;
+  readonly domain?: string;
+  readonly observability: Readonly<Record<string, unknown>>;
+  /** The address the Worker answers at, once a deploy has said it. */
+  readonly address?: string;
+  /** The version this command last deployed. */
+  readonly version?: string;
+  /** The owner token's file, when it was given with --owner-token-file, so a later run reads the same one. */
+  readonly ownerTokenFile?: string;
+};
+
+/** Wrangler's exit code, its two streams together as a person saw them, and its standard output alone, which holds what a command asked to print as JSON. */
+export type WranglerRun = { readonly code: number; readonly out: string; readonly stdout: string };
+
+/** What the command reaches beyond its own code, so a test gives each its own. */
+export type DeployIo = {
+  readonly args: readonly string[];
+  /** The folder deployments are kept under: `<config home>/politburo`. */
+  readonly home: string;
+  /** The package's folder, which holds `dist`. */
+  readonly packageFolder: string;
+  readonly version: string;
+  readonly out: (line: string) => void;
+  readonly err: (line: string) => void;
+  /**
+   * Runs Wrangler with `args` in the folder `cwd`, with `input` on its standard input. Wrangler reads a
+   * configuration and `.env` files from the folder it runs in, so every call runs in a folder of the
+   * deployment's own and names its settings with `--config`, never the folder the command was started in.
+   */
+  readonly wrangler: (
+    args: readonly string[],
+    run: { readonly cwd: string; readonly input?: string },
+  ) => Promise<WranglerRun>;
+  readonly fetch: (
+    url: string,
+    init: { readonly headers: Readonly<Record<string, string>>; readonly signal: AbortSignal },
+  ) => Promise<Response>;
+  readonly randomBytes: (count: number) => Uint8Array;
+};
+
+const OPTIONS = {
+  name: { type: "string" },
+  domain: { type: "string" },
+  "owner-person-id": { type: "string" },
+  "hold-limit-ms": { type: "string" },
+  "owner-token-file": { type: "string" },
+  "dry-run": { type: "boolean" },
+  older: { type: "boolean" },
+  "take-over": { type: "boolean" },
+} as const;
+
+const USAGE = `usage: deploy --name <worker> [--domain <host>] [--owner-person-id <id>] [--hold-limit-ms <ms>]
+              [--owner-token-file <path>] [--dry-run] [--older] [--take-over]`;
+
+/** Invocation logs off, as the example deployment's file explains: the platform's record of each call would keep its URL and headers. */
+const OBSERVABILITY = { enabled: true, logs: { enabled: true, invocation_logs: false } } as const;
+
+/** A Worker's name as the platform takes it: lowercase letters, digits and hyphens, neither first nor last a hyphen. */
+const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** A host name of a zone, with no scheme, port or path. */
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+/** An owner token as the Worker takes one: 32 visible ASCII characters or more. */
+const OWNER_TOKEN = /^[\x21-\x7e]{32,}$/;
+/** A person id as the core takes one. */
+const PERSON_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+/** An address the Worker answers at, as a deploy keeps one: `https://` and a host, nothing after. */
+const ADDRESS = /^https:\/\/[a-z0-9.-]+$/;
+/** The bounds the Worker takes for its hold limit, `HOLD_LIMIT_MIN` and `HOLD_LIMIT_MAX` in the host's source. */
+const HOLD_LIMIT = { min: 1000, max: 300_000 } as const;
+
+/** What exists of a deployment, for the line that says what a failed run left. */
+type Progress = {
+  readonly file: boolean;
+  /** Whether a Worker of that name exists, and whether it runs what this run deployed. */
+  readonly worker: "absent" | "earlier" | "deployed";
+  readonly deploymentSecret: boolean;
+  readonly ownerToken: boolean;
+};
+
+/** How long the command waits for the Worker to say which version it runs. */
+export const VERSION_WAIT_MS = 10_000;
+
+/** Runs the command and returns its exit code: 0 done, 1 refused or failed, 2 a usage error. */
+export async function deploy(io: DeployIo): Promise<number> {
+  const parsed = parse(io.args);
+  if (typeof parsed === "string") {
+    io.err(parsed);
+    io.err(USAGE);
+    return 2;
+  }
+  const { name } = parsed;
+  const folder = join(io.home, name);
+  const keptPath = join(folder, "deployment.json");
+  const before = readKept(keptPath, name);
+  if (typeof before === "string") {
+    io.err(before);
+    return 1;
+  }
+  const ownerTokenFile = parsed.ownerTokenFile === undefined ? before?.ownerTokenFile : resolve(parsed.ownerTokenFile);
+  const tokenPath = ownerTokenFile ?? join(folder, "owner-token");
+  const domain = parsed.domain ?? before?.domain;
+  const holdLimitMs = parsed.holdLimitMs ?? before?.holdLimitMs;
+  // The address is kept only once a deploy to it has worked: a later run sends the owner token there, and a
+  // domain whose deploy failed serves no deployment. Until then the address an earlier deploy recorded stays.
+  const address = before?.address;
+  const intended = domain === undefined ? before?.address : `https://${domain}`;
+  const kept: Kept = {
+    name,
+    ownerPersonId: parsed.ownerPersonId ?? before?.ownerPersonId ?? "owner",
+    ...(holdLimitMs === undefined ? {} : { holdLimitMs }),
+    ...(domain === undefined ? {} : { domain }),
+    observability: before?.observability ?? OBSERVABILITY,
+    ...(address === undefined ? {} : { address }),
+    ...(before?.version === undefined ? {} : { version: before.version }),
+    // Kept, as the address is, only once the deploy has worked: a later run reads the token there and sends it.
+    ...(before?.ownerTokenFile === undefined ? {} : { ownerTokenFile: before.ownerTokenFile }),
+  };
+
+  if (parsed.dryRun) return dryRun(io, kept);
+
+  // The token's file is read or written only once the Worker is deployed, so a file that cannot be is
+  // refused here, before anything is, and not as a fault after the deploy. The deployment's own folder
+  // is made before the token is written, so only a file given elsewhere needs a folder already there.
+  const tokenRefusal = existsSync(tokenPath)
+    ? !statSync(tokenPath).isFile()
+      ? `${tokenPath} is not a file, so it holds no owner token.`
+      : OWNER_TOKEN.test(readFileSync(tokenPath, "utf8").trim())
+        ? undefined
+        : `${tokenPath} does not hold an owner token of 32 visible characters or more.`
+    : dirname(tokenPath) === folder
+      ? undefined
+      : !existsSync(dirname(tokenPath))
+        ? `${tokenPath} is in no folder that exists, so the owner token could not be kept there.`
+        : statSync(dirname(tokenPath)).isDirectory()
+          ? undefined
+          : `${dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`;
+  if (tokenRefusal !== undefined) {
+    io.err(tokenRefusal);
+    return 1;
+  }
+
+  if (before?.version !== undefined && compareReleaseVersions(io.version, before.version) < 0 && !parsed.older) {
+    io.err(
+      `This package is ${io.version}, older than ${before.version}, the version last deployed from ${keptPath}. A release that added a schema step cannot be undone by an earlier one: give --older only to deploy it all the same.`,
+    );
+    return 1;
+  }
+
+  // From the list of secrets to the last secret written, one run at a time: two first runs that overlap would
+  // both find DEPLOYMENT_SECRET absent, and the later would replace a secret the other had already put to use,
+  // so every credential issued under it would stop checking. A lock on this machine cannot see another's, so
+  // the readme says two machines must not deploy one deployment at once.
+  const lock = takeLock({ folder, name });
+  if (lock.kind === "held") {
+    io.err(lock.message);
+    return 1;
+  }
+  try {
+    const secrets = await listSecrets(io, kept);
+    if (secrets.kind === "failed") {
+      io.err(`Wrangler could not list the Worker's secrets, so whether a Worker named ${name} exists is unknown:`);
+      io.err(secrets.out);
+      return 1;
+    }
+    if (before === undefined && secrets.kind === "listed" && !parsed.takeOver) {
+      io.err(
+        `A Worker named ${name} already exists in the account, and ${keptPath} keeps no deployment of it. Give --take-over to deploy this package over it, keeping whichever of its two secrets are already set.`,
+      );
+      return 1;
+    }
+    const set = secrets.kind === "listed" ? secrets.names : new Set<string>();
+
+    // Asked only at the address an earlier deploy from this machine recorded, never at one just given, which may
+    // be a mistyped domain or one the Worker does not yet serve: the owner token goes with the question. So a
+    // Worker taken over is not asked, and a Worker that does not exist has no version to ask and is sent no token.
+    if (secrets.kind === "listed" && before?.address !== undefined && existsSync(tokenPath)) {
+      const deployed = await deployedVersion({ io, address: before.address, tokenPath });
+      if (deployed !== undefined && compareReleaseVersions(io.version, deployed) < 0 && !parsed.older) {
+        io.err(
+          `This package is ${io.version}, older than ${deployed}, the version the Worker says it runs. Give --older only to deploy it all the same.`,
+        );
+        return 1;
+      }
+    }
+
+    let progress: Progress = {
+      file: false,
+      worker: secrets.kind === "listed" ? "earlier" : "absent",
+      deploymentSecret: set.has("DEPLOYMENT_SECRET"),
+      ownerToken: set.has("OWNER_TOKEN"),
+    };
+    const fail = (what: string, detail: string): number => {
+      io.err(what);
+      if (detail !== "") io.err(detail);
+      io.err(leftBehind({ progress, keptPath, tokenPath }));
+      return 1;
+    };
+
+    if (kept.domain === undefined && before === undefined) {
+      io.out(
+        `Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.`,
+      );
+    }
+    writeKept({ folder, path: keptPath, kept });
+    progress = { ...progress, file: true };
+
+    // A fault from here on, such as Wrangler that cannot be started, still says what exists before it ends the run.
+    try {
+      const config = writeConfig({ io, folder, kept });
+      const inFolder = { cwd: folder };
+      const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
+      if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
+      progress = { ...progress, worker: "deployed" };
+      const at = intended ?? workersDevAddress(deployed.out);
+      writeKept({
+        folder,
+        path: keptPath,
+        kept: {
+          ...kept,
+          ...(at === undefined ? {} : { address: at }),
+          version: io.version,
+          ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
+        },
+      });
+
+      if (!progress.deploymentSecret) {
+        // 32 random bytes as hex, set from standard input, so the value is never in a file, an argument or the output.
+        const secret = Buffer.from(io.randomBytes(32)).toString("hex");
+        const put = await io.wrangler(["secret", "put", "DEPLOYMENT_SECRET", "--name", name, "--config", config], {
+          ...inFolder,
+          input: secret,
+        });
+        if (put.code !== 0) return fail("Wrangler did not set DEPLOYMENT_SECRET:", put.out);
+        progress = { ...progress, deploymentSecret: true };
+      }
+      if (!progress.ownerToken) {
+        const token = keptToken(io, tokenPath);
+        const put = await io.wrangler(["secret", "put", "OWNER_TOKEN", "--name", name, "--config", config], {
+          ...inFolder,
+          input: token,
+        });
+        if (put.code !== 0) return fail("Wrangler did not set OWNER_TOKEN:", put.out);
+        progress = { ...progress, ownerToken: true };
+      } else if (!existsSync(tokenPath)) {
+        io.out(
+          `OWNER_TOKEN was already set, and ${tokenPath} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
+        );
+      }
+
+      // The token's file is named only when it holds the token: a token set before and kept elsewhere is not in it.
+      const tokenKept = existsSync(tokenPath);
+      io.out(`Deployed @politburo/host-cloudflare ${io.version} as ${name}${at === undefined ? "." : `, at ${at}.`}`);
+      io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenPath}` : ""}.`);
+      io.out(
+        `Next, apply a topology with @politburo/cli, with POLITBURO_URL=${at ?? "<the Worker's address>"} and POLITBURO_OWNER_TOKEN holding ${tokenKept ? "the token in that file" : "the owner token"}.`,
+      );
+      return 0;
+    } catch (error) {
+      io.err(leftBehind({ progress, keptPath, tokenPath }));
+      throw error;
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+/** Who the lock says holds it, read and never checked: whether that process still runs is for the person to judge. */
+function lockHolder(path: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return "though the lock records no process";
+  }
+  return typeof parsed === "object" &&
+    parsed !== null &&
+    "pid" in parsed &&
+    typeof parsed.pid === "number" &&
+    Number.isSafeInteger(parsed.pid) &&
+    parsed.pid > 0
+    ? `as process ${parsed.pid}, which the lock records`
+    : "though the lock records no process";
+}
+
+/** The lock a deploy holds in the deployment's folder, made with an exclusive create, so a second run never waits on it. */
+type Lock =
+  | { readonly kind: "taken"; readonly release: () => void }
+  | { readonly kind: "held"; readonly message: string };
+
+function takeLock({ folder, name }: { readonly folder: string; readonly name: string }): Lock {
+  const made = !existsSync(folder);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  chmodSync(folder, 0o700);
+  const path = join(folder, "deploy.lock");
+  try {
+    writeFileSync(path, `${JSON.stringify({ pid: process.pid })}\n`, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      return {
+        kind: "held",
+        message: `A deploy of ${name} holds the lock ${path}. Either another deploy of it is running from this machine, ${lockHolder(path)}, or one was cut off, as Ctrl-C or a killed run leaves the lock. Run again once a running deploy has ended; if none is running, remove ${path} and run again.`,
+      };
+    }
+    throw error;
+  }
+  return {
+    kind: "taken",
+    release: () => {
+      rmSync(path, { force: true });
+      // A folder this run made and left empty, as a refusal before anything was kept leaves it, goes too.
+      if (made && readdirSync(folder).length === 0) rmdirSync(folder);
+    },
+  };
+}
+
+async function dryRun(io: DeployIo, kept: Kept): Promise<number> {
+  // Nothing is kept: the settings go to a folder of their own, removed after.
+  const scratch = mkdtempSync(join(tmpdir(), "politburo-deploy-"));
+  try {
+    const config = writeConfig({ io, folder: scratch, kept });
+    const built = await io.wrangler(["deploy", "--dry-run", "--config", config], { cwd: scratch });
+    if (built.code !== 0) {
+      io.err("Wrangler did not build the Worker:");
+      io.err(built.out);
+      return 1;
+    }
+    io.out(`Built @politburo/host-cloudflare ${io.version} as ${kept.name}, without deploying it.`);
+    return 0;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+type Options = {
+  readonly name: string;
+  readonly domain?: string;
+  readonly ownerPersonId?: string;
+  readonly holdLimitMs?: number;
+  readonly ownerTokenFile?: string;
+  readonly dryRun: boolean;
+  readonly older: boolean;
+  readonly takeOver: boolean;
+};
+
+function parse(args: readonly string[]): Options | string {
+  if (args[0] !== "deploy") return "The one command is deploy.";
+  let values: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; args: string[] }>>["values"];
+  try {
+    ({ values } = parseArgs({ args: args.slice(1), options: OPTIONS, strict: true, allowPositionals: false }));
+  } catch {
+    // parseArgs repeats what it was given, which may be a token pasted in the wrong place.
+    return "The command line is not one deploy reads.";
+  }
+  const { name, domain } = values;
+  const person = values["owner-person-id"];
+  const hold = values["hold-limit-ms"];
+  const tokenFile = values["owner-token-file"];
+  if (name === undefined) return "Give --name, the Worker's name.";
+  if (!WORKER_NAME.test(name))
+    return "--name is not a Worker's name: lowercase letters, digits and hyphens, at most 63.";
+  if (domain !== undefined && !DOMAIN.test(domain))
+    return "--domain is not a host name, such as politburo.example.org.";
+  if (person !== undefined && !PERSON_ID.test(person)) return "--owner-person-id is not a person id.";
+  const holdLimitMs = hold === undefined ? undefined : /^\d+$/.test(hold) ? Number(hold) : Number.NaN;
+  if (holdLimitMs !== undefined && !(holdLimitMs >= HOLD_LIMIT.min && holdLimitMs <= HOLD_LIMIT.max)) {
+    return "--hold-limit-ms is a number of milliseconds from 1000 to 300000.";
+  }
+  if (values.older === true && values["dry-run"] === true) return "--older deploys; --dry-run does not.";
+  return {
+    name,
+    ...(domain === undefined ? {} : { domain }),
+    ...(person === undefined ? {} : { ownerPersonId: person }),
+    ...(holdLimitMs === undefined ? {} : { holdLimitMs }),
+    ...(tokenFile === undefined ? {} : { ownerTokenFile: tokenFile }),
+    dryRun: values["dry-run"] === true,
+    older: values.older === true,
+    takeOver: values["take-over"] === true,
+  };
+}
+
+/**
+ * The deployment kept at `path`, held to what the options would take, so a file edited by hand into
+ * something `deploy` would have refused is refused too, before Wrangler is called.
+ */
+function readKept(path: string, name: string): Kept | undefined | string {
+  if (!existsSync(path)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return `${path} is not JSON: put it right, or move it away to deploy afresh.`;
+  }
+  const refused = `${path} is not a deployment's file: put it right, or move it away to deploy afresh.`;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return refused;
+  const record: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(parsed));
+  const { ownerPersonId, holdLimitMs, domain, observability, address, version, ownerTokenFile } = record;
+  const absent = (value: unknown, test: (value: string) => boolean) =>
+    value === undefined || (typeof value === "string" && test(value));
+  if (
+    record.name !== name ||
+    typeof ownerPersonId !== "string" ||
+    !PERSON_ID.test(ownerPersonId) ||
+    !(
+      holdLimitMs === undefined ||
+      (Number.isInteger(holdLimitMs) &&
+        typeof holdLimitMs === "number" &&
+        holdLimitMs >= HOLD_LIMIT.min &&
+        holdLimitMs <= HOLD_LIMIT.max)
+    ) ||
+    !absent(domain, (value) => DOMAIN.test(value)) ||
+    !absent(address, (value) => ADDRESS.test(value)) ||
+    !absent(version, isReleaseVersion) ||
+    !absent(ownerTokenFile, isAbsolute) ||
+    typeof observability !== "object" ||
+    observability === null ||
+    Array.isArray(observability)
+  ) {
+    return refused;
+  }
+  return {
+    name,
+    ownerPersonId,
+    ...(typeof holdLimitMs === "number" ? { holdLimitMs } : {}),
+    ...(typeof domain === "string" ? { domain } : {}),
+    observability: Object.fromEntries(Object.entries(observability)),
+    ...(typeof address === "string" ? { address } : {}),
+    ...(typeof version === "string" ? { version } : {}),
+    ...(typeof ownerTokenFile === "string" ? { ownerTokenFile } : {}),
+  };
+}
+
+function writeKept({
+  folder,
+  path,
+  kept,
+}: {
+  readonly folder: string;
+  readonly path: string;
+  readonly kept: Kept;
+}): void {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  chmodSync(folder, 0o700);
+  // Written beside and renamed over, so a run cut off midway leaves the last whole file.
+  const next = `${path}.next`;
+  writeFileSync(next, `${JSON.stringify(kept, null, 2)}\n`, { mode: 0o600 });
+  chmodSync(next, 0o600);
+  renameSync(next, path);
+}
+
+/** Writes Wrangler's settings for `kept` into `folder` and returns the file's path. They follow from the package and the kept file, so each run writes them again. */
+function writeConfig({
+  io,
+  folder,
+  kept,
+}: {
+  readonly io: DeployIo;
+  readonly folder: string;
+  readonly kept: Kept;
+}): string {
+  const settings: unknown = JSON.parse(readFileSync(join(io.packageFolder, "dist", "worker-settings.json"), "utf8"));
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings))
+    throw new Error("dist/worker-settings.json is not an object");
+  const own: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(settings));
+  const vars = typeof own.vars === "object" && own.vars !== null ? own.vars : {};
+  const config = {
+    ...own,
+    name: kept.name,
+    main: join(io.packageFolder, "dist", "worker.js"),
+    // The Worker is the one module the build made: Wrangler bundles nothing more, and attaches nothing beside
+    // it, where it would otherwise take the licence notices and the command itself for modules.
+    no_bundle: true,
+    find_additional_modules: false,
+    vars: {
+      ...vars,
+      OWNER_PERSON_ID: kept.ownerPersonId,
+      ...(kept.holdLimitMs === undefined ? {} : { RECEIVE_HOLD_LIMIT_MS: String(kept.holdLimitMs) }),
+    },
+    observability: kept.observability,
+    ...(kept.domain === undefined
+      ? { workers_dev: true }
+      : { workers_dev: false, routes: [{ pattern: kept.domain, custom_domain: true }] }),
+  };
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const path = join(folder, "wrangler.json");
+  writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  return path;
+}
+
+type Secrets =
+  | { readonly kind: "listed"; readonly names: ReadonlySet<string> }
+  | { readonly kind: "no_worker" }
+  | { readonly kind: "failed"; readonly out: string };
+
+/**
+ * The names of the Worker's secrets, which also says whether the Worker
+ * exists: the platform answers a list for a Worker it does not have with its
+ * error 10007, which Wrangler prints. The list is asked before anything is
+ * kept, so its settings go to a folder of their own, removed after, and the
+ * list is read from standard output alone, where a warning Wrangler prints on
+ * its error stream cannot come before it.
+ */
+async function listSecrets(io: DeployIo, kept: Kept): Promise<Secrets> {
+  const scratch = mkdtempSync(join(tmpdir(), "politburo-deploy-"));
+  let listed: WranglerRun;
+  try {
+    const config = writeConfig({ io, folder: scratch, kept });
+    listed = await io.wrangler(["secret", "list", "--name", kept.name, "--format", "json", "--config", config], {
+      cwd: scratch,
+    });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  if (listed.code !== 0)
+    return /\b10007\b/.test(listed.out) ? { kind: "no_worker" } : { kind: "failed", out: listed.out };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(listed.stdout);
+  } catch {
+    return { kind: "failed", out: listed.out };
+  }
+  if (!Array.isArray(parsed)) return { kind: "failed", out: listed.out };
+  const names = parsed.flatMap((entry: unknown) =>
+    typeof entry === "object" && entry !== null && typeof Reflect.get(entry, "name") === "string"
+      ? [String(Reflect.get(entry, "name"))]
+      : [],
+  );
+  return { kind: "listed", names: new Set(names) };
+}
+
+/** The version the Worker tells its owner, or nothing when it cannot be read. */
+async function deployedVersion({
+  io,
+  address,
+  tokenPath,
+}: {
+  readonly io: DeployIo;
+  readonly address: string;
+  readonly tokenPath: string;
+}): Promise<string | undefined> {
+  const token = readFileSync(tokenPath, "utf8").trim();
+  // A Worker that never answers is taken as one that does not say, so the run goes on by the version kept.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), VERSION_WAIT_MS);
+  try {
+    const answer = await io.fetch(`${address}/`, {
+      headers: { authorization: `Owner ${token}` },
+      signal: stop.signal,
+    });
+    await answer.body?.cancel();
+    const version = answer.headers.get("politburo-host-version");
+    return version !== null && isReleaseVersion(version) ? version : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The owner token kept in `path`, made and written there first when there is none. */
+function keptToken(io: DeployIo, path: string): string {
+  if (existsSync(path)) {
+    const token = readFileSync(path, "utf8").trim();
+    if (!OWNER_TOKEN.test(token))
+      throw new Error(`${path} does not hold an owner token of 32 visible characters or more`);
+    return token;
+  }
+  const token = Buffer.from(io.randomBytes(32)).toString("base64url");
+  // `wx`: a file that appeared since the look is never written over, so a token someone kept is never lost.
+  writeFileSync(path, `${token}\n`, { mode: 0o600, flag: "wx" });
+  chmodSync(path, 0o600);
+  return token;
+}
+
+function workersDevAddress(out: string): string | undefined {
+  return /https:\/\/[a-z0-9.-]+\.workers\.dev\b/.exec(out)?.[0];
+}
+
+function leftBehind({
+  progress,
+  keptPath,
+  tokenPath,
+}: {
+  readonly progress: Progress;
+  readonly keptPath: string;
+  readonly tokenPath: string;
+}): string {
+  const is = (held: boolean) => (held ? "is" : "is not");
+  return [
+    `The deployment's file ${is(progress.file)} kept, at ${keptPath}.`,
+    {
+      absent: "The Worker is not deployed.",
+      earlier: "This package is not deployed: the Worker runs what an earlier deploy put there.",
+      deployed: "The Worker is deployed.",
+    }[progress.worker],
+    `DEPLOYMENT_SECRET ${is(progress.deploymentSecret)} set.`,
+    `OWNER_TOKEN ${is(progress.ownerToken)} set${existsSync(tokenPath) ? `, and its token is kept in ${tokenPath}` : ""}.`,
+    "Run the same command again to finish.",
+  ].join(" ");
+}
+
+export function configHome(env: NodeJS.ProcessEnv, home: string): string {
+  const xdg = env.XDG_CONFIG_HOME;
+  return join(xdg !== undefined && isAbsolute(xdg) ? xdg : join(home, ".config"), "politburo");
+}
