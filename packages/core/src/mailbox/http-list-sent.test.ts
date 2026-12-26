@@ -67,10 +67,15 @@ async function inform(
   id: string,
   to: object = { kind: "position", position: lead.position },
   extra: object = {},
+  now?: number,
 ) {
   const sent = sentAnswer.parse(
     resultOf(
-      await world.post("send", { commandId: id, topology: "build", to, kind: "inform", body: id, ...extra }, as(from)),
+      await world.post(
+        "send",
+        { commandId: id, topology: "build", to, kind: "inform", body: id, ...extra },
+        { ...as(from), ...(now === undefined ? {} : { now }) },
+      ),
     ),
   );
   const [delivery] = sent.deliveries;
@@ -237,23 +242,29 @@ describe("a session's list of the mail it sent", () => {
 
   it("gives only the deliveries with no receipt acked when asked, paged over what it gives", async () => {
     // Interleaved: a delivery whose receipt the lead acks between each two it does not.
+    // Twenty sends a minute, under the sender's 30 a minute.
+    const minuteOf = (index: number) => 10_000 + Math.floor(index / 10) * 60_000;
+    const last = minuteOf(SENT_PAGE_MAX);
     const waiting: string[] = [];
     for (let index = 0; index <= SENT_PAGE_MAX; index += 1) {
-      waiting.push(await inform(earlier, `waiting-${index}`));
-      const acked = await inform(earlier, `acked-${index}`);
-      expect(await world.post("fetch", { topology: "build", delivery: acked }, as(lead))).toMatchObject({
+      const now = minuteOf(index);
+      waiting.push(await inform(earlier, `waiting-${index}`, undefined, {}, now));
+      const acked = await inform(earlier, `acked-${index}`, undefined, {}, now);
+      expect(await world.post("fetch", { topology: "build", delivery: acked }, { ...as(lead), now })).toMatchObject({
         status: 200,
       });
       expect(
         await world.post(
           "ack_receipt",
           { commandId: `receipt-${index}`, topology: "build", delivery: acked },
-          as(lead),
+          { ...as(lead), now },
         ),
       ).toMatchObject({ status: 200 });
     }
     const handedOver = waiting[SENT_PAGE_MAX];
-    expect(await world.post("fetch", { topology: "build", delivery: handedOver }, as(lead))).toMatchObject({
+    expect(
+      await world.post("fetch", { topology: "build", delivery: handedOver }, { ...as(lead), now: last }),
+    ).toMatchObject({
       status: 200,
     });
 
