@@ -1,6 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/receive-hold/receive-hold.ts";
 import { configHome, type DeployIo, deploy, VERSION_WAIT_MS, type WranglerRun } from "./deploy.ts";
@@ -31,6 +41,7 @@ type Call = {
   readonly args: readonly string[];
   readonly input?: string;
   readonly cwd: string;
+  readonly show: boolean;
   readonly kept: boolean;
   readonly token: boolean;
 };
@@ -76,12 +87,13 @@ async function run(options: {
     version: options.version ?? "1.2.0",
     out: (line) => out.push(line),
     err: (line) => err.push(line),
-    wrangler: async (args, { cwd, input }) => {
+    wrangler: async (args, { cwd, input, show }) => {
       const name = "my-team";
       calls.push({
         args,
         ...(input === undefined ? {} : { input }),
         cwd,
+        show,
         kept: existsSync(join(at.home, name, "deployment.json")),
         token: existsSync(join(at.home, name, "owner-token")),
       });
@@ -470,7 +482,7 @@ describe("a run that fails midway", () => {
     expect(err.join("\n")).toContain("The Worker is deployed. DEPLOYMENT_SECRET is not set.");
   });
 
-  it("keeps the owner token file it was given, and reads the token from it on a later run", async () => {
+  it("keeps the owner token file it was given, though setting the token failed, and sets that token on a plain later run", async () => {
     const at = folders();
     const file = join(at.home, "..", "elsewhere-token");
     mkdirSync(join(at.home, ".."), { recursive: true });
@@ -487,6 +499,8 @@ describe("a run that fails midway", () => {
               : { code: 0, out: "" },
     });
     expect(first.code).toBe(1);
+    // Kept once the Worker is deployed, before the token is set, so a plain run that finishes the job sets
+    // the token the person kept from this file, not a second one.
     expect(first.kept).toMatchObject({ ownerTokenFile: file });
     const token = readFileSync(file, "utf8").trim();
     const again = await run({
@@ -552,7 +566,146 @@ describe("a run that fails midway", () => {
     expect(result.code).toBe(1);
     expect(result.calls).toEqual([]);
     expect(result.kept).toBeUndefined();
-    expect(result.err.join("\n")).toContain(`${parent} is not a folder, so the owner token could not be kept in it.`);
+    const given = join(parent, "token");
+    expect(result.err).toEqual([
+      `The file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters) is under a file, not a folder, so the owner token could not be kept there.`,
+    ]);
+  });
+
+  it("keeps a new token file given in place of the one kept, once the deploy has worked", async () => {
+    const at = folders();
+    const before = join(at.home, "..", "token-before");
+    const after = join(at.home, "..", "token-after");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    const first = await run({ args: ["deploy", "--name", "my-team", "--owner-token-file", before], at });
+    expect(first.code, first.err.join("\n")).toBe(0);
+    expect(first.kept).toMatchObject({ ownerTokenFile: before });
+    // OWNER_TOKEN removed in the account to replace it, and a new file given for the new token.
+    const moved = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", after],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(moved.code, moved.err.join("\n")).toBe(0);
+    expect(moved.calls.at(-1)?.input).toBe(readFileSync(after, "utf8").trim());
+    expect(moved.kept).toMatchObject({ ownerTokenFile: after });
+    expect(moved.out.join("\n")).toContain(`the owner token in ${after}`);
+  });
+
+  it("refuses an owner token pasted as the token file's path, before anything, naming it by its start and length", async () => {
+    const at = folders();
+    const token = "pbo_0123456789abcdef0123456789abcdef0123456789abcdef";
+    const folder = join(at.home, "..", "pasted");
+    mkdirSync(folder, { recursive: true });
+    const given = join(folder, token);
+    // Run again as the person might, and as a dry run: each is refused alike, so no file is ever named after it.
+    for (const extra of [[], [], ["--dry-run"]]) {
+      const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", given, ...extra] });
+      expect(result.code).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.kept).toBeUndefined();
+      expect(result.err).toEqual([
+        `The file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters) does not exist, and its name reads as an owner token, not a path. Give the path of the file to keep the token in, with a name shorter than 32 characters.`,
+      ]);
+      const written = [...result.out, ...result.err].join("\n");
+      for (let start = 0; start + 16 <= token.length; start += 1)
+        expect(written).not.toContain(token.slice(start, start + 16));
+    }
+    expect(readdirSync(folder)).toEqual([]);
+    expect(existsSync(join(at.home, "my-team"))).toBe(false);
+  });
+
+  it("refuses an owner token pasted with a space after it, the name trimmed, at 32 characters", async () => {
+    const at = folders();
+    const token = "pbo_0123456789abcdef0123456789ab";
+    expect(token).toHaveLength(32);
+    const folder = join(at.home, "..", "pasted");
+    mkdirSync(folder, { recursive: true });
+    const given = join(folder, `${token} `);
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", given] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.kept).toBeUndefined();
+    expect(result.err.join("\n")).toContain("its name reads as an owner token, not a path");
+    const written = [...result.out, ...result.err].join("\n");
+    for (let start = 0; start + 16 <= token.length; start += 1)
+      expect(written).not.toContain(token.slice(start, start + 16));
+    expect(readdirSync(folder)).toEqual([]);
+  });
+
+  it("takes a new file of 31 characters as the file it names, and refuses one of 32", async () => {
+    const at = folders();
+    const folder = join(at.home, "..", "bound");
+    mkdirSync(folder, { recursive: true });
+    const under = join(folder, "a".repeat(31));
+    const taken = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", under] });
+    expect(taken.code, taken.err.join("\n")).toBe(0);
+    expect(taken.kept).toMatchObject({ ownerTokenFile: under });
+    expect(existsSync(under)).toBe(true);
+    const at32 = folders();
+    const refused = await run({
+      at: at32,
+      args: ["deploy", "--name", "my-team", "--owner-token-file", join(folder, "a".repeat(32))],
+    });
+    expect(refused.code).toBe(1);
+    expect(refused.calls).toEqual([]);
+    expect(refused.err.join("\n")).toContain("its name reads as an owner token, not a path");
+    expect(readdirSync(folder)).toEqual(["a".repeat(31)]);
+  });
+
+  it("names a token holding a slash, pasted as the path, by its start and length alone", async () => {
+    const at = folders();
+    // As `openssl rand -base64 32` may give: its last part, after the slash, is too short to read as a token.
+    const token = "q3Rk8vZp1Lm0Xc7Wn2Yt5/Ub4Hs9Ja6Ge3Df0Kq8Pw=";
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", token] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.kept).toBeUndefined();
+    expect(result.err).toEqual([
+      `The file given with --owner-token-file (starting ${token.slice(0, 8)}, ${token.length} characters) is in no folder that exists, so the owner token could not be kept there.`,
+    ]);
+    const written = [...result.out, ...result.err].join("\n");
+    for (let start = 0; start + 16 <= token.length; start += 1)
+      expect(written).not.toContain(token.slice(start, start + 16));
+  });
+
+  it("keeps the file kept before when a file given holds nothing and the token is already set", async () => {
+    const at = folders();
+    const kept = join(at.home, "..", "token-kept");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    const first = await run({ args: ["deploy", "--name", "my-team", "--owner-token-file", kept], at });
+    expect(first.code, first.err.join("\n")).toBe(0);
+    const mistyped = join(at.home, "..", "token-kpet");
+    const slip = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", mistyped],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(slip.code, slip.err.join("\n")).toBe(0);
+    expect(slip.out.join("\n")).toContain(`${mistyped} holds no copy of it`);
+    expect(existsSync(mistyped)).toBe(false);
+    expect(slip.kept).toMatchObject({ ownerTokenFile: kept });
+  });
+
+  it("takes a file of a token's length that already exists as the file it names", async () => {
+    const at = folders();
+    const folder = join(at.home, "..", "long-name");
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, "a".repeat(40));
+    writeFileSync(file, `${"t".repeat(43)}\n`);
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", file] });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.kept).toMatchObject({ ownerTokenFile: file });
   });
 
   it("refuses, before calling Wrangler, an owner token file that holds no token", async () => {
@@ -813,5 +966,428 @@ describe("where deployments are kept", () => {
     expect(configHome({ XDG_CONFIG_HOME: "/x/config" }, "/home/a")).toBe("/x/config/politburo");
     expect(configHome({ XDG_CONFIG_HOME: "relative" }, "/home/a")).toBe("/home/a/.config/politburo");
     expect(configHome({}, "/home/a")).toBe("/home/a/.config/politburo");
+  });
+});
+
+describe("help", () => {
+  const OPTIONS = [
+    "--name <worker>",
+    "--domain <host>",
+    "--owner-person-id <id>",
+    "--hold-limit-ms <ms>",
+    "--owner-token-file <path>",
+    "--tell-webhook-file <path>",
+    "--dry-run",
+    "--older",
+    "--take-over",
+    "--show-wrangler",
+    "--help",
+  ];
+
+  it.each([[["--help"]], [["deploy", "--help"]], [["deploy", "--name", "my-team", "--help"]]])(
+    "%j prints the usage line and every option with a line of its own, and ends with 0",
+    async (args) => {
+      const result = await run({ args });
+      expect(result.code).toBe(0);
+      expect(result.err).toEqual([]);
+      expect(result.calls).toEqual([]);
+      const lines = result.out.join("\n").split("\n");
+      expect(lines[0]).toMatch(/^usage: deploy --name <worker> /);
+      for (const option of OPTIONS) {
+        const line = lines.find((each) => each.trimStart().startsWith(`${option}  `));
+        expect(line, option).toMatch(/\S+\s{2,}\S.*\.$/);
+      }
+      expect(lines.filter((line) => line.trimStart().startsWith("--"))).toHaveLength(OPTIONS.length);
+    },
+  );
+
+  it("names every option in the usage line a usage error prints", async () => {
+    const result = await run({ args: ["deploy"] });
+    for (const option of OPTIONS) expect(result.err[1]).toContain(option);
+  });
+});
+
+describe("Wrangler's own output", () => {
+  const WRANGLER_SAID = "Wrangler's own words, such as its notice about telemetry";
+  const saying = (args: readonly string[]): Answer => {
+    if (args[0] === "secret" && args[1] === "list") return { ...NO_WORKER, out: `${WRANGLER_SAID}\n${NO_WORKER.out}` };
+    if (args[0] === "deploy") return { code: 0, out: `${WRANGLER_SAID}\n${DEPLOYED.out}` };
+    return { code: 0, out: `${WRANGLER_SAID}\n✨ Success! Uploaded secret` };
+  };
+
+  it("is not shown for a run that works, which says only its own lines", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"], answer: saying });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls.map((call) => call.show)).toEqual([false, false, false, false]);
+    expect([...result.out, ...result.err].join("\n")).not.toContain(WRANGLER_SAID);
+    // The address is still read from what Wrangler said.
+    expect(result.kept.address).toBe("https://my-team.example-account.workers.dev");
+  });
+
+  it("is kept and printed for a step that fails", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team"],
+      answer: (args) => (args[0] === "deploy" ? { code: 1, out: `${WRANGLER_SAID}\nthe upload failed` } : saying(args)),
+    });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`${WRANGLER_SAID}\nthe upload failed`);
+  });
+
+  it("is kept and printed when the dry run fails, and not shown when it works", async () => {
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--dry-run"],
+      answer: () => ({ code: 1, out: `${WRANGLER_SAID}\nthe build failed` }),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.err).toContain(`${WRANGLER_SAID}\nthe build failed`);
+    const built = await run({ args: ["deploy", "--name", "my-team", "--dry-run"], answer: saying });
+    expect(built.code).toBe(0);
+    expect(built.calls.map((call) => call.show)).toEqual([false]);
+    expect([...built.out, ...built.err].join("\n")).not.toContain(WRANGLER_SAID);
+  });
+
+  it("is shown as it runs in a dry run with --show-wrangler, and not printed a second time when the build fails", async () => {
+    const built = await run({ args: ["deploy", "--name", "my-team", "--dry-run", "--show-wrangler"], answer: saying });
+    expect(built.code).toBe(0);
+    expect(built.calls.map((call) => call.show)).toEqual([true]);
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--dry-run", "--show-wrangler"],
+      answer: () => ({ code: 1, out: `${WRANGLER_SAID}\nthe build failed` }),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.err).toEqual(["Wrangler did not build the Worker:"]);
+  });
+
+  it("is shown as it runs with --show-wrangler, and then not printed a second time for a step that fails", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--show-wrangler"],
+      answer: (args) => (args[0] === "deploy" ? { code: 1, out: `${WRANGLER_SAID}\nthe upload failed` } : saying(args)),
+    });
+    expect(result.code).toBe(1);
+    expect(result.calls.map((call) => call.show)).toEqual([true, true]);
+    expect(result.err.join("\n")).not.toContain(WRANGLER_SAID);
+    expect(result.err[0]).toBe("Wrangler did not deploy the Worker:");
+    const listing = await run({
+      args: ["deploy", "--name", "my-team", "--show-wrangler"],
+      answer: () => ({ code: 1, out: `${WRANGLER_SAID}\nno login` }),
+    });
+    expect(listing.code).toBe(1);
+    expect(listing.err.join("\n")).not.toContain(WRANGLER_SAID);
+  });
+});
+
+describe("Wrangler's warnings from a step that works", () => {
+  const WARNED = "▲ [WARNING] You are about to publish a Workers Service that was last updated via the script API.";
+
+  it("are printed on standard error, though the run does not show Wrangler, and the run still works", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? { code: 0, out: JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }]) }
+          : args[0] === "deploy"
+            ? { code: 0, out: `${WARNED}\n${DEPLOYED.out}` }
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.err[0]).toBe("Wrangler warned while deploying the Worker:");
+    expect(result.err[1]).toContain(WARNED);
+  });
+
+  it("are not printed a second time when the run shows Wrangler, and nothing is printed for a step with none", async () => {
+    const shown = await run({
+      args: ["deploy", "--name", "my-team", "--show-wrangler"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? NO_WORKER
+          : args[0] === "deploy"
+            ? { code: 0, out: `${WARNED}\n${DEPLOYED.out}` }
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(shown.code, shown.err.join("\n")).toBe(0);
+    expect(shown.err).toEqual([]);
+    const quiet = await run({ args: ["deploy", "--name", "my-team"] });
+    expect(quiet.err).toEqual([]);
+  });
+
+  it("from the list of secrets are printed too, and the list still read from standard output", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: `${WARNED}\n${JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }])}`,
+              stdout: JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }]),
+            }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.err).toEqual(["Wrangler warned while listing the Worker's secrets:", WARNED]);
+    // Both secrets were listed, so neither is set again.
+    expect(result.calls.filter((call) => call.args[1] === "put")).toEqual([]);
+  });
+
+  it("from a dry run's build are printed too", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--dry-run"],
+      answer: () => ({ code: 0, out: `${WARNED}\nTotal Upload: 1 KiB` }),
+    });
+    expect(result.code).toBe(0);
+    expect(result.err).toEqual(["Wrangler warned while building the Worker:", WARNED]);
+  });
+
+  /** A dry run whose build says `out`, and what the command printed on standard error. */
+  async function built(out: string): Promise<readonly string[]> {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--dry-run"], answer: () => ({ code: 0, out }) });
+    expect(result.code).toBe(0);
+    return result.err;
+  }
+
+  it("are found in Wrangler's coloured output, and printed without the colour codes, with the lines that belong to them", async () => {
+    // Wrangler colours a warning even into a pipe, with codes inside the brackets of [WARNING].
+    const coloured =
+      "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1mYou are about to publish a Workers Service that was last updated via the script API.\u001b[0m";
+    expect(
+      await built(`${coloured}\n\n  Edits you have made via the script API will be overridden.\n\nTotal Upload: 1 KiB`),
+    ).toEqual([
+      "Wrangler warned while building the Worker:",
+      `${WARNED}\n\n  Edits you have made via the script API will be overridden.`,
+    ]);
+  });
+
+  it("leave out Wrangler's warning that a proxy is set, which it gives at every start", async () => {
+    const proxy = "▲ [WARNING] Proxy environment variables detected. We'll use your proxy for fetch requests.";
+    expect(await built(`${proxy}\n\nTotal Upload: 1 KiB`)).toEqual([]);
+    expect(await built(`${proxy}\n\n${WARNED}\nTotal Upload: 1 KiB`)).toEqual([
+      "Wrangler warned while building the Worker:",
+      WARNED,
+    ]);
+  });
+});
+
+describe("telling a person in a chat channel", () => {
+  const ADDRESS = "https://chat.example.org/hooks/T0123456789/B0123456789/abcdefghijklmnopqrstuvwx";
+
+  function webhookFile(at: { readonly home: string }, text: string): string {
+    const path = join(dirname(at.home), "webhook");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    return path;
+  }
+
+  it("sets TELL_WEBHOOK_URL from the file, on standard input, after the owner token, and keeps neither the address nor the path", async () => {
+    const at = folders();
+    const path = webhookFile(at, `${ADDRESS}\n`);
+    const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    const config = join(at.home, "my-team", "wrangler.json");
+    expect(result.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
+      "secret list --name",
+      `deploy --config ${config}`,
+      "secret put DEPLOYMENT_SECRET",
+      "secret put OWNER_TOKEN",
+      "secret put TELL_WEBHOOK_URL",
+    ]);
+    const put = result.calls[4];
+    expect(put?.args).toEqual(["secret", "put", "TELL_WEBHOOK_URL", "--name", "my-team", "--config", config]);
+    expect(put?.input).toBe(ADDRESS);
+    const kept = readFileSync(join(at.home, "my-team", "deployment.json"), "utf8");
+    expect(kept).not.toContain("webhook");
+    expect(kept).not.toContain("chat.example.org");
+    expect(result.out.at(-1)).toContain("TELL_WEBHOOK_URL is set");
+  });
+
+  it("prints no 16 characters of the address on either stream or in an argument, whether the run works or fails", async () => {
+    const at = folders();
+    const path = webhookFile(at, ADDRESS);
+    const worked = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--tell-webhook-file", path],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "put" && args[2] === "TELL_WEBHOOK_URL"
+          ? { code: 1, out: "✘ [ERROR] the secret was not taken" }
+          : args[0] === "secret" && args[1] === "list"
+            ? { code: 0, out: JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }]) }
+            : DEPLOYED,
+    });
+    expect([worked.code, failed.code]).toEqual([0, 1]);
+    const printed = [worked, failed]
+      .flatMap((result) => [...result.out, ...result.err, ...result.calls.flatMap((call) => call.args)])
+      .join("\n");
+    // The search finds what is printed: the Worker's name, which is no secret.
+    expect(printed).toContain("my-team");
+    for (let start = 0; start + 16 <= ADDRESS.length; start += 1)
+      expect(printed).not.toContain(ADDRESS.slice(start, start + 16));
+    expect(failed.err.join("\n")).toContain("TELL_WEBHOOK_URL is not set.");
+  });
+
+  it("sets it again on a later run with another file, replacing the address", async () => {
+    const at = folders();
+    await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", webhookFile(at, ADDRESS)], at });
+    const other = `${ADDRESS}-other`;
+    const later = await run({
+      args: ["deploy", "--name", "my-team", "--tell-webhook-file", webhookFile(at, other)],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: JSON.stringify([
+                { name: "DEPLOYMENT_SECRET" },
+                { name: "OWNER_TOKEN" },
+                { name: "TELL_WEBHOOK_URL" },
+              ]),
+            }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(later.code, later.err.join("\n")).toBe(0);
+    expect(later.calls.filter((call) => call.args[1] === "put").map((call) => [call.args[2], call.input])).toEqual([
+      ["TELL_WEBHOOK_URL", other],
+    ]);
+  });
+
+  it("sets nothing without the option, and says in its last line which option would", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    expect(result.calls.some((call) => call.args[2] === "TELL_WEBHOOK_URL")).toBe(false);
+    expect(result.out.at(-1)).toBe(
+      "A person can be told in a chat channel of mail that waits with no session asking for it: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
+    );
+  });
+
+  it("says, without the option, that an address set before stays and how to replace it", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: JSON.stringify([
+                { name: "DEPLOYMENT_SECRET" },
+                { name: "OWNER_TOKEN" },
+                { name: "TELL_WEBHOOK_URL" },
+              ]),
+            }
+          : DEPLOYED,
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls.some((call) => call.args[2] === "TELL_WEBHOOK_URL")).toBe(false);
+    expect(result.out.at(-1)).toContain("--tell-webhook-file <path> replaces it");
+  });
+
+  it.each([
+    ["an http: address", "http://chat.example.org/hooks/abcdefghijklmnop"],
+    ["an empty file", ""],
+    ["text that is no URL", "abcdefghijklmnopqrstuvwxyz0123456789"],
+    ["two lines", `${ADDRESS}\n${ADDRESS}`],
+    ["an address with a space", "https://chat.example.org/hooks/abc defghijklmnop"],
+  ])("refuses %s before calling Wrangler, saying nothing of what the file holds", async (_, text) => {
+    const at = folders();
+    const path = webhookFile(at, text);
+    const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.err).toEqual([
+      `The file given with --tell-webhook-file (starting ${path.slice(0, 8)}, ${path.length} characters) does not hold a webhook address: one line, an https: address and nothing else.`,
+    ]);
+    for (let start = 0; start + 16 <= text.length; start += 1)
+      expect(result.err.join("\n")).not.toContain(text.slice(start, start + 16));
+  });
+
+  it("refuses a file that does not exist, or a folder, before calling Wrangler", async () => {
+    const at = folders();
+    const missing = join(dirname(at.home), "no-such-file");
+    const folder = at.packageFolder;
+    for (const [path, said] of [
+      [missing, "does not exist"],
+      [folder, "is not a file"],
+    ] as const) {
+      const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+      expect(result.code).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.err[0]).toBe(
+        `The file given with --tell-webhook-file (starting ${path.slice(0, 8)}, ${path.length} characters) ${said}, so it holds no webhook address.`,
+      );
+    }
+  });
+
+  it("names a file whose start is not visible ASCII by its length alone", async () => {
+    for (const given of [" /hooks/file", "é/hooks/file"]) {
+      const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", given] });
+      expect(result.code).toBe(1);
+      expect(result.err).toEqual([
+        `The file given with --tell-webhook-file (${given.length} characters) does not exist, so it holds no webhook address.`,
+      ]);
+    }
+  });
+
+  it("names no 16 characters of what is given in the file's place, such as the address pasted there", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", ADDRESS] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.err).toEqual([
+      `The file given with --tell-webhook-file (starting https://, ${ADDRESS.length} characters) does not exist, so it holds no webhook address.`,
+    ]);
+    const printed = [...result.out, ...result.err].join("\n");
+    for (let start = 0; start + 16 <= ADDRESS.length; start += 1)
+      expect(printed).not.toContain(ADDRESS.slice(start, start + 16));
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "refuses a file this user may not read before calling Wrangler (skipped as root, who reads through a file's mode)",
+    async () => {
+      const at = folders();
+      const path = webhookFile(at, ADDRESS);
+      chmodSync(path, 0o000);
+      const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+      expect(result.code).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.err[0]).toBe(
+        `The file given with --tell-webhook-file (starting ${path.slice(0, 8)}, ${path.length} characters) cannot be read by this user, so its address cannot be set.`,
+      );
+    },
+  );
+
+  it.each([
+    ["the deploy", "deploy"],
+    ["the secret's put", "secret"],
+  ])("says, when %s fails, that an address set before is still in place, not that none is set", async (_, failing) => {
+    const at = folders();
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over", "--tell-webhook-file", webhookFile(at, ADDRESS)],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: JSON.stringify([
+                { name: "DEPLOYMENT_SECRET" },
+                { name: "OWNER_TOKEN" },
+                { name: "TELL_WEBHOOK_URL" },
+              ]),
+            }
+          : args[0] === failing
+            ? { code: 1, out: "✘ [ERROR] it failed" }
+            : args[0] === "deploy"
+              ? DEPLOYED
+              : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(result.code).toBe(1);
+    const said = result.err.join("\n");
+    expect(said).toContain(
+      "TELL_WEBHOOK_URL is not replaced: the address set before is still in place, and the Worker still uses it.",
+    );
+    expect(said).not.toContain("TELL_WEBHOOK_URL is not set.");
+  });
+
+  it("is a usage error beside --dry-run, which sets no secret", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--dry-run", "--tell-webhook-file", "x"] });
+    expect(result.code).toBe(2);
+    expect(result.err[0]).toBe("--tell-webhook-file sets a secret; --dry-run sets none.");
   });
 });

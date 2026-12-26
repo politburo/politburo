@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { configHome, deploy, type WranglerRun } from "./deploy.ts";
+import { runWrangler } from "./run-wrangler.ts";
 
 // The package's bin. Built into dist/deploy.js beside the Worker, so the
 // package's folder is the nearest one above it that holds a package.json,
@@ -36,43 +36,18 @@ function wranglerBin(folder: string): string {
   return join(dirname(manifestPath), command);
 }
 
-/** Runs Wrangler in `cwd`, showing its output on standard error as it comes, and keeps its streams for the command to read. */
+/** Runs the package's own Wrangler, found at each call, not when the command starts, so a usage error is told where no Wrangler is installed. */
 function wrangler(
   args: readonly string[],
-  { cwd, input }: { readonly cwd: string; readonly input?: string },
+  { cwd, input, show }: { readonly cwd: string; readonly input?: string; readonly show: boolean },
 ): Promise<WranglerRun> {
-  return new Promise((resolve, reject) => {
-    // Found at each call, not when the command starts, so a usage error is told where no Wrangler is installed.
-    const bin = wranglerBin(folder);
-    const child = spawn(process.execPath, [bin, ...args], { cwd, stdio: ["pipe", "pipe", "pipe"] });
-    // Kept as bytes and decoded once at the end, since a character of several bytes can fall across two chunks.
-    const out: Buffer[] = [];
-    const stdout: Buffer[] = [];
-    const take = (chunk: Buffer): void => {
-      out.push(chunk);
-      process.stderr.write(chunk);
-    };
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout.push(chunk);
-      take(chunk);
-    });
-    child.stderr.on("data", take);
-    child.on("error", reject);
-    child.on("close", (code) =>
-      resolve({
-        code: code ?? 1,
-        out: Buffer.concat(out).toString("utf8"),
-        stdout: Buffer.concat(stdout).toString("utf8"),
-      }),
-    );
-    // A Wrangler that ends before reading its input, as one refusing its arguments does, closes the pipe
-    // under the write: its exit code and output then tell what happened, and the write's EPIPE is no news.
-    // Without a listener the stream's error would end this process before Wrangler's answer was read.
-    child.stdin.on("error", (error) => {
-      if (Reflect.get(error, "code") !== "EPIPE") reject(error);
-    });
-    // A secret goes on standard input, which Wrangler reads when it is not a terminal, and never in an argument.
-    child.stdin.end(input ?? "");
+  return runWrangler({
+    bin: wranglerBin(folder),
+    args,
+    cwd,
+    ...(input === undefined ? {} : { input }),
+    show,
+    write: (chunk) => process.stderr.write(chunk),
   });
 }
 
