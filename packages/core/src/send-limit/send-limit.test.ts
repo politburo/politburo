@@ -10,6 +10,7 @@ import {
   judgeSend,
   LIMIT_DAY,
   LIMIT_HOUR,
+  LIMIT_MINUTE,
   type RecipientCounts,
   SEND_LIMITS,
   type SendLimits,
@@ -69,19 +70,103 @@ const judged = (send: {
   });
 
 describe("the bounds", () => {
-  it("are the design's: 50 not taken, 60 an hour and 300 a day for a pair, 300 deliveries an hour and 1,000 a day for a sender", () => {
+  it("are the design's: 30 deliveries a minute, 300 an hour and 4,000 a day for a sender, 50 not taken, 120 an hour and 2,500 a day for a pair", () => {
     expect(SEND_LIMITS).toEqual({
+      senderPerMinute: 30,
       mailNotTaken: 50,
-      pairPerHour: 60,
-      pairPerDay: 300,
+      pairPerHour: 120,
+      pairPerDay: 2_500,
       senderPerHour: 300,
-      senderPerDay: 1_000,
+      senderPerDay: 4_000,
     });
-    expect([HOUR, DAY]).toEqual([3_600_000, 86_400_000]);
+    expect([LIMIT_MINUTE, HOUR, DAY]).toEqual([60_000, 3_600_000, 86_400_000]);
   });
 
   it("let a send through when nothing is counted", () => {
     expect(judged({ recipients: [toPosition(worker, {})] })).toEqual({ ok: true, value: undefined });
+  });
+});
+
+describe("deliveries per sender per minute", () => {
+  // NOW is the first instant of a clock minute; the minute's sends are counted
+  // as the index keeps them, at the minute's last instant, or one at a time.
+  const inMinute = (count: number): Counted[] => [{ at: t(NOW + MINUTE - 1), count }];
+  const halfway = NOW + MINUTE / 2;
+
+  it("lets the 30th of a clock minute through and refuses the 31st, until the next minute's first instant", () => {
+    expect(judged({ recipients: [toPosition(worker, {})], deliveries: inMinute(29), at: halfway }).ok).toBe(true);
+    expect(judged({ recipients: [toPosition(worker, {})], deliveries: inMinute(30), at: halfway })).toEqual({
+      ok: false,
+      error: { code: "send_limit_reached", limit: "sender_per_minute", bound: 30, nextAt: NOW + MINUTE },
+    });
+  });
+
+  it("counts the minute's sends one at a time as it counts the index's row", () => {
+    const each = (count: number): Counted[] =>
+      Array.from({ length: count }, (_, index) => ({ at: t(NOW + index * 1_000), count: 1 }));
+    expect(judged({ recipients: [toPosition(worker, {})], deliveries: each(29), at: halfway }).ok).toBe(true);
+    const refused = judged({ recipients: [toPosition(worker, {})], deliveries: each(30), at: halfway });
+    expect(refused.ok || refused.error).toEqual({
+      code: "send_limit_reached",
+      limit: "sender_per_minute",
+      bound: 30,
+      nextAt: NOW + MINUTE,
+    });
+  });
+
+  it("refuses at the last millisecond of the minute and lets the next minute's first instant through", () => {
+    const full: Counted[] = [{ at: t(NOW - 1), count: 30 }];
+    const last = judged({ recipients: [toPosition(worker, {})], deliveries: full, at: NOW - 1 });
+    expect(last.ok || last.error).toEqual({
+      code: "send_limit_reached",
+      limit: "sender_per_minute",
+      bound: 30,
+      nextAt: NOW,
+    });
+    expect(judged({ recipients: [toPosition(worker, {})], deliveries: full, at: NOW }).ok).toBe(true);
+  });
+
+  it("refuses a directive to a position the sender directs one way: nothing is exempt", () => {
+    const exempt = toPosition(worker, { directing: "directs_one_way" });
+    const refused = judged({ kind: "direct", recipients: [exempt], deliveries: inMinute(30), at: halfway });
+    expect(refused.ok || refused.error).toEqual({
+      code: "send_limit_reached",
+      limit: "sender_per_minute",
+      bound: 30,
+      nextAt: NOW + MINUTE,
+    });
+  });
+
+  it("neither counts nor refuses a send to the owners", () => {
+    expect(judged({ recipients: [toOwners([])], deliveries: inMinute(30), at: halfway }).ok).toBe(true);
+    expect(judged({ recipients: [toOwners(inMinute(30))], at: halfway }).ok).toBe(true);
+  });
+
+  it("counts a send to several once for each", () => {
+    const two = [toPosition(worker, {}), toPosition(other, {})];
+    expect(judged({ recipients: two, deliveries: inMinute(28), at: halfway }).ok).toBe(true);
+    const refused = judged({ recipients: two, deliveries: inMinute(29), at: halfway });
+    expect(refused.ok || refused.error.limit).toBe("sender_per_minute");
+  });
+
+  it("is named before mail not taken and every rate, with the latest of the rates' times", () => {
+    const refused = judged({
+      recipients: [toPosition(worker, { notTaken: 50, sent: sends(120, 10 * MINUTE) })],
+      deliveries: [{ at: t(NOW - 20 * MINUTE), count: 270 }, ...inMinute(30)],
+      at: halfway,
+    });
+    expect(refused.ok || refused.error).toEqual({
+      code: "send_limit_reached",
+      limit: "sender_per_minute",
+      bound: 30,
+      nextAt: NOW - 10 * MINUTE + HOUR,
+    });
+  });
+
+  it("is not judged with a send that by itself is more than the minute allows", () => {
+    const limits = { ...SEND_LIMITS, senderPerMinute: 1 };
+    expect(judged({ recipients: [toPosition(worker, {})], limits }).ok).toBe(true);
+    expect(() => judged({ recipients: [toPosition(worker, {}), toPosition(other, {})], limits })).toThrow(RangeError);
   });
 });
 
@@ -108,20 +193,20 @@ describe("mail not taken", () => {
   });
 
   it("is told before a rate reached at the same send, whatever the rate's time", () => {
-    const refused = judged({ recipients: [toPosition(worker, { notTaken: 50, sent: sends(60, 30 * MINUTE) })] });
+    const refused = judged({ recipients: [toPosition(worker, { notTaken: 50, sent: sends(120, 30 * MINUTE) })] });
     expect(refused.ok || refused.error.limit).toBe("mail_not_taken");
   });
 });
 
 describe("sends per pair per hour", () => {
-  it("lets the 60th through and refuses the 61st, until the oldest leaves the hour", () => {
-    expect(judged({ recipients: [toPosition(worker, { sent: sends(59, 30 * MINUTE) })] }).ok).toBe(true);
-    expect(judged({ recipients: [toPosition(worker, { sent: sends(60, 30 * MINUTE) })] })).toEqual({
+  it("lets the 120th through and refuses the 121st, until the oldest leaves the hour", () => {
+    expect(judged({ recipients: [toPosition(worker, { sent: sends(119, 30 * MINUTE) })] }).ok).toBe(true);
+    expect(judged({ recipients: [toPosition(worker, { sent: sends(120, 30 * MINUTE) })] })).toEqual({
       ok: false,
       error: {
         code: "send_limit_reached",
         limit: "pair_per_hour",
-        bound: 60,
+        bound: 120,
         recipient: { kind: "position", position: worker },
         nextAt: NOW - 30 * MINUTE + HOUR,
       },
@@ -129,13 +214,13 @@ describe("sends per pair per hour", () => {
   });
 
   it("counts a send made an hour less a millisecond ago, and not one made an hour ago", () => {
-    expect(judged({ recipients: [toPosition(worker, { sent: sends(60, HOUR - 1) })] }).ok).toBe(false);
-    expect(judged({ recipients: [toPosition(worker, { sent: sends(60, HOUR) })] }).ok).toBe(true);
+    expect(judged({ recipients: [toPosition(worker, { sent: sends(120, HOUR - 1) })] }).ok).toBe(false);
+    expect(judged({ recipients: [toPosition(worker, { sent: sends(120, HOUR) })] }).ok).toBe(true);
   });
 
   it("counts one way: what the recipient sent back is not counted", () => {
     expect(
-      judged({ recipients: [toPosition(worker, { sent: sends(30, 10 * MINUTE), received: sends(60, 10 * MINUTE) })] })
+      judged({ recipients: [toPosition(worker, { sent: sends(60, 10 * MINUTE), received: sends(120, 10 * MINUTE) })] })
         .ok,
     ).toBe(true);
   });
@@ -143,7 +228,7 @@ describe("sends per pair per hour", () => {
   it("holds for a directive the day's bound never refuses", () => {
     const refused = judged({
       kind: "direct",
-      recipients: [toPosition(worker, { sent: sends(60, 10 * MINUTE), directing: "directs_one_way" })],
+      recipients: [toPosition(worker, { sent: sends(120, 10 * MINUTE), directing: "directs_one_way" })],
     });
     expect(refused.ok || refused.error.limit).toBe("pair_per_hour");
   });
@@ -153,19 +238,22 @@ describe("sends per pair per day", () => {
   // Counted in stretches older than an hour, so the hour's bound is not reached.
   const stretch = (count: number, age: number): Counted[] => [{ at: t(NOW - age), count }];
 
-  it("counts both ways: lets the 300th through and refuses the 301st, until the oldest leaves the day", () => {
+  it("counts both ways: lets the 2,500th through and refuses the 2,501st, until the oldest leaves the day", () => {
     expect(
-      judged({ recipients: [toPosition(worker, { sent: stretch(150, 2 * HOUR), received: stretch(149, 3 * HOUR) })] })
-        .ok,
+      judged({
+        recipients: [toPosition(worker, { sent: stretch(1_250, 2 * HOUR), received: stretch(1_249, 3 * HOUR) })],
+      }).ok,
     ).toBe(true);
     expect(
-      judged({ recipients: [toPosition(worker, { sent: stretch(150, 2 * HOUR), received: stretch(150, 3 * HOUR) })] }),
+      judged({
+        recipients: [toPosition(worker, { sent: stretch(1_250, 2 * HOUR), received: stretch(1_250, 3 * HOUR) })],
+      }),
     ).toEqual({
       ok: false,
       error: {
         code: "send_limit_reached",
         limit: "pair_per_day",
-        bound: 300,
+        bound: 2_500,
         recipient: { kind: "position", position: worker },
         nextAt: NOW - 3 * HOUR + DAY,
       },
@@ -173,23 +261,23 @@ describe("sends per pair per day", () => {
   });
 
   it("counts a send made a day less a millisecond ago, and not one made a day ago", () => {
-    expect(judged({ recipients: [toPosition(worker, { sent: stretch(300, DAY - 1) })] }).ok).toBe(false);
-    expect(judged({ recipients: [toPosition(worker, { sent: stretch(300, DAY) })] }).ok).toBe(true);
+    expect(judged({ recipients: [toPosition(worker, { sent: stretch(2_500, DAY - 1) })] }).ok).toBe(false);
+    expect(judged({ recipients: [toPosition(worker, { sent: stretch(2_500, DAY) })] }).ok).toBe(true);
   });
 
   it("never refuses a directive to a position the sender directs one way", () => {
-    const full = toPosition(worker, { sent: stretch(300, 2 * HOUR), directing: "directs_one_way" });
+    const full = toPosition(worker, { sent: stretch(2_500, 2 * HOUR), directing: "directs_one_way" });
     expect(judged({ kind: "direct", recipients: [full] }).ok).toBe(true);
   });
 
   it("refuses an inform there, and says a directive would pass", () => {
-    const full = toPosition(worker, { sent: stretch(300, 2 * HOUR), directing: "directs_one_way" });
+    const full = toPosition(worker, { sent: stretch(2_500, 2 * HOUR), directing: "directs_one_way" });
     expect(judged({ recipients: [full] })).toEqual({
       ok: false,
       error: {
         code: "send_limit_reached",
         limit: "pair_per_day",
-        bound: 300,
+        bound: 2_500,
         recipient: { kind: "position", position: worker },
         nextAt: NOW - 2 * HOUR + DAY,
         directivePasses: true,
@@ -198,7 +286,7 @@ describe("sends per pair per day", () => {
   });
 
   it("refuses a directive between positions that do not direct one way, and says nothing of a directive", () => {
-    const full = toPosition(worker, { sent: stretch(300, 2 * HOUR) });
+    const full = toPosition(worker, { sent: stretch(2_500, 2 * HOUR) });
     const refused = judged({ kind: "direct", recipients: [full] });
     expect(refused.ok || refused.error.limit).toBe("pair_per_day");
     expect(refused.ok || Object.hasOwn(refused.error, "directivePasses")).toBe(false);
@@ -208,7 +296,7 @@ describe("sends per pair per day", () => {
 
   it("says nothing of a directive when a directive would be refused too", () => {
     const full = toPosition(worker, {
-      sent: [...stretch(240, 2 * HOUR), ...sends(60, 10 * MINUTE)],
+      sent: [...stretch(2_380, 2 * HOUR), ...sends(120, 10 * MINUTE)],
       directing: "directs_one_way",
     });
     const refused = judged({ recipients: [full] });
@@ -216,9 +304,9 @@ describe("sends per pair per day", () => {
     expect(refused.ok || Object.hasOwn(refused.error, "directivePasses")).toBe(false);
   });
 
-  it("gives, for a pair exempt directives took to 310, the time by which eleven have left", () => {
+  it("gives, for a pair exempt directives took to 2,510, the time by which eleven have left", () => {
     const pair = toPosition(worker, {
-      received: sends(310, 20 * HOUR).map((sent, index) => ({ at: t(sent.at + index * 1_000), count: 1 })),
+      received: sends(2_510, 20 * HOUR).map((sent, index) => ({ at: t(sent.at + index * 1_000), count: 1 })),
     });
     const refused = judged({ recipients: [pair] });
     expect(refused.ok || refused.error).toMatchObject({
@@ -229,31 +317,31 @@ describe("sends per pair per day", () => {
 });
 
 describe("a send to the owners", () => {
-  it("is not refused for what the session sent to positions, even past both of the sender's bounds, and does not count towards the deliveries", () => {
+  it("is not refused for what the session sent to positions, even past every one of the sender's bounds, and does not count towards the deliveries", () => {
     // Past the bounds, as a later release that lowered them would find a sender.
-    const deliveries = [...sends(310, 30 * MINUTE), { at: t(NOW - 2 * HOUR), count: 800 }];
+    const deliveries = [...sends(31, MINUTE / 2), ...sends(310, 30 * MINUTE), { at: t(NOW - 2 * HOUR), count: 3_800 }];
     expect(judged({ recipients: [toOwners([])], deliveries }).ok).toBe(true);
     expect(judged({ recipients: [toPosition(worker, {})], deliveries }).ok).toBe(false);
   });
 
-  it("keeps its own pair's 60 an hour and 300 a day, counting the session's sends alone", () => {
-    expect(judged({ recipients: [toOwners(sends(59, 30 * MINUTE))] }).ok).toBe(true);
-    expect(judged({ recipients: [toOwners(sends(60, 30 * MINUTE))] })).toEqual({
+  it("keeps its own pair's 120 an hour and 2,500 a day, counting the session's sends alone", () => {
+    expect(judged({ recipients: [toOwners(sends(119, 30 * MINUTE))] }).ok).toBe(true);
+    expect(judged({ recipients: [toOwners(sends(120, 30 * MINUTE))] })).toEqual({
       ok: false,
       error: {
         code: "send_limit_reached",
         limit: "pair_per_hour",
-        bound: 60,
+        bound: 120,
         recipient: { kind: "person_role", role: "owner" },
         nextAt: NOW - 30 * MINUTE + HOUR,
       },
     });
-    expect(judged({ recipients: [toOwners([{ at: t(NOW - 2 * HOUR), count: 299 }])] }).ok).toBe(true);
-    const day = judged({ recipients: [toOwners([{ at: t(NOW - 2 * HOUR), count: 300 }])] });
+    expect(judged({ recipients: [toOwners([{ at: t(NOW - 2 * HOUR), count: 2_499 }])] }).ok).toBe(true);
+    const day = judged({ recipients: [toOwners([{ at: t(NOW - 2 * HOUR), count: 2_500 }])] });
     expect(day.ok || day.error).toEqual({
       code: "send_limit_reached",
       limit: "pair_per_day",
-      bound: 300,
+      bound: 2_500,
       recipient: { kind: "person_role", role: "owner" },
       nextAt: NOW - 2 * HOUR + DAY,
     });
@@ -269,13 +357,13 @@ describe("deliveries per sender", () => {
     });
   });
 
-  it("lets the 1,000th of a day through and refuses the 1,001st, a directive the pair's day never refuses included", () => {
+  it("lets the 4,000th of a day through and refuses the 4,001st, a directive the pair's day never refuses included", () => {
     const day = (count: number): Counted[] => [{ at: t(NOW - 5 * HOUR), count }];
     const exempt = toPosition(worker, { directing: "directs_one_way" });
-    expect(judged({ kind: "direct", recipients: [exempt], deliveries: day(999) }).ok).toBe(true);
-    expect(judged({ kind: "direct", recipients: [exempt], deliveries: day(1_000) })).toEqual({
+    expect(judged({ kind: "direct", recipients: [exempt], deliveries: day(3_999) }).ok).toBe(true);
+    expect(judged({ kind: "direct", recipients: [exempt], deliveries: day(4_000) })).toEqual({
       ok: false,
-      error: { code: "send_limit_reached", limit: "sender_per_day", bound: 1_000, nextAt: NOW - 5 * HOUR + DAY },
+      error: { code: "send_limit_reached", limit: "sender_per_day", bound: 4_000, nextAt: NOW - 5 * HOUR + DAY },
     });
   });
 
@@ -292,10 +380,10 @@ describe("deliveries per sender", () => {
   it("counts a send to several once for each against the sender's day too", () => {
     const two = [toPosition(worker, {}), toPosition(other, {})];
     const day = (count: number): Counted[] => [{ at: t(NOW - 5 * HOUR), count }];
-    expect(judged({ recipients: two, deliveries: day(998) }).ok).toBe(true);
-    expect(judged({ recipients: two, deliveries: day(999) })).toEqual({
+    expect(judged({ recipients: two, deliveries: day(3_998) }).ok).toBe(true);
+    expect(judged({ recipients: two, deliveries: day(3_999) })).toEqual({
       ok: false,
-      error: { code: "send_limit_reached", limit: "sender_per_day", bound: 1_000, nextAt: NOW - 5 * HOUR + DAY },
+      error: { code: "send_limit_reached", limit: "sender_per_day", bound: 4_000, nextAt: NOW - 5 * HOUR + DAY },
     });
   });
 
@@ -334,12 +422,12 @@ describe("deliveries per sender", () => {
 describe("a send that reaches several rates", () => {
   it("is told the latest of their times, the earliest at which every one of them lets it through", () => {
     const refused = judged({
-      recipients: [toPosition(worker, { sent: sends(60, 50 * MINUTE) })],
+      recipients: [toPosition(worker, { sent: sends(120, 50 * MINUTE) })],
       deliveries: sends(300, 10 * MINUTE),
     });
     expect(refused.ok || refused.error).toMatchObject({ limit: "sender_per_hour", nextAt: NOW - 10 * MINUTE + HOUR });
     const other = judged({
-      recipients: [toPosition(worker, { sent: sends(60, 10 * MINUTE) })],
+      recipients: [toPosition(worker, { sent: sends(120, 10 * MINUTE) })],
       deliveries: sends(300, 50 * MINUTE),
     });
     expect(other.ok || other.error).toMatchObject({ limit: "pair_per_hour", nextAt: NOW - 10 * MINUTE + HOUR });
@@ -347,7 +435,7 @@ describe("a send that reaches several rates", () => {
 
   it("is told the first in the design's order between equal times", () => {
     const refused = judged({
-      recipients: [toPosition(worker, { sent: sends(60, 10 * MINUTE) })],
+      recipients: [toPosition(worker, { sent: sends(120, 10 * MINUTE) })],
       deliveries: sends(300, 10 * MINUTE),
     });
     expect(refused.ok || refused.error.limit).toBe("pair_per_hour");
@@ -355,7 +443,7 @@ describe("a send that reaches several rates", () => {
 
   it("is refused whole when it reaches a bound for any one of its recipients", () => {
     const refused = judged({
-      recipients: [toPosition(worker, {}), toPosition(other, { sent: sends(60, 10 * MINUTE) })],
+      recipients: [toPosition(worker, {}), toPosition(other, { sent: sends(120, 10 * MINUTE) })],
     });
     expect(refused.ok || refused.error).toMatchObject({
       limit: "pair_per_hour",
@@ -417,29 +505,41 @@ function playRing(
 }
 
 describe("a loop played out", () => {
-  it("of two sessions answering each other two minutes apart ends at the pair's day, with its 301st message after ten hours", () => {
-    expect(
-      playRing([lead, worker], { every: 2 * MINUTE, until: 2 * DAY, kind: "inform", directing: "not_one_way" }),
-    ).toEqual({
-      message: 301,
-      at: 10 * HOUR,
+  it("of two sessions answering each other at once, a hop every 100 ms, ends at the sender's minute, with its 61st message after six seconds", () => {
+    expect(playRing([lead, worker], { every: 100, until: DAY, kind: "inform", directing: "not_one_way" })).toEqual({
+      message: 61,
+      at: 6_000,
+      refusal: { code: "send_limit_reached", limit: "sender_per_minute", bound: 30, nextAt: MINUTE },
+    });
+  });
+
+  it("of two sessions answering each other two seconds apart ends at the pair's hour, with its 241st message after eight minutes", () => {
+    expect(playRing([lead, worker], { every: 2_000, until: DAY, kind: "inform", directing: "not_one_way" })).toEqual({
+      message: 241,
+      at: 8 * MINUTE,
       refusal: {
         code: "send_limit_reached",
-        limit: "pair_per_day",
-        bound: 300,
+        limit: "pair_per_hour",
+        bound: 120,
         recipient: { kind: "position", position: worker },
-        nextAt: DAY,
+        nextAt: HOUR,
       },
     });
   });
 
-  it("of a ring of three with a hop a minute ends at its 901st message, the first sender's 301st, after fifteen hours", () => {
+  it("of a ring of three with a hop every ten seconds ends at the pair's day, at its 7,501st message, the first sender's 2,501st", () => {
     expect(
-      playRing([lead, worker, other], { every: MINUTE, until: 2 * DAY, kind: "inform", directing: "not_one_way" }),
-    ).toMatchObject({
-      message: 901,
-      at: 15 * HOUR,
-      refusal: { limit: "pair_per_day", recipient: { kind: "position", position: worker } },
+      playRing([lead, worker, other], { every: 10_000, until: 2 * DAY, kind: "inform", directing: "not_one_way" }),
+    ).toEqual({
+      message: 7_501,
+      at: 75_000_000,
+      refusal: {
+        code: "send_limit_reached",
+        limit: "pair_per_day",
+        bound: 2_500,
+        recipient: { kind: "position", position: worker },
+        nextAt: DAY,
+      },
     });
   });
 
@@ -451,18 +551,20 @@ describe("a loop played out", () => {
     });
   });
 
-  it("of a ring of directives, which the pair's day never refuses, with a hop every 28 seconds ends at the sender's day", () => {
+  it("of a ring of directives, which the pair's day never refuses, with a hop every nine seconds ends at the pair's hour", () => {
     expect(
-      playRing([lead, worker, other], { every: 28_000, until: 2 * DAY, kind: "direct", directing: "directs_one_way" }),
+      playRing([lead, worker, other], { every: 9_000, until: DAY, kind: "direct", directing: "directs_one_way" }),
     ).toMatchObject({
-      message: 3_001,
-      refusal: { limit: "sender_per_day", bound: 1_000 },
+      message: 361,
+      refusal: { limit: "pair_per_hour", bound: 120 },
     });
   });
 
-  it("of a ring of directives with a hop every 29 seconds passes every bound, at 993 a day from each", () => {
+  // One recipient each holds a sender under the pair's 120 an hour, 2,880 a
+  // day, which the sender's day of 4,000 never reaches.
+  it("of a ring of directives with a hop every ten seconds passes every bound, at 120 an hour from each", () => {
     expect(
-      playRing([lead, worker, other], { every: 29_000, until: 2 * DAY, kind: "direct", directing: "directs_one_way" }),
+      playRing([lead, worker, other], { every: 10_000, until: 3 * HOUR, kind: "direct", directing: "directs_one_way" }),
     ).toEqual({
       message: "none refused",
     });
@@ -502,6 +604,7 @@ const steps = fc.array(
   { maxLength: 60 },
 );
 const smallLimits = fc.record({
+  senderPerMinute: fc.integer({ min: 1, max: 4 }),
   mailNotTaken: fc.integer({ min: 1, max: 5 }),
   pairPerHour: fc.integer({ min: 1, max: 6 }),
   pairPerDay: fc.integer({ min: 1, max: 8 }),
@@ -540,6 +643,13 @@ function modelReaches(model: {
   if (send.to !== "owners") {
     const toPositions = (window: number) =>
       inLast(window).filter((each) => each.from === send.from && each.to !== "owners").length;
+    const thisMinute = kept.filter(
+      (each) =>
+        each.from === send.from &&
+        each.to !== "owners" &&
+        Math.floor(each.at / MINUTE) === Math.floor(send.at / MINUTE),
+    ).length;
+    if (thisMinute >= limits.senderPerMinute) reached.push("sender_per_minute");
     if (toPositions(HOUR) >= limits.senderPerHour) reached.push("sender_per_hour");
     if (toPositions(DAY) >= limits.senderPerDay) reached.push("sender_per_day");
   }
@@ -606,7 +716,8 @@ describe("the judge against a plain list of every send", () => {
             continue;
           }
           expect(reaches).toContain(result.error.limit);
-          if (reaches.includes("mail_not_taken")) expect(result.error.limit).toBe("mail_not_taken");
+          if (reaches.includes("sender_per_minute")) expect(result.error.limit).toBe("sender_per_minute");
+          else if (reaches.includes("mail_not_taken")) expect(result.error.limit).toBe("mail_not_taken");
           const directivePasses =
             step.message === "inform" &&
             modelReaches({ kept, send: { ...send, message: "direct" }, limits, directing }).length === 0;
@@ -615,6 +726,8 @@ describe("the judge against a plain list of every send", () => {
           const { nextAt } = result.error;
           const before = judgedAt(nextAt - 1, step.message);
           expect(before.ok).toBe(false);
+          // The minute's bound named over mail not taken gives the rates' time, which no time frees mail not taken from.
+          if (reaches.includes("mail_not_taken")) continue;
           // Mail not taken was told above, so a rate alone holds the send, and nothing it counts holds it at its time.
           expect(judgedAt(nextAt, step.message).ok).toBe(true);
           expect(modelReaches({ kept, send: { ...send, at: nextAt }, limits, directing })).toEqual([]);
