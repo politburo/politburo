@@ -177,10 +177,12 @@ describe("a person token through the Worker", () => {
 
     expect(down.status).toBe(503);
     expect(down.headers.get("retry-after")).toBe("1");
-    expect(error.mock.calls.flat().join(" ")).not.toContain("the deployment's directory");
-    expect(info.mock.calls.map((call) => String(call[0]))).toContain(
+    // A reset is something the platform did, which the host answered as it should: never a fault line.
+    expect(error).not.toHaveBeenCalled();
+    expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
+      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person token's request; asking it once more",
       "Politburo: a notice from the workspace object: the deployment's directory could not answer a person token's request",
-    );
+    ]);
     expect(await down.json()).toEqual({ error: { code: "host_unavailable" } });
     expect(owner.status).toBe(200);
   });
@@ -199,6 +201,8 @@ describe("a person token through the Worker", () => {
         : Promise.resolve(id === person.id ? { generation: 1, removed: false } : undefined);
     });
 
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const served = await exports.default.fetch(
       request(`/w/${workspace}/v1/list_positions`, `Person ${await tokenFor(person.id, 1)}`, {
         topology: "build",
@@ -206,6 +210,11 @@ describe("a person token through the Worker", () => {
       }),
     );
 
+    // The first reset leaves a line, though the second try answered.
+    expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
+      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person token's request; asking it once more",
+    ]);
+    expect(error).not.toHaveBeenCalled();
     // A person, read as one, who holds no role there: not nobody, and not the 503.
     expect({ status: served.status, body: await served.json() }).toEqual({
       status: 403,

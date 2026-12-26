@@ -215,6 +215,13 @@ export class WorkspaceObject extends DurableObject {
         ownerPersonId: this.env.OWNER_PERSON_ID,
         deploymentSecret: secretOf(DEPLOYMENT_SECRET),
         directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+        askingAgain: (first) =>
+          logNotice({
+            where: "the workspace object",
+            what: "the deployment's directory was cut off during a person token's request; asking it once more",
+            error: first,
+            ending: "plain",
+          }),
       }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,

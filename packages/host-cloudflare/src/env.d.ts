@@ -17,7 +17,7 @@ declare global {
       readonly OWNER_TOKEN?: string;
       /** Setting. The person id the owner token identifies, in every workspace. */
       readonly OWNER_PERSON_ID?: string;
-      /** Secret. What each workspace's credential key is derived from; 32 bytes or more. */
+      /** Secret. What each workspace's credential key, and the person tokens' key, is derived from; 32 bytes or more. */
       readonly DEPLOYMENT_SECRET?: string;
       /** Setting. The host's limit on a held receive, in milliseconds, from 1000 to 300000. Absent: 50000. */
       readonly RECEIVE_HOLD_LIMIT_MS?: string;

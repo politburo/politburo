@@ -125,10 +125,12 @@ describe("the deployment's directory", () => {
     );
   });
 
-  it("keeps nothing secret: no part of a person's token is in any value of any table", async () => {
+  it("keeps nothing secret: no part of a person's token is in any value of any table, and no column holds a hash or a key", async () => {
+    // Signed under the deployment's own secret, so a token the directory signed and kept would be this one.
+    if (env.DEPLOYMENT_SECRET === undefined) throw new Error("The test configuration sets DEPLOYMENT_SECRET");
     const stub = newDirectory();
     const added = await stub.addPerson({ name: "Alice", workspaces: 1 });
-    const token = await (await PersonTokenKey.derive(new Secret("a-deployment-secret-of-forty-bytes-long!"))).sign({
+    const token = await (await PersonTokenKey.derive(new Secret(env.DEPLOYMENT_SECRET))).sign({
       person: added.id,
       generation: added.generation,
     });
@@ -152,6 +154,9 @@ describe("the deployment's directory", () => {
     expect(holds(added.id)).toBe(true);
     expect(runs.length).toBeGreaterThan(0);
     expect(runs.filter(holds)).toEqual([]);
+    // A token's hash, or a key, is no run of the code: the people table's columns are what keep those out.
+    const columns = await sql(stub, "SELECT name FROM pragma_table_info('people') ORDER BY cid");
+    expect(columns.map((column) => column.name)).toEqual(["id", "name", "generation", "removed", "workspaces"]);
   });
 
   it("keeps each bound of its people at the bound and refuses one past it", async () => {

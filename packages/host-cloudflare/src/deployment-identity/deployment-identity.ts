@@ -64,6 +64,7 @@ export class DeploymentIdentity implements Identity {
   readonly #ownerPersonId: string | undefined;
   readonly #deploymentSecret: Secret<string> | undefined;
   readonly #directory: (() => PeopleDirectory) | undefined;
+  readonly #askingAgain: (first: unknown) => void;
 
   constructor(given: {
     readonly owner: OwnerIdentity;
@@ -72,11 +73,18 @@ export class DeploymentIdentity implements Identity {
     readonly deploymentSecret: Secret<string> | undefined;
     /** A new stub for the deployment's directory, made for each try. */
     readonly directory: (() => PeopleDirectory) | undefined;
+    /**
+     * Told the first error before the directory is asked once more, so a
+     * directory reset again and again shows in the logs, not only as slower
+     * calls. Identity logs nothing itself; the workspace's object logs it.
+     */
+    readonly askingAgain: (first: unknown) => void;
   }) {
     this.#owner = given.owner;
     this.#ownerPersonId = given.ownerPersonId;
     this.#deploymentSecret = given.deploymentSecret;
     this.#directory = given.directory;
+    this.#askingAgain = given.askingAgain;
   }
 
   async identify(request: Request): Promise<Caller> {
@@ -91,17 +99,22 @@ export class DeploymentIdentity implements Identity {
     }
     const subject = await (await PersonTokenKey.derive(secret)).verify(new Secret(presented));
     if (subject === undefined || subject.person === this.#ownerPersonId) return NOBODY;
-    const held = await heldBy(directory, subject.person);
+    const held = await heldBy({ directory, askingAgain: this.#askingAgain }, subject.person);
     if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
     return { kind: "person", id: subject.person, standing: PERSON_STANDING };
   }
 }
 
-async function heldBy(directory: () => PeopleDirectory, id: string): Promise<DirectoryPerson | undefined> {
+async function heldBy(
+  given: { readonly directory: () => PeopleDirectory; readonly askingAgain: (first: unknown) => void },
+  id: string,
+): Promise<DirectoryPerson | undefined> {
+  const { directory, askingAgain } = given;
   try {
     return await directory().person(id);
   } catch (first) {
     if (afterThrow(first) === "answer") throw unavailableOr(first);
+    askingAgain(first);
     try {
       return await directory().person(id);
     } catch (second) {
