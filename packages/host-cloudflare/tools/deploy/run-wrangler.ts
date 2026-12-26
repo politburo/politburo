@@ -5,7 +5,8 @@ import type { WranglerRun } from "./deploy.ts";
  * Runs the Wrangler at `bin` with Node in `cwd`, giving it `input` on standard input. Its output is kept for the
  * command to read, and also written through `write` as it comes only when `show` is true: a run that works
  * otherwise says only the command's own few lines. It runs in the process's environment unless `env` is given,
- * as a test gives one of its own that points Wrangler at a local server.
+ * as a test gives one of its own that points Wrangler at a local server, without the variables that would send
+ * one step to another Worker than the rest.
  */
 export function runWrangler({
   bin,
@@ -29,9 +30,15 @@ export function runWrangler({
     // command, which a step that worked would pass on as though the step had warned. And with its debug log
     // sanitised whatever the person's shell says, since a secret is set through it, and a shell that asked for
     // `WRANGLER_LOG=debug` with sanitising off would otherwise print what goes to the platform.
+    // Without the two variables that change which Worker a step reaches, `CLOUDFLARE_ENV` and
+    // `WRANGLER_CI_OVERRIDE_NAME`: Wrangler reads them for the deploy, which then goes to another Worker than the
+    // list of secrets and each secret set, which name the Worker with `--name`, so a run that ended with 0 would
+    // leave the code in one Worker and the secrets in another. The account and the API's address are read alike
+    // by every step, so they are left as given.
+    const { CLOUDFLARE_ENV: _environment, WRANGLER_CI_OVERRIDE_NAME: _name, ...kept } = env;
     const child = spawn(process.execPath, [bin, ...args], {
       cwd,
-      env: { ...env, WRANGLER_HIDE_BANNER: "true", WRANGLER_LOG_SANITIZE: "true" },
+      env: { ...kept, WRANGLER_HIDE_BANNER: "true", WRANGLER_LOG_SANITIZE: "true" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     // Kept as bytes and decoded once at the end, since a character of several bytes can fall across two chunks.

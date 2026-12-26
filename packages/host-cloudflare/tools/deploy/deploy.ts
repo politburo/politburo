@@ -295,6 +295,15 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       );
       return 1;
     }
+    // A Worker this home deployed before and that the account no longer holds was deleted, or the credential
+    // reaches another account: either way a new one is made, so the person is told, not left to find out. The
+    // kept file is written before the first deploy, so only its version, kept once a deploy worked, says one did.
+    const gone = before?.version !== undefined && secrets.kind === "no_worker";
+    if (gone) {
+      io.out(
+        `A Worker named ${name} was deployed from this home before, as ${keptPath} records, and the account has none of that name now, so a new one is made.`,
+      );
+    }
     const set = secrets.kind === "listed" ? secrets.names : new Set<string>();
 
     // Asked only at the address an earlier deploy from this machine recorded, never at one just given, which may
@@ -340,7 +349,9 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
       passOnWarnings({ io, shown, step: "deploying the Worker", run: deployed });
       progress = { ...progress, worker: "deployed" };
-      const at = intended ?? workersDevAddress(deployed.out);
+      // A Worker made again may be in another account, whose workers.dev address differs from the one kept, so
+      // its address is read from this deploy; a domain given or kept is the Worker's wherever it is.
+      const at = (gone && domain === undefined ? undefined : intended) ?? workersDevAddress(deployed.out);
       writeKept({
         folder,
         path: keptPath,

@@ -47,6 +47,11 @@ function platform({ worker, secrets }: { readonly worker: "none" | "exists"; rea
     if (at === "GET /workers/scripts/my-team/deployments") return ok({ deployments: [] });
     if (at === "GET /workers/scripts/my-team/settings") return ok({});
     if (at === "PUT /workers/scripts/my-team") return ok({ id: "my-team", etag: "e", startup_time_ms: 1 });
+    // A deploy over a Worker that exists uploads a version and deploys it, then sets the script's settings.
+    if (at === "POST /workers/scripts/my-team/versions" && worker === "exists")
+      return ok({ id: "version-1", resources: { script: { etag: "e" } }, startup_time_ms: 1 });
+    if (at === "POST /workers/scripts/my-team/deployments" && worker === "exists") return ok({ id: "deployment-1" });
+    if (at === "PATCH /workers/scripts/my-team/script-settings" && worker === "exists") return ok({});
     if (at === "GET /workers/workers/my-team") return ok({ subdomain: { enabled: false, previews_enabled: false } });
     if (at === "POST /workers/scripts/my-team/subdomain") return ok({ enabled: true, previews_enabled: true });
     return undefined;
@@ -63,7 +68,11 @@ async function listening(server: http.Server): Promise<string> {
 let made = 0;
 
 /** The deploy command run with `args`, its Wrangler the pinned one, against a server that answers with `answer`. */
-async function deployAgainst(args: readonly string[], answer: (method: string, path: string) => Reply | undefined) {
+async function deployAgainst(
+  args: readonly string[],
+  answer: (method: string, path: string) => Reply | undefined,
+  shell: Readonly<Record<string, string>> = {},
+) {
   made += 1;
   const root = join(scratch, String(made));
   const packageFolder = join(root, "package");
@@ -74,12 +83,19 @@ async function deployAgainst(args: readonly string[], answer: (method: string, p
     JSON.stringify({ compatibility_date: "2026-12-01", vars: { HOST_VERSION: "1.2.0" }, migrations: [] }),
   );
   const asked: string[] = [];
+  /** The name of each secret a request put, and never its value. */
+  const put: string[] = [];
   const proxied: string[] = [];
   const prefix = `/client/v4/accounts/${ACCOUNT}`;
   const api = http.createServer((request, response) => {
-    request.resume();
+    const body: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => body.push(chunk));
     request.on("end", () => {
       const path = (request.url ?? "").split("?")[0] ?? "";
+      if (request.method === "PUT" && path.endsWith("/secrets")) {
+        const given: unknown = JSON.parse(Buffer.concat(body).toString("utf8"));
+        put.push(typeof given === "object" && given !== null && "name" in given ? String(given.name) : "");
+      }
       const reply = path.startsWith(prefix) ? answer(request.method ?? "", path.slice(prefix.length)) : undefined;
       asked.push(`${request.method} ${path.startsWith(prefix) ? path.slice(prefix.length) : path}`);
       const given = reply ?? refused(404, 9999, "not answered by the test's server");
@@ -113,6 +129,7 @@ async function deployAgainst(args: readonly string[], answer: (method: string, p
     NO_PROXY: "127.0.0.1",
     no_proxy: "127.0.0.1",
     WRANGLER_SEND_METRICS: "false",
+    ...shell,
   };
   const out: string[] = [];
   const err: string[] = [];
@@ -142,7 +159,7 @@ async function deployAgainst(args: readonly string[], answer: (method: string, p
       fetch: async () => new Response(null, { status: 404 }),
       randomBytes: (count) => Uint8Array.from({ length: count }, () => (byte++ * 37 + 11) % 256),
     });
-    return { code, out, err, asked, proxied, said };
+    return { code, out, err, asked, put, proxied, said };
   } finally {
     api.close();
     proxy.close();
@@ -167,6 +184,26 @@ describe("the pinned Wrangler's own answers, read by the deploy command", () => 
     WRANGLER_TIMEOUT_MS,
   );
 
+  for (const [variable, value] of [
+    ["CLOUDFLARE_ENV", "staging"],
+    ["WRANGLER_CI_OVERRIDE_NAME", "other-team"],
+  ] as const) {
+    it(
+      `deploys a new name whole with ${variable} set in the shell, every step to the Worker it names`,
+      async () => {
+        const answer = platform({ worker: "none", secrets: [] });
+        const result = await deployAgainst(["deploy", "--name", "my-team"], answer, { [variable]: value });
+        expect(result.code, [...result.err, ...result.said].join("\n")).toBe(0);
+        expect(result.proxied).toEqual([]);
+        // Wrangler would send the code to another Worker than the list and the secrets went to, which the server
+        // does not answer; every path asked names my-team, the upload among them.
+        expect(result.asked).toContain("PUT /workers/scripts/my-team");
+        expect(result.asked.every((asked) => answer(...split(asked)))).toBe(true);
+      },
+      WRANGLER_TIMEOUT_MS,
+    );
+  }
+
   it(
     "refuses an account the credential cannot read, deploying nothing",
     async () => {
@@ -184,19 +221,19 @@ describe("the pinned Wrangler's own answers, read by the deploy command", () => 
   );
 
   it(
-    "reads a Worker's list of secrets from Wrangler's standard output, and sets none it lists",
+    "reads a Worker's list of secrets from Wrangler's standard output, and sets only the one it does not list",
     async () => {
-      const answer = platform({ worker: "exists", secrets: ["DEPLOYMENT_SECRET", "OWNER_TOKEN"] });
+      const answer = platform({ worker: "exists", secrets: ["DEPLOYMENT_SECRET"] });
       const result = await deployAgainst(["deploy", "--name", "my-team", "--take-over"], answer);
+      expect(result.code, [...result.err, ...result.said].join("\n")).toBe(0);
       expect(result.proxied).toEqual([]);
-      // The list is read, so the deploy began; this server does not answer a deploy over a Worker that exists,
-      // so the run stops there, which is enough: it set no secret the list named.
-      expect(result.asked.slice(0, 2)).toEqual([
-        "GET /workers/scripts/my-team/secrets",
-        "GET /workers/services/my-team",
-      ]);
-      expect(result.asked.filter((asked) => asked === "PUT /workers/scripts/my-team/secrets")).toEqual([]);
-      expect(result.err[0]).toBe("Wrangler did not deploy the Worker:");
+      expect(result.asked[0]).toBe("GET /workers/scripts/my-team/secrets");
+      expect(result.asked.every((asked) => answer(...split(asked)))).toBe(true);
+      // A list read as empty would put both; one not read at all would end the run.
+      expect(result.put).toEqual(["OWNER_TOKEN"]);
+      expect(result.out.join("\n")).toContain("Deployed @politburo/host-cloudflare 1.2.0 as my-team, at https://");
+      // The token set now is kept in the deployment's folder, which the line names only once it is there.
+      expect(result.out.join("\n")).toMatch(/, and the owner token in .*my-team[/\\]owner-token\./);
     },
     WRANGLER_TIMEOUT_MS,
   );

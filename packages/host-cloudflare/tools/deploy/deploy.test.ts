@@ -53,7 +53,8 @@ type Answer = { readonly code: number; readonly out: string; readonly stdout?: s
 
 // Wrangler's words below are what the pinned Wrangler (4.173.1) printed, run against a local server answering as
 // the platform does, on 26 Dec 2026; wrangler-answers.test.ts runs it so again and reads its answers with the
-// command. Its warning that a proxy is set, and the line naming its log file, are left out, as are the timings.
+// command. Its warning that a proxy is set, the line naming its log file and the table of the Worker's bindings
+// are left out.
 const NO_WORKER: Answer = {
   code: 1,
   out:
@@ -480,6 +481,63 @@ describe("the deploy command's first run", () => {
     const said =
       "✘ [ERROR] A request to the Cloudflare API (/accounts/0123456789abcdef0123456789abcdef/workers/scripts/my-team/secrets) failed.\n\n  Authentication error [code: 10000]\n";
     expect(await deploysAfter(said)).toBe(false);
+  });
+
+  it("says so when a Worker deployed from this home before is not in the account now, and makes a new one", async () => {
+    const at = folders();
+    const line = "was deployed from this home before";
+    const first = await run({ args: ["deploy", "--name", "my-team"], at });
+    expect(first.code).toBe(0);
+    expect(first.out.join("\n")).not.toContain(line);
+    expect(first.kept.address).toBe("https://my-team.example-account.workers.dev");
+    // Made again in another account, whose workers.dev address is its own.
+    const elsewhere: Answer = { ...DEPLOYED, out: DEPLOYED.out.replace("example-account", "other-account") };
+    const again = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list" ? NO_WORKER : args[0] === "deploy" ? elsewhere : SECRET_SET,
+    });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.kept.address).toBe("https://my-team.other-account.workers.dev");
+    expect(again.out.join("\n")).toContain("at https://my-team.other-account.workers.dev.");
+    expect(again.out.filter((said) => said.includes(line))).toEqual([
+      `A Worker named my-team was deployed from this home before, as ${again.at.home}/my-team/deployment.json records, and the account has none of that name now, so a new one is made.`,
+    ]);
+    // The new Worker is deployed and given both secrets, as on a first run.
+    expect(again.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
+      "secret list --name",
+      `deploy --config ${again.at.home}/my-team/wrangler.json`,
+      "secret put DEPLOYMENT_SECRET",
+      "secret put OWNER_TOKEN",
+    ]);
+    // A Worker the account still holds is not met with the line.
+    const listed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : SECRET_SET,
+    });
+    expect(listed.code, listed.err.join("\n")).toBe(0);
+    expect(listed.out.join("\n")).not.toContain(line);
+  });
+
+  it("does not say a Worker was deployed before when the run before kept its file and failed to deploy", async () => {
+    const at = folders();
+    const failed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) => (args[0] === "deploy" ? { code: 1, out: "fault" } : NO_WORKER),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.kept).toBeDefined();
+    const again = await run({ args: ["deploy", "--name", "my-team"], at });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.out.join("\n")).not.toContain("was deployed from this home before");
   });
 });
 
