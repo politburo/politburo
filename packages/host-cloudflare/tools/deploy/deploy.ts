@@ -162,8 +162,11 @@ type Progress = {
   readonly worker: "absent" | "earlier" | "deployed";
   readonly deploymentSecret: boolean;
   readonly ownerToken: boolean;
-  /** Whether the address given with --tell-webhook-file is set, or none was given. */
-  readonly tellWebhook: "not_given" | "unset" | "set";
+  /**
+   * Whether the address given with --tell-webhook-file is set, or none was given. `earlier` is an address set
+   * before that this run has not yet replaced, which the Worker goes on using.
+   */
+  readonly tellWebhook: "not_given" | "unset" | "earlier" | "set";
 };
 
 /** How long the command waits for the Worker to say which version it runs. */
@@ -240,7 +243,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
   }
   // Read now, so a file that holds no address is refused before anything is deployed. The address is a
   // credential: it goes to Wrangler on standard input alone, and neither it nor the file's path is kept.
-  const webhook = parsed.tellWebhookFile === undefined ? undefined : readWebhook(resolve(parsed.tellWebhookFile));
+  const webhook = parsed.tellWebhookFile === undefined ? undefined : readWebhook(parsed.tellWebhookFile);
   if (webhook?.kind === "refused") {
     io.err(webhook.message);
     return 1;
@@ -295,7 +298,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       worker: secrets.kind === "listed" ? "earlier" : "absent",
       deploymentSecret: set.has("DEPLOYMENT_SECRET"),
       ownerToken: set.has("OWNER_TOKEN"),
-      tellWebhook: webhook === undefined ? "not_given" : "unset",
+      tellWebhook: webhook === undefined ? "not_given" : set.has("TELL_WEBHOOK_URL") ? "earlier" : "unset",
     };
     const fail = (what: string, detail: string): number => {
       io.err(what);
@@ -318,6 +321,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       const inFolder = { cwd: folder, show: shown };
       const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
       if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
+      passOnWarnings({ io, shown, step: "deploying the Worker", run: deployed });
       progress = { ...progress, worker: "deployed" };
       const at = intended ?? workersDevAddress(deployed.out);
       writeKept({
@@ -339,6 +343,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
           input: secret,
         });
         if (put.code !== 0) return fail("Wrangler did not set DEPLOYMENT_SECRET:", put.out);
+        passOnWarnings({ io, shown, step: "setting DEPLOYMENT_SECRET", run: put });
         progress = { ...progress, deploymentSecret: true };
       }
       if (!progress.ownerToken) {
@@ -348,6 +353,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
           input: token,
         });
         if (put.code !== 0) return fail("Wrangler did not set OWNER_TOKEN:", put.out);
+        passOnWarnings({ io, shown, step: "setting OWNER_TOKEN", run: put });
         progress = { ...progress, ownerToken: true };
       } else if (!existsSync(tokenPath)) {
         io.out(
@@ -361,6 +367,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
           input: webhook.address,
         });
         if (put.code !== 0) return fail("Wrangler did not set TELL_WEBHOOK_URL:", put.out);
+        passOnWarnings({ io, shown, step: "setting TELL_WEBHOOK_URL", run: put });
         progress = { ...progress, tellWebhook: "set" };
       }
 
@@ -373,7 +380,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       );
       io.out(
         webhook !== undefined
-          ? "TELL_WEBHOOK_URL is set to the address in that file, so a person is told in its chat channel of mail that waits with no session asking for it."
+          ? "TELL_WEBHOOK_URL is set to the address in the file given with --tell-webhook-file, so a person is told in its chat channel of mail that waits with no session asking for it."
           : set.has("TELL_WEBHOOK_URL")
             ? "A person is told in a chat channel through the TELL_WEBHOOK_URL set before; --tell-webhook-file <path> replaces it."
             : "A person can be told in a chat channel of mail that waits with no session asking for it: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
@@ -456,6 +463,7 @@ async function dryRun({
       if (!shown) io.err(built.out);
       return 1;
     }
+    passOnWarnings({ io, shown, step: "building the Worker", run: built });
     io.out(`Built @politburo/host-cloudflare ${io.version} as ${kept.name}, without deploying it.`);
     return 0;
   } finally {
@@ -532,20 +540,61 @@ type Webhook =
   | { readonly kind: "refused"; readonly message: string };
 
 /**
- * The webhook's address held in `path`, trimmed. A refusal names the file and never what it holds, which
- * may be a credential put in the wrong file or an address cut short.
+ * The file given with --tell-webhook-file, as a line names it: its first eight characters and its length,
+ * never whole, since the address is what the person has in hand and may be pasted where the path goes.
  */
-function readWebhook(path: string): Webhook {
-  if (!existsSync(path)) return { kind: "refused", message: `${path} does not exist, so it holds no webhook address.` };
+function webhookFileNamed(given: string): string {
+  const start = given.slice(0, 8);
+  return `The file given with --tell-webhook-file (${/^[\x21-\x7e]+$/.test(start) ? `starting ${start}, ` : ""}${given.length} characters)`;
+}
+
+/**
+ * The webhook's address held in the file `given` names, trimmed. A refusal names neither the file whole nor
+ * what it holds, which may be a credential put in the wrong file or an address cut short.
+ */
+function readWebhook(given: string): Webhook {
+  const path = resolve(given);
+  const named = webhookFileNamed(given);
+  if (!existsSync(path))
+    return { kind: "refused", message: `${named} does not exist, so it holds no webhook address.` };
   if (!statSync(path).isFile())
-    return { kind: "refused", message: `${path} is not a file, so it holds no webhook address.` };
-  const address = readFileSync(path, "utf8").trim();
+    return { kind: "refused", message: `${named} is not a file, so it holds no webhook address.` };
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM"))
+      return { kind: "refused", message: `${named} cannot be read by this user, so its address cannot be set.` };
+    throw error;
+  }
+  const address = text.trim();
   return WEBHOOK.test(address) && URL.canParse(address) && new URL(address).protocol === "https:"
     ? { kind: "address", address }
     : {
         kind: "refused",
-        message: `${path} does not hold a webhook address: one line, an https: address and nothing else.`,
+        message: `${named} does not hold a webhook address: one line, an https: address and nothing else.`,
       };
+}
+
+/**
+ * Wrangler's output from a step that worked, printed when it holds a warning, unless it was shown as it ran.
+ * A deploy over a Worker last changed in the dashboard warns that it overrides those edits and goes on, which
+ * matters most with --take-over; a quiet run would otherwise lose it.
+ */
+function passOnWarnings({
+  io,
+  shown,
+  step,
+  run,
+}: {
+  readonly io: DeployIo;
+  readonly shown: boolean;
+  readonly step: string;
+  readonly run: WranglerRun;
+}): void {
+  if (shown || !run.out.includes("[WARNING]")) return;
+  io.err(`Wrangler warned while ${step}:`);
+  io.err(run.out);
 }
 
 /**
@@ -773,7 +822,14 @@ function leftBehind({
     }[progress.worker],
     `DEPLOYMENT_SECRET ${is(progress.deploymentSecret)} set.`,
     `OWNER_TOKEN ${is(progress.ownerToken)} set${existsSync(tokenPath) ? `, and its token is kept in ${tokenPath}` : ""}.`,
-    ...(progress.tellWebhook === "not_given" ? [] : [`TELL_WEBHOOK_URL ${is(progress.tellWebhook === "set")} set.`]),
+    ...{
+      not_given: [],
+      unset: ["TELL_WEBHOOK_URL is not set."],
+      earlier: [
+        "TELL_WEBHOOK_URL is not replaced: the address set before is still in place, and the Worker still uses it.",
+      ],
+      set: ["TELL_WEBHOOK_URL is set."],
+    }[progress.tellWebhook],
     "Run the same command again to finish.",
   ].join(" ");
 }

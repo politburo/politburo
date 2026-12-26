@@ -1,0 +1,55 @@
+import { spawn } from "node:child_process";
+import type { WranglerRun } from "./deploy.ts";
+
+/**
+ * Runs the Wrangler at `bin` with Node in `cwd`, giving it `input` on standard input. Its output is kept for the
+ * command to read, and also written through `write` as it comes only when `show` is true: a run that works
+ * otherwise says only the command's own few lines.
+ */
+export function runWrangler({
+  bin,
+  args,
+  cwd,
+  input,
+  show,
+  write,
+}: {
+  readonly bin: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly input?: string;
+  readonly show: boolean;
+  readonly write: (chunk: Buffer) => void;
+}): Promise<WranglerRun> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [bin, ...args], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    // Kept as bytes and decoded once at the end, since a character of several bytes can fall across two chunks.
+    const out: Buffer[] = [];
+    const stdout: Buffer[] = [];
+    const take = (chunk: Buffer): void => {
+      out.push(chunk);
+      if (show) write(chunk);
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout.push(chunk);
+      take(chunk);
+    });
+    child.stderr.on("data", take);
+    child.on("error", reject);
+    child.on("close", (code) =>
+      resolve({
+        code: code ?? 1,
+        out: Buffer.concat(out).toString("utf8"),
+        stdout: Buffer.concat(stdout).toString("utf8"),
+      }),
+    );
+    // A Wrangler that ends before reading its input, as one refusing its arguments does, closes the pipe
+    // under the write: its exit code and output then tell what happened, and the write's EPIPE is no news.
+    // Without a listener the stream's error would end this process before Wrangler's answer was read.
+    child.stdin.on("error", (error) => {
+      if (Reflect.get(error, "code") !== "EPIPE") reject(error);
+    });
+    // A secret goes on standard input, which Wrangler reads when it is not a terminal, and never in an argument.
+    child.stdin.end(input ?? "");
+  });
+}

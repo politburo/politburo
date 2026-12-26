@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -895,6 +895,18 @@ describe("Wrangler's own output", () => {
     expect([...built.out, ...built.err].join("\n")).not.toContain(WRANGLER_SAID);
   });
 
+  it("is shown as it runs in a dry run with --show-wrangler, and not printed a second time when the build fails", async () => {
+    const built = await run({ args: ["deploy", "--name", "my-team", "--dry-run", "--show-wrangler"], answer: saying });
+    expect(built.code).toBe(0);
+    expect(built.calls.map((call) => call.show)).toEqual([true]);
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--dry-run", "--show-wrangler"],
+      answer: () => ({ code: 1, out: `${WRANGLER_SAID}\nthe build failed` }),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.err).toEqual(["Wrangler did not build the Worker:"]);
+  });
+
   it("is shown as it runs with --show-wrangler, and then not printed a second time for a step that fails", async () => {
     const result = await run({
       args: ["deploy", "--name", "my-team", "--show-wrangler"],
@@ -910,6 +922,50 @@ describe("Wrangler's own output", () => {
     });
     expect(listing.code).toBe(1);
     expect(listing.err.join("\n")).not.toContain(WRANGLER_SAID);
+  });
+});
+
+describe("Wrangler's warnings from a step that works", () => {
+  const WARNED = "▲ [WARNING] You are about to publish a Workers Service that was last updated via the script API.";
+
+  it("are printed on standard error, though the run does not show Wrangler, and the run still works", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? { code: 0, out: JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }]) }
+          : args[0] === "deploy"
+            ? { code: 0, out: `${WARNED}\n${DEPLOYED.out}` }
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.err[0]).toBe("Wrangler warned while deploying the Worker:");
+    expect(result.err[1]).toContain(WARNED);
+  });
+
+  it("are not printed a second time when the run shows Wrangler, and nothing is printed for a step with none", async () => {
+    const shown = await run({
+      args: ["deploy", "--name", "my-team", "--show-wrangler"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? NO_WORKER
+          : args[0] === "deploy"
+            ? { code: 0, out: `${WARNED}\n${DEPLOYED.out}` }
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(shown.code, shown.err.join("\n")).toBe(0);
+    expect(shown.err).toEqual([]);
+    const quiet = await run({ args: ["deploy", "--name", "my-team"] });
+    expect(quiet.err).toEqual([]);
+  });
+
+  it("from a dry run's build are printed too", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--dry-run"],
+      answer: () => ({ code: 0, out: `${WARNED}\nTotal Upload: 1 KiB` }),
+    });
+    expect(result.code).toBe(0);
+    expect(result.err).toEqual(["Wrangler warned while building the Worker:", `${WARNED}\nTotal Upload: 1 KiB`]);
   });
 });
 
@@ -1038,7 +1094,7 @@ describe("telling a person in a chat channel", () => {
     expect(result.code).toBe(1);
     expect(result.calls).toEqual([]);
     expect(result.err).toEqual([
-      `${path} does not hold a webhook address: one line, an https: address and nothing else.`,
+      `The file given with --tell-webhook-file (starting ${path.slice(0, 8)}, ${path.length} characters) does not hold a webhook address: one line, an https: address and nothing else.`,
     ]);
     for (let start = 0; start + 16 <= text.length; start += 1)
       expect(result.err.join("\n")).not.toContain(text.slice(start, start + 16));
@@ -1055,8 +1111,69 @@ describe("telling a person in a chat channel", () => {
       const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
       expect(result.code).toBe(1);
       expect(result.calls).toEqual([]);
-      expect(result.err[0]).toBe(`${path} ${said}, so it holds no webhook address.`);
+      expect(result.err[0]).toBe(
+        `The file given with --tell-webhook-file (starting ${path.slice(0, 8)}, ${path.length} characters) ${said}, so it holds no webhook address.`,
+      );
     }
+  });
+
+  it("names no 16 characters of what is given in the file's place, such as the address pasted there", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", ADDRESS] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.err).toEqual([
+      `The file given with --tell-webhook-file (starting https://, ${ADDRESS.length} characters) does not exist, so it holds no webhook address.`,
+    ]);
+    const printed = [...result.out, ...result.err].join("\n");
+    for (let start = 0; start + 16 <= ADDRESS.length; start += 1)
+      expect(printed).not.toContain(ADDRESS.slice(start, start + 16));
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "refuses a file this user may not read before calling Wrangler (skipped as root, who reads through a file's mode)",
+    async () => {
+      const at = folders();
+      const path = webhookFile(at, ADDRESS);
+      chmodSync(path, 0o000);
+      const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+      expect(result.code).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.err[0]).toBe(
+        `The file given with --tell-webhook-file (starting ${path.slice(0, 8)}, ${path.length} characters) cannot be read by this user, so its address cannot be set.`,
+      );
+    },
+  );
+
+  it.each([
+    ["the deploy", "deploy"],
+    ["the secret's put", "secret"],
+  ])("says, when %s fails, that an address set before is still in place, not that none is set", async (_, failing) => {
+    const at = folders();
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over", "--tell-webhook-file", webhookFile(at, ADDRESS)],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: JSON.stringify([
+                { name: "DEPLOYMENT_SECRET" },
+                { name: "OWNER_TOKEN" },
+                { name: "TELL_WEBHOOK_URL" },
+              ]),
+            }
+          : args[0] === failing
+            ? { code: 1, out: "✘ [ERROR] it failed" }
+            : args[0] === "deploy"
+              ? DEPLOYED
+              : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(result.code).toBe(1);
+    const said = result.err.join("\n");
+    expect(said).toContain(
+      "TELL_WEBHOOK_URL is not replaced: the address set before is still in place, and the Worker still uses it.",
+    );
+    expect(said).not.toContain("TELL_WEBHOOK_URL is not set.");
   });
 
   it("is a usage error beside --dry-run, which sets no secret", async () => {
