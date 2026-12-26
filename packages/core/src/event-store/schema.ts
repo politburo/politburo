@@ -423,7 +423,8 @@ END`,
       // part 2): its messages, and its deliveries to positions. Rows of
       // minutes that left the last day go when their sender next sends.
       // Without a rowid the key is the table, so a send writes one row here,
-      // whether it adds the minute's row or adds to it.
+      // whether it adds the minute's row or adds to it, and one more for
+      // each of its sender's rows out of the day that it takes away.
       `CREATE TABLE send_counts (
   sender TEXT NOT NULL,
   recipient_kind TEXT NOT NULL,

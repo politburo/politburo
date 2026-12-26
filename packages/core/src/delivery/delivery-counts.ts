@@ -22,9 +22,18 @@ export async function countDeliveries(tx: StorageTransaction, events: readonly S
         await placeTaken(tx, { ...delivery.payload, delivery: delivery.stream.id });
         break;
       case "ReceiptAcked":
-      case "DeliveryReturned":
         await placeFreed(tx, { ...(await creationOf(tx, delivery.stream)), delivery: delivery.stream.id });
         break;
+      // A return names its pair itself, in every version, so it frees its place without reading its stream.
+      case "DeliveryReturned": {
+        const { sender, recipient } = delivery.payload;
+        await placeFreed(tx, {
+          sender,
+          recipient: { kind: "position", position: recipient.position },
+          delivery: delivery.stream.id,
+        });
+        break;
+      }
       case "DeliveryHandedOver":
       case "ProcessingAcked":
         break;
@@ -34,7 +43,7 @@ export async function countDeliveries(tx: StorageTransaction, events: readonly S
   }
 }
 
-/** The creation of the delivery an ack or a return is about, whose pair its own event does not name. */
+/** The creation of the delivery a receipt ack is about, whose pair the ack does not name. */
 async function creationOf(tx: StorageTransaction, stream: StoredEvent["stream"]): Promise<DeliveryCreated["payload"]> {
   for (const event of await readStream(tx, stream)) {
     const stored = parseEvent(Delivery, event);

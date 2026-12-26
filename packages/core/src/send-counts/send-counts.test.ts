@@ -147,7 +147,7 @@ async function indexRows(): Promise<{ readonly counts: readonly unknown[]; reado
   );
 }
 
-/** Empties the index and takes its version away, so the next call rebuilds it from the log at `at`. */
+/** Empties the index and takes its version away, so the next call's open rebuilds it from the log, at the world's `GIVEN_AT`. */
 async function forgetIndex(): Promise<void> {
   await world.core((_core, host) =>
     host.storage.transaction(async (tx) => {
@@ -221,6 +221,36 @@ describe("a send", () => {
       ])
     ).recipients;
     expect(fromWorker).toMatchObject({ notTaken: 2, sent: [{ at: COUNTED_AT, count: 2 }], received: [{ count: 1 }] });
+  });
+
+  it("counts a position's message to itself once, as sent and not as received", async () => {
+    // A worker whose role may message its own team may write to its own position.
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          commandId: "self",
+          topology: "build",
+          baseVersion: 1,
+          document: {
+            topology: "build",
+            roles: { worker: { grants: [{ may: "message", over: "team" }] } },
+            teams: TEAMS,
+          },
+        },
+        { ...ADA, now: NOW },
+      ),
+    );
+
+    await send(worker, "to-self", { to: toPosition(worker), kind: "inform" });
+
+    const self: CountedRecipient = {
+      kind: "position",
+      position: made(positionId(worker.position)),
+      directing: "not_one_way",
+    };
+    const [counted] = (await countsOf(worker, NOW, [self])).recipients;
+    expect(counted).toMatchObject({ sent: [{ count: 1 }], received: [] });
   });
 
   it("counts a person's message for no one", async () => {
@@ -315,6 +345,31 @@ describe("a receipt ack", () => {
   });
 });
 
+describe("a later session's receipt ack", () => {
+  it("frees no place again for a delivery an earlier session acked, live and in a rebuild that holds a return too", async () => {
+    const [first] = await send(lead, "first", { to: toPosition(worker) });
+    await send(lead, "second", { to: toPosition(worker) });
+    await send(lead, "to-session", { to: { kind: "session", position: worker.position, generation: 1 } });
+    if (first === undefined) throw new Error("The send made no delivery");
+    await receive(worker);
+    await ackReceipt(worker, first, "ack-first");
+    const later = await reportIn(worker.position, "second");
+    await alarm();
+    await receive(later);
+
+    await ackReceipt(later, first, "ack-later");
+
+    const log = await world.log();
+    expect(log.filter((event) => event.type === "ReceiptAcked")).toHaveLength(2);
+    expect(log.filter((event) => event.type === "DeliveryReturned")).toHaveLength(1);
+    const live = await indexRows();
+    expect(live.notTaken).toHaveLength(1);
+    expect((await countsOf(lead)).recipients[0]).toMatchObject({ notTaken: 1, sent: [{ count: 3 }] });
+    await forgetIndex();
+    expect(await indexRows()).toEqual(live);
+  });
+});
+
 /** The alarm's call at {@link NOW}: fires the fake wake and runs the work due, as the host does. */
 async function alarm(): Promise<void> {
   world.host.wake.fire(made(instant(NOW)));
@@ -384,7 +439,7 @@ describe("a rebuild", () => {
     await send(lead, "new", { to: toPosition(other), now: NOW + LIMIT_DAY });
     expect((await indexRows()).counts).toHaveLength(2);
 
-    await rebuildAt(COUNTED_AT + LIMIT_DAY, "DELETE FROM index_versions WHERE name = 'send_counts'");
+    await rebuildAt(COUNTED_AT + LIMIT_DAY, {}, "DELETE FROM index_versions WHERE name = 'send_counts'");
 
     const { counts, notTaken } = await indexRows();
     expect(counts).toEqual([
@@ -393,12 +448,30 @@ describe("a rebuild", () => {
     expect(notTaken).toHaveLength(2);
   });
 
+  it("reads every page of the log, so a log longer than a page is counted whole", async () => {
+    const [received] = await send(lead, "first", { to: toPosition(worker) });
+    await send(lead, "second", { to: toPosition(worker), now: NOW + MINUTE });
+    await send(worker, "up", { to: toPosition(lead), kind: "inform" });
+    if (received === undefined) throw new Error("The send made no delivery");
+    await receive(worker);
+    await ackReceipt(worker, received, "ack");
+    const live = await indexRows();
+    const events = (await world.log()).length;
+
+    // A page of one event, so the log's last send is many pages in.
+    await rebuildAt(NOW + MINUTE, { pageSize: 1 }, "DELETE FROM index_versions WHERE name = 'send_counts'");
+
+    expect(events).toBeGreaterThan(2);
+    expect(await indexRows()).toEqual(live);
+  });
+
   it("runs when the version recorded differs, and records the code's version at the time it ran", async () => {
     await send(lead, "first", { to: toPosition(worker) });
     const live = await indexRows();
 
     await rebuildAt(
       NOW + 7,
+      {},
       "DELETE FROM send_not_taken",
       `UPDATE index_versions SET version = ${SEND_COUNTS_VERSION + 1} WHERE name = 'send_counts'`,
     );
@@ -411,7 +484,7 @@ describe("a rebuild", () => {
     await send(lead, "first", { to: toPosition(worker) });
     const [recorded] = await versions();
 
-    await rebuildAt(NOW + 7, "DELETE FROM send_not_taken");
+    await rebuildAt(NOW + 7, {}, "DELETE FROM send_not_taken");
 
     expect((await indexRows()).notTaken).toEqual([]);
     expect(await versions()).toEqual([recorded]);
@@ -425,12 +498,16 @@ describe("a rebuild", () => {
  * needs the open's own time makes both in the call after that open, with the
  * message model's reader the workspace passes.
  */
-async function rebuildAt(at: number, ...statements: readonly string[]): Promise<void> {
+async function rebuildAt(
+  at: number,
+  options: { readonly pageSize?: number },
+  ...statements: readonly string[]
+): Promise<void> {
   await world.core(async (_core, host) => {
     await host.storage.transaction(async (tx) => {
       for (const statement of statements) await tx.exec(statement, []);
     });
-    await openSendCounts(host.storage, { at: made(instant(at)), count: countSending });
+    await openSendCounts(host.storage, { at: made(instant(at)), count: countSending, ...options });
   });
 }
 

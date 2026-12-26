@@ -16,7 +16,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // the send's decision in part 3. The tables and their reader are here; each
 // model's folder reads its own events into them (`message/message-counts.ts`
 // and `delivery/delivery-counts.ts`), as a policy sits beside the events it
-// reads, so this folder imports no model. It holds no fact the log does not: every row
+// reads, so this folder imports neither of those models, and the folders
+// form no cycle; it imports only the role bindings' type of a person role. It holds no fact the log does not: every row
 // follows from the events, and a rebuild from the log writes the same rows
 // but those of minutes that had left the last day.
 
@@ -49,7 +50,7 @@ const sendCountRow = z.strictObject({
 /** A row of `send_not_taken` as it is written. */
 const notTakenWriteRow = z.strictObject({ sender: key, recipient: key, delivery_id: key });
 
-/** How many events of the log a rebuild reads at a time. Only memory depends on it, not the result. */
+/** How many events of the log a rebuild reads at a time, unless told otherwise. Only memory depends on it, not the result. */
 const REBUILD_PAGE = 500;
 
 /**
@@ -210,7 +211,9 @@ WHERE sender = ? AND recipient_kind = ? AND recipient = ? AND minute >= ? ORDER 
       directing: recipient.directing,
       notTaken: notTakenRow.parse(row).count,
       sent: await messages(sender, "position", recipient.position),
-      received: await messages(recipient.position, "position", sender),
+      // A position that writes to itself, which a topology may allow, would find each message in both lists,
+      // and the pair's day, which adds the two, would count it twice: it is counted once, as sent.
+      received: recipient.position === sender ? [] : await messages(recipient.position, "position", sender),
     });
   }
   const deliveries = await counted(
@@ -236,16 +239,18 @@ export async function openSendCounts(
     readonly at: Instant;
     /** Keeps the counts for some events of the log, as the handlers do: the message model's `countSending`. */
     readonly count: (tx: StorageTransaction, events: readonly StoredEvent[]) => Promise<void>;
+    /** How many events a page of the rebuild reads; a test gives fewer than its log holds, so more than one page is read. */
+    readonly pageSize?: number;
   },
 ): Promise<void> {
-  const { at, count } = options;
+  const { at, count, pageSize = REBUILD_PAGE } = options;
   await storage.transaction(async (tx) => {
     const [recorded] = await tx.query("SELECT name, version, rebuilt_at FROM index_versions WHERE name = ?", [NAME]);
     if (recorded !== undefined && versionRow.parse(recorded).version === SEND_COUNTS_VERSION) return;
     await tx.exec("DELETE FROM send_counts", []);
     await tx.exec("DELETE FROM send_not_taken", []);
     for (let after = 0; ; ) {
-      const page = await readLog(tx, { after, limit: REBUILD_PAGE });
+      const page = await readLog(tx, { after, limit: pageSize });
       const last = page.at(-1);
       if (last === undefined) break;
       await count(tx, page);
