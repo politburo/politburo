@@ -26,6 +26,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { workspaceId } from "../configuration/configuration.ts";
 import { type CallResult, call, callRetrying, ERROR_CODE_MAX_LENGTH, RETRY_WAITS } from "./client.ts";
 
+/**
+ * Where nothing listens, on Linux: a connection to port 0 is refused, and no server can listen there, since one that
+ * asks for port 0 is given a free port. A port a server of the test's own gave up can be taken by another test's
+ * server before the call (#404). Elsewhere a connection to port 0 fails before it is made, with another error, so
+ * the test falls back to the port it gave up.
+ */
+const NOTHING_LISTENS: string | undefined = process.platform === "linux" ? "http://127.0.0.1:0" : undefined;
+
 // The client against the core over real HTTP on the loopback: each kind of
 // ending from a real route where one gives it, and from an answer the test
 // makes where none can.
@@ -404,7 +412,7 @@ describe("the client", () => {
     expect(timedOut).toEqual({ kind: "network", reason: "the call timed out" });
 
     const refused = await call({
-      server: { ...acme(), base: `http://127.0.0.1:${address.port}` },
+      server: { ...acme(), base: NOTHING_LISTENS ?? `http://127.0.0.1:${address.port}` },
       operation: "issue_mailbox_token",
       body: {},
       credential: { kind: "none" },

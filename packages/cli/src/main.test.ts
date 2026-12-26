@@ -270,12 +270,16 @@ describe("the entry point", () => {
   it.skipIf(!existsSync("/dev/full"))(
     "ends a network failure with its own exit code when standard error is lost too, and a command that calls no server as before (#293)",
     async () => {
-      const port = await new Promise<number>((resolve) => {
-        const server = createServer().listen(0, "127.0.0.1", () => {
-          const address = server.address();
-          server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
-        });
-      });
+      // A server of the test's own that drops each connection, kept open until the test ends, so the call fails
+      // on the network and no other test's server can come to listen at its port, as one did at a port given up
+      // (#404).
+      const dropping: Server = createServer();
+      dropping.on("connection", (socket) => socket.destroy());
+      await new Promise<void>((listening) => dropping.listen(0, "127.0.0.1", listening));
+      closers.push(() => new Promise<void>((closed) => dropping.close(() => closed())));
+      const address = dropping.address();
+      if (address === null || typeof address === "string") throw new Error("The server has no port");
+      const port = address.port;
       const file = join(folder, "build.yaml");
       writeFileSync(file, "topology: build\nteams:\n  payments:\n    lead: { role: lead }\n");
       const env = {
