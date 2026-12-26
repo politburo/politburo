@@ -3,7 +3,9 @@ import { grantKindFor } from "../authority/authority.ts";
 import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
+import { readLog } from "../event-store/event-store.ts";
 import type { CallContext } from "../handler/call-context.ts";
+import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { storeMessageBody } from "../message-body/message-body.ts";
@@ -14,6 +16,8 @@ import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
 import {
   type DeliveryEntry,
@@ -133,7 +137,9 @@ function recipientPositions(events: readonly StoredEvent[]): readonly PositionId
  * The command marks each recipient position's unread mail to be judged, when
  * none is marked (#14, step 2, change 3), and before notifying the send asks
  * wake for the earliest such mark among its recipients, a retry included, so a
- * call cut off before it asked still has the alarm called for.
+ * call cut off before it asked still has the alarm called for. A person's
+ * retry refused once their role is gone asks wake for the marks its stored
+ * send made too, and is given nothing else of that send.
  */
 export async function sendMessage(
   host: SendHost,
@@ -150,6 +156,12 @@ export async function sendMessage(
   if (!handled.ok) {
     const { sender, ...error } = handled.error;
     if (!sameSender(sender, command.sender)) throw sentByAnother(command);
+    // A retry refused once the person lost their role gets nothing of the first
+    // send's outcome, but that send's marks are still due: a first call cut off
+    // after its commit and before it asked wake has its alarm asked for here,
+    // as a retry that is given the outcome asks below.
+    const due = await host.storage.transaction((tx) => earliestUnaskedStored(tx, command));
+    if (due !== undefined) await host.wake.callAt(due);
     return err(error);
   }
   const sent = outcome(handled.value);
@@ -169,6 +181,20 @@ export async function sendMessage(
     if (recipient.kind === "position") await host.notify.mailWaiting(recipient.position);
   }
   return ok({ message: sent.message, deliveries: sent.deliveries.map(({ delivery }) => delivery) });
+}
+
+/**
+ * The earliest `unasked` mark among the positions the send stored under this
+ * command id reached, if it stored one; none for a send never handled or one
+ * whose stored outcome is a refusal, which created no delivery. Read for every
+ * refused send, since only a retry refused after a stored send finds one.
+ */
+async function earliestUnaskedStored(tx: StorageTransaction, command: SendMessage): Promise<Instant | undefined> {
+  const earlier = await readOutcome(tx, command.commandId);
+  if (earlier?.outcome.kind !== "events") return undefined;
+  const { first, last } = earlier.outcome;
+  const positions = recipientPositions(await readLog(tx, { after: first - 1, limit: last - first + 1 }));
+  return positions.length === 0 ? undefined : earliestUnasked(tx, positions);
 }
 
 /**

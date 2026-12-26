@@ -214,6 +214,34 @@ describe.each(REPLAYING)("%s sent again under its command id", (route) => {
   });
 });
 
+describe("a person's send sent again once their role is gone", () => {
+  // A first call cut off after its commit and before it asked wake left its
+  // mark with no alarm called for; the retry's refusal gives nothing of the
+  // outcome, and still asks wake again for that mark.
+  it("asks wake again for the mark its first call made", async () => {
+    const body = await SCENARIOS.send.body();
+    const first = await world.post("send", body, BEA);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const due = world.host.wake.asked.at(-1);
+    expect(due).toBeDefined();
+    await ownerBinding("unbind_role", "bea", "unbind-bea");
+    const asked = world.host.wake.asked.length;
+
+    expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 403, code: "send_not_authorised" });
+    expect(world.host.wake.asked.slice(asked)).toEqual([due]);
+  });
+
+  it("asks wake for nothing when the first send was refused too", async () => {
+    await ownerBinding("unbind_role", "bea", "unbind-bea");
+    const body = await SCENARIOS.send.body();
+    expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 403, code: "send_not_authorised" });
+    const asked = world.host.wake.asked.length;
+
+    expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 403, code: "send_not_authorised" });
+    expect(world.host.wake.asked.slice(asked)).toEqual([]);
+  });
+});
+
 describe("a command sent again under its id, naming another topology than the first", () => {
   // Bea owns both topologies; she loses build, where the first command was judged, and names other in the retry,
   // which she still owns: asked about other alone, the judgement would pass and give back what build gave her.
