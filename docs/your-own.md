@@ -327,7 +327,7 @@ When nothing waits, it says so, and how long mail must wait before a position is
 
 ```text
 No position has mail waiting with nobody listening.
-A position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.
+A position is listed once its mail has waited about 16 minutes and no listener has asked for about 20. Once it has been listed for about 15 minutes, it stays listed, its mail read or not, until a listener asks, a new session takes the position or the position retires; mail a new session leaves unread can list it again as the sentence before says.
 ```
 
 **What goes wrong.** Sessions that joined with invites of their own may share a state folder, as the three here do. Only sessions that joined with the same role invite must not: in one folder they act as one session, under the same tokens, and the server cannot tell them apart. A folder of your own, named by `POLITBURO_HOME`, is needed for a second workspace on one machine. A session that sees calls fail for minutes on end, with `server failing:` from its listener, may have met your plan's daily limit: [when every call fails](../README.md#when-every-call-fails) says where to look.

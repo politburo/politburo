@@ -488,8 +488,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             listens, and "mail waiting, no listener" when mail has
             waited past the window with no listener asking (once a
             position has been listed for about 15 minutes, it stays
-            listed until a listener asks or a new session takes the
-            position, its mail read or not), or "no listener asked
+            listed, its mail read or not, until a listener asks, a new
+            session takes the position or the position retires), or "no listener asked
             since its mail lapsed" when that mail has been read since,
             with what to
             do: tell a session still present to listen, open one

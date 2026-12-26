@@ -214,7 +214,7 @@ function noneWaitingYet(given: {
   const gap = Math.round((PRESENCE_WINDOW + CONTACT_GRANULARITY) / 60_000);
   const listening = Math.round(LISTENER_WINDOW / 60_000);
   const lapse = Math.round(TELL_AFTER / 60_000);
-  const rule = `A position is listed once its mail has waited about ${gap} minutes and no listener has asked for about ${listening}. Once it has been listed for about ${lapse} minutes, it stays listed until a listener asks or a new session takes the position, its mail read or not.\n`;
+  const rule = `A position is listed once its mail has waited about ${gap} minutes and no listener has asked for about ${listening}. Once it has been listed for about ${lapse} minutes, it stays listed, its mail read or not, until a listener asks, a new session takes the position or the position retires; mail a new session leaves unread can list it again as the sentence before says.\n`;
   const since = listed.flatMap((position) =>
     position.mail?.oldestUnreadAt === undefined ? [] : [position.mail.oldestUnreadAt],
   );
