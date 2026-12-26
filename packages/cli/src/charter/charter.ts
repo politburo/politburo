@@ -30,7 +30,7 @@ export async function charter(io: Io, args: readonly string[]): Promise<ExitCode
 
   const kept = await readCharters(home, state);
   if (!kept.ok) return failUsage(io, { json, message: notKept(kept.error.code, charterAgain(io.cli, state.position)) });
-  io.stdout(json ? `${visibleJson(answerOf(kept.value))}\n` : charterText(kept.value));
+  io.stdout(json ? `${visibleJson(answerOf(kept.value))}\n` : charterText(kept.value.charters));
   return EXIT.ok;
 }
 

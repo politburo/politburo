@@ -398,7 +398,7 @@ async function joinedText(
     // names join --again to every session it finds kept.
     return `${before}The charter kept for this session cannot be printed (${charters.error.code}): ${charterAgain(cli, state.position)}\n${again}`;
   }
-  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}${again}`;
+  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value.charters)}${again}`;
   // Past the bound an agent's tool may show only part of it, which would cut the charter short.
   return whole.length <= HOOK_OUTPUT_MAX
     ? whole

@@ -22,7 +22,7 @@ import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, toldAny } from "../state/kept-binding.ts";
-import { CHARTER_FORMAT, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
+import { CHARTER_FORMAT, charterText, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { forgetReportIn, keepReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
 import {
@@ -35,7 +35,7 @@ import {
   workspaceFolder,
   writeState,
 } from "../state/state.ts";
-import { visibleBody, visibleJson, visibleLine } from "../visible/visible.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = { ...SERVER_OPTIONS, "take-from-session-at-work": { type: "boolean" } } as const;
 
@@ -764,7 +764,7 @@ function describe(cli: string, answer: SessionAnswer, state: SessionState, file:
       `Reported in as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
     ),
     "",
-    ...answer.charters.map((charter) => visibleBody(charter.text)),
+    charterText(answer.charters),
     "",
     ...waitingLines(answer.mail, state.cursor),
     `State kept in ${file}.`,

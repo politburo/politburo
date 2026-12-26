@@ -309,7 +309,8 @@ export type HostileAnswer = { readonly body: unknown; readonly tainted: number }
  * refusal takes it in every string of its error but the code, which a client
  * reads only in the core's shape. Ids, tokens and times that a schema reads
  * by their shape are left as they are, since a client would refuse the answer
- * and print nothing of it; so are the strings under any key `leave` names,
+ * and print nothing of it; so is each string at a place `leave` names, by its
+ * keys joined with dots and its array indices left out (`charters.topology`),
  * for a test whose client must keep what the answer names to print the rest.
  */
 export function hostileAnswer(given: {
@@ -320,10 +321,11 @@ export function hostileAnswer(given: {
   readonly leave: readonly string[];
 }): HostileAnswer {
   const { operation, status, body, text, leave } = given;
-  const left = (place: StringPlace): boolean => {
-    const last = place.path.at(-1);
-    return typeof last === "string" && leave.includes(last);
-  };
+  // A place is named by its keys joined with dots, its array indices left out, so
+  // `charters.topology` names every charter's topology and `mailboxToken.text`
+  // the mailbox token's text alone, not a charter's.
+  const left = (place: StringPlace): boolean =>
+    leave.includes(place.path.filter((part) => typeof part === "string").join("."));
   if (typeof body !== "object" || body === null) return { body, tainted: 0 };
   const copy: unknown = structuredClone(body);
   if (typeof copy !== "object" || copy === null) return { body, tainted: 0 };

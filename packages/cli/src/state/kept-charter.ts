@@ -168,6 +168,6 @@ function parseKept(text: string): KeptCharters | undefined {
  * gave is printed (#130): its tabs and newlines kept and the rest escaped. Every
  * command and hook that prints a charter prints it through this.
  */
-export function charterText(kept: KeptCharters): string {
-  return kept.charters.map((each) => visibleBody(each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
+export function charterText(charters: readonly { readonly text: string }[]): string {
+  return charters.map((each) => visibleBody(each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
 }

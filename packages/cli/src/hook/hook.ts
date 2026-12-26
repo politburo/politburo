@@ -145,6 +145,12 @@ export function hookNames(): readonly string[] {
   return Object.keys(HOOKS);
 }
 
+// Each hook's command, from the table, as "a, b, or c".
+function hookList(cli: string): string {
+  const named = hookNames().map((name) => `${cli} hook ${name}`);
+  return named.length < 2 ? named.join("") : `${named.slice(0, -1).join(", ")}, or ${named.at(-1)}`;
+}
+
 export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
   const named = which !== undefined && Object.hasOwn(HOOKS, which) ? HOOKS[which] : undefined;
@@ -152,7 +158,7 @@ export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
   // Not a hook's run, since the settings name one of the three: a person's mistake, told as one.
   return failUsage(io, {
     json: false,
-    message: `Name the hook: ${io.cli} hook session-start, ${io.cli} hook tool-use, or ${io.cli} hook prompt-submit.`,
+    message: `Name the hook: ${hookList(io.cli)}.`,
   });
 }
 
@@ -709,7 +715,7 @@ async function keptText(
   if (!charters.ok) {
     return `${before}The charter kept for this session cannot be printed (${charters.error.code}): ${charterAgain(cli, position)}\n`;
   }
-  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value)}`;
+  const whole = `${before}Its role charter, as the control plane generated it:\n\n${charterText(charters.value.charters)}`;
   // Past the bound Claude Code shows the agent only a preview, which would cut the charter short. The lines
   // for lost positions are in it, so they count too (22 Dec 2026, #210).
   return whole.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE

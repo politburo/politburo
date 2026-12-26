@@ -92,10 +92,14 @@ export type LoopbackServerOptions = {
 /** The status and body an answer is written with, which `tamper` may change. */
 export type Tampered = { readonly status: number; readonly body: unknown };
 
-/** A `tamper` that adds `text` to every string an answer's schema still reads with it, counting each answer it changed. */
+/**
+ * A `tamper` that adds `text` to every string an answer's schema still reads
+ * with it, but those at the places `leave` names, as `hostileAnswer` reads
+ * them, counting each string that took it.
+ */
 export function hostileAnswers(
   text: string,
-  leave: readonly string[] = [],
+  leave: readonly string[],
 ): {
   readonly tamper: (operation: string, answer: Tampered) => Tampered;
   /** How many strings took the text, in all the answers so far. */

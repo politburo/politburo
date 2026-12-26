@@ -114,7 +114,7 @@ const asAda = (argv: readonly string[], terminal = false): Promise<Ran> =>
 type Seen = { readonly ran: Ran; readonly tainted: number };
 
 /** Runs `step` with every answer the server writes carrying the hostile text. */
-async function hostileWhile(step: () => Promise<Ran>, leave: readonly string[] = []): Promise<Seen> {
+async function hostileWhile(step: () => Promise<Ran>, ...leave: readonly string[]): Promise<Seen> {
   const answers = hostileAnswers(HOSTILE, leave);
   tampering = answers.tamper;
   try {
@@ -124,25 +124,25 @@ async function hostileWhile(step: () => Promise<Ran>, leave: readonly string[] =
   }
 }
 
-/**
- * Runs `step` with every call it makes refused as a request the server could
- * not read, with the hostile text in the refusal's path, as any route may
- * answer whatever it was sent. Counts the calls refused.
- */
 /** Whether the command under test is given `--json`, which every command that calls the server takes but `join`. */
 let asJson = false;
 
 /** Runs `step` as `hostileWhile` does, with `--json` added to the command under test. */
-async function hostileAsJsonWhile(step: () => Promise<Ran>, leave: readonly string[] = []): Promise<Seen> {
+async function hostileAsJsonWhile(step: () => Promise<Ran>, ...leave: readonly string[]): Promise<Seen> {
   asJson = true;
   try {
-    return await hostileWhile(step, leave);
+    return await hostileWhile(step, ...leave);
   } finally {
     asJson = false;
   }
 }
 
-async function refusedWhile(step: () => Promise<Ran>, _leave?: readonly string[]): Promise<Seen> {
+/**
+ * Runs `step` with every call it makes refused as a request the server could
+ * not read, with the hostile text in the refusal's path, as any route may
+ * answer whatever it was sent. Counts the calls refused.
+ */
+async function refusedWhile(step: () => Promise<Ran>): Promise<Seen> {
   let refused = 0;
   tampering = () => {
     refused += 1;
@@ -234,20 +234,26 @@ function topologyFile(): string {
 }
 
 /**
+ * How a scenario's command is answered. `leave` names the places, by their keys
+ * joined with dots, whose strings a hostile answer leaves plain, where the
+ * command must keep what they name, an id or a token, to print the rest at all.
+ */
+type Under = (step: () => Promise<Ran>, ...leave: readonly string[]) => Promise<Seen>;
+
+/**
+ * What a report-in's answer names for the CLI to keep: the position, its two
+ * tokens and its charters' topology. A charter's own text takes the hostile text.
+ */
+const KEPT_BY_REPORT_IN = ["position", "token", "mailboxToken.text", "charters.topology"];
+
+/**
  * One scenario for each command that calls the server and each hook, each
  * running the command under hostile answers once a world is set up with plain
  * ones. `read` and `fetch-return` print to a terminal, since a body given to a
  * file or a program is written as it is, as the rule says.
  */
-/**
- * How a scenario's command is answered. `leave` names the keys whose strings a
- * hostile answer leaves plain, where the command must keep what they name, an
- * id or a token, to print the rest at all.
- */
-type Under = (step: () => Promise<Ran>, leave?: readonly string[]) => Promise<Seen>;
-
-/** What a report-in's answer names for the CLI to keep: the position, its tokens and its charters' topology. */
-const KEPT_BY_REPORT_IN = ["position", "token", "text", "topology"];
+/** What an owner's command that names a position by its key finds it by in the position list. */
+const FOUND_BY_KEY = ["positions.key", "positions.id"];
 
 const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = {
   join: async (under) => {
@@ -281,14 +287,14 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
       topology: topology.value,
       code: new Secret(issued.code),
     }).reveal();
-    return under(() => cli(join(root, "joined"), ["join", invite]), KEPT_BY_REPORT_IN);
+    return under(() => cli(join(root, "joined"), ["join", invite]), ...KEPT_BY_REPORT_IN);
   },
   enrol: async (under) => {
     const world = await enrolled();
     const code = await codeFor(world.worker.position, "issue-again");
     return under(
       () => cli(join(root, "again"), ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } }),
-      KEPT_BY_REPORT_IN,
+      ...KEPT_BY_REPORT_IN,
     );
   },
   send: async (under) => {
@@ -345,7 +351,8 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
   },
   "issue-code": async (under) => {
     await enrolled();
-    return under(() => asAda(["issue-code", "payments/worker"]));
+    // It also checks the answer names the position it asked for, and puts the code in an invite.
+    return under(() => asAda(["issue-code", "payments/worker"]), ...FOUND_BY_KEY, "position", "code");
   },
   "bind-role": async (under) => {
     await enrolled();
@@ -377,7 +384,7 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
   "end-drain": async (under) => {
     const world = await enrolled();
     await drained(world);
-    return under(() => asAda(["end-drain", "--position", "payments/worker"]));
+    return under(() => asAda(["end-drain", "--position", "payments/worker"]), ...FOUND_BY_KEY);
   },
 };
 
@@ -393,6 +400,33 @@ const HOOK_SCENARIOS: { readonly [name: string]: () => Promise<Seen> } = Object.
     },
   ]),
 );
+
+/**
+ * The commands that call nothing but print what an earlier command kept of a
+ * server's answers: the charter, and the position's key, team and role. Each
+ * runs on what `fetch-charter` and `enrol` kept under hostile answers, plainly
+ * and with `--json`.
+ */
+const KEPT_SCENARIOS: { readonly [name: string]: (json: boolean) => Promise<Seen> } = Object.fromEntries(
+  ["charter", "status"].map((name) => [
+    name,
+    async (json: boolean): Promise<Seen> => {
+      const world = await enrolled();
+      const home = join(root, "kept");
+      const code = await codeFor(world.worker.position, "issue-kept");
+      const enrolledHere = await hostileWhile(
+        () => cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: code } }),
+        ...KEPT_BY_REPORT_IN,
+      );
+      const env = { POLITBURO_POSITION: world.worker.position };
+      const ran = await cli(home, json ? [name, "--json"] : [name], { env });
+      return { ran, tainted: enrolledHere.tainted };
+    },
+  ]),
+);
+
+/** How the right-to-left override in the hostile text is written once escaped, in a line and in JSON alike. */
+const SHOWN = "\\u202e";
 
 /** Raw hostile characters in what a command wrote, by stream. */
 function rawIn(ran: Ran): readonly string[] {
@@ -413,6 +447,16 @@ const NO_TEXT_ANSWERED: { readonly [name: string]: string } = {
   "hand-over": "A hand-over's answer is the version its position retired at, a number.",
 };
 
+/**
+ * The commands whose lines name only what they were asked for and values a
+ * schema reads by their shape, so they print none of an answer's text; their
+ * `--json` forms print the answer and are held to showing it.
+ */
+const PRINTS_NO_TEXT_PLAINLY: { readonly [name: string]: string } = {
+  "issue-code":
+    "Its prompt names the position by the key it was asked for and the id the list gave, and carries the code, which the invite checks.",
+};
+
 function scenarioFor(name: string): (under: Under) => Promise<Seen> {
   const scenario = Object.hasOwn(SCENARIOS, name) ? SCENARIOS[name] : undefined;
   if (scenario === undefined) throw new Error(`No scenario for ${name}: add one to SCENARIOS`);
@@ -426,6 +470,9 @@ describe("text a server gave", () => {
     if (Object.hasOwn(NO_TEXT_ANSWERED, name)) expect(seen.tainted, answered).toBe(0);
     else expect(seen.tainted, answered).toBeGreaterThan(0);
     expect(rawIn(seen.ran), answered).toEqual([]);
+    // A command that refused the answer, or printed nothing of it, would pass the check above for nothing.
+    if (!Object.hasOwn(NO_TEXT_ANSWERED, name) && !Object.hasOwn(PRINTS_NO_TEXT_PLAINLY, name))
+      expect(`${seen.ran.stdout}${seen.ran.stderr}`, answered).toContain(SHOWN);
   });
 
   it.each(serverCommandNames().filter((name) => takesOption(name, "json")))(
@@ -436,6 +483,8 @@ describe("text a server gave", () => {
       if (Object.hasOwn(NO_TEXT_ANSWERED, name)) expect(seen.tainted, answered).toBe(0);
       else expect(seen.tainted, answered).toBeGreaterThan(0);
       expect(rawIn(seen.ran), answered).toEqual([]);
+      if (!Object.hasOwn(NO_TEXT_ANSWERED, name))
+        expect(`${seen.ran.stdout}${seen.ran.stderr}`, answered).toContain(SHOWN);
     },
   );
 
@@ -455,9 +504,24 @@ describe("text a server gave", () => {
     expect(rawIn(seen.ran), `hook ${name} printed: ${JSON.stringify(seen.ran)}`).toEqual([]);
   });
 
+  it.each(Object.keys(KEPT_SCENARIOS).flatMap((name) => [[name, false] as const, [name, true] as const]))(
+    "is printed from what was kept by %s (--json %s) with no character the rule escapes",
+    async (name, json) => {
+      const scenario = Object.hasOwn(KEPT_SCENARIOS, name) ? KEPT_SCENARIOS[name] : undefined;
+      if (scenario === undefined) throw new Error(`No scenario for ${name}`);
+      const seen = await scenario(json);
+      const printed = `${name} printed: ${JSON.stringify(seen.ran)}`;
+      expect(seen.tainted, "the kept answer was given hostile text").toBeGreaterThan(0);
+      expect(seen.ran.exit, printed).toBe(EXIT.ok);
+      expect(rawIn(seen.ran), printed).toEqual([]);
+    },
+  );
+
   it("has a scenario only for commands that call the server, and for hooks", () => {
     expect(Object.keys(SCENARIOS).sort()).toEqual([...serverCommandNames()].sort());
     expect(Object.keys(HOOK_SCENARIOS).sort()).toEqual([...hookNames()].sort());
     for (const name of Object.keys(NO_TEXT_ANSWERED)) expect(serverCommandNames()).toContain(name);
+    for (const name of Object.keys(PRINTS_NO_TEXT_PLAINLY)) expect(serverCommandNames()).toContain(name);
+    for (const name of Object.keys(KEPT_SCENARIOS)) expect(serverCommandNames()).not.toContain(name);
   });
 });
