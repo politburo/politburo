@@ -760,6 +760,20 @@ function writeConfig({
   return path;
 }
 
+/**
+ * Whether Wrangler's output says the account has no Worker named `name`. The pinned Wrangler answers a secret
+ * list for a Worker the platform lacks with `✘ [ERROR] Worker "<name>" not found.` on a line of its own, coloured
+ * even into a pipe, and with no number in it; the test of the command runs that Wrangler against a local server
+ * to show it. Only that line for this name counts: another Worker's not-found, or any other refusal, such as an
+ * account the credential cannot read, is a failure, since deploying on it would make a Worker no one asked for.
+ */
+function isNoWorker(out: string, name: string): boolean {
+  const said = `✘ [ERROR] Worker "${name}" not found.`;
+  return stripVTControlCharacters(out)
+    .split("\n")
+    .some((line) => line.trim() === said);
+}
+
 type Secrets =
   | { readonly kind: "listed"; readonly names: ReadonlySet<string> }
   | { readonly kind: "no_worker" }
@@ -768,7 +782,8 @@ type Secrets =
 /**
  * The names of the Worker's secrets, which also says whether the Worker
  * exists: the platform answers a list for a Worker it does not have with its
- * error 10007, which Wrangler prints. The list is asked before anything is
+ * error 10007, which Wrangler takes and says in a sentence of its own that
+ * names the Worker, read by `isNoWorker`. The list is asked before anything is
  * kept, so its settings go to a folder of their own, removed after, and the
  * list is read from standard output alone, where a warning Wrangler prints on
  * its error stream cannot come before it.
@@ -794,7 +809,7 @@ async function listSecrets({
     rmSync(scratch, { recursive: true, force: true });
   }
   if (listed.code !== 0)
-    return /\b10007\b/.test(listed.out) ? { kind: "no_worker" } : { kind: "failed", out: listed.out };
+    return isNoWorker(listed.out, kept.name) ? { kind: "no_worker" } : { kind: "failed", out: listed.out };
   let parsed: unknown;
   try {
     parsed = JSON.parse(listed.stdout);

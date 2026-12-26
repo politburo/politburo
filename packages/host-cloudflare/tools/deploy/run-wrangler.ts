@@ -4,7 +4,8 @@ import type { WranglerRun } from "./deploy.ts";
 /**
  * Runs the Wrangler at `bin` with Node in `cwd`, giving it `input` on standard input. Its output is kept for the
  * command to read, and also written through `write` as it comes only when `show` is true: a run that works
- * otherwise says only the command's own few lines.
+ * otherwise says only the command's own few lines. It runs in the process's environment unless `env` is given,
+ * as a test gives one of its own that points Wrangler at a local server.
  */
 export function runWrangler({
   bin,
@@ -13,6 +14,7 @@ export function runWrangler({
   input,
   show,
   write,
+  env = process.env,
 }: {
   readonly bin: string;
   readonly args: readonly string[];
@@ -20,6 +22,7 @@ export function runWrangler({
   readonly input?: string;
   readonly show: boolean;
   readonly write: (chunk: Buffer) => void;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }): Promise<WranglerRun> {
   return new Promise((resolve, reject) => {
     // Without its banner: in a coding agent's shell Wrangler gives with it a warning that advertises another
@@ -28,7 +31,7 @@ export function runWrangler({
     // `WRANGLER_LOG=debug` with sanitising off would otherwise print what goes to the platform.
     const child = spawn(process.execPath, [bin, ...args], {
       cwd,
-      env: { ...process.env, WRANGLER_HIDE_BANNER: "true", WRANGLER_LOG_SANITIZE: "true" },
+      env: { ...env, WRANGLER_HIDE_BANNER: "true", WRANGLER_LOG_SANITIZE: "true" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     // Kept as bytes and decoded once at the end, since a character of several bytes can fall across two chunks.
