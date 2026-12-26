@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { clearDue, DUE_RETRY, type Due, dueAt, markDue, postponeDue } from "../due/due.ts";
-import { commandId } from "../event/event.ts";
+import { commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { readUnread } from "../inbox/inbox.ts";
 import { ASK_GRANULARITY, lastHeardFrom, listeningOf } from "../last-heard/last-heard.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
-import { load } from "../model/model.ts";
+import { load, parseEvent } from "../model/model.ts";
 import { type LapseAsk, Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
@@ -177,6 +177,35 @@ export async function markUnasked(
   if (marked !== undefined) await clearDue(tx, { kind: "unasked", stream: position });
   await markDue(tx, due);
   return due.at;
+}
+
+/**
+ * Marks the mail each binding among a report-in's `events` holds, judged
+ * afresh from the binding, as {@link markUnasked} says: the report-in
+ * handlers' write-side rows, written in the binding's own transaction, so a
+ * call cut off once the binding commits still leaves its mail to be judged
+ * (the gap recorded on #14). Wake is asked for the mark by the contact the
+ * report-in route records after it (`heardFrom`, since a report-in has no
+ * token and so no caller rule), which finds it; a call cut off before that leaves the
+ * mark for the next call that finds it to ask of wake, as a send's or a
+ * listener's does.
+ */
+export async function markBoundMail(
+  tx: StorageTransaction,
+  written: { readonly events: readonly StoredEvent[]; readonly now: Instant },
+): Promise<void> {
+  // One after another: calls on one storage transaction are never made together.
+  for (const each of written.events) {
+    if (each.stream.kind !== Position.streamKind) continue;
+    const event = parseEvent(Position, each);
+    if (event.type !== "SessionBound") continue;
+    await markUnasked(tx, {
+      position: storedPositionId.parse(each.stream.id),
+      generation: event.payload.generation,
+      now: written.now,
+      judged: "afresh",
+    });
+  }
 }
 
 /**

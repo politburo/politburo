@@ -1,3 +1,4 @@
+import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { buildCharter, type Charter } from "../charter/charter.ts";
 import { CredentialKey } from "../credential/credential.ts";
 import {
@@ -141,6 +142,8 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
     return code.redeem(command, { position }, context);
   },
   policies: [bindSession],
+  // The mail the binding holds is marked in its own transaction, not only at the contact after it.
+  writeIndexes: (tx, { context, events }) => markBoundMail(tx, { events, now: context.now }),
 };
 
 /**
