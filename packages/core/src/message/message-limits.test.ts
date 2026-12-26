@@ -323,6 +323,8 @@ describe("two positions that may only message each other, answering two minutes 
     expect(ended.turn).toBe(11);
     expect(ended.from).toBe(ada);
     expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 2_500 });
+    // Neither may direct the other, so the refusal must not say a directive would pass.
+    expect(ended.error).not.toHaveProperty("directivePasses");
   });
 });
 

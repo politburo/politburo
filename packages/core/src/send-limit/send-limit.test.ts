@@ -540,7 +540,11 @@ describe("a loop played out", () => {
     });
   });
 
-  it("of a ring of three with a hop every ten seconds ends at the pair's day, at its 7,501st message, the first sender's 2,501st", () => {
+  // It plays 7,501 hops through the judge, which took up to 5.1 seconds on a
+  // loaded runner, so it has a timeout of its own.
+  it("of a ring of three with a hop every ten seconds ends at the pair's day, at its 7,501st message, the first sender's 2,501st", {
+    timeout: 30_000,
+  }, () => {
     expect(
       playRing([lead, worker, other], { every: 10_000, until: 2 * DAY, kind: "inform", directing: "not_one_way" }),
     ).toEqual({
@@ -579,9 +583,18 @@ describe("a loop played out", () => {
   // index keeps a minute's sends at its last millisecond, so a server's hour
   // holds a 121st and refuses at the 361st where this list of exact times
   // would pass.
-  it("of a ring of directives with a hop every eleven seconds passes every bound, under 120 an hour from each", () => {
+  // It plays 25 hours, past a day, so the pair's day and the sender's day are
+  // both reached by the counts; the thousands of hops take a timeout of their own.
+  it("of a ring of directives with a hop every eleven seconds passes every bound for a day, under 120 an hour from each", {
+    timeout: 30_000,
+  }, () => {
     expect(
-      playRing([lead, worker, other], { every: 11_000, until: 3 * HOUR, kind: "direct", directing: "directs_one_way" }),
+      playRing([lead, worker, other], {
+        every: 11_000,
+        until: 25 * HOUR,
+        kind: "direct",
+        directing: "directs_one_way",
+      }),
     ).toEqual({
       message: "none refused",
     });
