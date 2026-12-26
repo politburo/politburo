@@ -36,7 +36,7 @@ Each secret goes to Wrangler on its standard input, so it never appears in a com
 
 Wrangler runs in the deployment's folder, with the settings the command wrote there, so a `wrangler.json` or `.env` in the folder you start it from changes nothing. Which account it deploys to is Wrangler's to say: the account your login or `CLOUDFLARE_ACCOUNT_ID` names. The kept settings do not record it, so a later run from a login to another account deploys there, and finds no Worker of that name unless that account has one: run every deploy of one deployment as the same account.
 
-Wrangler's own output is kept, not shown, and printed only for a step that fails, so a run that works says a few lines of its own. Give `--show-wrangler` to see Wrangler's output as it runs.
+Wrangler's own output is kept, not shown, and printed whole only for a step that fails, so a run that works says a few lines of its own and any warning Wrangler gave, such as that a deploy overrides edits made in the dashboard. Give `--show-wrangler` to see Wrangler's output as it runs.
 
 When it finishes, it prints the Worker's address. Give that to [`@politburo/cli`](https://www.npmjs.com/package/@politburo/cli) as `POLITBURO_URL`, with the token as `POLITBURO_OWNER_TOKEN`, and apply a topology.
 
@@ -46,7 +46,7 @@ When it finishes, it prints the Worker's address. Give that to [`@politburo/cli`
 - `--hold-limit-ms <ms>`: how long a receive is held, from 1000 to 300000. The Worker's own default is 50 seconds.
 - `--tell-webhook-file <path>`: set `TELL_WEBHOOK_URL` from this file, so a person is told in a chat channel (see below).
 - `--show-wrangler`: show Wrangler's own output as it runs.
-- `--owner-token-file <path>`: the file to keep the owner token in, or to take an existing one from, instead of `owner-token` beside the settings. The folder it is in must already exist. The path is kept with the settings, so a later run uses the same file without being told.
+- `--owner-token-file <path>`: the file to keep the owner token in, or to take an existing one from, instead of `owner-token` beside the settings. The folder it is in must already exist. The path is kept with the settings, so a later run uses the same file without being told, but only once the file exists: a file this run makes is named by its start and length alone, and not kept, in case what was given is the token itself, so give it again on the next run.
 - `--take-over`: deploy over a Worker of that name that this machine keeps nothing of, such as one deployed from a checkout. Whichever secrets it already has are kept.
 - `--older`: deploy a version older than the one last deployed (see below).
 
@@ -76,7 +76,7 @@ If the address leaked, replace it at the chat service as well: until the change 
 
 ## When a run stops partway
 
-A run that fails says what it left: whether the settings are kept, the Worker is deployed and each secret is set. Run the same command again to finish. A run again deploys the Worker again, keeps each secret already set, and sets an owner token it already made and kept, never a new one.
+A run that fails says what it left: whether the settings are kept, the Worker is deployed and each secret is set. Run the same command again to finish. A run again deploys the Worker again, keeps each secret already set, but `TELL_WEBHOOK_URL`, which `--tell-webhook-file` sets again whenever it is given, and sets an owner token it already made and kept, never a new one.
 
 One run at a time: a run holds `deploy.lock` in the deployment's folder from its list of the Worker's secrets to its last secret written, and a second run on the same machine stops while it is held, rather than waiting. A lock there means either that another deploy is running, as the process the lock records, or that one was cut off, since Ctrl-C or a killed run leaves the lock behind: the run says which file and which process, and when no deploy is running, remove that file and run again. A lock on one machine cannot see another, so never deploy one deployment from two machines at once: two first runs could each set a new `DEPLOYMENT_SECRET`, and the credentials issued under the first would stop checking.
 

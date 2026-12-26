@@ -151,7 +151,7 @@ jobs:
           # npm catches the bound's SIGTERM during a download and carries on until its own fetch timeout, so a
           # try still running this long after the bound is killed.
           KILL_SECONDS: "10"
-          # A dry run builds the Worker and lists its bindings, with no account and no upload. Wrangler would
+          # A dry run builds the Worker, with no account and no upload, and prints its own lines and any warning. Wrangler would
           # otherwise send Cloudflare its own usage metrics.
           WRANGLER_SEND_METRICS: "false"
         working-directory: ${{ runner.temp }}

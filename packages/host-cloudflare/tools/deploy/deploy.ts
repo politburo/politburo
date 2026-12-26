@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import { isReleaseVersion } from "../../src/release-version/release-version.ts";
 import { compareReleaseVersions } from "./release-order.ts";
 
@@ -112,7 +112,7 @@ const HELP: { readonly [Option in keyof typeof OPTIONS]: { readonly value?: stri
   "dry-run": { line: "Build the Worker without deploying it. Needs no account, and keeps nothing." },
   older: { line: "Deploy a version older than the one last deployed." },
   "take-over": { line: "Deploy over a Worker of that name that this machine keeps nothing of." },
-  "show-wrangler": { line: "Show Wrangler's own output as it runs, not only for a step that fails." },
+  "show-wrangler": { line: "Show Wrangler's own output as it runs, not only a failed step's output and the warnings." },
   help: { line: "Print this help." },
 };
 
@@ -189,7 +189,8 @@ export async function deploy(io: DeployIo): Promise<number> {
 
 async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly parsed: Options }): Promise<number> {
   // Wrangler's own output is shown as it runs only when asked for; otherwise it is kept, and printed for a
-  // step that fails, so a run that works says only its own few lines.
+  // step that fails, with only its warnings printed for a step that works, so a run that works says its own
+  // few lines and what Wrangler warned of.
   const shown = parsed.showWrangler;
   const { name } = parsed;
   const folder = join(io.home, name);
@@ -201,6 +202,14 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
   }
   const ownerTokenFile = parsed.ownerTokenFile === undefined ? before?.ownerTokenFile : resolve(parsed.ownerTokenFile);
   const tokenPath = ownerTokenFile ?? join(folder, "owner-token");
+  // A file given that does not exist yet is named by its start and length, and not kept in the settings: what
+  // was given may be the owner token itself, pasted where the path goes, which its path would print and keep.
+  // Given again once it exists, it is named and kept as any file that exists is.
+  const tokenFileNew = parsed.ownerTokenFile !== undefined && !existsSync(tokenPath);
+  const tokenNamed =
+    parsed.ownerTokenFile !== undefined && tokenFileNew
+      ? givenFileNamed("--owner-token-file", parsed.ownerTokenFile)
+      : tokenPath;
   const domain = parsed.domain ?? before?.domain;
   const holdLimitMs = parsed.holdLimitMs ?? before?.holdLimitMs;
   // The address is kept only once a deploy to it has worked: a later run sends the owner token there, and a
@@ -233,10 +242,10 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     : dirname(tokenPath) === folder
       ? undefined
       : !existsSync(dirname(tokenPath))
-        ? `${tokenPath} is in no folder that exists, so the owner token could not be kept there.`
+        ? `${sentence(tokenNamed)} is in no folder that exists, so the owner token could not be kept there.`
         : statSync(dirname(tokenPath)).isDirectory()
           ? undefined
-          : `${dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`;
+          : `${tokenFileNew ? `The folder of ${tokenNamed}` : dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`;
   if (tokenRefusal !== undefined) {
     io.err(tokenRefusal);
     return 1;
@@ -303,7 +312,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     const fail = (what: string, detail: string): number => {
       io.err(what);
       if (!shown && detail !== "") io.err(detail);
-      io.err(leftBehind({ progress, keptPath, tokenPath }));
+      io.err(leftBehind({ progress, keptPath, tokenPath, tokenNamed }));
       return 1;
     };
 
@@ -331,7 +340,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
           ...kept,
           ...(at === undefined ? {} : { address: at }),
           version: io.version,
-          ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
+          ...(ownerTokenFile === undefined || tokenFileNew ? {} : { ownerTokenFile }),
         },
       });
 
@@ -357,7 +366,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
         progress = { ...progress, ownerToken: true };
       } else if (!existsSync(tokenPath)) {
         io.out(
-          `OWNER_TOKEN was already set, and ${tokenPath} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
+          `OWNER_TOKEN was already set, and ${tokenNamed} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
         );
       }
       if (webhook !== undefined) {
@@ -374,7 +383,11 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       // The token's file is named only when it holds the token: a token set before and kept elsewhere is not in it.
       const tokenKept = existsSync(tokenPath);
       io.out(`Deployed @politburo/host-cloudflare ${io.version} as ${name}${at === undefined ? "." : `, at ${at}.`}`);
-      io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenPath}` : ""}.`);
+      io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenNamed}` : ""}.`);
+      if (tokenKept && tokenFileNew)
+        io.out(
+          "The settings do not keep the file given with --owner-token-file, since it did not exist before this run: give it again on a later run, and from then on they keep it.",
+        );
       io.out(
         `Next, apply a topology with @politburo/cli, with POLITBURO_URL=${at ?? "<the Worker's address>"} and POLITBURO_OWNER_TOKEN holding ${tokenKept ? "the token in that file" : "the owner token"}.`,
       );
@@ -387,7 +400,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       );
       return 0;
     } catch (error) {
-      io.err(leftBehind({ progress, keptPath, tokenPath }));
+      io.err(leftBehind({ progress, keptPath, tokenPath, tokenNamed }));
       throw error;
     }
   } finally {
@@ -540,12 +553,17 @@ type Webhook =
   | { readonly kind: "refused"; readonly message: string };
 
 /**
- * The file given with --tell-webhook-file, as a line names it: its first eight characters and its length,
- * never whole, since the address is what the person has in hand and may be pasted where the path goes.
+ * A file given with `option`, as a line names it: its first eight characters, when they are visible ASCII,
+ * and its length, never whole, since what the person has in hand, a webhook's address or an owner token, may
+ * be pasted where the path goes. Made to be read mid-sentence; `sentence` begins one with it.
  */
-function webhookFileNamed(given: string): string {
+function givenFileNamed(option: "--tell-webhook-file" | "--owner-token-file", given: string): string {
   const start = given.slice(0, 8);
-  return `The file given with --tell-webhook-file (${/^[\x21-\x7e]+$/.test(start) ? `starting ${start}, ` : ""}${given.length} characters)`;
+  return `the file given with ${option} (${/^[\x21-\x7e]+$/.test(start) ? `starting ${start}, ` : ""}${given.length} characters)`;
+}
+
+function sentence(text: string): string {
+  return `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`;
 }
 
 /**
@@ -554,7 +572,7 @@ function webhookFileNamed(given: string): string {
  */
 function readWebhook(given: string): Webhook {
   const path = resolve(given);
-  const named = webhookFileNamed(given);
+  const named = sentence(givenFileNamed("--tell-webhook-file", given));
   if (!existsSync(path))
     return { kind: "refused", message: `${named} does not exist, so it holds no webhook address.` };
   if (!statSync(path).isFile())
@@ -577,9 +595,9 @@ function readWebhook(given: string): Webhook {
 }
 
 /**
- * Wrangler's output from a step that worked, printed when it holds a warning, unless it was shown as it ran.
- * A deploy over a Worker last changed in the dashboard warns that it overrides those edits and goes on, which
- * matters most with --take-over; a quiet run would otherwise lose it.
+ * Wrangler's warnings from a step that worked, printed unless its output was shown as it ran. A deploy over a
+ * Worker last changed in the dashboard warns that it overrides those edits and goes on, which matters most with
+ * --take-over; a quiet run would otherwise lose it. Only the warnings are printed, not the step's whole output.
  */
 function passOnWarnings({
   io,
@@ -592,9 +610,36 @@ function passOnWarnings({
   readonly step: string;
   readonly run: WranglerRun;
 }): void {
-  if (shown || !run.out.includes("[WARNING]")) return;
+  const warnings = wranglerWarnings(run.out);
+  if (shown || warnings.length === 0) return;
   io.err(`Wrangler warned while ${step}:`);
-  io.err(run.out);
+  io.err(warnings.join("\n\n"));
+}
+
+/** What Wrangler says at every start where a proxy is set, which tells nothing of the step. */
+const PROXY_WARNING = "Proxy environment variables detected.";
+
+/**
+ * Each warning in Wrangler's `out`: a line holding `[WARNING]` and the indented or empty lines after it, with
+ * its colour codes taken out. Wrangler colours them even into a pipe, with codes inside the brackets, so the
+ * marker is found only once they are out. Its warning that a proxy is set is left out.
+ */
+function wranglerWarnings(out: string): readonly string[] {
+  const lines = stripVTControlCharacters(out).split("\n");
+  const warnings: string[] = [];
+  let at = 0;
+  while (at < lines.length) {
+    if (!(lines[at] ?? "").includes("[WARNING]")) {
+      at += 1;
+      continue;
+    }
+    let end = at + 1;
+    while (end < lines.length && /^(\s|$)/.test(lines[end] ?? "x")) end += 1;
+    const warning = lines.slice(at, end).join("\n").trimEnd();
+    if (!warning.includes(PROXY_WARNING)) warnings.push(warning);
+    at = end;
+  }
+  return warnings;
 }
 
 /**
@@ -807,10 +852,13 @@ function leftBehind({
   progress,
   keptPath,
   tokenPath,
+  tokenNamed,
 }: {
   readonly progress: Progress;
   readonly keptPath: string;
   readonly tokenPath: string;
+  /** The token's file as a line names it. */
+  readonly tokenNamed: string;
 }): string {
   const is = (held: boolean) => (held ? "is" : "is not");
   return [
@@ -821,7 +869,7 @@ function leftBehind({
       deployed: "The Worker is deployed.",
     }[progress.worker],
     `DEPLOYMENT_SECRET ${is(progress.deploymentSecret)} set.`,
-    `OWNER_TOKEN ${is(progress.ownerToken)} set${existsSync(tokenPath) ? `, and its token is kept in ${tokenPath}` : ""}.`,
+    `OWNER_TOKEN ${is(progress.ownerToken)} set${existsSync(tokenPath) ? `, and its token is kept in ${tokenNamed}` : ""}.`,
     ...{
       not_given: [],
       unset: ["TELL_WEBHOOK_URL is not set."],

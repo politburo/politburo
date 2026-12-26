@@ -472,7 +472,7 @@ describe("a run that fails midway", () => {
     expect(err.join("\n")).toContain("The Worker is deployed. DEPLOYMENT_SECRET is not set.");
   });
 
-  it("keeps the owner token file it was given, and reads the token from it on a later run", async () => {
+  it("keeps the owner token file it was given once it exists, and reads the token from it on a later run", async () => {
     const at = folders();
     const file = join(at.home, "..", "elsewhere-token");
     mkdirSync(join(at.home, ".."), { recursive: true });
@@ -489,8 +489,21 @@ describe("a run that fails midway", () => {
               : { code: 0, out: "" },
     });
     expect(first.code).toBe(1);
-    expect(first.kept).toMatchObject({ ownerTokenFile: file });
+    // The file did not exist before this run, so what was given may have been a token pasted in its place.
+    expect(first.kept).not.toHaveProperty("ownerTokenFile");
     const token = readFileSync(file, "utf8").trim();
+    const given = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", file],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(given.code, given.err.join("\n")).toBe(0);
+    expect(given.kept).toMatchObject({ ownerTokenFile: file });
     const again = await run({
       args: ["deploy", "--name", "my-team"],
       at,
@@ -554,7 +567,34 @@ describe("a run that fails midway", () => {
     expect(result.code).toBe(1);
     expect(result.calls).toEqual([]);
     expect(result.kept).toBeUndefined();
-    expect(result.err.join("\n")).toContain(`${parent} is not a folder, so the owner token could not be kept in it.`);
+    const given = join(parent, "token");
+    expect(result.err.join("\n")).toContain(
+      `The folder of the file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters) is not a folder, so the owner token could not be kept in it.`,
+    );
+  });
+
+  it("names an owner token pasted as the token file's path by its start and length, and keeps no path for it", async () => {
+    const at = folders();
+    const token = "pbo_0123456789abcdef0123456789abcdef0123456789abcdef";
+    const folder = join(at.home, "..", "pasted");
+    mkdirSync(folder, { recursive: true });
+    const given = join(folder, token);
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", given] });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.out.join("\n")).toContain(
+      `the owner token in the file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters)`,
+    );
+    expect(result.out.join("\n")).toContain("The settings do not keep the file given with --owner-token-file");
+    expect(result.kept).not.toHaveProperty("ownerTokenFile");
+    const written = [
+      ...result.out,
+      ...result.err,
+      ...result.calls.flatMap((call) => call.args),
+      readFileSync(join(at.home, "my-team", "deployment.json"), "utf8"),
+    ].join("\n");
+    expect(written).toContain(given.slice(0, 8));
+    for (let start = 0; start + 16 <= token.length; start += 1)
+      expect(written).not.toContain(token.slice(start, start + 16));
   });
 
   it("refuses, before calling Wrangler, an owner token file that holds no token", async () => {
@@ -965,7 +1005,35 @@ describe("Wrangler's warnings from a step that works", () => {
       answer: () => ({ code: 0, out: `${WARNED}\nTotal Upload: 1 KiB` }),
     });
     expect(result.code).toBe(0);
-    expect(result.err).toEqual(["Wrangler warned while building the Worker:", `${WARNED}\nTotal Upload: 1 KiB`]);
+    expect(result.err).toEqual(["Wrangler warned while building the Worker:", WARNED]);
+  });
+
+  /** A dry run whose build says `out`, and what the command printed on standard error. */
+  async function built(out: string): Promise<readonly string[]> {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--dry-run"], answer: () => ({ code: 0, out }) });
+    expect(result.code).toBe(0);
+    return result.err;
+  }
+
+  it("are found in Wrangler's coloured output, and printed without the colour codes, with the lines that belong to them", async () => {
+    // Wrangler colours a warning even into a pipe, with codes inside the brackets of [WARNING].
+    const coloured =
+      "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1mYou are about to publish a Workers Service that was last updated via the script API.\u001b[0m";
+    expect(
+      await built(`${coloured}\n\n  Edits you have made via the script API will be overridden.\n\nTotal Upload: 1 KiB`),
+    ).toEqual([
+      "Wrangler warned while building the Worker:",
+      `${WARNED}\n\n  Edits you have made via the script API will be overridden.`,
+    ]);
+  });
+
+  it("leave out Wrangler's warning that a proxy is set, which it gives at every start", async () => {
+    const proxy = "▲ [WARNING] Proxy environment variables detected. We'll use your proxy for fetch requests.";
+    expect(await built(`${proxy}\n\nTotal Upload: 1 KiB`)).toEqual([]);
+    expect(await built(`${proxy}\n\n${WARNED}\nTotal Upload: 1 KiB`)).toEqual([
+      "Wrangler warned while building the Worker:",
+      WARNED,
+    ]);
   });
 });
 
@@ -1114,6 +1182,16 @@ describe("telling a person in a chat channel", () => {
       expect(result.err[0]).toBe(
         `The file given with --tell-webhook-file (starting ${path.slice(0, 8)}, ${path.length} characters) ${said}, so it holds no webhook address.`,
       );
+    }
+  });
+
+  it("names a file whose start is not visible ASCII by its length alone", async () => {
+    for (const given of [" /hooks/file", "é/hooks/file"]) {
+      const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", given] });
+      expect(result.code).toBe(1);
+      expect(result.err).toEqual([
+        `The file given with --tell-webhook-file (${given.length} characters) does not exist, so it holds no webhook address.`,
+      ]);
     }
   });
 
