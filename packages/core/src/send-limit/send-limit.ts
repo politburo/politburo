@@ -158,10 +158,13 @@ type Reached = {
 /**
  * Whether a session's send passes every bound. The minute's bound is reported
  * before anything else, since it is the first line of defence and clears by
- * itself; its time is the latest of every rate the send reached, the
- * minute's own included, so it is the first time every rate lets the send
- * through, though mail not taken, which no time frees, may still hold it
- * then. Mail not taken is reported next, before any other rate, since no
+ * itself; it names no recipient, since it counts what the sender sent to
+ * every position, so its time is the latest of the sender's own rates the
+ * send reached, the minute's included, the first time a send to any position
+ * might pass. A pair's rate is left out of it: one recipient's day would
+ * otherwise keep the sender from every other position for hours, and the
+ * same send may still be refused at that time for its pair, or for mail not
+ * taken, which no time frees. Mail not taken is reported next, before any other rate, since no
  * time frees it. Of the rates reached, the one
  * whose time is latest is reported, so the time given is the earliest at
  * which every rate the send reached lets it through; between equal times,
@@ -190,7 +193,10 @@ export function judgeSend(send: SendToJudge): Result<undefined, SendLimitReached
   }
   const { minute, notTaken, rates } = limitsReached(send);
   if (minute !== undefined) {
-    const nextAt = rates.reduce((kept, limit) => (limit.nextAt > kept ? limit.nextAt : kept), minute.nextAt);
+    const nextAt = rates.reduce(
+      (kept, limit) => (limit.limit.startsWith("sender_") && limit.nextAt > kept ? limit.nextAt : kept),
+      minute.nextAt,
+    );
     return err({ ...minute, nextAt });
   }
   const told = notTaken[0];

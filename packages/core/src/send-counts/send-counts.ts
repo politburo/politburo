@@ -5,7 +5,7 @@ import { ID_MAX_LENGTH } from "../id/id.ts";
 import type { Addressee, DeliveryRecipient, MessageSender } from "../message-party/message-party.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { PersonRole } from "../role-bindings/role-bindings.ts";
-import { type Counted, LIMIT_DAY, type LimitedAddressee } from "../send-limit/send-limit.ts";
+import { type Counted, LIMIT_DAY, LIMIT_MINUTE, type LimitedAddressee } from "../send-limit/send-limit.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -28,7 +28,6 @@ export const SEND_COUNTS_VERSION = 1;
 const NAME = "send_counts";
 
 /** The length of the stretch one row of `send_counts` counts. */
-const MINUTE = 60_000;
 
 /** A key the index keeps: an id of the log, or a person role's name. */
 const key = z
@@ -71,7 +70,7 @@ export async function countMessage(
     sender: sender.position,
     recipient_kind: recipient.kind,
     recipient: recipient.key,
-    minute: Math.floor(at / MINUTE),
+    minute: Math.floor(at / LIMIT_MINUTE),
     messages: 1,
     deliveries: recipient.kind === "position" ? 1 : 0,
   });
@@ -150,7 +149,7 @@ function notTakenPair(
 
 /** The first minute whose row still counts at `at`: the minute holding the first instant of the day that ends at `at`. */
 function firstMinuteOfDay(at: Instant): number {
-  return Math.floor((at - LIMIT_DAY + 1) / MINUTE);
+  return Math.floor((at - LIMIT_DAY + 1) / LIMIT_MINUTE);
 }
 
 /**
@@ -196,7 +195,7 @@ export async function readSendCounts(
   const counted = async (sql: string, parameters: readonly (string | number)[]): Promise<readonly Counted[]> =>
     (await tx.query(sql, parameters)).map((row) => {
       const { minute, count } = countRow.parse(row);
-      return { at: storedInstant.parse((minute + 1) * MINUTE - 1), count };
+      return { at: storedInstant.parse((minute + 1) * LIMIT_MINUTE - 1), count };
     });
   const messages = (from_: string, kind: string, to: string): Promise<readonly Counted[]> =>
     counted(
