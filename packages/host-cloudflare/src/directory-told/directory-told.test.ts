@@ -1,5 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { worker } from "../worker/worker.ts";
 import { DIRECTORY_HEADER, DIRECTORY_MISSING, directoryMissingFor, withDirectoryMissing } from "./directory-told.ts";
 
@@ -11,6 +12,9 @@ import { DIRECTORY_HEADER, DIRECTORY_MISSING, directoryMissingFor, withDirectory
 
 const ORIGIN = "https://politburo.invalid";
 const { DIRECTORY: _directory, ...withoutDirectory } = env;
+// A person token's shape, with a code nobody signed: on a deployment with no
+// directory, no person token is checked at all.
+const A_PERSON_TOKEN = `pbp1.p-00000000-0000-4000-8000-000000000000.1.${"0".repeat(64)}`;
 // A deployment from a checkout leaves `HOST_VERSION` unset, so no other part changes the answer's headers first.
 const { HOST_VERSION: _version, ...withNeither } = withoutDirectory;
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
@@ -60,6 +64,17 @@ describe("a deployment with no directory", () => {
     expect(applied.directory).toBe(DIRECTORY_MISSING);
   });
 
+  it("tells the owner who presents the owner token under the Person scheme, which is the owner's", async () => {
+    const answer = await told(
+      worker.fetch(
+        request("/w/directory-person-scheme/v1/no_such_operation", `Person ${ownerToken()}`),
+        withoutDirectory,
+      ),
+    );
+
+    expect(answer.directory).toBe(DIRECTORY_MISSING);
+  });
+
   it("tells nobody else: a wrong token, a session's token, a person's credential, or none", async () => {
     const path = "/w/directory-others/v1/no_such_operation";
     await worker.fetch(request(path, `Owner ${ownerToken()}`), withoutDirectory);
@@ -68,7 +83,7 @@ describe("a deployment with no directory", () => {
       await told(worker.fetch(request(path, `Owner ${ownerToken().slice(0, -1)}x`), withoutDirectory)),
       await told(worker.fetch(request(path, `Bearer ${ownerToken()}`), withoutDirectory)),
       await told(worker.fetch(request(path, "Bearer pb1.session.not-a-real-one"), withoutDirectory)),
-      await told(worker.fetch(request(path, `Person ${ownerToken()}`), withoutDirectory)),
+      await told(worker.fetch(request(path, `Person ${A_PERSON_TOKEN}`), withoutDirectory)),
       await told(worker.fetch(request(path), withoutDirectory)),
       await told(worker.fetch(request("/elsewhere"), withoutDirectory)),
     ];
@@ -79,7 +94,9 @@ describe("a deployment with no directory", () => {
   it("reads a person's credential as nobody, as it did before there was a directory", async () => {
     // The owner opens the workspace, so the person meets the core and not a workspace never opened.
     await worker.fetch(request("/w/directory-person/v1/no_such_operation", `Owner ${ownerToken()}`), withoutDirectory);
-    const answer = await told(worker.fetch(applyBuild("directory-person", `Person ${ownerToken()}`), withoutDirectory));
+    const answer = await told(
+      worker.fetch(applyBuild("directory-person", `Person ${A_PERSON_TOKEN}`), withoutDirectory),
+    );
 
     expect(answer).toEqual({ status: 401, body: { error: { code: "caller_unidentified" } }, directory: null });
   });
@@ -132,7 +149,7 @@ describe("withDirectoryMissing", () => {
 });
 
 describe("the directory's class", () => {
-  it("answers every request 404 route_unknown, since it holds nothing yet", async () => {
+  it("answers every request 404 route_unknown, since nothing reaches it over HTTP", async () => {
     const answer = await directoryAnswer();
 
     expect(answer.status).toBe(404);
@@ -142,5 +159,5 @@ describe("the directory's class", () => {
 
 async function directoryAnswer(): Promise<Response> {
   if (env.DIRECTORY === undefined) throw new Error("The test configuration binds DIRECTORY");
-  return env.DIRECTORY.get(env.DIRECTORY.idFromName("deployment")).fetch(request("/anything"));
+  return env.DIRECTORY.get(env.DIRECTORY.idFromName(DIRECTORY_NAME)).fetch(request("/anything"));
 }

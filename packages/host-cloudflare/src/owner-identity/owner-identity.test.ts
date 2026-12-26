@@ -53,16 +53,29 @@ describe("the owner token", () => {
     expect([...callers, empty]).toEqual([NOBODY, NOBODY, NOBODY, NOBODY, NOBODY]);
   });
 
+  it("identifies the owner by the owner token under the Person scheme, in any case, since a person token's scheme is what the CLI sends for a token that begins as one does", async () => {
+    const identity = ownerIdentity();
+
+    const callers = await Promise.all(
+      [`Person ${TOKEN}`, `person ${TOKEN}`, `PERSON   ${TOKEN}`].map((header) =>
+        identity.identify(requestWith(header)),
+      ),
+    );
+    const another = await identity.identify(requestWith(`Person ${TOKEN.slice(0, -1)}?`));
+
+    expect([...callers, another]).toEqual([OWNER, OWNER, OWNER, NOBODY]);
+  });
+
   it("gives nobody for the owner token under another scheme", async () => {
     const identity = ownerIdentity();
 
     const callers = await Promise.all(
-      [`Bearer ${TOKEN}`, `Person ${TOKEN}`, TOKEN, `Owner${TOKEN}`].map((header) =>
+      [`Bearer ${TOKEN}`, `Persons ${TOKEN}`, TOKEN, `Owner${TOKEN}`, `Person${TOKEN}`].map((header) =>
         identity.identify(requestWith(header)),
       ),
     );
 
-    expect(callers).toEqual([NOBODY, NOBODY, NOBODY, NOBODY]);
+    expect(callers).toEqual([NOBODY, NOBODY, NOBODY, NOBODY, NOBODY]);
   });
 
   it("gives nobody when the deployment has no owner token, whatever the request carries", async () => {
@@ -104,6 +117,9 @@ describe("an owner token the deployment cannot use", () => {
     await expect(identity.identify(requestWith(`Owner ${token}`))).rejects.toThrow("OWNER_TOKEN is shorter");
     await expect(identity.identify(requestWith("Owner a-wrong-token"))).rejects.toThrow("OWNER_TOKEN is shorter");
     expect(await identity.identify(requestWith())).toEqual(NOBODY);
+    // Under `Person` it is nobody, so a person's token goes on to be checked as one.
+    expect(await identity.identify(requestWith(`Person ${token}`))).toEqual(NOBODY);
+    expect(await identity.identify(requestWith(`person ${token}`))).toEqual(NOBODY);
   });
 
   it("is a fault when it holds whitespace, such as a newline left by pasting it, which no presented token can", async () => {

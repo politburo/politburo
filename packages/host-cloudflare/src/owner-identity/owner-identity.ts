@@ -5,15 +5,17 @@ export const OWNER_TOKEN_MIN_BYTES = 32;
 
 // The scheme in any case, as HTTP compares schemes, then the token. Not
 // `Bearer`: the core reads a bearer token as an agent's and never asks
-// identity about it.
-const OWNER = /^owner +(?<token>\S+)$/i;
+// identity about it. `Person` too, since an owner token may begin as a person
+// token does and the CLI then sends that scheme (#420): a `Person` credential
+// equal to the owner token is the owner's.
+const OWNER = /^(?<scheme>owner|person) +(?<token>\S+)$/i;
 
 const NOBODY: Caller = { kind: "none" };
 
 /**
- * The minimum version's identity: one owner token for the whole deployment.
- * A request carrying `Authorization: Owner <token>` with the deployment's
- * owner token comes from the owner, whose person id is a deployment setting;
+ * The deployment owner's identity: one owner token for the whole deployment.
+ * A request carrying `Authorization: Owner <token>`, or `Person <token>`, with
+ * the deployment's owner token comes from the owner, whose person id is a deployment setting;
  * any other request comes from nobody. With no owner token set, nobody is
  * the owner, which is an answer and not a fault.
  *
@@ -24,8 +26,9 @@ const NOBODY: Caller = { kind: "none" };
  * An owner token is set but cannot be used when it is shorter than
  * {@link OWNER_TOKEN_MIN_BYTES} or holds whitespace, which no header's token
  * can, or when the owner's person id is absent or
- * not one the core accepts: a request presenting an owner credential then
- * throws, as a fault in the deployment's set-up.
+ * not one the core accepts: a request presenting an owner credential under
+ * `Owner` then throws, as a fault in the deployment's set-up, and one under
+ * `Person` is nobody, so a person's token goes on to be checked as one.
  */
 export class OwnerIdentity implements Identity {
   readonly #token: Secret<string> | undefined;
@@ -37,10 +40,17 @@ export class OwnerIdentity implements Identity {
   }
 
   async identify(request: Request): Promise<Caller> {
-    const presented = OWNER.exec(request.headers.get("authorization") ?? "")?.groups?.token;
+    const groups = OWNER.exec(request.headers.get("authorization") ?? "")?.groups;
+    const presented = groups?.token;
     if (presented === undefined) return NOBODY;
     const setUp = this.setUp();
-    if (!setUp.ok) throw new Error(setUp.error.reason);
+    if (!setUp.ok) {
+      // A `Person` credential is most likely a person's token, which an owner
+      // set-up that cannot be used must not stop: that fault is the owner's
+      // to meet, under `Owner`, and the host's version names it.
+      if (groups?.scheme?.toLowerCase() === "person") return NOBODY;
+      throw new Error(setUp.error.reason);
+    }
     const owner = setUp.value;
     if (owner.kind === "none") return NOBODY;
     return (await sameText(presented, owner.token.reveal())) ? { kind: "person", id: owner.personId } : NOBODY;

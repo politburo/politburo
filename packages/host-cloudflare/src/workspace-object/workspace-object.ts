@@ -14,8 +14,10 @@ import {
   type TellPeople,
   unavailableRunner,
 } from "@politburo/core";
+import { DeploymentIdentity, DirectoryUnavailable } from "../deployment-identity/deployment-identity.ts";
+import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
-import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answer.ts";
+import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { logPassedOver } from "../passed-over/passed-over.ts";
@@ -79,14 +81,22 @@ export class WorkspaceObject extends DurableObject {
    * awaits a promise, not storage, so the platform's input gate is open.
    *
    * A throw is a fault. It is logged here, where it was met, and answered
-   * 500 with a fixed body, so no detail of it leaves the object.
+   * 500 with a fixed body, so no detail of it leaves the object. The one
+   * throw that is no fault of the call is the directory's not answering a
+   * person token's request, after it was asked once more where the platform
+   * allows: logged as a notice, as the Worker logs a reset of this object,
+   * it is answered 503 `host_unavailable`, so the person asks again.
+   *
+   * A workspace never opened is opened only by the owner, read without the
+   * directory, so no person token reaches the directory for a workspace that
+   * is not there.
    */
   override async fetch(request: Request): Promise<Response> {
     try {
       const host = this.#hostFor(this.#workspace());
       // Read first, so a bad value from the Worker faults before any work.
       const spent = waitSpent(request.headers);
-      if (!(await this.#opened()) && (await host.identity.identify(request)).kind !== "person") {
+      if (!(await this.#opened()) && (await this.#owner().identify(request)).kind !== "person") {
         return routeUnknown();
       }
       await openWorkspace(this.storage, { at: callContext().now });
@@ -98,8 +108,17 @@ export class WorkspaceObject extends DurableObject {
         signal: request.signal,
       });
     } catch (error) {
-      logFault("the workspace object", error);
-      return faultResponse();
+      if (!(error instanceof DirectoryUnavailable)) {
+        logFault("the workspace object", error);
+        return faultResponse();
+      }
+      logNotice({
+        where: "the workspace object",
+        what: "the deployment's directory could not answer a person token's request",
+        error,
+        ending: "points_to_readme",
+      });
+      return unavailableResponse();
     }
   }
 
@@ -176,17 +195,34 @@ export class WorkspaceObject extends DurableObject {
     return tables.length > 0;
   }
 
+  #owner(): OwnerIdentity {
+    const { OWNER_TOKEN, OWNER_PERSON_ID } = this.env;
+    return new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID });
+  }
+
   // Made for each request from the deployment's settings, which hold nothing
   // of the workspace: the same on every request, and lost with nothing when
   // the object is evicted.
   #hostFor(workspace: WorkspaceId): Host {
-    const { OWNER_TOKEN, OWNER_PERSON_ID, DEPLOYMENT_SECRET } = this.env;
+    const { DEPLOYMENT_SECRET, DIRECTORY } = this.env;
     return {
       storage: this.storage,
       wake: this.#wake,
       notify: this.holds,
       tellPeople: this.#tellPeople(workspace),
-      identity: new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID }),
+      identity: new DeploymentIdentity({
+        owner: this.#owner(),
+        ownerPersonId: this.env.OWNER_PERSON_ID,
+        deploymentSecret: secretOf(DEPLOYMENT_SECRET),
+        directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+        askingAgain: (first) =>
+          logNotice({
+            where: "the workspace object",
+            what: "the deployment's directory was cut off during a person token's request; asking it once more",
+            error: first,
+            ending: "plain",
+          }),
+      }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,
     };

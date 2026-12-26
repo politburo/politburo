@@ -61,7 +61,12 @@ describe("a fault's line", () => {
 describe("a notice's line", () => {
   it("carries its cause without a stack", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    logNotice({ what: "a test", error: new Error("wrapped", { cause: new Error("below") }), ending: "plain" });
+    logNotice({
+      where: "the Worker",
+      what: "a test",
+      error: new Error("wrapped", { cause: new Error("below") }),
+      ending: "plain",
+    });
     const detail: unknown = JSON.parse(String(info.mock.calls[0]?.[1]));
     expect(detail).toEqual({ name: "Error", message: "wrapped", cause: { name: "Error", message: "below" } });
   });

@@ -6,6 +6,7 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "@politburo/core";
+import { DIRECTORY_MISSING_NOTE } from "../../src/directory-missing/directory-missing.ts";
 
 // The smoke run's steps, written with web-standard APIs alone, so the same
 // run is made by `smoke.ts` from Node over real HTTP and by a test in the
@@ -26,13 +27,7 @@ const LISTEN_WAIT_MS = 30_000;
 /** The header through which the Worker tells the owner its configuration has no directory, as `directory-told.ts` names it. */
 export const DIRECTORY_HEADER_READ = "politburo-directory";
 
-/**
- * What the run tells the owner of a deployment whose configuration has no
- * directory: that it is missing, and what to add. The same words will refuse
- * `person add` on such a deployment (the owners' ruling on #420, 26 Dec 2026).
- */
-export const DIRECTORY_MISSING_NOTE =
-  'This deployment\'s configuration has no directory of its people: the Worker was given no DIRECTORY binding. It works as before, but people other than the owner can be added only once it has one. Add the binding { "name": "DIRECTORY", "class_name": "DirectoryObject" } to durable_objects.bindings and the migration { "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] } to migrations in the deployment\'s own Wrangler file, as wrangler.deploy.example.jsonc in packages/host-cloudflare shows, then deploy again.';
+export { DIRECTORY_MISSING_NOTE };
 
 /** The one thing the run asks of its platform: `fetch`, or a stand-in with its shape. */
 export type SmokeFetch = (url: string, init: RequestInit) => Promise<Response>;
