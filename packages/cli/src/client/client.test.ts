@@ -30,8 +30,9 @@ import { type CallResult, call, callRetrying, ERROR_CODE_MAX_LENGTH, RETRY_WAITS
  * Where nothing listens, on Linux: a connection to port 0 is refused, and no server can listen there, since one that
  * asks for port 0 is given a free port. A port a server of the test's own gave up can be taken by another test's
  * server before the call (#404). Elsewhere a connection to port 0 fails before it is made, with another error, so
- * the test falls back to the port it gave up. The Fetch standard counts port 0 among its bad ports, and an undici that
- * does too would refuse the call before connecting, with no ECONNREFUSED; Node's up to 8.14.1 does not.
+ * the test falls back to the port it gave up, and the race can come back there; CI, on Linux, never falls back. The
+ * Fetch standard counts port 0 among its bad ports, and an undici that does too would refuse the call before
+ * connecting, with no ECONNREFUSED; Node's up to 8.14.1 does not.
  */
 const NOTHING_LISTENS: string | undefined = process.platform === "linux" ? "http://127.0.0.1:0" : undefined;
 
