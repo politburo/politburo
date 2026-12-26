@@ -1,4 +1,4 @@
-import { deliveryId, type FetchedReturnAnswer, fetchedReturnAnswer } from "@politburo/core";
+import { deliveryId, type FetchedReturnAnswer, fetchedReturnAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -16,8 +16,8 @@ export const FETCH_RETURN_OPTIONS: Options = OPTIONS;
 // `politburo fetch-return <delivery>`: fetches a message this session's
 // position sent that came back to it, or with `--as-person` one the person
 // sent, and prints a short header, then the body as it was sent. A return
-// says only that no session of the recipient's position said it had the
-// message; it says nothing of the work the message asked for. Fetching
+// says what the control plane saw of its receipt and why it came back; it
+// says nothing of the work the message asked for. Fetching
 // stores nothing and acks nothing, and a return needs no ack.
 
 /**
@@ -93,13 +93,31 @@ function describe(returned: FetchedReturnAnswer, output: "terminal" | "pipe_or_f
     `delivery: ${returned.delivery}`,
     `message: ${returned.message}`,
     `kind: ${returned.kind}`,
-    `to: position ${returned.recipient}`,
+    `to: position ${returned.recipient}${returned.generation === undefined ? "" : `, the session of generation ${returned.generation}`}`,
     ...(returned.reference === undefined ? [] : [`reference: ${returned.reference}`]),
     `sent: ${utc(returned.sentAt)}`,
-    `returned: ${utc(returned.returnedAt)}, ${returned.reason}: no session of the recipient's position said it had this message`,
+    `returned: ${utc(returned.returnedAt)}, ${returned.reason}: ${taken(returned)}`,
   ];
   const lines = header.map(visibleLine).join("\n");
   return `${lines}\n\n${output === "terminal" ? visibleBody(returned.body) : returned.body}`;
+}
+
+// What the control plane saw of the message's receipt. A message sent to one
+// session may come back once that session acked receipt of it but was not
+// done with it (#360), which only a server that gives `taken` can say, and
+// then says of that session alone; a return without it is of mail sent to the
+// position, which came back with no session of the position having said it had it.
+function taken(returned: FetchedReturnAnswer): string {
+  switch (returned.taken) {
+    case true:
+      return "the session it was sent to had acked receipt of this message and was not done with it";
+    case false:
+      return "the session it was sent to had not acked receipt of this message";
+    case undefined:
+      return "no session of the recipient's position said it had this message";
+    default:
+      return unreachable(returned.taken);
+  }
 }
 
 // ISO 8601 in UTC, as a time the server recorded; one past what a Date holds

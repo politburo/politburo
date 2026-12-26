@@ -7,6 +7,8 @@ import {
   INBOX_PAGE_MAX,
   issuedEnrolmentCodeAnswer,
   RETURNS_HEADER,
+  SESSIONS_HEADER,
+  SESSIONS_READS,
   Secret,
   topologyName,
 } from "@politburo/core";
@@ -27,8 +29,8 @@ import { INBOX_RECEIVES_MAX } from "./inbox.ts";
 // worker hands over without having acked receipt, then the message comes back
 // to the lead's mailbox, and the lead's CLI says so: listen and inbox print a
 // line for it among the notices, enrol lists it, and fetch-return prints it.
-// A return says only that no session of the recipient's position said it had
-// the message (#259). A server from before returns, which reads no header and
+// The listener's and enrol's lines say only that the message came back, and
+// fetch-return says why and what was seen of its receipt (#259, #360). A server from before returns, which reads no header and
 // has no route for them, leaves every command as it was.
 
 const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
@@ -237,8 +239,9 @@ async function returnsOf(lead: Enrolled): Promise<readonly Return[]> {
   return returns;
 }
 
-const RETURN_SENTENCE =
-  "no session of the recipient's position said it had this message; read it with the fetch-return command";
+// True of every return, a message sent to one session that it had acked
+// receipt of included (#360), so the line says nothing of the receipt.
+const RETURN_SENTENCE = "this message came back; read why with the fetch-return command";
 
 describe("read --ack while the position drains (#348)", () => {
   // The fetch's answer says the position drains, so read --ack prints the
@@ -246,7 +249,7 @@ describe("read --ack while the position drains (#348)", () => {
   // its sender at the hand-over, and only the session can tell which it will
   // deal with.
   const NOT_ACKED =
-    "politburo: this position is being removed, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.\n";
+    "politburo: this position is being removed, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not, unless it was sent to this session alone and is not acked as done. Ack receipt with ack <delivery> only of mail this session will deal with.\n";
 
   for (const json of [false, true]) {
     it(`prints the message, acks no receipt, and the message goes back at the hand-over${json ? ", with --json" : ""}`, async () => {
@@ -526,6 +529,127 @@ describe("a return", () => {
     });
   });
 
+  it("prints the session a return was sent to, and that it had acked receipt, when the server says so (#360)", async () => {
+    const { lead, worker } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    proxy.answerOnce("fetch_return", {
+      delivery: returned.delivery,
+      message: returned.message,
+      recipient: worker.position,
+      generation: 4,
+      kind: "direct",
+      sentAt: NOW,
+      returnedAt: NOW,
+      reason: "session_replaced",
+      taken: true,
+      body: "x",
+    });
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    const at = new Date(NOW).toISOString();
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(`to: position ${worker.position}, the session of generation 4\n`);
+    expect(ran.stdout).toContain(
+      `returned: ${at}, session_replaced: the session it was sent to had acked receipt of this message and was not done with it\n`,
+    );
+  });
+
+  it("prints a return to one session that had not acked receipt as of that session alone (#360)", async () => {
+    const { lead, worker } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    proxy.answerOnce("fetch_return", {
+      delivery: returned.delivery,
+      message: returned.message,
+      recipient: worker.position,
+      generation: 4,
+      kind: "direct",
+      sentAt: NOW,
+      returnedAt: NOW,
+      reason: "session_replaced",
+      taken: false,
+      body: "x",
+    });
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(
+      ", session_replaced: the session it was sent to had not acked receipt of this message\n",
+    );
+  });
+
+  it("prints a return to the session of generation 1, the first a position has (#360)", async () => {
+    const { lead, worker } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    proxy.answerOnce("fetch_return", {
+      delivery: returned.delivery,
+      message: returned.message,
+      recipient: worker.position,
+      generation: 1,
+      kind: "direct",
+      sentAt: NOW,
+      returnedAt: NOW,
+      reason: "session_replaced",
+      taken: true,
+      body: "x",
+    });
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(`to: position ${worker.position}, the session of generation 1\n`);
+  });
+
+  // A generation no session holds, and either key of a session's return
+  // without the other, would print a line that is untrue of the message.
+  for (const [name, part] of [
+    ["names a generation no session holds", { generation: 0, taken: true }],
+    ["names a session's generation with no word of its receipt", { generation: 4 }],
+    ["says a session had acked receipt without naming the session", { taken: true }],
+    ["says a session had not acked receipt without naming the session", { taken: false }],
+  ] as const) {
+    it(`refuses an answer that ${name}, as one this command does not read (#360)`, async () => {
+      const { lead, worker } = await returnedToLead();
+      const [returned] = await returnsOf(lead);
+      if (returned === undefined) throw new Error("Nothing came back");
+      proxy.answerOnce("fetch_return", {
+        delivery: returned.delivery,
+        message: returned.message,
+        recipient: worker.position,
+        kind: "direct",
+        sentAt: NOW,
+        returnedAt: NOW,
+        reason: "session_replaced",
+        body: "x",
+        ...part,
+      });
+
+      const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.fault,
+        "",
+        "politburo: the server failed: the server's answer is not one this command reads. Running the command again is safe.\n",
+      ]);
+    });
+  }
+
+  it("sends that it reads mail to one session, which today's server passes over (#360)", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    const before = server.seen.length;
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(server.seen.slice(before).map((each) => each.headers[SESSIONS_HEADER])).toEqual([SESSIONS_READS]);
+  });
+
   it("prints a time past what a date holds as its milliseconds", async () => {
     const { lead, worker } = await returnedToLead();
     const [returned] = await returnsOf(lead);
@@ -600,7 +724,12 @@ describe("a return", () => {
     const listed = await cli(lead.home, ["inbox", "--json"]);
 
     expect([enrolled_.exit, enrolled_.stderr]).toEqual([EXIT.ok, ""]);
-    expect(enrolled_.stdout).toContain(`${count} messages this session's position sent have come back, since`);
+    expect(enrolled_.stdout).toContain(`${count} messages this session's position sent have come back; `);
+    // Why each came back is fetch-return's to say, since mail to one session may come back once acked (#360).
+    expect(enrolled_.stdout).toContain(
+      "Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again",
+    );
+    expect(enrolled_.stdout).not.toContain("said it had");
     expect(enrolled_.stdout).not.toContain("and more after them");
     for (const returned of returns) {
       expect(enrolled_.stdout).toContain(`returned: ${returned.delivery} ${returned.message} ${returned.cursor}: `);
@@ -635,7 +764,7 @@ describe("a return", () => {
     const ran = await enrol(lead);
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    expect(ran.stdout).toContain(`${INBOX_PAGE_MAX + 1} messages this session's position sent have come back, since`);
+    expect(ran.stdout).toContain(`${INBOX_PAGE_MAX + 1} messages this session's position sent have come back; `);
     expect(await handovers()).toBe(before);
   });
 
@@ -761,7 +890,7 @@ describe("returns past a page", () => {
         .filter((line) => line.startsWith("returned: "))
         .map((line) => line.split(" ")[1] ?? "");
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    expect(ran.stdout).toContain(`${KEPT_PAST} messages this session's position sent have come back, since`);
+    expect(ran.stdout).toContain(`${KEPT_PAST} messages this session's position sent have come back; `);
     expect(ran.stdout).toContain("the listener will not print them");
     expect(ran.stdout).not.toContain("and more after them");
     // Every return up to the cursor kept, the one at it too, and none the listener gives after it.
@@ -779,7 +908,7 @@ describe("returns past a page", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(proxy.calls("receive") - before).toBe(1);
-    expect(ran.stdout).toContain(`${INBOX_PAGE_MAX} messages this session's position sent have come back, since`);
+    expect(ran.stdout).toContain(`${INBOX_PAGE_MAX} messages this session's position sent have come back; `);
   });
 
   it("past report-in's first page are read by enrol from a server with no list of returns by receiving, every one before the cursor kept", async () => {
@@ -791,7 +920,7 @@ describe("returns past a page", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(proxy.calls("receive") - before).toBeGreaterThan(0);
-    expect(ran.stdout).toContain(`${KEPT_PAST} messages this session's position sent have come back, since`);
+    expect(ran.stdout).toContain(`${KEPT_PAST} messages this session's position sent have come back; `);
     expect(ran.stdout).not.toContain("and more after them");
   });
 

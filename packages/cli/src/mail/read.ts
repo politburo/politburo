@@ -99,11 +99,14 @@ function parted(printed: string): string {
 
 // It says only what this command did: the drain is told before any ack, so a
 // receipt acked before, or a delivery acked as done, is not known here, and a
-// line that called the receipt not acked would be untrue of both.
+// line that called the receipt not acked would be untrue of both. Mail sent
+// to one session (#360) goes back when that session ends unless it is acked
+// as done, even once its receipt is acked, so the line names that case from
+// before any server sends such mail, as the return lines do.
 // A drain with a limit says by when it ends and how long is left, in the words the listener's line uses (#362).
 function drainingNotAcked(limit: DrainDeadline | undefined): string {
   const by = limit === undefined ? "" : ` ${drainDeadlineText(limit)}`;
-  return `this position is being removed${by}, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over${limit === undefined ? "" : ", or when that time passes"}; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.`;
+  return `this position is being removed${by}, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over${limit === undefined ? "" : ", or when that time passes"}; mail acked before does not, unless it was sent to this session alone and is not acked as done. Ack receipt with ack <delivery> only of mail this session will deal with.`;
 }
 
 const DONE_BEFORE: RefusalCode = "delivery_processing_already_acked";

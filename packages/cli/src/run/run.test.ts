@@ -208,6 +208,21 @@ describe("help", () => {
     expect(help).toContain("Set it to a value that does not check, such as none, to send\nnone");
   });
 
+  // Mail to one session may come back once that session acked it (#360), so
+  // no help says a return came back because no session of the position had it.
+  it("says in fetch-return's and listen's help what is true of every return", async () => {
+    const fetchReturn = (await cli(["fetch-return", "--help"])).stdout;
+    const listen = (await cli(["listen", "--help"])).stdout;
+
+    expect(fetchReturn).toContain(
+      "Print a message this session sent that came back: kind,\n            recipient, reference, when it was sent and returned and why,\n            then the body.\n",
+    );
+    expect(listen).toContain(
+      'A message this session sent that came back is a line that begins\n            "returned:"',
+    );
+    for (const help of [fetchReturn, listen]) expect(help).not.toContain("said it had");
+  });
+
   it("leaves the link's paragraph out of a command that does not report in", async () => {
     expect((await cli(["send", "--help"])).stdout).not.toContain("POLITBURO_SESSION_LINK");
   });

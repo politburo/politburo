@@ -67,7 +67,9 @@ describe("the listener's returned: line and the standing instructions", () => {
       .find((line) => line.startsWith("- A line that begins `returned:`"));
 
     expect(bullet).toContain("or one `inbox` lists ending in `returned`");
-    expect(bullet).toContain("read it once with `politburo fetch-return <delivery> --position p-1`, never ack it");
+    expect(bullet).toContain(
+      "read it once with `politburo fetch-return <delivery> --position p-1`, which says why it came back, never ack it",
+    );
   });
 });
 
