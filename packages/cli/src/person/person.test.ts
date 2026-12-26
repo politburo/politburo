@@ -461,7 +461,7 @@ describe("apply", () => {
     expect(JSON.parse(json.stdout)).toMatchObject({ version: 2, terminated: ["payments/worker"], unreturned: 0 });
     const log = await server.world("acme").log();
     expect(log.filter(({ type }) => type === "DeliveryReturned").map(({ payload }) => payload)).toEqual([
-      expect.objectContaining({ reason: "owner_ended" }),
+      expect.objectContaining({ recipient: expect.objectContaining({ reason: "owner_ended" }) }),
     ]);
   });
 
@@ -616,7 +616,7 @@ describe("apply", () => {
     );
     const log = await server.world("acme").log();
     expect(log.filter(({ type }) => type === "DeliveryReturned").map(({ payload }) => payload)).toEqual([
-      expect.objectContaining({ reason: "no_session" }),
+      expect.objectContaining({ recipient: expect.objectContaining({ reason: "no_session" }) }),
     ]);
   });
 
