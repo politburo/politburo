@@ -36,7 +36,7 @@ A deployment goes forward only: once a release that adds a schema step or a new 
 
 ### 3. Set the secrets
 
-Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret takes effect at once, as a new version of the deployed Worker.
+Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret makes a new version of the deployed Worker, which takes effect within about five minutes: a workspace already running keeps the version it has until the platform starts it again, so a busy one may run with the old value until then.
 
 - **`DEPLOYMENT_SECRET`**: what each workspace's credential key is derived from. At least 32 bytes. Nobody needs to read it, so generate it straight into Wrangler:
 
