@@ -231,8 +231,16 @@ type AckSubject = {
   readonly delivery: DeliveryId;
 };
 
+/**
+ * The delivery a refusal was judged for, as it is stored: its id, when a delivery of the workspace has it, and the
+ * digest of the id the request gave otherwise, since that id is the caller's own text and nothing checked it (#403).
+ * A token pasted where a delivery's id goes has an id's shape, and would otherwise be kept. A refusal stored before
+ * #403 keeps the id whatever it named, and is checked against it as before.
+ */
+type JudgedDelivery = { readonly delivery: DeliveryId } | { readonly deliveryDigest: string };
+
 /** A receipt ack's refusal as it is stored: the error, with what it was judged for. */
-type ReceiptAckRefusal = ReceiptAckError & { readonly caller: MailboxCaller; readonly delivery: DeliveryId };
+type ReceiptAckRefusal = { readonly code: ReceiptAckError["code"]; readonly caller: MailboxCaller } & JudgedDelivery;
 
 /**
  * A processing ack's refusal as it is stored: the error, with what it was
@@ -242,11 +250,11 @@ type ReceiptAckRefusal = ReceiptAckError & { readonly caller: MailboxCaller; rea
  * #296, uses it only to scope the stored command id, and drops it before the
  * command.
  */
-type ProcessingAckRefusal = ProcessingAckError & {
+type ProcessingAckRefusal = {
+  readonly code: ProcessingAckError["code"];
   readonly caller: MailboxCaller;
-  readonly delivery: DeliveryId;
   readonly outcome?: ProcessingOutcome;
-};
+} & JudgedDelivery;
 
 const storedDeliveryId: z.ZodType<DeliveryId, string> = z.string().transform((input, context) => {
   const made = deliveryId(input);
@@ -275,18 +283,52 @@ const PROCESSING_ACK_CODES: { readonly [Code in ProcessingAckError["code"]]: Cod
   delivery_processing_already_acked: "delivery_processing_already_acked",
 };
 
-const receiptAckRefusal: z.ZodType<ReceiptAckRefusal> = z.strictObject({
-  code: z.enum(RECEIPT_ACK_CODES),
-  caller: storedMessageSender,
-  delivery: storedDeliveryId,
-});
+const storedDeliveryDigest = z.string().regex(/^[0-9a-f]{64}$/);
 
-const processingAckRefusal: z.ZodType<ProcessingAckRefusal> = z.strictObject({
-  code: z.enum(PROCESSING_ACK_CODES),
-  caller: storedMessageSender,
-  delivery: storedDeliveryId,
-  outcome: z.enum(PROCESSING_OUTCOMES).exactOptional(),
-});
+const receiptAckRefusal: z.ZodType<ReceiptAckRefusal> = z.union([
+  z.strictObject({ code: z.enum(RECEIPT_ACK_CODES), caller: storedMessageSender, delivery: storedDeliveryId }),
+  z.strictObject({
+    code: z.enum(RECEIPT_ACK_CODES),
+    caller: storedMessageSender,
+    deliveryDigest: storedDeliveryDigest,
+  }),
+]);
+
+const processingAckRefusal: z.ZodType<ProcessingAckRefusal> = z.union([
+  z.strictObject({
+    code: z.enum(PROCESSING_ACK_CODES),
+    caller: storedMessageSender,
+    delivery: storedDeliveryId,
+    outcome: z.enum(PROCESSING_OUTCOMES).exactOptional(),
+  }),
+  z.strictObject({
+    code: z.enum(PROCESSING_ACK_CODES),
+    caller: storedMessageSender,
+    deliveryDigest: storedDeliveryDigest,
+  }),
+]);
+
+/** What a refusal keeps of the delivery the command named: see {@link JudgedDelivery}. */
+async function judgedDelivery(delivery: Delivery, id: DeliveryId): Promise<JudgedDelivery> {
+  return delivery.state.status === "absent" ? { deliveryDigest: await digestOf(id) } : { delivery: id };
+}
+
+/** The SHA-256 of a delivery id a request gave, in hex. */
+async function digestOf(id: DeliveryId): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`delivery:${id}`)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Whether a stored refusal was judged for the ack a retry asks for: its caller, in its session, and its delivery. */
+async function judgedForAck(
+  stored: { readonly caller: MailboxCaller } & JudgedDelivery,
+  ack: AckSubject,
+): Promise<boolean> {
+  if (!sameCaller(stored.caller, ack.caller)) return false;
+  return "delivery" in stored
+    ? stored.delivery === ack.delivery
+    : stored.deliveryDigest === (await digestOf(ack.delivery));
+}
 
 /** Thin: the caller's standing and the delivery are read, and the delivery decides; a refusal keeps what it was judged for. */
 const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
@@ -300,7 +342,8 @@ const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
     const reading = await readCaller(models, { caller: command.caller, topology: command.topology });
     const { model: delivery } = await models.load(Delivery, command.delivery);
     const decided = delivery.ackReceipt(command, reading, context);
-    return decided.ok ? decided : err({ ...decided.error, caller: command.caller, delivery: command.delivery });
+    if (decided.ok) return decided;
+    return err({ ...decided.error, caller: command.caller, ...(await judgedDelivery(delivery, command.delivery)) });
   },
   // A session's retry is judged by its token; a person's by whether they still hold a role in the topology.
   async judgeRetry(models, command) {
@@ -324,7 +367,7 @@ const ackProcessingHandler: Handler<AckProcessing, ProcessingAckRefusal> = {
     const { model: delivery } = await models.load(Delivery, command.delivery);
     const decided = delivery.ackProcessing(command, reading, context);
     if (decided.ok) return decided;
-    return err({ ...decided.error, caller: command.caller, delivery: command.delivery });
+    return err({ ...decided.error, caller: command.caller, ...(await judgedDelivery(delivery, command.delivery)) });
   },
   async judgeRetry(models, command) {
     if (command.caller.kind !== "person") return ok(undefined);
@@ -357,9 +400,8 @@ export async function ackReceipt(
   const { command, context } = call;
   const handled = await handle(host.storage, { handler: ackReceiptHandler, command, context });
   if (!handled.ok) {
-    const { caller, delivery, ...error } = handled.error;
-    if (!sameSubject({ caller, delivery }, command)) throw ackedByAnother(command);
-    return err(error);
+    if (!(await judgedForAck(handled.error, command))) throw ackedByAnother(command);
+    return err({ code: handled.error.code });
   }
   if (!recordsAck(onlyEvent(handled.value, "AckReceipt"), command)) throw ackedByAnother(command);
   return ok(undefined);
@@ -384,9 +426,8 @@ export async function ackProcessing(
   const { command, context } = call;
   const handled = await handle(host.storage, { handler: ackProcessingHandler, command, context });
   if (!handled.ok) {
-    const { caller, delivery, outcome: _outcome, ...error } = handled.error;
-    if (!sameSubject({ caller, delivery }, command)) throw ackedByAnother(command);
-    return err(error);
+    if (!(await judgedForAck(handled.error, command))) throw ackedByAnother(command);
+    return err({ code: handled.error.code });
   }
   if (!recordsAck(onlyEvent(handled.value, "AckProcessing"), command)) throw ackedByAnother(command);
   return ok(undefined);
@@ -920,13 +961,9 @@ function recordsAck(stored: StoredEvent, ack: AckSubject): boolean {
   );
 }
 
-/** Whether two acks were judged for the same delivery and the same caller in the same session. */
-function sameSubject(a: AckSubject, b: AckSubject): boolean {
-  return (
-    a.delivery === b.delivery &&
-    sameAsserter(asserter(a.caller), asserter(b.caller)) &&
-    sessionOf(a.caller).generation === sessionOf(b.caller).generation
-  );
+/** Whether two acks were made by the same caller in the same session. */
+function sameCaller(a: MailboxCaller, b: MailboxCaller): boolean {
+  return sameAsserter(asserter(a), asserter(b)) && sessionOf(a).generation === sessionOf(b).generation;
 }
 
 function sameAsserter(a: AssertedBy, b: AssertedBy): boolean {
