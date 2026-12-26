@@ -5,7 +5,7 @@ The Cloudflare host for [Politburo](https://github.com/politburo/politburo): a W
 ## What you need
 
 - Node 22.21 or later in the 22 line, the 24 line, or 26 or later.
-- A Cloudflare account, and a credential for it that Wrangler can use: run `npx wrangler login` once, or set an API token in `CLOUDFLARE_API_TOKEN`, with `CLOUDFLARE_ACCOUNT_ID` when the token reaches more than one account. The package installs the Wrangler it was tested with, pinned, so use the same one: `npx --package @politburo/host-cloudflare wrangler login`.
+- A Cloudflare account, and a credential for it that Wrangler can use: run `npx wrangler@4.173.1 login` once, or set an API token in `CLOUDFLARE_API_TOKEN`, with `CLOUDFLARE_ACCOUNT_ID` when the token reaches more than one account. That is the Wrangler the package was tested with and installs, pinned, so name the same version wherever this page runs Wrangler.
 
 ## Try it first
 
@@ -49,10 +49,10 @@ When it finishes, it prints the Worker's address. Give that to [`@politburo/cli`
 The Worker can tell a person when a position's mail has waited with no session asking for it, by posting to a chat webhook. Each telling is a `POST` of JSON with one key, `text`, which incoming webhooks of the common chat services take as a message. The command does not set this up: the Worker tells no one until you set `TELL_WEBHOOK_URL` to the webhook's `https://` address. The address is a credential, since anyone holding it can post to the channel, so set it as a secret, typing or pasting it when Wrangler asks:
 
 ```sh
-npx --package @politburo/host-cloudflare wrangler secret put TELL_WEBHOOK_URL --name my-team
+npx wrangler@4.173.1 secret put TELL_WEBHOOK_URL --name my-team
 ```
 
-A secret set this way takes effect at once, and a later deploy keeps it. Remove it with `wrangler secret delete TELL_WEBHOOK_URL --name my-team` to stop the tellings.
+Run it from a folder of its own, such as an empty one, since Wrangler reads a `wrangler.json` or `.env` in the folder it runs in and could take another project's account from it; with a login that reaches more than one account, name the deployment's with `CLOUDFLARE_ACCOUNT_ID`. A later deploy keeps the secret. A change takes effect within about five minutes, not at once, since a workspace already running keeps its settings until the platform starts it again. Remove the secret with `npx wrangler@4.173.1 secret delete TELL_WEBHOOK_URL --name my-team` to stop the tellings, and if the address leaked, replace it at the chat service as well: until the change takes effect, the Worker may still post to it.
 
 ## When a run stops partway
 
