@@ -143,6 +143,7 @@ function addressee(values: {
   readonly to?: string | undefined;
   readonly "to-owners"?: boolean | undefined;
   readonly session?: string | undefined;
+  readonly "as-person"?: boolean | undefined;
 }): Result<Addressee, UsageError> {
   const owners = values["to-owners"] === true;
   if ((values.to === undefined) === !owners) {
@@ -153,13 +154,16 @@ function addressee(values: {
     return usage("--session names a session of the position --to names, so it does not go with --to-owners.");
   }
   if (owners) return ok({ kind: "person_role", role: "owner" });
+  const given = values.to ?? "";
+  // A generation counts the sessions of one position id, and a key an apply removed and added back names a new id
+  // whose first session is generation 1 again, so a key with a generation could reach a session that never asked.
+  // Told before the generation is read, since no generation goes with a key, whatever it is.
+  if (isPositionKey(given) && values.session !== undefined) {
+    return usage(sessionNeedsAnId(values["as-person"] === true ? "person" : "session"));
+  }
   const generation = generationOf(values.session);
   if (!generation.ok) return generation;
-  const given = values.to ?? "";
   if (isPositionKey(given)) {
-    // A generation counts the sessions of one position id, and a key an apply removed and added back names a new id
-    // whose first session is generation 1 again, so a key with a generation could reach a session that never asked.
-    if (generation.value !== undefined) return usage(SESSION_NEEDS_AN_ID);
     return given.length <= POSITION_KEY_MAX_LENGTH
       ? ok({ kind: "key", key: given })
       : usage(`--to takes a position key of at most ${POSITION_KEY_MAX_LENGTH} characters.`);
@@ -177,8 +181,16 @@ function addressee(values: {
   );
 }
 
-const SESSION_NEEDS_AN_ID =
-  "--session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id read prints beside a sender, or positions beside a position.";
+/**
+ * The id and the generation are safe together only when both come from one
+ * line: a generation held from an old message beside the id `positions` gives
+ * now could name a new position's session, if its key was removed and added
+ * back. A person lists positions with `positions --as-person`.
+ */
+function sessionNeedsAnId(caller: "session" | "person"): string {
+  const positions = caller === "person" ? "positions --as-person" : "positions";
+  return `--session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id and the generation from the same line: read's from: line for a reply, or a line of ${positions}.`;
+}
 
 // A session's generation, which read names beside a sender and positions beside each position it lists.
 function generationOf(given: string | undefined): Result<number | undefined, UsageError> {

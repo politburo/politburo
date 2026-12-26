@@ -327,6 +327,18 @@ describe("send --as-person", () => {
     );
   });
 
+  it("is a usage error, calling nothing, for --session beside a key, and names positions --as-person", async () => {
+    await workspace();
+    const before = server.seen.length;
+
+    const ran = await asAda(["send", "--to", "payments/worker", "--session", "1", "--body", "x"]);
+
+    expect([ran.exit, ran.stdout, server.seen.length - before]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toBe(
+      "politburo: --session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id and the generation from the same line: read's from: line for a reply, or a line of positions --as-person.\n",
+    );
+  });
+
   it("says there is no body, not that standard input carries the token, when standard input is a terminal", async () => {
     const ran = await cli(["send", "--as-person", "--to", "p-1"], {
       env: { POLITBURO_TOPOLOGY: "build" },

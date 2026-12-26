@@ -598,8 +598,10 @@ describe("send --session (#360)", () => {
       [["--to", worker.position, "--session", "+1"], "--session takes a session's generation"],
       [["--to", worker.position, "--session", "1.5"], "--session takes a session's generation"],
       [["--to", worker.position, "--session", "9007199254740992"], "--session takes a session's generation"],
-      [["--to", "payments/worker", "--session", "two"], "--session takes a session's generation"],
       [["--to", "payments/worker", "--session", "1"], "--session goes with the position's id in --to, not its key"],
+      // A key is told of first, since no generation goes with one, whatever it is.
+      [["--to", "payments/worker", "--session", "0"], "--session goes with the position's id in --to, not its key"],
+      [["--to", "payments/worker", "--session", "two"], "--session goes with the position's id in --to, not its key"],
     ];
 
     for (const [argv, message] of cases) {
@@ -667,7 +669,7 @@ describe("send --session (#360)", () => {
     expect([byKey.exit, byKey.stdout, byKey.stderr]).toEqual([
       EXIT.usage,
       "",
-      "politburo: --session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id read prints beside a sender, or positions beside a position.\n",
+      "politburo: --session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id and the generation from the same line: read's from: line for a reply, or a line of positions.\n",
     ]);
     expect(callsTo("send").length).toBe(before + 1);
     const inbox = await cli(home, ["inbox"]);
