@@ -48,7 +48,7 @@ When it finishes, it prints the Worker's address. Give that to [`@politburo/cli`
 
 A run that fails says what it left: whether the settings are kept, the Worker is deployed and each secret is set. Run the same command again to finish. A run again deploys the Worker again, keeps each secret already set, and sets an owner token it already made and kept, never a new one.
 
-One run at a time: a run holds `deploy.lock` in the deployment's folder from its list of the Worker's secrets to its last secret written, and a second run on the same machine stops while it is held, saying so, rather than waiting. A run cut off can leave the file behind; when no deploy is running, remove it and run again. A lock on one machine cannot see another, so never deploy one deployment from two machines at once: two first runs could each set a new `DEPLOYMENT_SECRET`, and the credentials issued under the first would stop checking.
+One run at a time: a run holds `deploy.lock` in the deployment's folder from its list of the Worker's secrets to its last secret written, and a second run on the same machine stops while it is held, rather than waiting. A lock there means either that another deploy is running, as the process the lock records, or that one was cut off, since Ctrl-C or a killed run leaves the lock behind: the run says which file and which process, and when no deploy is running, remove that file and run again. A lock on one machine cannot see another, so never deploy one deployment from two machines at once: two first runs could each set a new `DEPLOYMENT_SECRET`, and the credentials issued under the first would stop checking.
 
 ## Upgrading
 

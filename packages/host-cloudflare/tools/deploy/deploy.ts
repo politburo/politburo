@@ -297,6 +297,24 @@ export async function deploy(io: DeployIo): Promise<number> {
   }
 }
 
+/** Who the lock says holds it, read and never checked: whether that process still runs is for the person to judge. */
+function lockHolder(path: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return "though the lock records no process";
+  }
+  return typeof parsed === "object" &&
+    parsed !== null &&
+    "pid" in parsed &&
+    typeof parsed.pid === "number" &&
+    Number.isSafeInteger(parsed.pid) &&
+    parsed.pid > 0
+    ? `as process ${parsed.pid}, which the lock records`
+    : "though the lock records no process";
+}
+
 /** The lock a deploy holds in the deployment's folder, made with an exclusive create, so a second run never waits on it. */
 type Lock =
   | { readonly kind: "taken"; readonly release: () => void }
@@ -313,7 +331,7 @@ function takeLock({ folder, name }: { readonly folder: string; readonly name: st
     if (error instanceof Error && "code" in error && error.code === "EEXIST") {
       return {
         kind: "held",
-        message: `Another deploy of ${name} is running from this machine, since ${path} is held. Run again once it has ended; if no deploy of it is running, one was cut off, so remove the file and run again.`,
+        message: `A deploy of ${name} holds the lock ${path}. Either another deploy of it is running from this machine, ${lockHolder(path)}, or one was cut off, as Ctrl-C or a killed run leaves the lock. Run again once a running deploy has ended; if none is running, remove ${path} and run again.`,
       };
     }
     throw error;

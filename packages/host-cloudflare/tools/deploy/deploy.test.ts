@@ -607,9 +607,10 @@ describe("two runs at once", () => {
     expect(first.calls.map(words)).toEqual(["secret list", "deploy --config", "secret put", "secret put"]);
     expect(second?.code).toBe(1);
     expect(second?.calls).toEqual([]);
-    expect(second?.err.join("\n")).toContain(
-      `Another deploy of my-team is running from this machine, since ${join(at.home, "my-team", "deploy.lock")} is held.`,
-    );
+    const lock = join(at.home, "my-team", "deploy.lock");
+    expect(second?.err).toEqual([
+      `A deploy of my-team holds the lock ${lock}. Either another deploy of it is running from this machine, as process ${process.pid}, which the lock records, or one was cut off, as Ctrl-C or a killed run leaves the lock. Run again once a running deploy has ended; if none is running, remove ${lock} and run again.`,
+    ]);
     expect(existsSync(join(at.home, "my-team", "deploy.lock"))).toBe(false);
   });
 
@@ -637,14 +638,25 @@ describe("two runs at once", () => {
     expect((await run({ at, args: ["deploy", "--name", "my-team"] })).code).toBe(0);
   });
 
-  it("stops at a lock a run cut off left, saying to remove it", async () => {
+  it("stops at a lock already there, naming the file and the process it records, and leaves it", async () => {
     const at = folders();
     mkdirSync(join(at.home, "my-team"), { recursive: true });
-    writeFileSync(join(at.home, "my-team", "deploy.lock"), "{}\n");
-    const result = await run({ at, args: ["deploy", "--name", "my-team"] });
-    expect(result.code).toBe(1);
-    expect(result.calls).toEqual([]);
-    expect(result.err.join("\n")).toContain("remove the file and run again");
+    const lock = join(at.home, "my-team", "deploy.lock");
+    for (const [text, holder] of [
+      ['{"pid":4242}\n', "as process 4242, which the lock records"],
+      ["{}\n", "though the lock records no process"],
+      ["not json", "though the lock records no process"],
+      ['{"pid":-1}\n', "though the lock records no process"],
+    ] as const) {
+      writeFileSync(lock, text);
+      const result = await run({ at, args: ["deploy", "--name", "my-team"] });
+      expect(result.code).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.err).toEqual([
+        `A deploy of my-team holds the lock ${lock}. Either another deploy of it is running from this machine, ${holder}, or one was cut off, as Ctrl-C or a killed run leaves the lock. Run again once a running deploy has ended; if none is running, remove ${lock} and run again.`,
+      ]);
+      expect(readFileSync(lock, "utf8")).toBe(text);
+    }
   });
 });
 
