@@ -115,7 +115,7 @@ effee576-01dc-429e-ab7c-17a08c49c315 app/workers-1
 49da4e17-4d26-4d86-8254-aa3739fa9b93 app/workers-2
 ```
 
-Each line is a position's id and its key. Your ids will differ; keep them at hand, as the next steps name positions by id. Running the same command again is safe, and prints the same answer. To list the positions at any time:
+Each line is a position's id and its key. Your ids will differ, and the next steps name each position by its key. Running the same command again is safe, and prints the same answer. To list the positions at any time:
 
 ```bash
 politburo positions --as-person
@@ -150,9 +150,9 @@ Review `.claude/settings.json` and commit it. The hooks start nothing until a se
 
 ```bash
 cd ~/politburo-deploy
-politburo issue-code f9bbedc2-4934-4657-8486-20979874d256 > lead-prompt.txt
-politburo issue-code effee576-01dc-429e-ab7c-17a08c49c315 > workers-1-prompt.txt
-politburo issue-code 49da4e17-4d26-4d86-8254-aa3739fa9b93 > workers-2-prompt.txt
+politburo issue-code app/lead > lead-prompt.txt
+politburo issue-code app/workers-1 > workers-1-prompt.txt
+politburo issue-code app/workers-2 > workers-2-prompt.txt
 ```
 
 Each prints, on the screen:
@@ -216,7 +216,7 @@ A cloud session's line ends with a link to that session. Here `workers-2` has jo
 You may direct any position. Send the lead a directive:
 
 ```bash
-politburo send --as-person --to f9bbedc2-4934-4657-8486-20979874d256 --body "Hello. Please split issue 1 between the two workers, and tell me when it is under way."
+politburo send --as-person --to app/lead --body "Hello. Please split issue 1 between the two workers, and tell me when it is under way."
 ```
 
 ```text
@@ -238,7 +238,7 @@ from: person owner
 Hello. Please split issue 1 between the two workers, and tell me when it is under way.
 ```
 
-From there the sessions work by their charters. The lead sends each worker its part with `send --to <id>`, a worker's listener prints a notice and it reads it the same way, and each acks a message with `ack <delivery> --done` once it has dealt with it. Where the work stands goes in your issues, not in the mail.
+From there the sessions work by their charters. The lead sends each worker its part with `send --to <key>`, a worker's listener prints a notice and it reads it the same way, and each acks a message with `ack <delivery> --done` once it has dealt with it. Where the work stands goes in your issues, not in the mail.
 
 The lead tells you when the work is under way, as a message to the owners. You see it in your inbox:
 
@@ -281,7 +281,7 @@ A session that stops cannot be woken by Politburo yet, so its mail waits until a
 **A session resumed or compacted.** Resume the same conversation with `claude --resume` at the top of the repository, choosing that position's conversation from the list. `claude --continue` opens the latest conversation in the folder, and all three start in the same one, so it would give every terminal the same session. Its listener has ended, but the kit's start hook knows the session: it tells it again which listener to arm, with its standing instructions and charter, and the session arms it. A compacted session's listener has not ended, and the hook says so: it is armed already, and the session must not arm a second. The hooks also tell a running session when its listener has stopped, as [when the listener is gone](session-kit.md#when-the-listener-is-gone) says. If a session has no hooks, it prints the same itself:
 
 ```bash
-politburo join --again --position 49da4e17-4d26-4d86-8254-aa3739fa9b93
+politburo join --again --position app/workers-2
 ```
 
 ```text
@@ -327,7 +327,7 @@ When nothing waits, it says so, and how long mail must wait before a position is
 
 ```text
 No position has mail waiting with nobody listening.
-A position is listed once its mail has waited about 16 minutes and no listener has asked for about 20. Once it has been listed for about 15 minutes, it stays listed, its mail read or not, until a listener asks, a new session takes the position or the position retires; mail a new session leaves unread can list it again as the sentence before says.
+A position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.
 ```
 
 **What goes wrong.** Sessions that joined with invites of their own may share a state folder, as the three here do. Only sessions that joined with the same role invite must not: in one folder they act as one session, under the same tokens, and the server cannot tell them apart. A folder of your own, named by `POLITBURO_HOME`, is needed for a second workspace on one machine. A session that sees calls fail for minutes on end, with `server failing:` from its listener, may have met your plan's daily limit: [when every call fails](../README.md#when-every-call-fails) says where to look.

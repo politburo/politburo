@@ -123,7 +123,7 @@ it("runs the package's path: apply, two codes, two enrols, a send, listen's noti
   const leadEnrolled = await as("lead", ["enrol"], { POLITBURO_ENROLMENT_CODE: leadInvite.code });
   const workerJoined = await as("worker", ["join", workerInvite.invite], PASTED);
   expect([leadEnrolled.exit, workerJoined.exit, workerJoined.stderr]).toEqual([EXIT.ok, EXIT.ok, ""]);
-  expect(workerJoined.stdout).toContain(`It is position ${worker} (payments/worker)`);
+  expect(workerJoined.stdout).toContain(`It is position payments/worker (id ${worker})`);
 
   // The send goes once the worker's receive is held, so its notice is what ends the hold.
   const held = new Promise<void>((resolve) => {

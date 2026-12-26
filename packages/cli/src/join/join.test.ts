@@ -117,6 +117,16 @@ function resultOf(answer: { readonly status: number; readonly body: unknown }): 
  * The workspace with the team applied, and a way to make an invite for a position, as issue-code makes it. An
  * invite names the workspace whose world issued it unless the test names another.
  */
+/** The key each position the tests apply was given, so a line that names a position key first can be built (#374). */
+const keyOfPosition = new Map<string, string>();
+const namedPosition = (position: string): { readonly position: string; readonly key: string } => {
+  const key = keyOfPosition.get(position);
+  if (key === undefined) throw new Error(`No key known for position ${position}`);
+  return { position, key };
+};
+/** A position as a line names it in prose, key first (#374). */
+const nameOf = (position: string): string => `${namedPosition(position).key} (id ${position})`;
+
 async function workspaceWithTopology(document: unknown = TEAM, name = "acme") {
   const world = server.world(name);
   world.host.identity.signIn(ADA.person, "ada");
@@ -126,6 +136,7 @@ async function workspaceWithTopology(document: unknown = TEAM, name = "acme") {
     ADA,
   );
   const positions = appliedTopologyAnswer.parse(resultOf(applied)).positions;
+  for (const position of positions) keyOfPosition.set(position.id, position.key);
   const positionOf = (key: string): string => {
     const found = positions.find((position) => position.key === key);
     if (found === undefined) throw new Error(`No position ${key}`);
@@ -265,7 +276,7 @@ const charterOf = (position: string): string => {
 const headOf = (position: string, opening: "joined" | "this session joined"): string =>
   [
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
-    `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
+    `It is position payments/lead (id ${position}): role lead in team payments of topology build, generation 1.`,
     `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool.`,
     "",
     standingInstructions(CLI, position),
@@ -370,7 +381,7 @@ describe("join", () => {
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.fault,
       "",
-      `politburo: the session reported in as position ${lead}, and its state was kept: run ${CLI} join again with the same invite to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
+      `politburo: the session reported in as position payments/lead (id ${lead}), and its state was kept: run ${CLI} join again with the same invite to print what it says, which gives this session back with a new binding claim. Its answer could not be written to standard output (EPIPE).\n`,
     ]);
     expect(stateOf(lead)).toMatchObject({ generation: 1 });
     expect(claims).toEqual([]);
@@ -588,7 +599,7 @@ describe("join", () => {
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(stateOf(lead).generation).toBe(1);
-    expect(again.stdout).toContain(`It is position ${lead} (payments/lead)`);
+    expect(again.stdout).toContain(`It is position payments/lead (id ${lead})`);
   });
 
   it("ends with the fault code when where it joined cannot be kept, and gives the same session back once it can", async () => {
@@ -781,7 +792,10 @@ describe("join", () => {
       expect(text.exit).toBe(EXIT.ok);
       const [, line, ...more] = text.stdout.trimEnd().split("\n");
       expect(line).toMatch(
-        new RegExp(`^Politburo: Position ${lead} is bound to no session, but a session takes its mail`, "u"),
+        new RegExp(
+          `^Politburo: Position payments/lead \\(id ${lead}\\) is bound to no session, but a session takes its mail`,
+          "u",
+        ),
       );
       // The paragraph tells the agent to arm nothing; a claim's causes after it are for a person.
       expect(line).not.toContain("listen");
@@ -886,7 +900,7 @@ describe("join", () => {
         `fetch-return <delivery> --position ${position}`,
         `inbox --position ${position}`,
         `positions --position ${position}`,
-        `send --to <id> --position ${position}`,
+        `send --to <key> --position ${position}`,
         `send --to-owners --kind inform --position ${position}`,
         `join --again --position ${position}`,
         `join --again --take-from-session-at-work --position ${position}`,
@@ -895,10 +909,17 @@ describe("join", () => {
       const outputs = new Map<string, string>();
       for (const command of commands) {
         // A worker may only message the lead, which the instructions say to send as an inform.
-        const kind = command.startsWith("send --to <id>") && position === worker ? ["--kind", "inform"] : [];
+        const kind = command.startsWith("send --to <key>") && position === worker ? ["--kind", "inform"] : [];
         // The listener the kit arms runs until its monitor stops it; here it ends at the mail waiting.
         const once = command.startsWith("listen ") ? ["--once"] : [];
-        const argv = [...command.replace("<delivery>", delivery).replace("<id>", other).split(" "), ...kind, ...once];
+        const argv = [
+          ...command
+            .replace("<delivery>", delivery)
+            .replace("<key>", keyOfPosition.get(other) ?? "no key known")
+            .split(" "),
+          ...kind,
+          ...once,
+        ];
         const each = await cli(argv, { stdin: `From ${position}.` });
         // Nothing drains here, so the hand-over is refused, and nothing came back, so fetch-return is refused the
         // delivery handed to this session: each refusal shows it ran as its own position.
@@ -915,7 +936,7 @@ describe("join", () => {
         outputs.set(command.split(" ")[0] ?? "", each.stdout);
       }
       expect(outputs.get("read")).toContain(`For ${position}.`);
-      expect(outputs.get("join")).toContain(`It is position ${position} (`);
+      expect(outputs.get("join")).toContain(`(id ${position}): role`);
     }
   });
 
@@ -1542,7 +1563,7 @@ describe("join", () => {
     expect([second.exit, second.stderr]).toEqual([EXIT.usage, line]);
     expect(server.seen.length).toBe(calls);
     expect(hook.exit).toBe(2);
-    expect(hook.stderr).toContain(`Stop working as position ${lead}`);
+    expect(hook.stderr).toContain(`Stop working as position ${nameOf(lead)}`);
   });
 
   it("says where this home joined when the URL and the workspace are both named elsewhere", async () => {
@@ -1736,7 +1757,7 @@ describe("join", () => {
 
     expect([byKey.exit, byKey.stderr]).toEqual([EXIT.ok, ""]);
     expect(withoutClaim(byKey.stdout)).toBe(withoutClaim(byId.stdout));
-    expect(byKey.stdout).toContain(`position ${lead} (payments/lead)`);
+    expect(byKey.stdout).toContain(`position payments/lead (id ${lead})`);
     expect([fromEnv.exit, fromEnv.stdout, fromEnv.stderr]).toEqual([
       EXIT.usage,
       "",
@@ -1797,7 +1818,10 @@ describe("join", () => {
       expect(ran.stderr).not.toContain("listen");
     }
     expect(again.stderr).toMatch(
-      new RegExp(`^Politburo: This join gave back the session this home keeps for position ${lead}, `, "u"),
+      new RegExp(
+        `^Politburo: This join gave back the session this home keeps for position payments/lead \\(id ${lead}\\), `,
+        "u",
+      ),
     );
     expect(again.stderr).toContain(
       "run the same join again, its invite given as before, adding `--take-from-session-at-work`, which binds",
@@ -1808,7 +1832,9 @@ describe("join", () => {
       "A session that joined by a role invite to take a position of its own needs a home of its own: set POLITBURO_HOME to a folder no other session uses, and keep it set for that session's later commands and its hooks, which read the home from the environment, then join with the invite again.",
     );
     expect(shown.stderr).not.toContain("home of its own");
-    expect(shown.stderr).toMatch(new RegExp(`^Politburo: Position ${lead} is bound to no session, `, "u"));
+    expect(shown.stderr).toMatch(
+      new RegExp(`^Politburo: Position payments/lead \\(id ${lead}\\) is bound to no session, `, "u"),
+    );
     expect(shown.stderr).toContain(`${CLI} join --again --take-from-session-at-work --position ${lead}`);
     expect(readdirSync(folder).filter((name) => name.endsWith(".binding-claim.json"))).toEqual([]);
 
@@ -1885,7 +1911,7 @@ describe("join", () => {
 
     expect([again.exit, again.stdout]).toEqual([
       EXIT.ok,
-      `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
+      `Politburo: this session was replaced (session_replaced): a later session holds position ${nameOf(position)}.\nStop working as position ${nameOf(position)}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
     ]);
   });
 });
@@ -1896,7 +1922,8 @@ describe("join with a role invite", () => {
     teams: { payments: { lead: { role: "lead" }, builders: { role: "worker", count: 2 } } },
   };
   const homeOf = (name: string): string => join(root, name);
-  const keyIn = (stdout: string): string | undefined => /\(payments\/(builders-[12])\)/.exec(stdout)?.[1];
+  const keyIn = (stdout: string): string | undefined =>
+    /^It is position payments\/(builders-[12]) \(id /m.exec(stdout)?.[1];
 
   it("takes a free position of the role under a command id of its own, and the same one when run again from the home", async () => {
     const { roleInvite } = await workspaceWithTopology(BUILDERS);
@@ -1912,7 +1939,7 @@ describe("join with a role invite", () => {
     expect(body).toEqual({ commandId: expect.stringMatching(/^cli-/), code: text.split(".").slice(2).join(".") });
     const took = keyIn(ran.stdout);
     expect(took).toBeDefined();
-    const position = /^It is position (\S+) /m.exec(ran.stdout)?.[1] ?? "";
+    const position = /^It is position \S+ \(id (\S+)\)/m.exec(ran.stdout)?.[1] ?? "";
     expect(position).not.toBe("");
 
     // Run again from the same home, as after a restart: the same session, not a second position.
@@ -1927,13 +1954,13 @@ describe("join with a role invite", () => {
     expect(withoutClaim(again.stdout).split("\n").slice(0, 4)).toEqual([
       "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
       "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
-      `Politburo: ${claimedHomeLine(CLI, position)}`,
+      `Politburo: ${claimedHomeLine(CLI, namedPosition(position))}`,
       "",
     ]);
-    expect(claimedHomeLine(CLI, position)).toBe(
-      `This home's position, ${position}, is bound to this session as this call ends, if the kit's hooks run in the folder this session runs in and find the claim in this call's own output; if not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person. \`${CLI} status --position ${position}\` says which.`,
+    expect(claimedHomeLine(CLI, namedPosition(position))).toBe(
+      `This home's position, ${nameOf(position)}, is bound to this session as this call ends, if the kit's hooks run in the folder this session runs in and find the claim in this call's own output; if not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person. \`${CLI} status --position ${position}\` says which.`,
     );
-    expect(again.stdout).not.toContain(sharedHomeLine(position));
+    expect(again.stdout).not.toContain(sharedHomeLine(namedPosition(position)));
     expect(again.stdout).not.toContain("POLITBURO_HOME");
     expect(withoutClaim(again.stdout).split("\n").slice(4).join("\n")).toBe(withoutClaim(ran.stdout));
   });
@@ -1943,7 +1970,7 @@ describe("join with a role invite", () => {
     const text = await invite("payments/lead");
 
     const first = await cli(["join", text]);
-    const position = /^It is position (\S+) /m.exec(first.stdout)?.[1] ?? "";
+    const position = /^It is position \S+ \(id (\S+)\)/m.exec(first.stdout)?.[1] ?? "";
     expect(position).not.toBe("");
     const folder = join(home, "sessions", "acme");
     const claimFile = join(folder, `${position}.binding-claim.json`);
@@ -1971,8 +1998,8 @@ describe("join with a role invite", () => {
     rmSync(claimFile, { recursive: true, force: true });
     const boundClaimed = await cli(["join", text]);
 
-    const line = `Politburo: ${sharedHomeLine(position)}`;
-    const claimedLine = `Politburo: ${claimedHomeLine(CLI, position)}`;
+    const line = `Politburo: ${sharedHomeLine(namedPosition(position))}`;
+    const claimedLine = `Politburo: ${claimedHomeLine(CLI, namedPosition(position))}`;
     const linesOf = (ran: { readonly stdout: string }): readonly string[] =>
       ran.stdout.split("\n").filter((each) => each === line || each === claimedLine);
     expect([first.exit, claimed.exit, unclaimed.exit, named.exit, empty.exit, bound.exit]).toEqual([
@@ -2044,7 +2071,7 @@ describe("join with a role invite", () => {
     const { invite } = await workspaceWithTopology(BUILDERS);
     const text = await invite("payments/lead");
     const first = await cli(["join", text]);
-    const position = /^It is position (\S+) /m.exec(first.stdout)?.[1] ?? "";
+    const position = /^It is position \S+ \(id (\S+)\)/m.exec(first.stdout)?.[1] ?? "";
     expect(position).not.toBe("");
     // As enrol against another server would leave it: the same workspace and position, and no join kept.
     const file = join(home, "sessions", "acme", `${position}.json`);

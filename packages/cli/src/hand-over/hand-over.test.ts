@@ -353,7 +353,7 @@ describe("join again after a hand-over", () => {
     const home = join(root, "worker");
     const joined = await cli(home, ["join", invite]);
     expect(joined.exit).toBe(EXIT.ok);
-    const worker = /^It is position (\S+) /m.exec(joined.stdout)?.[1] ?? "";
+    const worker = /^It is position \S+ \(id (\S+)\)/m.exec(joined.stdout)?.[1] ?? "";
     await giveDrain(world, { lead, worker, generation: 1 }, NOW);
     expect((await cli(home, ["hand-over", "--position", worker])).exit).toBe(EXIT.ok);
 
@@ -460,7 +460,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     }).reveal();
     const home = join(root, "worker");
     const joined = await cli(home, ["join", invite]);
-    const worker = /^It is position (\S+) /m.exec(joined.stdout)?.[1] ?? "";
+    const worker = /^It is position \S+ \(id (\S+)\)/m.exec(joined.stdout)?.[1] ?? "";
     // The invite takes the first free position by key, so the session holds `payments/worker`.
     expect(worker).toBe(idOf("payments/worker"));
     const free = idOf("payments/workerb");
@@ -492,7 +492,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     const again = await cli(home, ["join", invite]);
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     const kept = readdirSync(folder);
     expect(kept).toContain(`${free}.json`);
     expect(kept).toContain(`${lead}.json`);
@@ -507,7 +507,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     const heartbeat = await cli(home, ["heartbeat"]);
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
     // One state left, so a command with no --position finds it.
     expect(heartbeat.exit).toBe(EXIT.ok);
@@ -543,7 +543,7 @@ describe("join again after a hand-over, to a position the topology has again", (
       const heartbeat = await cli(home, ["heartbeat"]);
 
       expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-      expect(again.stdout).toContain(`It is position ${free} `);
+      expect(again.stdout).toContain(`(id ${free}): role`);
       expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
       // One state left, so a command with no --position finds it.
       expect(heartbeat.exit).toBe(EXIT.ok);
@@ -592,7 +592,7 @@ describe("join again after a hand-over, to a position the topology has again", (
       const named = await cli(home, ["heartbeat", "--position", free]);
 
       expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-      expect(again.stdout).toContain(`It is position ${free} `);
+      expect(again.stdout).toContain(`(id ${free}): role`);
       expect(readdirSync(folder)).toContain(`${worker}.json`);
       expect(readdirSync(folder)).toContain(`${worker}.stop.json`);
       // The retired state stays for the hooks, and a command with no --position cannot tell whether it is the
@@ -663,7 +663,7 @@ describe("join again after a hand-over, to a position the topology has again", (
       expect.arrayContaining([`${first}.json`, `${first}.stop.json`, `${second}.json`, `${second}.stop.json`]),
     );
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker) || name.startsWith(other))).toEqual([]);
     expect(heartbeat.exit).toBe(EXIT.ok);
   });
@@ -687,7 +687,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(failed.stderr).toContain("a retired session's state could not be removed");
     expect(left).toEqual(expect.arrayContaining([`${worker}.json`, `${other}.json`, `${other}.stop.json`]));
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker) || name.startsWith(other))).toEqual([]);
   });
 
@@ -705,7 +705,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     // The join tells the stop, as it tells one a heartbeat kept, and leaves what the session reads it from.
     const again = await cli(home, ["join", invite]);
 
-    expect(again.stdout).toContain(`position ${worker} is retired`);
+    expect(again.stdout).toContain(`position payments/worker (id ${worker}) is retired`);
     expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
   });
 
@@ -744,7 +744,7 @@ describe("join again after a hand-over, to a position the topology has again", (
 
     expect(lost.exit).toBe(EXIT.fault);
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
     expect(heartbeat.exit).toBe(EXIT.ok);
   });
@@ -769,7 +769,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     const again = await cli(home, ["join", invite]);
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
   });
 
@@ -790,7 +790,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(failed.stderr).toContain("a retired session's state could not be removed");
     expect(left).toContain(`${worker}.json`);
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
   });
 
@@ -818,7 +818,7 @@ describe("join again after a hand-over, to a position the topology has again", (
 
     expect(failed.stderr).toContain("a retired session's state could not be removed");
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
   });
 
@@ -856,7 +856,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(left).toContain(`${worker}.json`);
     expect(left).toContain(`${other}.json`);
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker) || name.startsWith(other))).toEqual([]);
     expect(heartbeat.exit).toBe(EXIT.ok);
   });
@@ -879,7 +879,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     const heartbeat = await cli(home, ["heartbeat"]);
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toContain(`It is position ${free} `);
+    expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
     expect(heartbeat.exit).toBe(EXIT.ok);
   });
@@ -918,7 +918,7 @@ describe("join again after a hand-over, to a position the topology has again", (
       const again = await cli(home, ["join", invite]);
 
       expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-      expect(again.stdout).toContain(`It is position ${free} `);
+      expect(again.stdout).toContain(`(id ${free}): role`);
       expect(readdirSync(folder)).not.toContain(`${worker}.json`);
       expect(readdirSync(folder)).not.toContain(`${worker}.stop.json`);
     });

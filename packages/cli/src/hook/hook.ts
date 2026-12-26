@@ -63,7 +63,9 @@ import {
   enrolStep,
   joinStep,
   listenerCommand,
+  type NamedPosition,
   POSITION_RETIRED,
+  positionName,
   replacedLines,
   reportInMailLine,
   sessionCommand,
@@ -449,11 +451,16 @@ async function chooseAmong(given: {
     input.source === "clear"
       ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
       : "To take a position, ask an owner of the topology for a fresh invite and join with it.";
-  const free: string[] = [];
-  for (const { state } of states) if (await isFree(io, home, state)) free.push(state.position);
+  const free: SessionState[] = [];
+  for (const { state } of states) if (await isFree(io, home, state)) free.push(state);
+  // A key can be long and a home can keep many positions: past the bound Claude Code shows the agent only a
+  // preview, so the line names each by its id alone there, as it did before keys (#374).
+  const line = (name: (named: NamedPosition) => string): string =>
+    `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => name(state)).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}${free.map((named) => ` ${takeBack(io.cli, { position: named.position, shown: name(named) })}`).join("")}`;
+  const named = line(positionName);
   return {
     kind: "line",
-    line: `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => state.position).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}${free.map((position) => ` ${takeBack(io.cli, position)}`).join("")}`,
+    line: named.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE ? named : line(({ position }) => position),
   };
 }
 
@@ -541,6 +548,7 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
         io.stdout(
           `${lostLines(found.lost)}${atWorkParagraph(io.cli, {
             position: found.state.position,
+            key: found.state.key,
             bound,
             resumed: found.input.source === "resume",
           })}\n`,
@@ -554,9 +562,9 @@ async function sessionStart(io: Io, args: readonly string[]): Promise<ExitCode> 
       // run (22 Dec 2026, #210).
       const homeLine =
         bound === undefined
-          ? sharedHomeLine(found.state.position)
+          ? sharedHomeLine(found.state)
           : found.input.session === undefined
-            ? boundHomeLine(found.state.position)
+            ? boundHomeLine(found.state)
             : undefined;
       // Printed first, so a bug in keeping the session as told costs it no more than the told list.
       io.stdout(
@@ -604,17 +612,19 @@ async function otherSessionLine(found: {
   if (await wasTold(home, state, input.session)) {
     return {
       kind: "stop",
-      line: `politburo: position ${state.position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`,
+      line: `politburo: position ${positionName(state)} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${positionName(state)}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`,
     };
   }
   const rejoin =
     input.source === "clear"
       ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
       : "To take the position, ask an owner of the topology for a fresh invite and join with it.";
-  const free = (await isFree(io, home, state)) ? ` ${takeBack(io.cli, state.position)}` : "";
+  const free = (await isFree(io, home, state))
+    ? ` ${takeBack(io.cli, { position: state.position, shown: positionName(state) })}`
+    : "";
   return {
     kind: "not_its_own",
-    line: `Politburo: position ${state.position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}${free}\n`,
+    line: `Politburo: position ${positionName(state)} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}${free}\n`,
   };
 }
 
@@ -633,8 +643,8 @@ async function isFree(io: Pick<Io, "machine" | "now">, home: string, state: Sess
   return !(await listenerRuns(io, home, state));
 }
 
-function takeBack(cli: string, position: string): string {
-  return `No listener for position ${position} runs on this machine: only if your person says this session is to take it, run \`${sessionCommand(cli, "join --again", position)}\`, which binds it to this session with no invite.`;
+function takeBack(cli: string, named: { readonly position: string; readonly shown: string }): string {
+  return `No listener for position ${named.shown} runs on this machine: only if your person says this session is to take it, run \`${sessionCommand(cli, "join --again", named.position)}\`, which binds it to this session with no invite.`;
 }
 
 function reportInText(cli: string, server: Server, unreadable: string | undefined): string {
@@ -670,7 +680,7 @@ async function keptText(
   // so the lines for the lost say so, as the tool-use hook's do, and do not contradict the stop that follows.
   const lost = lostLines(stop === undefined ? found.lost : stoppedAs(found.lost, state.position));
   if (stop !== undefined) {
-    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code, state.position), ""].join("\n");
+    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code, state), ""].join("\n");
   }
   const charters = await readCharters(home, state);
   // What the agent must see whatever the charter's length comes first, after the positions it lost.
@@ -893,7 +903,7 @@ async function keepPresent(io: Io, found: FoundKept): Promise<Present> {
     // call. No more heartbeats are sent, which would only be told to stop again.
     io.stderr(
       // The position is named, since the lines for a session's other positions can follow it (#250).
-      `politburo: this session ${stop.code === POSITION_RETIRED ? "must stop" : "was replaced"} (${visibleLine(stop.code)}): ${stopReason(stop.code, state.position)}. Stop working as position ${state.position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      `politburo: this session ${stop.code === POSITION_RETIRED ? "must stop" : "was replaced"} (${visibleLine(stop.code)}): ${stopReason(stop.code, state)}. Stop working as position ${positionName(state)}: send and ack nothing more as it, and do not arm its listener.\n`,
     );
     return { exit: HOOK_TELLS_AGENT, stop: "told" };
   }
@@ -1185,7 +1195,7 @@ async function tellListenerGone(
     const command = listenerCommand(io.cli, state.position);
     tell(
       hook === "tool-use"
-        ? `politburo: this session's listener for position ${state.position} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${command}\` under the Monitor tool.\n`
+        ? `politburo: this session's listener for position ${positionName(state)} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${command}\` under the Monitor tool.\n`
         : `politburo: your listener stopped. Run \`${command}\` under Monitor.\n`,
     );
     return "told";

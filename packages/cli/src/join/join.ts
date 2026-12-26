@@ -13,6 +13,7 @@ import {
   charterAgain,
   claimedHomeLine,
   listenerCommand,
+  positionName,
   replacedLines,
   reportInMailLine,
   sessionCommand,
@@ -138,8 +139,8 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     (await readBinding(home, state)) === undefined &&
     (await readStop(home, state)) === undefined
       ? redeemed.claim === undefined
-        ? sharedHomeLine(state.position)
-        : claimedHomeLine(io.cli, state.position)
+        ? sharedHomeLine(state)
+        : claimedHomeLine(io.cli, state)
       : undefined;
   if (homeLine !== undefined) output += `Politburo: ${homeLine}\n`;
   if (redeemed.earlier || homeLine !== undefined) output += "\n";
@@ -153,7 +154,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     text: output,
     json: false,
     taken: {
-      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} join again with the same invite to print what it says, which gives this session back with a new binding claim.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} join again with the same invite to print what it says, which gives this session back with a new binding claim.`,
       fields: { position: state.position },
     },
   });
@@ -317,14 +318,16 @@ async function printAgain(
   if (!given.take && (await listenerRuns(io, home, state))) {
     // The paragraph alone, as a refusal: the CLI knows only that a listener runs for the state and whether a
     // binding is kept, not whose the listener is, and the texts would have the reader arm one in its place.
-    io.stderr(`${atWorkParagraph(io.cli, { position: state.position, bound: await readBinding(home, state) })}\n`);
+    io.stderr(
+      `${atWorkParagraph(io.cli, { position: state.position, key: state.key, bound: await readBinding(home, state) })}\n`,
+    );
     return EXIT.refused;
   }
   // A claim that waits is another run's, a join's or enrol's that is binding its session or one of this command's
   // own whose output was cut: replacing it would leave that call's hook nothing to bind with.
   if (await claimWaits(home, state, io.now())) {
     return printAnswer(io, {
-      text: `Politburo: a binding claim for position ${state.position} waits for the tool call that printed it, made by a join, an enrol or this command less than ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes ago, so this binds nothing. Once that call has ended, run \`${sessionCommand(io.cli, "status", state.position)}\` to see whether it bound; if it did not, run this again after the claim has lapsed.\n\n${text}`,
+      text: `Politburo: a binding claim for position ${positionName(state)} waits for the tool call that printed it, made by a join, an enrol or this command less than ${BINDING_CLAIM_LIFETIME_MS / 60_000} minutes ago, so this binds nothing. Once that call has ended, run \`${sessionCommand(io.cli, "status", state.position)}\` to see whether it bound; if it did not, run this again after the claim has lapsed.\n\n${text}`,
       json: false,
     });
   }
@@ -369,7 +372,7 @@ async function joinedText(
   const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again, or \`${command(`join --again --${TAKE}`)}\` while a monitor this session armed for the position still runs.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
-    return [...replacedLines(stop.code, state.position), ""].join("\n");
+    return [...replacedLines(stop.code, state), ""].join("\n");
   }
   const before = [
     visibleLine(
@@ -378,7 +381,7 @@ async function joinedText(
         : `Politburo: this session joined workspace ${server.workspace} at ${origin}.`,
     ),
     visibleLine(
-      `It is position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
+      `It is position ${positionName(state)}: role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
     ),
     `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool.`,
     "",

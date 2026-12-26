@@ -293,6 +293,16 @@ function resultOf(answer: { readonly status: number; readonly body: unknown }): 
 }
 
 /** A workspace with the team applied by Ada, and a way to issue a code for, and enrol, each of its positions. */
+/** The key each position the tests apply was given, so a line that names a position key first can be built (#374). */
+const keyOfPosition = new Map<string, string>();
+const namedPosition = (position: string): { readonly position: string; readonly key: string } => {
+  const key = keyOfPosition.get(position);
+  if (key === undefined) throw new Error(`No key known for position ${position}`);
+  return { position, key };
+};
+/** A position as a line names it in prose, key first (#374). */
+const nameOf = (position: string): string => `${namedPosition(position).key} (id ${position})`;
+
 async function workspace(document: typeof TEAM | typeof TRIO = TEAM) {
   const world = server.world("acme");
   const applied = appliedTopologyAnswer.parse(
@@ -307,6 +317,7 @@ async function workspace(document: typeof TEAM | typeof TRIO = TEAM) {
   const positionOf = (key: string): string => {
     const found = applied.positions.find((position) => position.key === key);
     if (found === undefined) throw new Error(`No position ${key}`);
+    keyOfPosition.set(found.id, key);
     return found.id;
   };
   const issue = async (key: string): Promise<string> => {
@@ -377,7 +388,7 @@ const reportIn = (server: string): string =>
 const beforeCharter = (position: string): string =>
   [
     `Politburo: this session is enrolled in workspace acme at ${server.url}.`,
-    sharedHomeLine(position),
+    sharedHomeLine(namedPosition(position)),
     `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool.`,
     "",
     standingInstructions(CLI, position),
@@ -595,7 +606,7 @@ describe("hook session-start", () => {
     const named = await sessionStart(lead, { POLITBURO_POSITION: position });
     const ofSeveral = await sessionStart(both, { POLITBURO_POSITION: second });
 
-    const line = sharedHomeLine(position);
+    const line = sharedHomeLine(namedPosition(position));
     expect(alone.stdout.split("\n")).toContain(line);
     expect(alone.stdout.indexOf(line)).toBeLessThan(alone.stdout.indexOf("Its role charter"));
     // An empty variable names no position, as findState reads it.
@@ -605,8 +616,10 @@ describe("hook session-start", () => {
     expect(named.stdout).toBe(alone.stdout);
     expect(ofSeveral.exit).toBe(EXIT.ok);
     expect(ofSeveral.stdout).toContain("Its role charter");
-    expect(ofSeveral.stdout.split("\n")).toContain(sharedHomeLine(second));
-    expect(ofSeveral.stdout.indexOf(sharedHomeLine(second))).toBeLessThan(ofSeveral.stdout.indexOf("Its role charter"));
+    expect(ofSeveral.stdout.split("\n")).toContain(sharedHomeLine(namedPosition(second)));
+    expect(ofSeveral.stdout.indexOf(sharedHomeLine(namedPosition(second)))).toBeLessThan(
+      ofSeveral.stdout.indexOf("Its role charter"),
+    );
   });
 
   it("refuses a key in POLITBURO_POSITION, which takes an id alone, and calls nothing (the owners' ruling on #374)", async () => {
@@ -704,7 +717,7 @@ describe("hook session-start", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `Politburo: this session was replaced (session_replaced): a later session holds position ${position}.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
+      stdout: `Politburo: this session was replaced (session_replaced): a later session holds position ${nameOf(position)}.\nStop working as position ${nameOf(position)}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.\n`,
       stderr: "",
       calls: 0,
       started: [],
@@ -1067,13 +1080,13 @@ describe("hook tool-use", () => {
     expect(told).toEqual({
       exit: HOOK_TELLS_AGENT,
       stdout: "",
-      stderr: `politburo: this session must stop (session_position_retired): position ${position} is retired, by an apply or the end of its drain, and no session holds it again. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      stderr: `politburo: this session must stop (session_position_retired): position ${nameOf(position)} is retired, by an apply or the end of its drain, and no session holds it again. Stop working as position ${nameOf(position)}: send and ack nothing more as it, and do not arm its listener.\n`,
       calls: 0,
       started: [],
     });
     expect(started).toEqual({
       exit: EXIT.ok,
-      stdout: `Politburo: this session must stop (session_position_retired): position ${position} is retired, by an apply or the end of its drain, and no session holds it again.\nStop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.\n`,
+      stdout: `Politburo: this session must stop (session_position_retired): position ${nameOf(position)} is retired, by an apply or the end of its drain, and no session holds it again.\nStop working as position ${nameOf(position)}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.\n`,
       stderr: "",
       calls: 0,
       started: [],
@@ -1098,7 +1111,7 @@ describe("hook tool-use", () => {
     expect(told).toEqual({
       exit: HOOK_TELLS_AGENT,
       stdout: "",
-      stderr: `politburo: this session was replaced (session_replaced): a later session holds position ${position}. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener.\n`,
+      stderr: `politburo: this session was replaced (session_replaced): a later session holds position ${nameOf(position)}. Stop working as position ${nameOf(position)}: send and ack nothing more as it, and do not arm its listener.\n`,
       calls: 0,
       started: [],
     });
@@ -1144,7 +1157,7 @@ describe("the standing instructions", () => {
       `ack it as done with \`${CLI} ack <delivery> --done\``,
       "write where it stands in the system of record",
       "message whoever directs you with a pointer to that",
-      `Find whom you may send to, and their position ids, with \`${CLI} positions\``,
+      `Find whom you may send to with \`${CLI} positions\`; send to one by its key with \`${CLI} send --to <key>`,
       "adding `--kind inform` for one marked `may message`",
       `To escalate to a person, message the owners with \`${CLI} send --to-owners --kind inform\``,
       "a message to the owners is always an inform, and a directive to them is refused",
@@ -1224,11 +1237,11 @@ afterAll(() => {
 describe("binding a session to its position", () => {
   /** The line for a session not the position's; `free` when no stop is kept and no listener runs here for it (#380). */
   const otherLine = (position: string, cleared: boolean, free: "offered" | "none"): string =>
-    `Politburo: position ${position} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${
+    `Politburo: position ${nameOf(position)} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${
       cleared
         ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
         : "To take the position, ask an owner of the topology for a fresh invite and join with it."
-    }${free === "offered" ? ` No listener for position ${position} runs on this machine: only if your person says this session is to take it, run \`${CLI} join --again --position ${position}\`, which binds it to this session with no invite.` : ""}\n`;
+    }${free === "offered" ? ` No listener for position ${nameOf(position)} runs on this machine: only if your person says this session is to take it, run \`${CLI} join --again --position ${position}\`, which binds it to this session with no invite.` : ""}\n`;
   // The binding of the generation the home keeps now.
   const bindingIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-${generationIn(home, position)}.json`);
@@ -1242,7 +1255,7 @@ describe("binding a session to its position", () => {
   const movedIn = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.binding-moved.json`);
   const stopLine = (position: string): string =>
-    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`;
+    `politburo: position ${nameOf(position)} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${nameOf(position)}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`;
 
   it("leaves a state with no binding, as 0.1.0 and 0.2.0 kept, working as before for every session", async () => {
     const { enrol } = await workspace();
@@ -1307,7 +1320,7 @@ describe("binding a session to its position", () => {
     const byHand = await sessionStart(home);
     const named = await sessionStart(home, { POLITBURO_POSITION: position });
 
-    const line = sharedHomeLine(position);
+    const line = sharedHomeLine(namedPosition(position));
     expect([unbound.exit, unbound.stdout]).toEqual([EXIT.ok, enrolledText(charter, position)]);
     expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
     expect(bound.stdout).toBe(enrolledText(charter, position).replace(`${line}\n`, ""));
@@ -1315,7 +1328,7 @@ describe("binding a session to its position", () => {
     expect(bound.stdout).not.toContain("so any session that shares this home may be acting as it");
     // With no session id to compare, the hook cannot tell this session from another, but the binding still
     // says the position is one session's: it is told whose, as the kit's own step after enrol runs it by hand.
-    const toldWhose = enrolledText(charter, position).replace(line, boundHomeLine(position));
+    const toldWhose = enrolledText(charter, position).replace(line, boundHomeLine(namedPosition(position)));
     expect(toldWhose).not.toBe(enrolledText(charter, position));
     expect(noId.stdout).toBe(toldWhose);
     expect(byHand.stdout).toBe(toldWhose);
@@ -2261,7 +2274,7 @@ describe("telling a session its listener is gone (#255)", () => {
   const toldFile = (home: string, position: string): string =>
     join(home, "sessions", "acme", `${position}.listener-told.json`);
   const goneLine = (position: string): string =>
-    `politburo: this session's listener for position ${position} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${CLI} listen --position ${position}\` under the Monitor tool.\n`;
+    `politburo: this session's listener for position ${nameOf(position)} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${CLI} listen --position ${position}\` under the Monitor tool.\n`;
   /** The prompt hook's one line, short, since whatever it prints joins the conversation. */
   const promptLine = (position: string): string =>
     `politburo: your listener stopped. Run \`${CLI} listen --position ${position}\` under Monitor.\n`;
@@ -2334,8 +2347,8 @@ describe("telling a session its listener is gone (#255)", () => {
   const atWorkOnly = (text: string, position: string, bound: string | undefined): void => {
     const opening =
       bound === undefined
-        ? `Politburo: Position ${position} is bound to no session, but a session takes its mail on this machine, so this bound nothing: `
-        : `Politburo: Position ${position} is bound to session ${bound}, which takes its mail on this machine, so this bound nothing: `;
+        ? `Politburo: Position ${nameOf(position)} is bound to no session, but a session takes its mail on this machine, so this bound nothing: `
+        : `Politburo: Position ${nameOf(position)} is bound to session ${bound}, which takes its mail on this machine, so this bound nothing: `;
     expect(text.startsWith(opening)).toBe(true);
     expect(text.trimEnd().split("\n")).toHaveLength(1);
     expect(text).not.toContain("listen");
@@ -3636,6 +3649,7 @@ describe("telling a session its listener is gone (#255)", () => {
 
     it("is short, and in words of its own, not the tool-use hook's", () => {
       const position = "c3da29ec-286d-49f8-8aee-ba03cccdabd1";
+      keyOfPosition.set(position, "payments/lead");
       const command = `${CLI} listen --position ${position}`;
       expect(promptLine(position).length - command.length).toBeLessThanOrEqual(60);
       expect(goneLine(position)).not.toContain(promptLine(position).slice(0, 40));
@@ -3762,7 +3776,7 @@ describe("telling a session its listener is gone (#255)", () => {
       expect([firstPrompt.stdout, told.stdout]).toEqual(["", promptLine(position)]);
       // The earlier session, which was told the position, is told its binding moved, as after a fresh join.
       expect(earlier.exit).toBe(HOOK_TELLS_AGENT);
-      expect(earlier.stderr).toContain(`Stop working as position ${position}`);
+      expect(earlier.stderr).toContain(`Stop working as position ${nameOf(position)}`);
     });
 
     it("binds nothing while another session's listener runs on this machine, but with the option for it", async () => {
@@ -3835,7 +3849,7 @@ describe("telling a session its listener is gone (#255)", () => {
       expect([told.exit, told.stdout]).toEqual([EXIT.refused, ""]);
       atWorkOnly(told.stderr, position, undefined);
       expect(told.stderr).toContain(
-        `If that session is this one, after a compaction or because its binding claim lapsed before a hook took it, a monitor this session armed for position ${position} is still running among its background tasks, which is how to tell: then run \`${command}\`, which binds the position to this session and prints its texts again`,
+        `If that session is this one, after a compaction or because its binding claim lapsed before a hook took it, a monitor this session armed for position ${nameOf(position)} is still running among its background tasks, which is how to tell: then run \`${command}\`, which binds the position to this session and prints its texts again`,
       );
       expect(told.stderr).not.toContain("folder");
       expect(told.stderr).not.toMatch(/binding claim [0-9a-f]{32}/u);
@@ -3865,7 +3879,7 @@ describe("telling a session its listener is gone (#255)", () => {
       // Nothing the hook sees tells a resumed session's old listener from another session's, so the text claims
       // neither, and the session takes the position only on its person's word (third review).
       expect(resumed.stdout).toContain(
-        `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by, and nothing here tells whether the process that takes the mail is this session's old one or another session's: another session may have taken the position since, or this conversation may be open somewhere else. Only if your person says this session holds position ${position}, run \`${command}\`, which binds the position to this session and prints its texts again`,
+        `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by, and nothing here tells whether the process that takes the mail is this session's old one or another session's: another session may have taken the position since, or this conversation may be open somewhere else. Only if your person says this session holds position ${nameOf(position)}, run \`${command}\`, which binds the position to this session and prints its texts again`,
       );
       expect(resumed.stdout).toContain("Otherwise leave the position to the session at work, and tell your person.");
       expect(resumed.stdout).not.toContain("is its own");
@@ -3899,7 +3913,7 @@ describe("telling a session its listener is gone (#255)", () => {
       expect([bound.exit, bound.stderr]).toEqual([EXIT.ok, ""]);
       // Told where its agent sees it: on standard error, with the exit that hands it to the agent.
       expect(earlier.exit).toBe(HOOK_TELLS_AGENT);
-      expect(earlier.stderr).toContain(`Stop working as position ${position}`);
+      expect(earlier.stderr).toContain(`Stop working as position ${nameOf(position)}`);
     });
 
     it("offers a cleared session nothing while a claim for the position waits for its hook, and offers it once the claim has lapsed", async () => {
@@ -3960,7 +3974,7 @@ describe("telling a session its listener is gone (#255)", () => {
       expect([waiting.exit, waiting.stderr, waiting.calls]).toEqual([EXIT.ok, "", 0]);
       expect(waiting.stdout).toMatch(
         new RegExp(
-          `^Politburo: a binding claim for position ${position} waits for the tool call that printed it, `,
+          `^Politburo: a binding claim for position ${nameOf(position).replace(/[()]/gu, "\\$&")} waits for the tool call that printed it, `,
           "u",
         ),
       );
@@ -4023,7 +4037,7 @@ describe("a home that keeps several positions, none named", () => {
     `politburo: Several positions are kept in this home in workspace acme (${[...positions].sort().join(", ")}), and none is named, so the hooks cannot tell which is this session's and act as no position: carry on with this session's work, and tell the person who started it.\n`;
   /** `free`: the positions with no stop kept and no listener running here, each offered back (#380). */
   const everyLine = (positions: readonly string[], cleared: boolean, free: readonly string[]): string =>
-    `politburo: Every position in this home in workspace acme (${[...positions].sort().join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${
+    `politburo: Every position in this home in workspace acme (${[...positions].sort().map(nameOf).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${
       cleared
         ? "A session that was cleared is a new session: to take a position, ask an owner of the topology for a fresh invite and join with it."
         : "To take a position, ask an owner of the topology for a fresh invite and join with it."
@@ -4031,11 +4045,11 @@ describe("a home that keeps several positions, none named", () => {
       .sort()
       .map(
         (each) =>
-          ` No listener for position ${each} runs on this machine: only if your person says this session is to take it, run \`${CLI} join --again --position ${each}\`, which binds it to this session with no invite.`,
+          ` No listener for position ${nameOf(each)} runs on this machine: only if your person says this session is to take it, run \`${CLI} join --again --position ${each}\`, which binds it to this session with no invite.`,
       )
       .join("")}\n`;
   const stopLine = (position: string): string =>
-    `politburo: position ${position} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`;
+    `politburo: position ${nameOf(position)} in this home is now bound to another session, which joined as it after this one was told it. Stop working as position ${nameOf(position)}: send and ack nothing more as it, and do not arm its listener. To take it back while the topology still holds it, ask an owner of the topology for a fresh invite and join with it; once it is retired, ask them which position to staff instead.\n`;
   /** The line for a position the session lost, naming the ones it still holds, if any. */
   const lostLine = (position: string, ...held: readonly string[]): string =>
     `politburo: position ${position} in this home is no longer this session's: it was replaced there, or the position is now bound to another session. ${
@@ -4289,7 +4303,7 @@ describe("a home that keeps several positions, none named", () => {
 
     expect([call.exit, call.stderr]).toEqual([
       HOOK_TELLS_AGENT,
-      `politburo: this session's listener for position ${worker.position} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${CLI} listen --position ${worker.position}\` under the Monitor tool.\n${lostLine(lead.position, worker.position)}`,
+      `politburo: this session's listener for position ${nameOf(worker.position)} has stopped, or has not been heard from when it said it would be: it may have ended without a word. Arm it again: run \`${CLI} listen --position ${worker.position}\` under the Monitor tool.\n${lostLine(lead.position, worker.position)}`,
     ]);
   });
 
@@ -4537,7 +4551,7 @@ describe("a home that keeps several positions, none named", () => {
     expect(joined.stderr).not.toContain("could not be kept as told it");
     expect(joined.stderr).not.toContain("run the same join or enrol again");
     expect(joined.stderr).toContain(
-      `politburo: this session was replaced (session_replaced): a later session holds position ${worker.position}.`,
+      `politburo: this session was replaced (session_replaced): a later session holds position ${nameOf(worker.position)}.`,
     );
     expect(joined.stderr).toContain(lostLine(lead.position));
     expect(joined.stderr).not.toContain("Carry on as");
@@ -4847,6 +4861,68 @@ describe("a home that keeps several positions, none named", () => {
     writeFileSync(claimFile, earlier.replace(/"keptAt":\s*[0-9]+/, `"keptAt": ${now}`));
     const stale = await toolUseAs(home, bashCall("session-late", worker.stdout));
     expect([stale.exit, stale.stdout, stale.started]).toEqual([EXIT.ok, severalLine(positions), []]);
+  });
+
+  it("names every position by its id alone when their keys would take the line past what the agent is shown whole (#374)", async () => {
+    const { home, lead, worker } = await bothBound();
+    const positions = [lead.position, worker.position];
+    const folder = join(home, "sessions", "acme");
+    // A kept key is read as any string; two of 3,000 characters, each named twice, pass the bound.
+    for (const [position, letter] of [
+      [lead.position, "l"],
+      [worker.position, "w"],
+    ] as const) {
+      const file = join(folder, `${position}.json`);
+      writeFileSync(
+        file,
+        JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), key: `payments/${letter.repeat(3000)}` }),
+      );
+    }
+    const started = await start(home, "session-other", "startup");
+    const byId = everyLine(positions, false, positions)
+      .replaceAll(nameOf(lead.position), lead.position)
+      .replaceAll(nameOf(worker.position), worker.position);
+    expect(started.stdout).toBe(byId);
+    expect(started.stdout.length).toBeLessThanOrEqual(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
+  });
+
+  it("names each position by its key while the line is at the bound, and by its id alone one past it (#374)", async () => {
+    const { home, lead, worker } = await bothBound();
+    const positions = [lead.position, worker.position];
+    const folder = join(home, "sessions", "acme");
+    const keep = (position: string, key: string): void => {
+      const file = join(folder, `${position}.json`);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), key }));
+    };
+    // The worker's listener runs on this machine, so its key is named once, in the list, and the line can grow by one.
+    const state = z
+      .looseObject({ server: z.string(), generation: z.number() })
+      .parse(JSON.parse(readFileSync(join(folder, `${worker.position}.json`), "utf8")));
+    writeFileSync(
+      join(folder, `${worker.position}.listener.json`),
+      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position: worker.position, generation: state.generation, id: "run", until: now + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+    const bound = HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE;
+    /** The line as the hook makes it, each position named by the text given, without the prefix and the newline the bound leaves out. */
+    const lineNaming = (leadName: string, workerName: string): string =>
+      everyLine(positions, false, [lead.position])
+        .replaceAll(nameOf(lead.position), leadName)
+        .replaceAll(nameOf(worker.position), workerName)
+        .slice("politburo: ".length, -1);
+    const leadKey = "payments/lead";
+    const workerKey = `payments/${"w".repeat(bound - lineNaming(`${leadKey} (id ${lead.position})`, `payments/ (id ${worker.position})`).length)}`;
+    const keyed = (key: string): string =>
+      lineNaming(`${leadKey} (id ${lead.position})`, `${key} (id ${worker.position})`);
+    expect(keyed(workerKey).length).toBe(bound);
+    keep(lead.position, leadKey);
+    keep(worker.position, workerKey);
+    expect((await start(home, "session-other", "startup")).stdout).toBe(`politburo: ${keyed(workerKey)}\n`);
+
+    keep(worker.position, `${workerKey}w`);
+    expect(keyed(`${workerKey}w`).length).toBe(bound + 1);
+    expect((await start(home, "session-other", "startup")).stdout).toBe(
+      `politburo: ${lineNaming(lead.position, worker.position)}\n`,
+    );
   });
 
   it("passes over a state that does not read or is kept for another server, and says so of no state at all", async () => {

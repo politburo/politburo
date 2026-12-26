@@ -40,6 +40,11 @@ const commandId = (prefix: string): string => {
   return `${prefix}-${commands}`;
 };
 
+/** The key each position the tests apply was given, so a line that names a position key first can be built (#374). */
+const keyOfPosition = new Map<string, string>();
+/** A position as a line names it in prose, key first (#374). */
+const nameOf = (position: string): string => `${keyOfPosition.get(position) ?? "no key known"} (id ${position})`;
+
 function resultOf(answer: { readonly status: number; readonly body: unknown }): unknown {
   const body = answer.body;
   if (answer.status !== 200 || typeof body !== "object" || body === null || !("result" in body)) {
@@ -60,6 +65,7 @@ async function workspaceWithTopology() {
   const positionOf = (key: string): string => {
     const found = positions.find((position) => position.key === key);
     if (found === undefined) throw new Error(`No position ${key}`);
+    keyOfPosition.set(found.id, key);
     return found.id;
   };
   const invite = async (key: string): Promise<string> => {
@@ -226,9 +232,9 @@ describe("a home that holds two positions, each joined by its own session", () =
     expect((await first.heartbeat(leadBeat)).exit).toBe(EXIT.stop);
     const leadStopped = await first.toolUse("ok");
     expect([leadStopped.exit, leadStopped.started]).toEqual([EXIT.usage, []]);
-    expect(leadStopped.stderr).toContain(`a later session holds position ${lead}.`);
+    expect(leadStopped.stderr).toContain(`a later session holds position ${nameOf(lead)}.`);
     const leadResumed = await first.start("resume");
-    expect(leadResumed.stdout).toContain(`Stop working as position ${lead}:`);
+    expect(leadResumed.stdout).toContain(`Stop working as position ${nameOf(lead)}:`);
     expect(leadResumed.stdout).not.toContain(charterOf("worker"));
 
     // The worker carries on as itself.
@@ -264,10 +270,10 @@ describe("a home that holds two positions, each joined by its own session", () =
     expect([stopped.exit, stopped.started]).toEqual([EXIT.usage, []]);
     // Scoped to the position, since the lines for the session's other positions can follow (#250).
     expect(stopped.stderr).toContain(
-      `Stop working as position ${worker}: send and ack nothing more as it, and do not arm its listener.`,
+      `Stop working as position ${nameOf(worker)}: send and ack nothing more as it, and do not arm its listener.`,
     );
     const resumed = await second.start("resume");
-    expect(resumed.stdout).toContain(`Stop working as position ${worker}:`);
+    expect(resumed.stdout).toContain(`Stop working as position ${nameOf(worker)}:`);
     expect(resumed.stdout).not.toContain(charterOf("lead"));
 
     // The new worker and the lead each act as their own.

@@ -2288,6 +2288,11 @@ describe("a position named by its key (#374)", () => {
     expect(callsTo("list_positions")).toHaveLength(1);
     expect(bodyOf(callsTo("list_positions")[0])).toEqual({ topology: "build", after: 0 });
     expect(bodyOf(callsTo("issue_enrolment_code")[0])).toMatchObject({ position: worker });
+    // The prompt and the expiry line name the key first, then the id (#374).
+    expect(ran.stdout).toContain(
+      `You are invited to staff position payments/worker (id ${worker}) of topology build in a Politburo workspace.`,
+    );
+    expect(ran.stderr).toContain(`The code for position payments/worker (id ${worker}) expires at`);
   });
 
   it("end-drain takes a draining position's key, and issue-code then refuses the key, naming the version that retired it", async () => {
@@ -2324,6 +2329,13 @@ describe("a position named by its key (#374)", () => {
       `politburo: The position with the key payments/worker was retired at topology version 2, and no position holds the key now. To return any of its mail a cut-off end of its drain left, run politburo end-drain --topology build --position ${worker}.\n`,
     ]);
     expect(callsTo("end_drain")).toHaveLength(endedBefore);
+    // In another form of the CLI, the command it gives is in that form too (#374).
+    const npx = "npx -y @politburo/cli@1.2.3";
+    const inForm = await cli(["end-drain", "--topology", "build", "--position", "payments/worker"], { cli: npx });
+    expect(inForm.stderr).toBe(
+      `politburo: The position with the key payments/worker was retired at topology version 2, and no position holds the key now. To return any of its mail a cut-off end of its drain left, run ${npx} end-drain --topology build --position ${worker}.\n`,
+    );
+    expect(callsTo("end_drain")).toHaveLength(endedBefore);
     // The command the refusal gives runs as it is written, with the topology the owner named (#383).
     const given = /run politburo (end-drain .*)\.\n$/.exec(byKey.stderr)?.[1]?.split(" ") ?? [];
     expect(given).toEqual(["end-drain", "--topology", "build", "--position", worker]);
@@ -2341,7 +2353,7 @@ describe("a position named by its key (#374)", () => {
     expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
       EXIT.refused,
       "",
-      "politburo: No position of the topology has that key: politburo positions --as-person lists them.\n",
+      "politburo: No position of the topology has that key: politburo positions --as-person --topology build lists them.\n",
     ]);
     expect(callsTo("issue_enrolment_code")).toEqual([]);
   });
@@ -2354,10 +2366,10 @@ describe("a position named by its key (#374)", () => {
     const unread = await cli(["end-drain", "--topology", "build", "--position", "not an id"], { cli: npx });
 
     expect(unknown.stderr).toBe(
-      `politburo: No position of the topology has that key: ${npx} positions --as-person lists them.\n`,
+      `politburo: No position of the topology has that key: ${npx} positions --as-person --topology build lists them.\n`,
     );
     expect(unread.stderr).toBe(
-      `politburo: Name the position with --position <key or id>: ${npx} positions --as-person prints each position's key and id.\n`,
+      `politburo: Name the position with --position <key or id>: ${npx} positions --as-person --topology build prints each position's key and id.\n`,
     );
   });
 
@@ -2377,7 +2389,7 @@ describe("a position named by its key (#374)", () => {
     expect(pastCalls).toBe(0);
     expect([at.exit, at.stderr]).toEqual([
       EXIT.refused,
-      "politburo: No position of the topology has that key: politburo positions --as-person lists them.\n",
+      "politburo: No position of the topology has that key: politburo positions --as-person --topology build lists them.\n",
     ]);
     expect(callsTo("list_positions")).toHaveLength(1);
   });

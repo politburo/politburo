@@ -112,7 +112,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
             binding,
             stop: { code: stop.code },
           })}\n`
-        : `${[...replacedLines(stop.code, state.position), enrolled].join("\n")}\n`,
+        : `${[...replacedLines(stop.code, state), enrolled].join("\n")}\n`,
     );
     return EXIT.stop;
   }
@@ -144,7 +144,7 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
       : `${enrolled}\n${
           atWork
             ? [
-                atWorkParagraph(io.cli, { position: state.position, bound: undefined }),
+                atWorkParagraph(io.cli, { position: state.position, key: state.key, bound: undefined }),
                 bindingLine(binding, { again: taking, rerun: "taking" }),
               ].join("\n")
             : bindingLine(binding, { again, rerun: "plain" })

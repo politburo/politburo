@@ -66,9 +66,14 @@ export async function lookUpKeys(
     readonly keys: readonly string[];
     /** Who looks, which names the command that lists what it may name. */
     readonly caller: "session" | "person";
+    /**
+     * The session's own position, which the command printed names, since a
+     * home that keeps several sessions needs it to list theirs.
+     */
+    readonly session?: PositionId | undefined;
   },
 ): Promise<KeyLookup> {
-  const { server, credential, topology, keys, caller } = given;
+  const { server, credential, topology, keys, caller, session } = given;
   const ids = new Map<string, PositionId>();
   const retired = new Map<string, { readonly version: number; readonly id: PositionId }>();
   const wanted = new Set(keys);
@@ -122,8 +127,11 @@ export async function lookUpKeys(
       };
     }
     // The key is not repeated: no row holds it, so it may be a secret pasted in the wrong place.
+    // The command printed runs as given: an owner has just named the topology, and a session its own position.
     const listing =
-      caller === "person" ? `${io.cli} positions --as-person lists them` : `${io.cli} positions lists those you may`;
+      caller === "person"
+        ? `${io.cli} positions --as-person --topology ${visibleLine(topology)} lists them`
+        : `${io.cli} positions${session === undefined ? "" : ` --position ${session}`} lists those you may`;
     const among = caller === "person" ? "of the topology" : "you may address";
     return {
       kind: "refused",
