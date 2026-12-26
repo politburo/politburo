@@ -18,6 +18,7 @@ import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-o
 import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
+import { logPassedOver } from "../passed-over/passed-over.ts";
 import { holdLimit, holdReceive, ReceiveHolds } from "../receive-hold/receive-hold.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { waitSpent } from "../wait-spent/wait-spent.ts";
@@ -133,8 +134,7 @@ export class WorkspaceObject extends DurableObject {
           },
           {
             context,
-            passedOver: (mark) =>
-              logFault(`the workspace object's alarm, work due of kind ${mark.kind} for ${mark.position}`, mark.error),
+            passedOver: logPassedOver,
           },
         );
       }

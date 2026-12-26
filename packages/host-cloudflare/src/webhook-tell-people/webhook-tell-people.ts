@@ -8,6 +8,15 @@ export const WEBHOOK_TIMEOUT_MS = 10_000;
 export type WebhookFetch = (input: string, init: RequestInit) => Promise<Response>;
 
 /**
+ * What a webhook telling throws when the webhook did not take it, so the
+ * alarm's run logs it as a refused telling of its own and not as a fault: its
+ * message names only the status or the kind of error, never the address.
+ */
+export class WebhookRefused extends Error {
+  override readonly name: string = "WebhookRefused";
+}
+
+/**
  * Tells a person through a webhook: a `POST` to the deployment's address
  * whose body is the JSON `{"text": "..."}` and nothing else, since the chat
  * services the owners use take that key and have been tried with no other
@@ -44,7 +53,7 @@ export class WebhookTellPeople implements TellPeople {
 
   async tell(telling: Telling): Promise<void> {
     const address = this.#address.reveal();
-    if (!isHttpsUrl(address)) throw new Error("The webhook address is not an https URL");
+    if (!isHttpsUrl(address)) throw new WebhookRefused("The webhook address is not an https URL");
     const from = this.#workspace === undefined ? "Politburo" : `Politburo workspace ${this.#workspace}`;
     const body = JSON.stringify({ text: `${from}: ${telling.text}` });
     let response: Response;
@@ -59,11 +68,11 @@ export class WebhookTellPeople implements TellPeople {
     } catch (error) {
       // The platform's error may name the address, so only its kind goes on.
       const kind = error instanceof Error ? error.name : "unknown";
-      throw new Error(`The webhook could not be reached (${kind})`);
+      throw new WebhookRefused(`The webhook could not be reached (${kind})`);
     }
     await response.body?.cancel();
     if (response.status < 200 || response.status > 299) {
-      throw new Error(`The webhook answered ${response.status}`);
+      throw new WebhookRefused(`The webhook answered ${response.status}`);
     }
   }
 }

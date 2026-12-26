@@ -2,7 +2,13 @@ import { Secret, silentTellPeople } from "@politburo/core";
 import { describeTellPeopleContract, sampleTelling } from "@politburo/core/contract/tell-people";
 import { describe, expect, it } from "vitest";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
-import { tellPeopleFor, WEBHOOK_TIMEOUT_MS, type WebhookFetch, WebhookTellPeople } from "./webhook-tell-people.ts";
+import {
+  tellPeopleFor,
+  WEBHOOK_TIMEOUT_MS,
+  type WebhookFetch,
+  WebhookRefused,
+  WebhookTellPeople,
+} from "./webhook-tell-people.ts";
 
 // No test reaches a webhook: each gives the telling a fetch of its own, which
 // records what it was asked and answers as the test says.
@@ -101,6 +107,8 @@ describe("the webhook's telling", () => {
       );
 
       expect(refused.message).toBe(`The webhook answered ${status}`);
+
+      expect(refused).toBeInstanceOf(WebhookRefused);
     }
   });
 
@@ -127,6 +135,8 @@ describe("the webhook's telling", () => {
     );
 
     expect(refused.message).toBe("The webhook could not be reached (TypeError)");
+
+    expect(refused).toBeInstanceOf(WebhookRefused);
     expect(refused.cause).toBeUndefined();
     expect(`${refused.message} ${refused.stack ?? ""}`).not.toContain("secret-path");
   });
@@ -144,6 +154,8 @@ describe("the webhook's telling", () => {
     );
 
     expect(refused.message).toBe("The webhook could not be reached (TimeoutError)");
+
+    expect(refused).toBeInstanceOf(WebhookRefused);
     expect(Date.now() - started).toBeGreaterThanOrEqual(150);
   });
 
@@ -163,6 +175,8 @@ describe("the webhook's telling", () => {
       const refused = await refusal(webhook({ fetch, address }).tell(sampleTelling("build")));
 
       expect(refused.message).toBe("The webhook address is not an https URL");
+
+      expect(refused).toBeInstanceOf(WebhookRefused);
       expect(sent).toEqual([]);
     }
   });
