@@ -380,8 +380,8 @@ describe("an owner's end of a drain refused before the position was found", () =
     });
   });
 
-  it("by an owner who has since lost the role keeps the digest on the retry's refusal too", async () => {
-    // A refusal judged afresh on a retry is not stored, but is held to the same schema as one that is.
+  it("by an owner who has since lost the role is refused afresh with the code alone, and keeps no part of the id", async () => {
+    // A refusal judged afresh on a retry is neither stored nor answered with what it was judged for (#408).
     await endDrainDirect(PASTED, "ada", "end");
     // An owner may unbind their own role only while another owner remains.
     expect(
@@ -436,6 +436,38 @@ describe("an owner's end of a drain refused before the position was found", () =
     ).toMatchObject({ status: 200 });
 
     await expect(endDrainDirect(position === "worker" ? worker.position : position, person, "end")).rejects.toThrow();
+  });
+
+  // A digest that is not 64 lowercase hex digits is no SHA-256 the core wrote, so the read throws.
+  it.each([
+    ["63 digits", "a".repeat(63), "throws"],
+    ["65 digits", "a".repeat(65), "throws"],
+    ["upper case", "A".repeat(64), "throws"],
+    ["a letter past f", `${"a".repeat(63)}g`, "throws"],
+    ["64 lowercase hex digits", "a".repeat(64), "reads"],
+  ])("on a retry of a refusal whose kept digest has %s %s", async (_name, digest, ending) => {
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
+          "end",
+          "EndDrain",
+          JSON.stringify({
+            kind: "error",
+            error: { code: "position_unknown", positionDigest: digest, endedBy: "ada" },
+          }),
+          7_000,
+        ]),
+      ),
+    );
+
+    // Read, a digest of the right shape that is not the id's own is a retry for another position, which throws too:
+    // so the throws above are told from it by their words, or a schema that read any digest would pass them.
+    const thrown = await endDrainDirect(PASTED, "ada", "end").then(
+      () => "answered",
+      (error: unknown) => String(error),
+    );
+    expect(thrown.includes("was handled for another caller or position")).toBe(ending === "reads");
+    expect(thrown).not.toBe("answered");
   });
 
   it.each([

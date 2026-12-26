@@ -195,6 +195,37 @@ describe("an apply refused as topology_terminate_not_removed", () => {
     });
   });
 
+  // A digest that is not 64 lowercase hex digits is no SHA-256 the core wrote: read as one, every retry would be
+  // answered with the codes alone, so the read throws.
+  it.each([
+    ["63 digits", "a".repeat(63)],
+    ["65 digits", "a".repeat(65)],
+    ["upper case", "A".repeat(64)],
+    ["a letter past f", `${"a".repeat(63)}g`],
+  ])("throws on a retry when the kept digest has %s", async (_name, digest) => {
+    await storeOutcome("invalid", { code: "topology_invalid", issues: [{ code: "not_string" }], issuesDigest: digest });
+    await storeOutcome("drop", { code: "topology_terminate_not_removed", keyDigest: digest });
+
+    await expect(applyDirect("invalid", pastedFault)).rejects.toThrow();
+    await expect(applyDirect("drop", builders(2), [unremoved])).rejects.toThrow();
+  });
+
+  it("reads a kept digest of 64 lowercase hex digits", async () => {
+    // The control for the throws above: the same rows with a digest of the right shape read, and answer the codes.
+    const digest = "a".repeat(64);
+    await storeOutcome("invalid", { code: "topology_invalid", issues: [{ code: "not_string" }], issuesDigest: digest });
+    await storeOutcome("drop", { code: "topology_terminate_not_removed", keyDigest: digest });
+
+    expect(await applyDirect("invalid", pastedFault)).toEqual({
+      ok: false,
+      error: { code: "topology_invalid", issues: [{ code: "not_string" }] },
+    });
+    expect(await applyDirect("drop", builders(2), [unremoved])).toEqual({
+      ok: false,
+      error: { code: "topology_terminate_not_removed" },
+    });
+  });
+
   it("answers a retry of a refusal stored before #413, which keeps the key, as before", async () => {
     const kept = { code: "topology_terminate_not_removed", key: "politburo/kept" };
     await storeOutcome("drop", kept);
