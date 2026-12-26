@@ -79,7 +79,6 @@ async function cli(home: string, argv: readonly string[], env: Readonly<Record<s
       stdout += text;
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
     },
@@ -473,6 +472,38 @@ describe("a return", () => {
       ].join("\n"),
       stderr: "",
     });
+  });
+
+  it("shows the body's hidden characters as escapes, says how many on standard error, and --json gives it exactly", async () => {
+    const body = "Take\u202e the\u200b bug\u001b[2J";
+    const { lead } = await returnedToLead(body);
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+    const json = await cli(lead.home, ["fetch-return", returned.delivery, "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout.endsWith("\n\nTake\\u202e the\\u200b bug\\x1b[2J")).toBe(true);
+    // The body ends with no newline, so the line starts on one of its own where the two streams are shown together.
+    expect(ran.stderr).toBe(
+      "\npolitburo: the body holds 3 characters that do not show as sent, printed as escapes; fetch-return --json gives the text exactly.\n",
+    );
+    expect([json.exit, json.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(json.stdout).body).toBe(body);
+  });
+
+  it("says one escaped character in the singular, with no blank line after a body that ends with a newline", async () => {
+    const { lead } = await returnedToLead("Take\u00ad it.\n");
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect(ran.stdout.endsWith("\n\nTake\\u00ad it.\n")).toBe(true);
+    expect(ran.stderr).toBe(
+      "politburo: the body holds 1 character that does not show as sent, printed as escapes; fetch-return --json gives the text exactly.\n",
+    );
   });
 
   it("is printed whole as JSON by fetch-return --json", async () => {

@@ -122,7 +122,6 @@ switch (launch.kind) {
             });
           });
         },
-        stdoutIsTerminal: process.stdout.isTTY === true,
         stderr: (written) => process.stderr.write(written),
         home: homedir(),
         cwd: process.cwd(),

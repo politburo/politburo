@@ -112,6 +112,10 @@ const SESSION_SECTIONS: readonly Section[] = [
     text: `  read <delivery>
             Print a message: kind, sender, reference, then the body. The
             sender is named by its position's key, where the server gives it.
+            A character of the body that would not show as sent is printed
+            as an escape, on a terminal, a pipe or a file alike, and one
+            line on standard error says how many; --json gives the text
+            exactly.
   --ack     Then ack receipt, once the message is printed; a message that
             could not be printed is not acked, and one acked as done
             already is said to be so on standard error, but for --json.
@@ -126,7 +130,8 @@ const SESSION_SECTIONS: readonly Section[] = [
     text: `  fetch-return <delivery>
             Print a message this session sent that came back: kind,
             recipient, reference, when it was sent and returned and why,
-            then the body.
+            then the body, its hidden characters escaped as read prints
+            them, and said on standard error; --json gives the text exactly.
             Needs no ack.
 `,
   },

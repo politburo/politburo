@@ -160,7 +160,6 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
       io.stdout(text);
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
       written.push(text);

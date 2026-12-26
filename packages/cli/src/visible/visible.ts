@@ -41,8 +41,30 @@ export function visibleBody(text: string): string {
   return escaped(text, ESCAPED_BUT_TAB_AND_NEWLINE);
 }
 
-function escaped(text: string, pattern: RegExp): string {
+/** A body as `visibleBody` shows it, with how many of its characters it escaped. */
+export function visibleBodyCounted(text: string): { readonly text: string; readonly escaped: number } {
+  let count = 0;
+  const shown = escaped(text, ESCAPED_BUT_TAB_AND_NEWLINE, () => {
+    count += 1;
+  });
+  return { text: shown, escaped: count };
+}
+
+/**
+ * The line a command that printed a body writes on standard error when it
+ * escaped some of it (#425): a body is shown escaped wherever it goes, a
+ * terminal, a pipe or a file, since an agent's output is a pipe and the person
+ * watching it cannot see what it reads, so a script that needs the text as it
+ * was sent is told the way to it.
+ */
+export function escapedBodyNote(command: string, count: number): string {
+  const characters = count === 1 ? "1 character that does" : `${count} characters that do`;
+  return `politburo: the body holds ${characters} not show as sent, printed as escapes; ${command} --json gives the text exactly.`;
+}
+
+function escaped(text: string, pattern: RegExp, counted: () => void = () => {}): string {
   return text.replace(pattern, (character) => {
+    counted();
     const code = character.codePointAt(0) ?? 0;
     if (code < 0x80) return `\\x${code.toString(16).padStart(2, "0")}`;
     if (code <= 0xffff) return `\\u${hex4(code)}`;

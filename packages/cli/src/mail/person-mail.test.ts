@@ -107,7 +107,6 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
       io.stdout(text);
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
       written.push(text);
@@ -536,7 +535,7 @@ describe("read --as-person", () => {
     expect((await asAda(["ack", delivery])).stderr).toContain("delivery_receipt_already_acked");
   });
 
-  it("escapes control characters in the body on a terminal, as a session's read does", async () => {
+  it("escapes control characters in the body wherever the output goes, as a session's read does", async () => {
     const { enrol } = await workspace();
     const session = await enrol();
     await mailForAda(session, "Look\u001b[2J here.");
@@ -545,8 +544,12 @@ describe("read --as-person", () => {
     const piped = await asAda(["read", delivery]);
     const json = await asAda(["read", delivery, "--json"]);
 
-    expect(piped.stdout.endsWith("Look\u001b[2J here.")).toBe(true);
+    expect(piped.stdout.endsWith("Look\\x1b[2J here.")).toBe(true);
+    expect(piped.stderr).toBe(
+      "\npolitburo: the body holds 1 character that does not show as sent, printed as escapes; read --json gives the text exactly.\n",
+    );
     expect(json.stdout).toContain("Look\\u001b[2J here.");
+    expect(json.stderr).toBe("");
   });
 
   it("is refused as delivery_unknown, with a person's sentence, for a delivery not in their mailbox", async () => {

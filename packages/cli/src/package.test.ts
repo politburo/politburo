@@ -63,7 +63,6 @@ async function as(who: string, argv: readonly string[], env: Readonly<Record<str
       io.stdout(text);
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
       written.push(text);

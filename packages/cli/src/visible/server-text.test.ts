@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -76,7 +76,7 @@ type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: st
 async function cli(
   home: string,
   argv: readonly string[],
-  given: { readonly env?: Readonly<Record<string, string>>; readonly terminal?: boolean } = {},
+  given: { readonly env?: Readonly<Record<string, string>> } = {},
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -98,7 +98,6 @@ async function cli(
       stdout += text;
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: given.terminal === true,
     stderr: (text) => {
       stderr += text;
     },
@@ -119,8 +118,8 @@ async function cli(
   return { exit, stdout, stderr };
 }
 
-const asAda = (argv: readonly string[], terminal = false): Promise<Ran> =>
-  cli(join(root, "ada"), argv, { env: { POLITBURO_OWNER_TOKEN: ADA_TOKEN }, terminal });
+const asAda = (argv: readonly string[]): Promise<Ran> =>
+  cli(join(root, "ada"), argv, { env: { POLITBURO_OWNER_TOKEN: ADA_TOKEN } });
 
 /** What a scenario ran under hostile answers, and how many strings took the text. */
 type Seen = { readonly ran: Ran; readonly tainted: number };
@@ -178,8 +177,8 @@ function resultOf(answer: { readonly status: number; readonly body: unknown }): 
 type Session = { readonly position: string; readonly home: string };
 type World = { readonly lead: Session; readonly worker: Session };
 
-const asSession = (session: Session, argv: readonly string[], terminal = false): Promise<Ran> =>
-  cli(session.home, [...argv, "--position", session.position], { terminal });
+const asSession = (session: Session, argv: readonly string[]): Promise<Ran> =>
+  cli(session.home, [...argv, "--position", session.position]);
 
 /** `build` applied by Ada, with the CLI enrolled to each of its positions, as plain answers. */
 async function enrolled(): Promise<World> {
@@ -263,8 +262,9 @@ const KEPT_BY_REPORT_IN = ["position", "charters.topology"];
 /**
  * One scenario for each command that calls the server and each hook, each
  * running the command under hostile answers once a world is set up with plain
- * ones. `read` and `fetch-return` print to a terminal, since a body given to a
- * file or a program is written as it is, as the rule says.
+ * ones. Each runs once, with no word of whether its output is a terminal:
+ * `Io` gives a command no way to tell, so none can print differently to a pipe,
+ * where an agent reads (#425), and a test below holds the CLI's source to that.
  */
 /** What an owner's command that names a position by its key finds it by in the position list. */
 const FOUND_BY_KEY = ["positions.key", "positions.id"];
@@ -325,7 +325,7 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
   read: async (under) => {
     const world = await enrolled();
     const delivery = await mailToWorker(world);
-    return under(() => asSession(world.worker, ["read", delivery, "--ack"], true));
+    return under(() => asSession(world.worker, ["read", delivery, "--ack"]));
   },
   "fetch-return": async (under) => {
     const world = await enrolled();
@@ -335,7 +335,7 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
     const listed = await asSession(world.lead, ["inbox"]);
     const returned = /^(\S+) .* returned$/m.exec(listed.stdout)?.[1];
     if (returned === undefined) throw new Error(`The lead lists no return: ${listed.stdout}`);
-    return under(() => asSession(world.lead, ["fetch-return", returned], true));
+    return under(() => asSession(world.lead, ["fetch-return", returned]));
   },
   sent: async (under) => {
     const world = await enrolled();
@@ -550,5 +550,35 @@ describe("text a server gave", () => {
     for (const name of Object.keys(PRINTS_NO_TEXT_PLAINLY)) expect(serverCommandNames()).toContain(name);
     for (const name of Object.keys(KEPT_SCENARIOS)) expect(serverCommandNames()).not.toContain(name);
     for (const name of Object.keys(HOOKS_PRINTING_NO_TEXT)) expect(hookNames()).toContain(name);
+  });
+});
+
+// The walk above runs each command once, with no word of whether its output is
+// a terminal, and that is enough only while no command can tell: a command that
+// printed one way to a terminal and another to a pipe would be walked down one
+// branch alone, as `read` and `fetch-return` were until #425, when an agent,
+// whose output is a pipe, was given a body's hidden characters raw. `Io` gives
+// a command no such word, so the entry point alone reads a stream's `isTTY`,
+// and only standard input's, to tell a person typing from a pipe.
+describe("one run of each command covers every output (#425)", () => {
+  const SOURCE = join(import.meta.dirname, "..");
+
+  function sources(folder: string): readonly string[] {
+    return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) return sources(path);
+      return entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") ? [path] : [];
+    });
+  }
+
+  it("asks whether a stream is a terminal only in the entry point, and only of standard input", () => {
+    const asked = sources(SOURCE).flatMap((path) =>
+      readFileSync(path, "utf8")
+        .split("\n")
+        .filter((line) => /isTTY|isatty|hasColors|getWindowSize|columns/.test(line))
+        .map((line) => `${path.slice(SOURCE.length + 1)}: ${line.trim()}`),
+    );
+
+    expect(asked).toEqual(["main.ts: stdinIsTerminal: process.stdin.isTTY === true,"]);
   });
 });

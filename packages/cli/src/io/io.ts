@@ -55,8 +55,6 @@ export type Io = {
    * `stdout`, as `stdout` says.
    */
   readonly print: (text: string) => Promise<Printed>;
-  /** Whether standard output is a terminal, which reads control characters in text as commands to itself. */
-  readonly stdoutIsTerminal: boolean;
   readonly stderr: (text: string) => void;
   /** The user's home folder, under which the state folder sits unless `POLITBURO_HOME` moves it. */
   readonly home: string;

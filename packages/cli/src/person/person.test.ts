@@ -134,7 +134,6 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
       io.stdout(text);
       return Promise.resolve("written");
     },
-    stdoutIsTerminal: false,
     stderr: (text) => {
       stderr += text;
       written.push(text);
