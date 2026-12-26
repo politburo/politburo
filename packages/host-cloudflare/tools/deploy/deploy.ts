@@ -3,8 +3,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -158,9 +160,13 @@ export async function deploy(io: DeployIo): Promise<number> {
       : OWNER_TOKEN.test(readFileSync(tokenPath, "utf8").trim())
         ? undefined
         : `${tokenPath} does not hold an owner token of 32 visible characters or more.`
-    : dirname(tokenPath) === folder || existsSync(dirname(tokenPath))
+    : dirname(tokenPath) === folder
       ? undefined
-      : `${tokenPath} is in no folder that exists, so the owner token could not be kept there.`;
+      : !existsSync(dirname(tokenPath))
+        ? `${tokenPath} is in no folder that exists, so the owner token could not be kept there.`
+        : statSync(dirname(tokenPath)).isDirectory()
+          ? undefined
+          : `${dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`;
   if (tokenRefusal !== undefined) {
     io.err(tokenRefusal);
     return 1;
@@ -173,109 +179,153 @@ export async function deploy(io: DeployIo): Promise<number> {
     return 1;
   }
 
-  const secrets = await listSecrets(io, kept);
-  if (secrets.kind === "failed") {
-    io.err(`Wrangler could not list the Worker's secrets, so whether a Worker named ${name} exists is unknown:`);
-    io.err(secrets.out);
+  // From the list of secrets to the last secret written, one run at a time: two first runs that overlap would
+  // both find DEPLOYMENT_SECRET absent, and the later would replace a secret the other had already put to use,
+  // so every credential issued under it would stop checking. A lock on this machine cannot see another's, so
+  // the readme says two machines must not deploy one deployment at once.
+  const lock = takeLock({ folder, name });
+  if (lock.kind === "held") {
+    io.err(lock.message);
     return 1;
   }
-  if (before === undefined && secrets.kind === "listed" && !parsed.takeOver) {
-    io.err(
-      `A Worker named ${name} already exists in the account, and ${keptPath} keeps no deployment of it. Give --take-over to deploy this package over it, keeping whichever of its two secrets are already set.`,
-    );
-    return 1;
-  }
-  const set = secrets.kind === "listed" ? secrets.names : new Set<string>();
-
-  // Asked only at the address an earlier deploy from this machine recorded, never at one just given, which may
-  // be a mistyped domain or one the Worker does not yet serve: the owner token goes with the question. So a
-  // Worker taken over is not asked, and a Worker that does not exist has no version to ask and is sent no token.
-  if (secrets.kind === "listed" && before?.address !== undefined && existsSync(tokenPath)) {
-    const deployed = await deployedVersion({ io, address: before.address, tokenPath });
-    if (deployed !== undefined && compareReleaseVersions(io.version, deployed) < 0 && !parsed.older) {
+  try {
+    const secrets = await listSecrets(io, kept);
+    if (secrets.kind === "failed") {
+      io.err(`Wrangler could not list the Worker's secrets, so whether a Worker named ${name} exists is unknown:`);
+      io.err(secrets.out);
+      return 1;
+    }
+    if (before === undefined && secrets.kind === "listed" && !parsed.takeOver) {
       io.err(
-        `This package is ${io.version}, older than ${deployed}, the version the Worker says it runs. Give --older only to deploy it all the same.`,
+        `A Worker named ${name} already exists in the account, and ${keptPath} keeps no deployment of it. Give --take-over to deploy this package over it, keeping whichever of its two secrets are already set.`,
       );
       return 1;
     }
-  }
+    const set = secrets.kind === "listed" ? secrets.names : new Set<string>();
 
-  let progress: Progress = {
-    file: false,
-    worker: secrets.kind === "listed" ? "earlier" : "absent",
-    deploymentSecret: set.has("DEPLOYMENT_SECRET"),
-    ownerToken: set.has("OWNER_TOKEN"),
-  };
-  const fail = (what: string, detail: string): number => {
-    io.err(what);
-    if (detail !== "") io.err(detail);
-    io.err(leftBehind({ progress, keptPath, tokenPath }));
-    return 1;
-  };
-
-  if (kept.domain === undefined && before === undefined) {
-    io.out(
-      `Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.`,
-    );
-  }
-  writeKept({ folder, path: keptPath, kept });
-  progress = { ...progress, file: true };
-
-  // A fault from here on, such as Wrangler that cannot be started, still says what exists before it ends the run.
-  try {
-    const config = writeConfig({ io, folder, kept });
-    const inFolder = { cwd: folder };
-    const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
-    if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
-    progress = { ...progress, worker: "deployed" };
-    const at = intended ?? workersDevAddress(deployed.out);
-    writeKept({
-      folder,
-      path: keptPath,
-      kept: {
-        ...kept,
-        ...(at === undefined ? {} : { address: at }),
-        version: io.version,
-        ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
-      },
-    });
-
-    if (!progress.deploymentSecret) {
-      // 32 random bytes as hex, set from standard input, so the value is never in a file, an argument or the output.
-      const secret = Buffer.from(io.randomBytes(32)).toString("hex");
-      const put = await io.wrangler(["secret", "put", "DEPLOYMENT_SECRET", "--name", name, "--config", config], {
-        ...inFolder,
-        input: secret,
-      });
-      if (put.code !== 0) return fail("Wrangler did not set DEPLOYMENT_SECRET:", put.out);
-      progress = { ...progress, deploymentSecret: true };
+    // Asked only at the address an earlier deploy from this machine recorded, never at one just given, which may
+    // be a mistyped domain or one the Worker does not yet serve: the owner token goes with the question. So a
+    // Worker taken over is not asked, and a Worker that does not exist has no version to ask and is sent no token.
+    if (secrets.kind === "listed" && before?.address !== undefined && existsSync(tokenPath)) {
+      const deployed = await deployedVersion({ io, address: before.address, tokenPath });
+      if (deployed !== undefined && compareReleaseVersions(io.version, deployed) < 0 && !parsed.older) {
+        io.err(
+          `This package is ${io.version}, older than ${deployed}, the version the Worker says it runs. Give --older only to deploy it all the same.`,
+        );
+        return 1;
+      }
     }
-    if (!progress.ownerToken) {
-      const token = keptToken(io, tokenPath);
-      const put = await io.wrangler(["secret", "put", "OWNER_TOKEN", "--name", name, "--config", config], {
-        ...inFolder,
-        input: token,
-      });
-      if (put.code !== 0) return fail("Wrangler did not set OWNER_TOKEN:", put.out);
-      progress = { ...progress, ownerToken: true };
-    } else if (!existsSync(tokenPath)) {
+
+    let progress: Progress = {
+      file: false,
+      worker: secrets.kind === "listed" ? "earlier" : "absent",
+      deploymentSecret: set.has("DEPLOYMENT_SECRET"),
+      ownerToken: set.has("OWNER_TOKEN"),
+    };
+    const fail = (what: string, detail: string): number => {
+      io.err(what);
+      if (detail !== "") io.err(detail);
+      io.err(leftBehind({ progress, keptPath, tokenPath }));
+      return 1;
+    };
+
+    if (kept.domain === undefined && before === undefined) {
       io.out(
-        `OWNER_TOKEN was already set, and ${tokenPath} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
+        `Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.`,
       );
     }
+    writeKept({ folder, path: keptPath, kept });
+    progress = { ...progress, file: true };
 
-    // The token's file is named only when it holds the token: a token set before and kept elsewhere is not in it.
-    const tokenKept = existsSync(tokenPath);
-    io.out(`Deployed @politburo/host-cloudflare ${io.version} as ${name}${at === undefined ? "." : `, at ${at}.`}`);
-    io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenPath}` : ""}.`);
-    io.out(
-      `Next, apply a topology with @politburo/cli, with POLITBURO_URL=${at ?? "<the Worker's address>"} and POLITBURO_OWNER_TOKEN holding ${tokenKept ? "the token in that file" : "the owner token"}.`,
-    );
-    return 0;
+    // A fault from here on, such as Wrangler that cannot be started, still says what exists before it ends the run.
+    try {
+      const config = writeConfig({ io, folder, kept });
+      const inFolder = { cwd: folder };
+      const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
+      if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
+      progress = { ...progress, worker: "deployed" };
+      const at = intended ?? workersDevAddress(deployed.out);
+      writeKept({
+        folder,
+        path: keptPath,
+        kept: {
+          ...kept,
+          ...(at === undefined ? {} : { address: at }),
+          version: io.version,
+          ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
+        },
+      });
+
+      if (!progress.deploymentSecret) {
+        // 32 random bytes as hex, set from standard input, so the value is never in a file, an argument or the output.
+        const secret = Buffer.from(io.randomBytes(32)).toString("hex");
+        const put = await io.wrangler(["secret", "put", "DEPLOYMENT_SECRET", "--name", name, "--config", config], {
+          ...inFolder,
+          input: secret,
+        });
+        if (put.code !== 0) return fail("Wrangler did not set DEPLOYMENT_SECRET:", put.out);
+        progress = { ...progress, deploymentSecret: true };
+      }
+      if (!progress.ownerToken) {
+        const token = keptToken(io, tokenPath);
+        const put = await io.wrangler(["secret", "put", "OWNER_TOKEN", "--name", name, "--config", config], {
+          ...inFolder,
+          input: token,
+        });
+        if (put.code !== 0) return fail("Wrangler did not set OWNER_TOKEN:", put.out);
+        progress = { ...progress, ownerToken: true };
+      } else if (!existsSync(tokenPath)) {
+        io.out(
+          `OWNER_TOKEN was already set, and ${tokenPath} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
+        );
+      }
+
+      // The token's file is named only when it holds the token: a token set before and kept elsewhere is not in it.
+      const tokenKept = existsSync(tokenPath);
+      io.out(`Deployed @politburo/host-cloudflare ${io.version} as ${name}${at === undefined ? "." : `, at ${at}.`}`);
+      io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenPath}` : ""}.`);
+      io.out(
+        `Next, apply a topology with @politburo/cli, with POLITBURO_URL=${at ?? "<the Worker's address>"} and POLITBURO_OWNER_TOKEN holding ${tokenKept ? "the token in that file" : "the owner token"}.`,
+      );
+      return 0;
+    } catch (error) {
+      io.err(leftBehind({ progress, keptPath, tokenPath }));
+      throw error;
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+/** The lock a deploy holds in the deployment's folder, made with an exclusive create, so a second run never waits on it. */
+type Lock =
+  | { readonly kind: "taken"; readonly release: () => void }
+  | { readonly kind: "held"; readonly message: string };
+
+function takeLock({ folder, name }: { readonly folder: string; readonly name: string }): Lock {
+  const made = !existsSync(folder);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  chmodSync(folder, 0o700);
+  const path = join(folder, "deploy.lock");
+  try {
+    writeFileSync(path, `${JSON.stringify({ pid: process.pid })}\n`, { flag: "wx", mode: 0o600 });
   } catch (error) {
-    io.err(leftBehind({ progress, keptPath, tokenPath }));
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      return {
+        kind: "held",
+        message: `Another deploy of ${name} is running from this machine, since ${path} is held. Run again once it has ended; if no deploy of it is running, one was cut off, so remove the file and run again.`,
+      };
+    }
     throw error;
   }
+  return {
+    kind: "taken",
+    release: () => {
+      rmSync(path, { force: true });
+      // A folder this run made and left empty, as a refusal before anything was kept leaves it, goes too.
+      if (made && readdirSync(folder).length === 0) rmdirSync(folder);
+    },
+  };
 }
 
 async function dryRun(io: DeployIo, kept: Kept): Promise<number> {

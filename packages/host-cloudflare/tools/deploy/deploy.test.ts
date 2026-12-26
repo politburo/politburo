@@ -52,7 +52,7 @@ async function run(options: {
   readonly args: readonly string[];
   readonly version?: string;
   readonly at?: { readonly home: string; readonly packageFolder: string };
-  readonly answer?: (args: readonly string[]) => Answer;
+  readonly answer?: (args: readonly string[]) => Answer | Promise<Answer>;
   readonly fetch?: DeployIo["fetch"];
   /** Standard error's lines, given by a test whose run throws, which returns nothing to read them from. */
   readonly err?: string[];
@@ -85,7 +85,7 @@ async function run(options: {
         kept: existsSync(join(at.home, name, "deployment.json")),
         token: existsSync(join(at.home, name, "owner-token")),
       });
-      const given = answer(args);
+      const given = await answer(args);
       const run: WranglerRun = { code: given.code, out: given.out, stdout: given.stdout ?? given.out };
       return run;
     },
@@ -540,6 +540,21 @@ describe("a run that fails midway", () => {
     expect(result.err.join("\n")).toContain("no folder");
   });
 
+  it("refuses, before calling Wrangler, an owner token file whose folder is a file", async () => {
+    const at = folders();
+    const parent = join(at.home, "..", "a-file");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    writeFileSync(parent, "not a folder\n");
+    const result = await run({
+      at,
+      args: ["deploy", "--name", "my-team", "--owner-token-file", join(parent, "token")],
+    });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.kept).toBeUndefined();
+    expect(result.err.join("\n")).toContain(`${parent} is not a folder, so the owner token could not be kept in it.`);
+  });
+
   it("refuses, before calling Wrangler, an owner token file that holds no token", async () => {
     const at = folders();
     const file = join(at.home, "..", "short-token");
@@ -569,6 +584,67 @@ describe("a run that fails midway", () => {
     // Nothing after the warning says the token is in a file that does not exist.
     expect(result.out.join("\n")).not.toContain("the owner token in");
     expect(result.out.join("\n")).not.toContain("the token in that file");
+  });
+});
+
+describe("two runs at once", () => {
+  it("stops a second run while the first holds the lock, before it lists the secrets", async () => {
+    const at = folders();
+    let second: Awaited<ReturnType<typeof run>> | undefined;
+    const first = await run({
+      at,
+      args: ["deploy", "--name", "my-team"],
+      answer: async (args) => {
+        if (args[1] === "list") {
+          // The second run starts while the first is between its list of secrets and its writes.
+          second = await run({ at, args: ["deploy", "--name", "my-team"] });
+          return NO_WORKER;
+        }
+        return args[0] === "deploy" ? DEPLOYED : { code: 0, out: "✨ Success! Uploaded secret" };
+      },
+    });
+    expect(first.code).toBe(0);
+    expect(first.calls.map(words)).toEqual(["secret list", "deploy --config", "secret put", "secret put"]);
+    expect(second?.code).toBe(1);
+    expect(second?.calls).toEqual([]);
+    expect(second?.err.join("\n")).toContain(
+      `Another deploy of my-team is running from this machine, since ${join(at.home, "my-team", "deploy.lock")} is held.`,
+    );
+    expect(existsSync(join(at.home, "my-team", "deploy.lock"))).toBe(false);
+  });
+
+  it("lets go of the lock when a run fails, and when it faults, so the next run goes on", async () => {
+    const at = folders();
+    const lock = join(at.home, "my-team", "deploy.lock");
+    const failed = await run({
+      at,
+      args: ["deploy", "--name", "my-team"],
+      answer: (args) => (args[1] === "list" ? NO_WORKER : { code: 1, out: "✘ [ERROR] deploy failed" }),
+    });
+    expect(failed.code).toBe(1);
+    expect(existsSync(lock)).toBe(false);
+    const faulted = run({
+      at,
+      args: ["deploy", "--name", "my-team"],
+      err: [],
+      answer: (args) => {
+        if (args[0] === "deploy") throw new Error("Wrangler could not be started");
+        return NO_WORKER;
+      },
+    });
+    await expect(faulted).rejects.toThrow("Wrangler could not be started");
+    expect(existsSync(lock)).toBe(false);
+    expect((await run({ at, args: ["deploy", "--name", "my-team"] })).code).toBe(0);
+  });
+
+  it("stops at a lock a run cut off left, saying to remove it", async () => {
+    const at = folders();
+    mkdirSync(join(at.home, "my-team"), { recursive: true });
+    writeFileSync(join(at.home, "my-team", "deploy.lock"), "{}\n");
+    const result = await run({ at, args: ["deploy", "--name", "my-team"] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.err.join("\n")).toContain("remove the file and run again");
   });
 });
 
