@@ -45,6 +45,12 @@ export type SmokeSettings = {
   readonly ownerToken: string;
   /** Prints one line of the record. */
   readonly print: (line: string) => void;
+  /**
+   * Prints a line for the owner alone, apart from the record: what the Worker
+   * told only the owner, such as a missing directory. The record is for
+   * pasting into a pull request, and the repository is public.
+   */
+  readonly tellOwner: (line: string) => void;
   /** The pause between requests that must not overlap, in milliseconds; {@link PAUSE_MS} when absent. Tests shorten it. */
   readonly pauseMs?: number;
   /**
@@ -90,7 +96,7 @@ type AnswerSchema<T> = {
  * the base URL.
  */
 export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
-  const { workspace, ownerToken, print } = settings;
+  const { workspace, ownerToken, print, tellOwner } = settings;
   const pauseMs = settings.pauseMs ?? PAUSE_MS;
   const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, pauseMs));
   const now = settings.now ?? ((): number => performance.now());
@@ -448,10 +454,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   // The owner's first request creates the workspace, whatever its answer, so
   // once a step has passed it exists, and once the Worker answered it may.
   function footer(): void {
-    if (directoryMissing) {
-      print("");
-      print(DIRECTORY_MISSING_NOTE);
-    }
+    if (directoryMissing) tellOwner(DIRECTORY_MISSING_NOTE);
     if (mailLeft) {
       print("");
       print(

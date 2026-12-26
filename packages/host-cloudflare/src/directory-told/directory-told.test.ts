@@ -11,6 +11,8 @@ import { DIRECTORY_HEADER, DIRECTORY_MISSING, directoryMissingFor, withDirectory
 
 const ORIGIN = "https://politburo.invalid";
 const { DIRECTORY: _directory, ...withoutDirectory } = env;
+// A deployment from a checkout leaves `HOST_VERSION` unset, so no other part changes the answer's headers first.
+const { HOST_VERSION: _version, ...withNeither } = withoutDirectory;
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
 
 function ownerToken(): string {
@@ -45,6 +47,14 @@ function applyBuild(workspace: string, authorization: string): Request {
 describe("a deployment with no directory", () => {
   it("serves the owner as before, and tells the owner the class is missing", async () => {
     const applied = await told(worker.fetch(applyBuild("directory-none", `Owner ${ownerToken()}`), withoutDirectory));
+
+    expect(applied.status).toBe(200);
+    expect(applied.directory).toBe(DIRECTORY_MISSING);
+  });
+
+  it("tells the owner of a deployment with no host version too, whose answer's headers cannot change", async () => {
+    // The object's answer reaches the Worker with immutable headers; only a host version set first used to copy it.
+    const applied = await told(worker.fetch(applyBuild("directory-unversioned", `Owner ${ownerToken()}`), withNeither));
 
     expect(applied.status).toBe(200);
     expect(applied.directory).toBe(DIRECTORY_MISSING);
@@ -108,14 +118,29 @@ describe("withDirectoryMissing", () => {
   });
 
   it("copies an answer whose headers cannot change, keeping its status, headers and body", async () => {
-    const answer = Response.json({ result: 1 }, { status: 201, headers: { "x-kept": "yes" } });
-    Object.freeze(answer.headers);
+    // An answer from a Durable Object's `fetch` has immutable headers, as a workspace's does.
+    const answer = await directoryAnswer();
+    expect(() => answer.headers.set("x-probe", "1")).toThrow();
 
     const copied = withDirectoryMissing(answer, true);
 
-    expect(copied.status).toBe(201);
-    expect(copied.headers.get("x-kept")).toBe("yes");
+    expect(copied.status).toBe(404);
+    expect(copied.headers.get("content-type")).toBe(answer.headers.get("content-type"));
     expect(copied.headers.get(DIRECTORY_HEADER)).toBe(DIRECTORY_MISSING);
-    expect(await copied.json()).toEqual({ result: 1 });
+    expect(await copied.json()).toEqual({ error: { code: "route_unknown" } });
   });
 });
+
+describe("the directory's class", () => {
+  it("answers every request 404 route_unknown, since it holds nothing yet", async () => {
+    const answer = await directoryAnswer();
+
+    expect(answer.status).toBe(404);
+    expect(await answer.json()).toEqual({ error: { code: "route_unknown" } });
+  });
+});
+
+async function directoryAnswer(): Promise<Response> {
+  if (env.DIRECTORY === undefined) throw new Error("The test configuration binds DIRECTORY");
+  return env.DIRECTORY.get(env.DIRECTORY.idFromName("deployment")).fetch(request("/anything"));
+}

@@ -208,7 +208,12 @@ function slices(secret: string): readonly string[] {
   return [secret, secret.slice(0, 12), secret.slice(-12)];
 }
 
-type Ran = { readonly outcome: string; readonly out: string; readonly answers: readonly string[] };
+type Ran = {
+  readonly outcome: string;
+  readonly out: string;
+  readonly told: readonly string[];
+  readonly answers: readonly string[];
+};
 
 async function smoke(
   workspace: string,
@@ -221,6 +226,7 @@ async function smoke(
 ): Promise<Ran> {
   const answers: string[] = [];
   const lines: string[] = [];
+  const told: string[] = [];
   const clock = options.clock ?? setClock(0);
   const outcome = await runSmoke({
     fetch: clock.fetch(through(answers, options.change, options.deployment ?? "configured")),
@@ -229,9 +235,10 @@ async function smoke(
     workspace,
     ownerToken: OWNER_TOKEN,
     print: (line) => lines.push(line),
+    tellOwner: (line) => told.push(line),
     ...(options.pauseMs === undefined ? {} : { pauseMs: options.pauseMs }),
   });
-  return { outcome, out: lines.join("\n"), answers };
+  return { outcome, out: lines.join("\n"), told, answers };
 }
 
 function rows(out: string): readonly string[] {
@@ -319,32 +326,38 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     }
   }, 30_000);
 
-  it("passes every step on a deployment with no directory, and tells its owner the class is missing and what to add", async () => {
-    const { outcome, out } = await smoke("smoke-no-directory", { pauseMs: QUICK_PAUSE_MS, deployment: "no_directory" });
+  it("passes every step on a deployment with no directory, and tells its owner apart from the record what to add", async () => {
+    const { outcome, out, told } = await smoke("smoke-no-directory", {
+      pauseMs: QUICK_PAUSE_MS,
+      deployment: "no_directory",
+    });
 
     expect(outcome).toBe("passed");
     expect(out).toContain("All 20 steps passed.");
-    expect(out.split("\n").filter((line) => line === DIRECTORY_MISSING_NOTE)).toHaveLength(1);
+    expect(told).toEqual([DIRECTORY_MISSING_NOTE]);
+    // The record is pasted into a public pull request, and the header is the owner's alone.
+    expect(out).not.toContain("DIRECTORY");
     expect(DIRECTORY_MISSING_NOTE).toContain('{ "name": "DIRECTORY", "class_name": "DirectoryObject" }');
     expect(DIRECTORY_MISSING_NOTE).toContain('{ "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] }');
   }, 30_000);
 
   it("says nothing of the directory on a deployment that has it", async () => {
-    const { out } = await smoke("smoke-directory-held", { pauseMs: QUICK_PAUSE_MS });
+    const { out, told } = await smoke("smoke-directory-held", { pauseMs: QUICK_PAUSE_MS });
 
-    expect(out).not.toContain(DIRECTORY_MISSING_NOTE);
+    expect(told).toEqual([]);
     expect(out).not.toContain("DIRECTORY");
   }, 30_000);
 
   it("says the directory is missing when a run stops early, since nothing else shows it", async () => {
-    const { outcome, out } = await smoke("smoke-no-directory-stops", {
+    const { outcome, out, told } = await smoke("smoke-no-directory-stops", {
       pauseMs: QUICK_PAUSE_MS,
       deployment: "no_directory",
       change: { kind: "fault", index: 1 },
     });
 
     expect(outcome).toBe("failed");
-    expect(out).toContain(DIRECTORY_MISSING_NOTE);
+    expect(told).toEqual([DIRECTORY_MISSING_NOTE]);
+    expect(out).not.toContain("DIRECTORY");
   }, 30_000);
 
   it("reads the header the Worker names", () => {
