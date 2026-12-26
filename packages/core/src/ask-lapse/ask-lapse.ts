@@ -184,8 +184,9 @@ export async function markUnasked(
  * afresh from the binding, as {@link markUnasked} says: the report-in
  * handlers' write-side rows, written in the binding's own transaction, so a
  * call cut off once the binding commits still leaves its mail to be judged
- * (the gap recorded on #14). Wake is asked for the mark by the caller rule's
- * contact that follows, which finds it; a call cut off before that leaves the
+ * (the gap recorded on #14). Wake is asked for the mark by the contact the
+ * report-in route records after it (`heardFrom`, since a report-in has no
+ * token and so no caller rule), which finds it; a call cut off before that leaves the
  * mark for the next call that finds it to ask of wake, as a send's or a
  * listener's does.
  */
