@@ -52,7 +52,7 @@ The Worker can tell a person when a position's mail has waited with no session a
 npx wrangler@4.173.1 secret put TELL_WEBHOOK_URL --name my-team
 ```
 
-Run it from a folder of its own, such as an empty one, since Wrangler reads a `wrangler.json` or `.env` in the folder it runs in and could take another project's account from it; with a login that reaches more than one account, name the deployment's with `CLOUDFLARE_ACCOUNT_ID`. A later deploy keeps the secret. A change takes effect within about five minutes, not at once, since a workspace already running keeps its settings until the platform starts it again. Remove the secret with `npx wrangler@4.173.1 secret delete TELL_WEBHOOK_URL --name my-team` to stop the tellings, and if the address leaked, replace it at the chat service as well: until the change takes effect, the Worker may still post to it.
+Run it from a folder outside any other project, since Wrangler reads a `wrangler.json` in the folder it runs in or in any folder above it, and a `.env` in the folder it runs in, and could take another project's account from either; with a login that reaches more than one account, name the deployment's with `CLOUDFLARE_ACCOUNT_ID`. A later deploy keeps the secret. A change takes effect within about five minutes, not at once, since a workspace already running keeps its settings until the platform starts it again. Remove the secret with `npx wrangler@4.173.1 secret delete TELL_WEBHOOK_URL --name my-team` to stop the tellings, and if the address leaked, replace it at the chat service as well: until the change takes effect, the Worker may still post to it.
 
 ## When a run stops partway
 
