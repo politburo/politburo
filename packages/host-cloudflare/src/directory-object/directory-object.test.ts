@@ -117,12 +117,44 @@ describe("the deployment's directory", () => {
   it("refuses to open when it records a step the code does not have", async () => {
     const stub = newDirectory();
     await stub.addPerson({ name: "Alice", workspaces: 0 });
-    await sql(stub, "INSERT INTO directory_schema_steps (step, statements) VALUES (2, '[]')");
+    const [last] = await sql(stub, "SELECT max(step) AS step FROM directory_schema_steps");
+    await sql(stub, "INSERT INTO directory_schema_steps (step, statements) VALUES (?, '[]')", [Number(last?.step) + 1]);
 
     // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
     await expect(runInDurableObject(stub, (instance: DirectoryObject) => instance.person("p-anyone"))).rejects.toThrow(
       "does not have",
     );
+  });
+
+  it("notes a workspace once, made by the owner, keeps a maker noted before, and reads it after an eviction", async () => {
+    const stub = newDirectory();
+
+    expect(await stub.workspace("build-ws")).toBeUndefined();
+    await stub.noteWorkspace("build-ws");
+    await stub.noteWorkspace("build-ws");
+    await sql(stub, "INSERT INTO workspaces (name, maker) VALUES ('made-ws', 'p-ben')");
+    await stub.noteWorkspace("made-ws");
+    await evictDurableObject(stub);
+
+    expect(await stub.workspace("build-ws")).toEqual({});
+    expect(await stub.workspace("made-ws")).toEqual({ maker: "p-ben" });
+    expect(await stub.workspace("other-ws")).toBeUndefined();
+    expect(await sql(stub, "SELECT name, maker FROM workspaces ORDER BY name")).toEqual([
+      { name: "build-ws", maker: null },
+      { name: "made-ws", maker: "p-ben" },
+    ]);
+  });
+
+  it("notes no workspace under an empty name or one that is not well formed", async () => {
+    const stub = newDirectory();
+    expect(await stub.workspace("build-ws")).toBeUndefined();
+
+    for (const name of ["", "ws-\uD800"]) {
+      await expect(
+        runInDurableObject(stub, (instance: DirectoryObject) => instance.noteWorkspace(name)),
+      ).rejects.toThrow("well formed");
+    }
+    expect(await sql(stub, "SELECT name FROM workspaces")).toEqual([]);
   });
 
   it("keeps nothing secret: no part of a person's token is in any value of any table, and no column holds a hash or a key", async () => {

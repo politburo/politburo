@@ -14,7 +14,12 @@ import {
   type TellPeople,
   unavailableRunner,
 } from "@politburo/core";
-import { DeploymentIdentity, DirectoryUnavailable } from "../deployment-identity/deployment-identity.ts";
+import {
+  DeploymentIdentity,
+  DirectoryUnavailable,
+  NOTED_ROUTES,
+  routeOf,
+} from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
@@ -90,6 +95,17 @@ export class WorkspaceObject extends DurableObject {
    * A workspace never opened is opened only by the owner, read without the
    * directory, so no person token reaches the directory for a workspace that
    * is not there.
+   *
+   * Once the core has answered a call on one of the {@link NOTED_ROUTES}
+   * with 200, the workspace is noted in the directory (#420 part 3b), so
+   * removal can find every workspace a person may hold a role in: a 200
+   * there means a topology is applied. The note comes after the answer, so a
+   * crash between the two loses it, and the next such call notes it again;
+   * a directory that cannot note it now is logged as a notice and the answer
+   * still goes out, which an owner's apply while the directory is down
+   * meets, and the next call notes it. An owner's bind or unbind waited for
+   * the directory before the core was called, so a role is bound only where
+   * the directory answered a moment before.
    */
   override async fetch(request: Request): Promise<Response> {
     try {
@@ -100,13 +116,18 @@ export class WorkspaceObject extends DurableObject {
         return routeUnknown();
       }
       await openWorkspace(this.storage, { at: callContext().now });
-      return await holdReceive({
+      const route = routeOf(request);
+      const response = await holdReceive({
         ask: await askFor(request, host),
         holds: this.holds,
         limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
         spent,
         signal: request.signal,
       });
+      if (route !== undefined && NOTED_ROUTES.has(route) && response.status === 200) {
+        await this.#note(this.#workspace());
+      }
+      return response;
     } catch (error) {
       if (!(error instanceof DirectoryUnavailable)) {
         logFault("the workspace object", error);
@@ -195,6 +216,24 @@ export class WorkspaceObject extends DurableObject {
     return tables.length > 0;
   }
 
+  // Notes the workspace in the directory, where the deployment has one. A
+  // note it cannot write now is told as a notice, not a fault: the core's
+  // answer stands, and the next call on a noted route writes it.
+  async #note(workspace: WorkspaceId): Promise<void> {
+    const { DIRECTORY } = this.env;
+    if (DIRECTORY === undefined) return;
+    try {
+      await DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)).noteWorkspace(workspace);
+    } catch (error) {
+      logNotice({
+        where: "the workspace object",
+        what: "the deployment's directory could not note this workspace; the next apply, bind or unbind notes it",
+        error,
+        ending: "plain",
+      });
+    }
+  }
+
   #owner(): OwnerIdentity {
     const { OWNER_TOKEN, OWNER_PERSON_ID } = this.env;
     return new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID });
@@ -222,6 +261,7 @@ export class WorkspaceObject extends DurableObject {
             error: first,
             ending: "plain",
           }),
+        workspace,
       }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,

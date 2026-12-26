@@ -9,6 +9,15 @@ export const DIRECTORY_NAME = "deployment";
 /** A person the directory holds, as identity reads them: their generation, and whether they were removed. */
 export type DirectoryPerson = { readonly generation: number; readonly removed: boolean };
 
+/**
+ * A workspace the directory has noted: who made it, where that is someone
+ * other than the deployment's owner. Absent means the owner, the only one who
+ * can make a workspace until the step with who may make a workspace, and so
+ * the maker of every workspace made before the note existed (the owners'
+ * ruling on PR #409).
+ */
+export type DirectoryWorkspace = { readonly maker?: string };
+
 /** A person just added: the id the directory made, and the generation their first token names. */
 export type AddedPerson = { readonly id: string; readonly generation: number };
 
@@ -23,6 +32,14 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
       generation INTEGER NOT NULL CHECK (generation >= 1),
       removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
       workspaces INTEGER NOT NULL CHECK (workspaces >= 0)
+    ) STRICT`,
+  ],
+  // The note of each workspace a person's request reaches (#420 part 3b), so
+  // removal can find every workspace it must look in.
+  [
+    `CREATE TABLE workspaces (
+      name TEXT PRIMARY KEY,
+      maker TEXT CHECK (maker IS NULL OR length(maker) > 0)
     ) STRICT`,
   ],
 ];
@@ -62,6 +79,27 @@ export class DirectoryObject extends DurableObject {
       const [row] = await tx.query("SELECT generation, removed FROM people WHERE id = ?", [id]);
       return row === undefined ? undefined : personOf(row);
     });
+  }
+
+  /** The workspace the directory noted under `name`, or absent for one it never noted. */
+  async workspace(name: string): Promise<DirectoryWorkspace | undefined> {
+    return this.#open(async (tx) => {
+      const [row] = await tx.query("SELECT maker FROM workspaces WHERE name = ?", [name]);
+      return row === undefined ? undefined : workspaceOf(row);
+    });
+  }
+
+  /**
+   * Notes the workspace `name`, made by the deployment's owner, unless it is
+   * noted already, whose maker it keeps: who made a workspace is a fact, and
+   * a second note changes nothing. Safe to call again, which is how a note
+   * that a crash lost is written by the next call that notes.
+   */
+  async noteWorkspace(name: string): Promise<void> {
+    if (name.length === 0 || !name.isWellFormed()) {
+      throw new Error("A workspace is noted only under a name that is not empty and is well formed");
+    }
+    await this.#open((tx) => tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]));
   }
 
   /**
@@ -125,4 +163,13 @@ function personOf(row: StorageRow): DirectoryPerson {
   if (removed !== 0 && removed !== 1)
     throw new Error("A person's row in the directory holds a removal that is not one");
   return { generation, removed: removed === 1 };
+}
+
+function workspaceOf(row: StorageRow): DirectoryWorkspace {
+  const { maker } = row;
+  if (maker === null) return {};
+  if (typeof maker !== "string" || maker.length === 0) {
+    throw new Error("A workspace's row in the directory holds a maker that is not one");
+  }
+  return { maker };
 }

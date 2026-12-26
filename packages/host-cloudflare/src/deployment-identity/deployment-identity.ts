@@ -1,12 +1,29 @@
 import { type Caller, type Identity, type PersonStanding, Secret } from "@politburo/core";
-import type { DirectoryPerson } from "../directory-object/directory-object.ts";
+import type { DirectoryPerson, DirectoryWorkspace } from "../directory-object/directory-object.ts";
 import { afterThrow } from "../object-call/object-call.ts";
 import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 
-/** What identity asks the directory: the person it holds under an id, or absent. */
+/** What identity asks the directory: the person it holds under an id, and the workspace it noted under a name. */
 export interface PeopleDirectory {
   person(id: string): Promise<DirectoryPerson | undefined>;
+  workspace(name: string): Promise<DirectoryWorkspace | undefined>;
+}
+
+/**
+ * The routes on which the deployment owner's call waits on the directory,
+ * and after whose answer the workspace's object notes the workspace (#420
+ * part 3b): a person comes to hold a role in a topology only through one of
+ * them, so a workspace noted after each is one removal can find. Every other
+ * route of the owner's, and every session's, never reaches the directory.
+ */
+export const NOTED_ROUTES: ReadonlySet<string> = new Set(["apply_topology", "bind_role", "unbind_role"]);
+
+const ROUTE = /^\/v1\/(?<operation>[a-z_]+)$/;
+
+/** The route a request to the workspace's object names, as the core reads it, or absent for none. */
+export function routeOf(request: Request): string | undefined {
+  return ROUTE.exec(new URL(request.url).pathname)?.groups?.operation;
 }
 
 /**
@@ -27,11 +44,14 @@ export class DirectoryUnavailable extends Error {
   }
 }
 
-// Until makers are recorded, every workspace is the deployment owner's (the
-// owners' ruling on PR #409): the owner starts a topology anywhere and makes
-// workspaces, and a person does neither.
+// The owner makes workspaces, and a person does not until `person add` says
+// what they may. Who starts a topology in a workspace is its maker's, which
+// the directory holds; the owner's standing off the routes that read it, and
+// a person's, are fixed.
 const OWNER_STANDING: PersonStanding = { startsTopology: "yes", makesWorkspaces: "yes" };
+const OWNER_UNKNOWN: PersonStanding = { startsTopology: "unknown", makesWorkspaces: "yes" };
 const PERSON_STANDING: PersonStanding = { startsTopology: "no", makesWorkspaces: "no" };
+const PERSON_MAKER: PersonStanding = { startsTopology: "yes", makesWorkspaces: "no" };
 
 // The scheme in any case, then the token, as the owner's is read.
 const PERSON = /^person +(?<token>\S+)$/i;
@@ -55,9 +75,18 @@ const NOBODY: Caller = { kind: "none" };
  * earlier generation or of a person removed, and every person token where
  * the deployment has no directory, as before there was one.
  *
- * Every person comes with a standing. Only a person token's request reaches
- * the directory, so no session and none of the owner's calls wait on it;
- * while it cannot answer, `identify` throws {@link DirectoryUnavailable}.
+ * Every person comes with a standing. A person token's request reaches the
+ * directory, and so does the owner's on the {@link NOTED_ROUTES} alone, so no
+ * session and no other call of the owner's waits on it. There the owner may
+ * start a topology when the workspace's maker is the owner, whom an absent
+ * note or maker means, or a person removed or never held, since the right
+ * then passes to the owner (the owners' ruling on PR #409); a person may
+ * when they are its maker. While the directory cannot answer, an owner's
+ * apply is told the standing is `unknown`, which the core refuses as a wait
+ * only where the owner holds no owner's role in the topology, so an owner
+ * applies again to a topology that exists; an owner's bind or unbind, and
+ * every person token's request, throw {@link DirectoryUnavailable}, so no
+ * role is bound or unbound in a workspace the directory has not noted.
  */
 export class DeploymentIdentity implements Identity {
   readonly #owner: OwnerIdentity;
@@ -65,6 +94,7 @@ export class DeploymentIdentity implements Identity {
   readonly #deploymentSecret: Secret<string> | undefined;
   readonly #directory: (() => PeopleDirectory) | undefined;
   readonly #askingAgain: (first: unknown) => void;
+  readonly #workspace: string;
 
   constructor(given: {
     readonly owner: OwnerIdentity;
@@ -79,17 +109,21 @@ export class DeploymentIdentity implements Identity {
      * calls. Identity logs nothing itself; the workspace's object logs it.
      */
     readonly askingAgain: (first: unknown) => void;
+    /** The workspace whose object asks, by the name the directory notes it under. */
+    readonly workspace: string;
   }) {
     this.#owner = given.owner;
     this.#ownerPersonId = given.ownerPersonId;
     this.#deploymentSecret = given.deploymentSecret;
     this.#directory = given.directory;
     this.#askingAgain = given.askingAgain;
+    this.#workspace = given.workspace;
   }
 
   async identify(request: Request): Promise<Caller> {
+    const route = routeOf(request);
     const owner = await this.#owner.identify(request);
-    if (owner.kind === "person") return { kind: "person", id: owner.id, standing: OWNER_STANDING };
+    if (owner.kind === "person") return { kind: "person", id: owner.id, standing: await this.#ownerStanding(route) };
     const presented = PERSON.exec(request.headers.get("authorization") ?? "")?.groups?.token;
     const directory = this.#directory;
     if (presented === undefined || directory === undefined) return NOBODY;
@@ -99,24 +133,51 @@ export class DeploymentIdentity implements Identity {
     }
     const subject = await (await PersonTokenKey.derive(secret)).verify(new Secret(presented));
     if (subject === undefined || subject.person === this.#ownerPersonId) return NOBODY;
-    const held = await heldBy({ directory, askingAgain: this.#askingAgain }, subject.person);
+    const held = await this.#ask((asked) => asked.person(subject.person));
     if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
-    return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+    if (route !== "apply_topology") return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+    const made = await this.#ask((asked) => asked.workspace(this.#workspace));
+    return {
+      kind: "person",
+      id: subject.person,
+      standing: made?.maker === subject.person ? PERSON_MAKER : PERSON_STANDING,
+    };
+  }
+
+  // The owner's standing: asked of the directory on the noted routes alone,
+  // and without one, as before there was one.
+  async #ownerStanding(route: string | undefined): Promise<PersonStanding> {
+    if (this.#directory === undefined || route === undefined || !NOTED_ROUTES.has(route)) return OWNER_STANDING;
+    try {
+      const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
+      if (maker === undefined) return OWNER_STANDING;
+      const held = await this.#ask((asked) => asked.person(maker));
+      return held === undefined || held.removed ? OWNER_STANDING : { ...OWNER_STANDING, startsTopology: "no" };
+    } catch (error) {
+      if (error instanceof DirectoryUnavailable && route === "apply_topology") return OWNER_UNKNOWN;
+      throw error;
+    }
+  }
+
+  #ask<T>(question: (directory: PeopleDirectory) => Promise<T>): Promise<T> {
+    const directory = this.#directory;
+    if (directory === undefined) throw new Error("Identity asks the directory only where the deployment has one");
+    return asked({ directory, askingAgain: this.#askingAgain }, question);
   }
 }
 
-async function heldBy(
+async function asked<T>(
   given: { readonly directory: () => PeopleDirectory; readonly askingAgain: (first: unknown) => void },
-  id: string,
-): Promise<DirectoryPerson | undefined> {
+  question: (directory: PeopleDirectory) => Promise<T>,
+): Promise<T> {
   const { directory, askingAgain } = given;
   try {
-    return await directory().person(id);
+    return await question(directory());
   } catch (first) {
     if (afterThrow(first) === "answer") throw unavailableOr(first);
     askingAgain(first);
     try {
-      return await directory().person(id);
+      return await question(directory());
     } catch (second) {
       throw unavailableOr(second);
     }

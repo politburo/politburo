@@ -1,7 +1,7 @@
-import { type Caller, Secret } from "@politburo/core";
+import { type Caller, type OperationName, Secret } from "@politburo/core";
 import { describeIdentityContract } from "@politburo/core/contract/identity";
 import { describe, expect, it } from "vitest";
-import type { DirectoryPerson } from "../directory-object/directory-object.ts";
+import type { DirectoryPerson, DirectoryWorkspace } from "../directory-object/directory-object.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { DeploymentIdentity, DirectoryUnavailable, type PeopleDirectory } from "./deployment-identity.ts";
@@ -13,16 +13,26 @@ const NOBODY: Caller = { kind: "none" };
 const OWNER: Caller = { kind: "person", id: "owner", standing: { startsTopology: "yes", makesWorkspaces: "yes" } };
 const ALICE_CALLER: Caller = { kind: "person", id: ALICE, standing: { startsTopology: "no", makesWorkspaces: "no" } };
 
-// A directory of the test's own, which counts what it is asked.
+const WORKSPACE = "build-ws";
+
+// A directory of the test's own, which counts what it is asked: the people
+// in `asked`, and the workspaces in `askedWorkspaces`.
 function directoryOf(
   people: Readonly<Record<string, DirectoryPerson>>,
-): PeopleDirectory & { readonly asked: string[] } {
+  workspaces: Readonly<Record<string, DirectoryWorkspace>> = {},
+): PeopleDirectory & { readonly asked: string[]; readonly askedWorkspaces: string[] } {
   const asked: string[] = [];
+  const askedWorkspaces: string[] = [];
   return {
     asked,
+    askedWorkspaces,
     async person(id) {
       asked.push(id);
       return Object.hasOwn(people, id) ? people[id] : undefined;
+    },
+    async workspace(name) {
+      askedWorkspaces.push(name);
+      return Object.hasOwn(workspaces, name) ? workspaces[name] : undefined;
     },
   };
 }
@@ -33,7 +43,7 @@ function stubError(message: string, marks: { readonly retryable?: true; readonly
 }
 
 function failingWith(error: Error): PeopleDirectory {
-  return { person: () => Promise.reject(error) };
+  return { person: () => Promise.reject(error), workspace: () => Promise.reject(error) };
 }
 
 // Stubs made in turn, one for each try, the last made again once they run out.
@@ -58,6 +68,7 @@ function identityMaking(make: () => PeopleDirectory, told: unknown[]): Deploymen
     deploymentSecret: SECRET,
     directory: make,
     askingAgain: (first) => told.push(first),
+    workspace: WORKSPACE,
   });
 }
 
@@ -79,11 +90,12 @@ function identityOf(given: {
     deploymentSecret,
     directory: directory === undefined ? undefined : () => directory,
     askingAgain: () => undefined,
+    workspace: WORKSPACE,
   });
 }
 
-function requestWith(authorization?: string): Request {
-  return new Request("https://workspace.invalid/v1/send", {
+function requestWith(authorization?: string, route = "send"): Request {
+  return new Request(`https://workspace.invalid/v1/${route}`, {
     headers: authorization === undefined ? {} : { authorization },
   });
 }
@@ -272,6 +284,7 @@ describe("the deployment's identity", () => {
       deploymentSecret: SECRET,
       directory: () => directoryOf({ [ALICE]: { generation: 1, removed: false } }),
       askingAgain: () => undefined,
+      workspace: WORKSPACE,
     });
 
     expect(await identity.identify(requestWith(`Person ${aliceToken}`))).toEqual(ALICE_CALLER);
@@ -303,5 +316,120 @@ describe("the deployment's identity", () => {
         requestWith(`Person ${aliceToken}`),
       ),
     ).rejects.toThrow("DEPLOYMENT_SECRET");
+  });
+});
+
+// Whether the owner's call on each route asks the directory: only the routes
+// a role is bound or a topology started through (#420 part 3b). Typed over
+// every route, so the compiler asks about a route added, and a route put in
+// the noted set without changing this fails the test below.
+const OWNER_ASKS: Readonly<Record<OperationName, "asks" | "asks_nothing">> = {
+  apply_topology: "asks",
+  plan_topology: "asks_nothing",
+  issue_enrolment_code: "asks_nothing",
+  issue_role_invite: "asks_nothing",
+  report_in: "asks_nothing",
+  bind_role: "asks",
+  unbind_role: "asks",
+  send: "asks_nothing",
+  receive: "asks_nothing",
+  fetch: "asks_nothing",
+  fetch_return: "asks_nothing",
+  list_returns: "asks_nothing",
+  list_sent: "asks_nothing",
+  ack_receipt: "asks_nothing",
+  ack_processing: "asks_nothing",
+  issue_mailbox_token: "asks_nothing",
+  heartbeat: "asks_nothing",
+  fetch_charter: "asks_nothing",
+  list_positions: "asks_nothing",
+  hand_over: "asks_nothing",
+  end_drain: "asks_nothing",
+};
+
+const ROUTES = Object.keys(OWNER_ASKS);
+
+describe("the deployment owner's standing from the directory (#420 part 3b)", () => {
+  it("asks the directory, once, for the owner's call on the noted routes alone, and for a session's on none", async () => {
+    for (const route of ROUTES) {
+      const directory = directoryOf({});
+      const identity = identityWith(directory);
+
+      expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
+      expect(await identity.identify(requestWith(`Bearer ${aliceToken}`, route))).toEqual(NOBODY);
+
+      const expected = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) === "asks" ? [WORKSPACE] : [];
+      expect({ route, asked: directory.askedWorkspaces, people: directory.asked }).toEqual({
+        route,
+        asked: expected,
+        people: [],
+      });
+    }
+  });
+
+  it("may start a topology in a workspace noted with no maker, or whose maker was removed or never held, and not in one a person made", async () => {
+    const BEN = "p-1b6d3c1e-7a2f-4e9b-8c5d-1f2e3a4b5c6d";
+    const standing = async (people: Readonly<Record<string, DirectoryPerson>>, made: DirectoryWorkspace) =>
+      await identityWith(directoryOf(people, { [WORKSPACE]: made })).identify(
+        requestWith(`Owner ${OWNER_TOKEN}`, "apply_topology"),
+      );
+    const starts = (startsTopology: "yes" | "no"): Caller => ({
+      kind: "person",
+      id: "owner",
+      standing: { startsTopology, makesWorkspaces: "yes" },
+    });
+
+    expect(await standing({}, {})).toEqual(starts("yes"));
+    expect(await standing({ [BEN]: { generation: 1, removed: false } }, { maker: BEN })).toEqual(starts("no"));
+    expect(await standing({ [BEN]: { generation: 2, removed: true } }, { maker: BEN })).toEqual(starts("yes"));
+    expect(await standing({}, { maker: BEN })).toEqual(starts("yes"));
+  });
+
+  it("gives the owner's apply an unknown standing while the directory is down, and makes a bind or unbind wait", async () => {
+    const identity = identityWith(DOWN);
+
+    expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "apply_topology"))).toEqual({
+      kind: "person",
+      id: "owner",
+      standing: { startsTopology: "unknown", makesWorkspaces: "yes" },
+    });
+    await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).rejects.toBeInstanceOf(
+      DirectoryUnavailable,
+    );
+    await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "unbind_role"))).rejects.toBeInstanceOf(
+      DirectoryUnavailable,
+    );
+    expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "list_positions"))).toEqual(OWNER);
+  });
+
+  it("keeps the directory's own fault a fault for the owner's apply, not an unknown standing", async () => {
+    const fault = new Error("The directory's schema step 2 differs from the step recorded");
+
+    await expect(
+      identityWith(failingWith(fault)).identify(requestWith(`Owner ${OWNER_TOKEN}`, "apply_topology")),
+    ).rejects.toBe(fault);
+  });
+
+  it("gives the owner every standing on the noted routes where the deployment has no directory, as before", async () => {
+    for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
+      expect(await identityWith(undefined).identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
+    }
+  });
+
+  it("lets a person start a topology only in a workspace they made, and asks about the workspace only on an apply", async () => {
+    const people = { [ALICE]: { generation: 1, removed: false } };
+    const theirs = directoryOf(people, { [WORKSPACE]: { maker: ALICE } });
+    const others = directoryOf(people, { [WORKSPACE]: {} });
+
+    expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "apply_topology"))).toEqual({
+      kind: "person",
+      id: ALICE,
+      standing: { startsTopology: "yes", makesWorkspaces: "no" },
+    });
+    expect(await identityWith(others).identify(requestWith(`Person ${aliceToken}`, "apply_topology"))).toEqual(
+      ALICE_CALLER,
+    );
+    expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "bind_role"))).toEqual(ALICE_CALLER);
+    expect(theirs.askedWorkspaces).toEqual([WORKSPACE]);
   });
 });
