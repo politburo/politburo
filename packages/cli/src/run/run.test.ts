@@ -306,6 +306,10 @@ describe("help", () => {
       "From then on read --ack acks no receipt, and says so: ack receipt, with ack <delivery>, only of what you will deal with.",
     );
     expect(handOver).toContain("mail an earlier session acked does not, even if this one never did");
+    // Mail for one session goes back whatever its receipt, so the hand-over names the ack that keeps it (#360).
+    expect(handOver).toContain(
+      'Mail sent to this session alone, which read shows with a "to:" line, goes back at the hand-over unless acked as done, receipt acked or not: ack it as done once you have dealt with it or passed it on.',
+    );
     expect(handOver).toContain(
       'Keep the listener armed until you run hand-over, and never again after; a later "draining:" line asks nothing more',
     );

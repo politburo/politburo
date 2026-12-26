@@ -80,12 +80,14 @@ async function reportIn(position: string, now: number, prefix = "first"): Promis
   return { position, token: reported.token, mailboxToken: reported.mailboxToken.text };
 }
 
+/** Sends from the lead to a position, or with `generation` to that session of it alone. */
 async function send(
   id: string,
   to: string,
-  now = NOW,
-  recipient: object = { kind: "position", position: to },
+  { now = NOW, generation }: { readonly now?: number; readonly generation?: number } = {},
 ): Promise<string> {
+  const recipient =
+    generation === undefined ? { kind: "position", position: to } : { kind: "session", position: to, generation };
   const sent = sentAnswer.parse(
     resultOf(
       await world.post(
@@ -257,7 +259,7 @@ describe("marking a position's unread mail to be judged", () => {
   it("marks the position of a session sent mail for it alone, and asks wake for it (#360)", async () => {
     const asked = world.host.wake.asked.length;
 
-    await send("mail", worker.position, NOW, { kind: "session", position: worker.position, generation: 1 });
+    await send("mail", worker.position, { generation: 1 });
 
     expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
     expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
@@ -267,7 +269,7 @@ describe("marking a position's unread mail to be judged", () => {
     await send("first", worker.position);
     const asked = world.host.wake.asked.length;
 
-    await send("second", worker.position, NOW + 60_000);
+    await send("second", worker.position, { now: NOW + 60_000 });
 
     expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
     expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE]);
@@ -287,7 +289,7 @@ describe("marking a position's unread mail to be judged", () => {
     const boundAt = NOW + UNREAD_GAP + 1 + 1_000;
     await reportIn(spare, boundAt);
 
-    await send("after", spare, boundAt);
+    await send("after", spare, { now: boundAt });
 
     expect(await unaskedRows()).toEqual([{ stream_id: spare, due_at: boundAt + TELL_AFTER }]);
     await runAt(boundAt + TELL_AFTER - 1);
@@ -580,7 +582,7 @@ describe("the alarm at a position's mark", () => {
     await send("first", worker.position);
     await alarm(MAIL_DUE);
 
-    await send("second", worker.position, MAIL_DUE + 1);
+    await send("second", worker.position, { now: MAIL_DUE + 1 });
     expect(await unaskedRows()).toEqual([]);
 
     const askedAgain = MAIL_DUE + 60_000;

@@ -263,6 +263,19 @@ describe("send --as-person", () => {
     printedIds.add(stored?.stream.id ?? "");
   });
 
+  it("sends to one session of a position with --session, as a session's send does (#360)", async () => {
+    const { world, worker, enrol } = await workspace();
+    await enrol();
+
+    const ran = await asAda(["send", "--to", worker, "--session", "1", "--body", "For this session alone."]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bodyOf(callsTo("send")[0]).to).toEqual({ kind: "session", position: worker, generation: 1 });
+    const [stored] = (await world.log()).filter((event) => event.type === "MessageStored");
+    expect(stored?.payload).toMatchObject({ sender: { kind: "person", person: "ada" } });
+    printedIds.add(stored?.stream.id ?? "");
+  });
+
   it("takes the topology from --topology over POLITBURO_TOPOLOGY", async () => {
     const { worker } = await workspace();
 

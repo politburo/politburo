@@ -136,11 +136,20 @@ function describe(message: FetchedAnswer): { readonly text: string; readonly esc
   const header = [
     `kind: ${message.kind}`,
     `from: ${senderOf(message.sender)}`,
+    ...(message.to === undefined ? [] : [`to: ${addresseeOf(message.to)}`]),
     ...(message.reference === undefined ? [] : [`reference: ${message.reference}`]),
   ];
   const lines = header.map(visibleLine).join("\n");
   const body = visibleBodyCounted(message.body);
   return { text: `${lines}\n\n${body.text}`, escaped: body.escaped };
+}
+
+// A message sent to one session of this position (#360) goes back to its
+// sender if that session ends first, receipt acked or not, so the line says
+// what keeps it: being acked as done. The generation is the server's, and a
+// session's own is the one status names.
+function addresseeOf(to: NonNullable<FetchedAnswer["to"]>): string {
+  return `the session of generation ${to.generation} alone; it goes back to its sender if that session ends before it is acked as done`;
 }
 
 function senderOf(sender: FetchedAnswer["sender"]): string {
