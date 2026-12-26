@@ -4863,6 +4863,29 @@ describe("a home that keeps several positions, none named", () => {
     expect([stale.exit, stale.stdout, stale.started]).toEqual([EXIT.ok, severalLine(positions), []]);
   });
 
+  it("names every position by its id alone when their keys would take the line past what the agent is shown whole (#374)", async () => {
+    const { home, lead, worker } = await bothBound();
+    const positions = [lead.position, worker.position];
+    const folder = join(home, "sessions", "acme");
+    // A kept key is read as any string; two of 3,000 characters, each named twice, pass the bound.
+    for (const [position, letter] of [
+      [lead.position, "l"],
+      [worker.position, "w"],
+    ] as const) {
+      const file = join(folder, `${position}.json`);
+      writeFileSync(
+        file,
+        JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), key: `payments/${letter.repeat(3000)}` }),
+      );
+    }
+    const started = await start(home, "session-other", "startup");
+    const byId = everyLine(positions, false, positions)
+      .replaceAll(nameOf(lead.position), lead.position)
+      .replaceAll(nameOf(worker.position), worker.position);
+    expect(started.stdout).toBe(byId);
+    expect(started.stdout.length).toBeLessThanOrEqual(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
+  });
+
   it("passes over a state that does not read or is kept for another server, and says so of no state at all", async () => {
     const { home, lead, worker, enrol } = await bothBound();
     const folder = join(home, "sessions", "acme");

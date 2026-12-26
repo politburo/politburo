@@ -276,7 +276,7 @@ const charterOf = (position: string): string => {
 const headOf = (position: string, opening: "joined" | "this session joined"): string =>
   [
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
-    `It is position ${position} (payments/lead): role lead in team payments of topology build, generation 1.`,
+    `It is position payments/lead (id ${position}): role lead in team payments of topology build, generation 1.`,
     `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool.`,
     "",
     standingInstructions(CLI, position),
@@ -599,7 +599,7 @@ describe("join", () => {
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(stateOf(lead).generation).toBe(1);
-    expect(again.stdout).toContain(`It is position ${lead} (payments/lead)`);
+    expect(again.stdout).toContain(`It is position payments/lead (id ${lead})`);
   });
 
   it("ends with the fault code when where it joined cannot be kept, and gives the same session back once it can", async () => {
@@ -936,7 +936,7 @@ describe("join", () => {
         outputs.set(command.split(" ")[0] ?? "", each.stdout);
       }
       expect(outputs.get("read")).toContain(`For ${position}.`);
-      expect(outputs.get("join")).toContain(`It is position ${position} (`);
+      expect(outputs.get("join")).toContain(`(id ${position}): role`);
     }
   });
 
@@ -1757,7 +1757,7 @@ describe("join", () => {
 
     expect([byKey.exit, byKey.stderr]).toEqual([EXIT.ok, ""]);
     expect(withoutClaim(byKey.stdout)).toBe(withoutClaim(byId.stdout));
-    expect(byKey.stdout).toContain(`position ${lead} (payments/lead)`);
+    expect(byKey.stdout).toContain(`position payments/lead (id ${lead})`);
     expect([fromEnv.exit, fromEnv.stdout, fromEnv.stderr]).toEqual([
       EXIT.usage,
       "",
@@ -1922,7 +1922,8 @@ describe("join with a role invite", () => {
     teams: { payments: { lead: { role: "lead" }, builders: { role: "worker", count: 2 } } },
   };
   const homeOf = (name: string): string => join(root, name);
-  const keyIn = (stdout: string): string | undefined => /\(payments\/(builders-[12])\)/.exec(stdout)?.[1];
+  const keyIn = (stdout: string): string | undefined =>
+    /^It is position payments\/(builders-[12]) \(id /m.exec(stdout)?.[1];
 
   it("takes a free position of the role under a command id of its own, and the same one when run again from the home", async () => {
     const { roleInvite } = await workspaceWithTopology(BUILDERS);
@@ -1938,7 +1939,7 @@ describe("join with a role invite", () => {
     expect(body).toEqual({ commandId: expect.stringMatching(/^cli-/), code: text.split(".").slice(2).join(".") });
     const took = keyIn(ran.stdout);
     expect(took).toBeDefined();
-    const position = /^It is position (\S+) /m.exec(ran.stdout)?.[1] ?? "";
+    const position = /^It is position \S+ \(id (\S+)\)/m.exec(ran.stdout)?.[1] ?? "";
     expect(position).not.toBe("");
 
     // Run again from the same home, as after a restart: the same session, not a second position.
@@ -1969,7 +1970,7 @@ describe("join with a role invite", () => {
     const text = await invite("payments/lead");
 
     const first = await cli(["join", text]);
-    const position = /^It is position (\S+) /m.exec(first.stdout)?.[1] ?? "";
+    const position = /^It is position \S+ \(id (\S+)\)/m.exec(first.stdout)?.[1] ?? "";
     expect(position).not.toBe("");
     const folder = join(home, "sessions", "acme");
     const claimFile = join(folder, `${position}.binding-claim.json`);
@@ -2070,7 +2071,7 @@ describe("join with a role invite", () => {
     const { invite } = await workspaceWithTopology(BUILDERS);
     const text = await invite("payments/lead");
     const first = await cli(["join", text]);
-    const position = /^It is position (\S+) /m.exec(first.stdout)?.[1] ?? "";
+    const position = /^It is position \S+ \(id (\S+)\)/m.exec(first.stdout)?.[1] ?? "";
     expect(position).not.toBe("");
     // As enrol against another server would leave it: the same workspace and position, and no join kept.
     const file = join(home, "sessions", "acme", `${position}.json`);

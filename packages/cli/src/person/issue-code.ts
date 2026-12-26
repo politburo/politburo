@@ -14,13 +14,13 @@ import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
-import { MESSAGE_WEIGHT, OWN_COMMANDS } from "../hook/standing-instructions.ts";
+import { MESSAGE_WEIGHT, OWN_COMMANDS, positionName } from "../hook/standing-instructions.ts";
 import { INVITE_DELIMITER, inviteText, parseInvite } from "../invite/invite.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { when } from "../time-text/time-text.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
+import { visibleJson } from "../visible/visible.ts";
 import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 
 // `politburo issue-code <position>`: issues an enrolment code for a position
@@ -276,7 +276,7 @@ async function issueForPosition(
       }),
     };
   }
-  const named = given.key === undefined ? given.position : `${visibleLine(given.key)} (id ${given.position})`;
+  const named = given.key === undefined ? given.position : positionName({ position: given.position, key: given.key });
   return {
     kind: "issued",
     what: "code",

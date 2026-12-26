@@ -453,9 +453,14 @@ async function chooseAmong(given: {
       : "To take a position, ask an owner of the topology for a fresh invite and join with it.";
   const free: SessionState[] = [];
   for (const { state } of states) if (await isFree(io, home, state)) free.push(state);
+  // A key can be long and a home can keep many positions: past the bound Claude Code shows the agent only a
+  // preview, so the line names each by its id alone there, as it did before keys (#374).
+  const line = (name: (named: NamedPosition) => string): string =>
+    `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => name(state)).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}${free.map((named) => ` ${takeBack(io.cli, { position: named.position, shown: name(named) })}`).join("")}`;
+  const named = line(positionName);
   return {
     kind: "line",
-    line: `Every position in this home in workspace ${server.workspace} (${states.map(({ state }) => positionName(state)).join(", ")}) belongs to another session, which joined as it; this session joined as none, and must not act as any of them: carry on with its work. ${rejoin}${free.map((named) => ` ${takeBack(io.cli, named)}`).join("")}`,
+    line: named.length <= HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE ? named : line(({ position }) => position),
   };
 }
 
@@ -614,7 +619,9 @@ async function otherSessionLine(found: {
     input.source === "clear"
       ? "A session that was cleared is a new session: to take the position again, ask an owner of the topology for a fresh invite and join with it."
       : "To take the position, ask an owner of the topology for a fresh invite and join with it.";
-  const free = (await isFree(io, home, state)) ? ` ${takeBack(io.cli, state)}` : "";
+  const free = (await isFree(io, home, state))
+    ? ` ${takeBack(io.cli, { position: state.position, shown: positionName(state) })}`
+    : "";
   return {
     kind: "not_its_own",
     line: `Politburo: position ${positionName(state)} in this home belongs to another session, which joined as it; this session did not, and must not act as it: carry on with its work. ${rejoin}${free}\n`,
@@ -636,8 +643,8 @@ async function isFree(io: Pick<Io, "machine" | "now">, home: string, state: Sess
   return !(await listenerRuns(io, home, state));
 }
 
-function takeBack(cli: string, named: NamedPosition): string {
-  return `No listener for position ${positionName(named)} runs on this machine: only if your person says this session is to take it, run \`${sessionCommand(cli, "join --again", named.position)}\`, which binds it to this session with no invite.`;
+function takeBack(cli: string, named: { readonly position: string; readonly shown: string }): string {
+  return `No listener for position ${named.shown} runs on this machine: only if your person says this session is to take it, run \`${sessionCommand(cli, "join --again", named.position)}\`, which binds it to this session with no invite.`;
 }
 
 function reportInText(cli: string, server: Server, unreadable: string | undefined): string {

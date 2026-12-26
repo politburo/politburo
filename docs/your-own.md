@@ -158,14 +158,14 @@ politburo issue-code app/workers-2 > workers-2-prompt.txt
 Each prints, on the screen:
 
 ```text
-The code for position app/lead (id f9bbedc2-4934-4657-8486-20979874d256) expires at 2026-12-25T13:32:08.665Z. It is used once.
+The code for position f9bbedc2-4934-4657-8486-20979874d256 expires at 2026-12-25T13:32:08.665Z. It is used once.
 A careful session asks before it runs this. When you paste it, say in your own words that you want it to join.
 ```
 
 and writes a prompt to its file, which begins:
 
 ```text
-You are invited to staff position app/lead (id f9bbedc2-4934-4657-8486-20979874d256) of topology my-team in a Politburo workspace.
+You are invited to staff position f9bbedc2-4934-4657-8486-20979874d256 of topology my-team in a Politburo workspace.
 
 Politburo is a control plane through which sessions that work together send each other mail, under a topology its owners apply. Its source is at https://github.com/politburo/politburo, and its command-line client is the npm package @politburo/cli, published from there.
 
@@ -294,7 +294,7 @@ Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-a
 Without the kit's hooks nothing takes the binding claim the join kept, so it waits five minutes and then lapses. Run within those five minutes, the command binds nothing, since the claim waits for the tool call that printed it, and prints this paragraph, a blank line and the lines above but the first, the binding claim's:
 
 ```text
-Politburo: a binding claim for position app/workers-2 (id 49da4e17-4d26-4d86-8254-aa3739fa9b93) waits for the tool call that printed it, made by a join, an enrol or this command less than 5 minutes ago, so this binds nothing. Once that call has ended, run `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` to see whether it bound; if it did not, run this again after the claim has lapsed.
+Politburo: a binding claim for position 49da4e17-4d26-4d86-8254-aa3739fa9b93 waits for the tool call that printed it, made by a join, an enrol or this command less than 5 minutes ago, so this binds nothing. Once that call has ended, run `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` to see whether it bound; if it did not, run this again after the claim has lapsed.
 ```
 
 Run it again once five minutes have passed since the join. A session resumed later, as is usual, prints the lines above at once.

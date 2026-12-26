@@ -381,7 +381,7 @@ async function joinedText(
         : `Politburo: this session joined workspace ${server.workspace} at ${origin}.`,
     ),
     visibleLine(
-      `It is position ${state.position} (${state.key}): role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
+      `It is position ${positionName(state)}: role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
     ),
     `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool.`,
     "",
