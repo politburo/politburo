@@ -1,4 +1,6 @@
 import type { PositionId } from "../position-id/position-id.ts";
+import type { PersonRole } from "../role-bindings/role-bindings.ts";
+import type { SendLimitReached } from "../send-limit/send-limit.ts";
 import type { SessionLink } from "../session-link/session-link.ts";
 import type { Instant } from "../time/time.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
@@ -45,7 +47,8 @@ export type ToldPosition = {
  * reference to work or a credential. The workspace is the host's to add: the
  * core does not know its own name.
  */
-export type Telling = {
+export type LapseTelling = {
+  readonly kind: "lapse";
   readonly topology: TopologyName;
   /** At least one, in the order of their keys. */
   readonly positions: readonly ToldPosition[];
@@ -54,11 +57,51 @@ export type Telling = {
 };
 
 /**
- * How a host tells a person that sessions stopped asking for their mail: by
- * a webhook, a mail or anything its platform offers. `tell` resolves once
+ * What a limit counts, as a telling names it: a position the sender wrote to,
+ * a person role, or every position, for the sender's own limits.
+ */
+export type ToldAddressee =
+  | { readonly kind: "position"; readonly position: PositionId; readonly key: PositionKey }
+  | { readonly kind: "person_role"; readonly role: PersonRole }
+  | { readonly kind: "positions" };
+
+/** One limit a sender reached, the first time in a day for what it counts. */
+export type ToldRefusal = {
+  readonly limit: SendLimitReached["limit"];
+  /** The bound the refused send would have passed. */
+  readonly bound: number;
+  readonly to: ToldAddressee;
+  /** When the first refusal of the day was made. */
+  readonly refusedAt: Instant;
+};
+
+/**
+ * What a person is told when a position's send is refused at a limit on
+ * sending (#381, part 4): the first refusal for what each limit counts in a
+ * day, gathered for one sender, and a line that names the sender, whom it
+ * wrote to and the count. It names positions and person roles, never a
+ * person, a message's body or a credential.
+ */
+export type SendLimitTelling = {
+  readonly kind: "send_limit";
+  readonly topology: TopologyName;
+  readonly sender: { readonly position: PositionId; readonly key: PositionKey };
+  /** At least one, in the order they were refused. */
+  readonly refusals: readonly ToldRefusal[];
+  /** What the telling says, for a person, in one line of plain text. */
+  readonly text: string;
+};
+
+/** Everything a person is told, each with its line of text, which is all a host must pass on. */
+export type Telling = LapseTelling | SendLimitTelling;
+
+/**
+ * How a host tells a person what needs them: that sessions stopped asking
+ * for their mail, or that a position's send was refused at a limit, by a
+ * webhook, a mail or anything its platform offers. `tell` resolves once
  * the host has taken the telling, and rejects when it could not, so the
  * telling is tried again a retry later. A telling is made once for each
- * lapse, but a run cut off after the host took it and before the core
+ * lapse, or each first refusal in a day, but a run cut off after the host took it and before the core
  * recorded that is run again, so a host may be given the same telling
  * twice. It returns nothing to the core.
  *

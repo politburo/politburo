@@ -26,9 +26,10 @@ export type IndexReader = Pick<StorageTransaction, "query">;
  * so that two commands at once cannot both pass a check the index decides,
  * as two sends at once could both pass a limit on sending if the counts were
  * read before `handle` (#381, part 3). It is given only `query`, so a
- * decision cannot write through it, and a refusal, whose outcome commits in
- * the same transaction, keeps nothing it wrote; that it reads an index, never
- * a query model, which a decision never reads, is a rule for review.
+ * decision cannot write through it: a refusal commits its outcome in the
+ * same transaction, and would keep a row written beside it, which only the
+ * handler's `writeRefusalIndexes` may write. That it reads an index, never a
+ * query model, which a decision never reads, is a rule for review.
  */
 export interface ModelLoader {
   load<M, Body extends EventBody>(model: ModelClass<M, Body>, id: string): Promise<Loaded<M>>;
@@ -76,6 +77,20 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
   writeIndexes?(
     tx: StorageTransaction,
     written: { readonly command: C; readonly context: CallContext; readonly events: readonly StoredEvent[] },
+  ): Promise<void>;
+  /**
+   * Writes the rows of the core's write-side tables that a refusal makes, in
+   * the command's transaction, before its outcome is stored: a refusal
+   * appends no event, so a row that must follow from one, such as the mark
+   * that a limit on sending was first reached in a day (#381, part 4), is
+   * written here or nowhere. Called only for a refusal the decision returned,
+   * never on a retry, which replays the stored outcome, so a row is written
+   * once or not at all; a throw rolls back the whole command, refusal and
+   * all. None when absent.
+   */
+  writeRefusalIndexes?(
+    tx: StorageTransaction,
+    refused: { readonly command: C; readonly context: CallContext; readonly error: E },
   ): Promise<void>;
   /**
    * Judges again, on a retry, the role a person's command needs, which may
@@ -187,6 +202,8 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
       await projectEvents(tx, { projectors: PROJECTORS, events: result.value });
       await handler.writeIndexes?.(tx, { command, context, events: result.value });
       await handler.storeContent?.(tx, command, context);
+    } else {
+      await handler.writeRefusalIndexes?.(tx, { command, context, error: result.error });
     }
     await recordOutcome(tx, {
       commandId: command.commandId,

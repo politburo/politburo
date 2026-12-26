@@ -1,0 +1,310 @@
+import { z } from "zod";
+import { clearDue, DUE_RETRY, dueAt, markDueUnlessMarked, postponeDue } from "../due/due.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import type { Host } from "../host/host.ts";
+import { storedPositionId } from "../message-party/message-party.ts";
+import { load } from "../model/model.ts";
+import { Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import { storedPersonRole } from "../role-bindings/role-bindings.ts";
+import { LIMIT_DAY, type SendLimitReached } from "../send-limit/send-limit.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import type { SendLimitTelling, ToldAddressee, ToldRefusal } from "../tell-people/tell-people.ts";
+import { addDuration, type Instant, storedInstant } from "../time/time.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+
+// A person is told when a position's send is refused at a limit on sending,
+// once a day for each thing a limit counts (#381, part 4). The refusal keeps
+// its first moment of the day in `send_limit_told`, written beside its stored
+// outcome, and marks the sender's `limit_tell` due at once; the alarm's run
+// gathers every refusal of the sender not yet told and gives the host one
+// telling for them all. The table holds no fact of the log, since a refusal
+// appends no event, and no rebuild makes it again: a workspace restored
+// without it tells each such refusal once more, at its next refusal.
+
+/**
+ * The most refusals a telling's line names: 20. The rest are counted, so a
+ * sender refused for many recipients in a day gives a line a person reads at
+ * a glance. The telling's `refusals` still lists every one.
+ */
+export const LIMIT_LINE_NAMED = 20;
+
+/** What one run of a `limit_tell` mark did: told the host of `refusals`, or found nothing to tell. */
+export type LimitTellRun = { readonly kind: "told"; readonly refusals: number } | { readonly kind: "none" };
+
+/** What a limit counts, as the table keys it: the sender's own limits are keyed by `positions` and an empty addressee. */
+type Counted =
+  | { readonly kind: "position"; readonly position: PositionId }
+  | { readonly kind: "person_role"; readonly role: "owner" }
+  | { readonly kind: "positions" };
+
+const toldRow = z.strictObject({
+  sender: storedPositionId,
+  addressee_kind: z.enum(["position", "person_role", "positions"]),
+  addressee: z.string(),
+  refused_at: storedInstant,
+  limit_name: z.enum(["mail_not_taken", "pair_per_hour", "pair_per_day", "sender_per_hour", "sender_per_day"]),
+  bound: z.int().min(1),
+  told: z.union([z.literal(0), z.literal(1)]),
+});
+
+type ToldRow = z.infer<typeof toldRow>;
+
+function countedBy(refusal: SendLimitReached): Counted {
+  switch (refusal.limit) {
+    case "mail_not_taken":
+    case "pair_per_hour":
+    case "pair_per_day":
+      return refusal.recipient.kind === "position"
+        ? { kind: "position", position: refusal.recipient.position }
+        : { kind: "person_role", role: refusal.recipient.role };
+    case "sender_per_hour":
+    case "sender_per_day":
+      return { kind: "positions" };
+    default:
+      return unreachable(refusal);
+  }
+}
+
+function addresseeText(counted: Counted): string {
+  switch (counted.kind) {
+    case "position":
+      return counted.position;
+    case "person_role":
+      return counted.role;
+    case "positions":
+      return "";
+    default:
+      return unreachable(counted);
+  }
+}
+
+function countedOf(row: ToldRow): Counted {
+  switch (row.addressee_kind) {
+    case "position":
+      return { kind: "position", position: storedPositionId.parse(row.addressee) };
+    case "person_role":
+      return { kind: "person_role", role: storedPersonRole.parse(row.addressee) };
+    case "positions":
+      if (row.addressee !== "") throw new Error(`A sender's own limit is kept with an addressee: ${row.addressee}`);
+      return { kind: "positions" };
+    default:
+      return unreachable(row.addressee_kind);
+  }
+}
+
+/**
+ * Keeps that `sender`'s send was refused at a limit, as its refusal is
+ * stored, when it is the first refusal for what the limit counts in a day:
+ * none was kept for it, or the one kept is {@link LIMIT_DAY} old or more. A
+ * day is the 24 hours since the refusal last kept, not a day of the
+ * calendar, so a person is told at most once in any 24 hours for each thing
+ * a limit counts, wherever the day's line falls. A refusal kept marks the
+ * sender's `limit_tell` due at once, where none is marked; one under a day
+ * after the last writes nothing.
+ */
+export async function keepLimitReached(
+  tx: StorageTransaction,
+  refused: { readonly sender: PositionId; readonly refusal: SendLimitReached; readonly now: Instant },
+): Promise<void> {
+  const { sender, refusal, now } = refused;
+  const counted = countedBy(refusal);
+  const addressee = addresseeText(counted);
+  const [kept, ...rest] = await tx.query(
+    "SELECT refused_at FROM send_limit_told WHERE sender = ? AND addressee_kind = ? AND addressee = ?",
+    [sender, counted.kind, addressee],
+  );
+  if (rest.length > 0) throw new Error(`More than one refusal is kept for ${sender} at one addressee`);
+  if (kept !== undefined) {
+    const refusedAt = z.strictObject({ refused_at: storedInstant }).parse(kept).refused_at;
+    if (now < addDuration(refusedAt, LIMIT_DAY)) return;
+  }
+  const row = toldRow.parse({
+    sender,
+    addressee_kind: counted.kind,
+    addressee,
+    refused_at: now,
+    limit_name: refusal.limit,
+    bound: refusal.bound,
+    told: 0,
+  });
+  await tx.exec(
+    `INSERT INTO send_limit_told (sender, addressee_kind, addressee, refused_at, limit_name, bound, told)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (sender, addressee_kind, addressee) DO UPDATE SET
+  refused_at = excluded.refused_at, limit_name = excluded.limit_name, bound = excluded.bound, told = 0`,
+    [row.sender, row.addressee_kind, row.addressee, row.refused_at, row.limit_name, row.bound, row.told],
+  );
+  await markDueUnlessMarked(tx, { kind: "limit_tell", position: sender, at: now });
+}
+
+/** When `sender`'s `limit_tell` mark falls due, for the send to ask wake for it, or nothing when none is marked. */
+export function limitTellDueAt(tx: StorageTransaction, sender: PositionId): Promise<Instant | undefined> {
+  return dueAt(tx, { kind: "limit_tell", stream: sender });
+}
+
+type Gathered = {
+  readonly topology: TopologyName;
+  readonly telling: SendLimitTelling;
+  readonly rows: readonly ToldRow[];
+};
+
+/**
+ * Runs `sender`'s `limit_tell` mark, as the alarm finds it due. A read in a
+ * transaction of its own gathers every refusal of the sender kept and not yet
+ * told, with the sender's key and each position's it wrote to, as each
+ * stands now; with none left, the mark goes in that read. The host is given
+ * one telling for them all, outside any transaction. Once it has taken it,
+ * each refusal it named is kept as told, unless a later refusal has been kept
+ * in its place since, and the mark goes once none is left untold; when the
+ * host fails, the mark is moved a retry on and its error thrown again, as
+ * {@link tellLapsed} does, so a channel that is down ends no run. A run cut
+ * off after the host took the telling and before the refusals were kept as
+ * told tells them again at the next call, which the host's contract allows.
+ */
+export async function tellLimitsReached(
+  host: Pick<Host, "storage" | "tellPeople">,
+  call: { readonly position: PositionId; readonly context: CallContext },
+): Promise<LimitTellRun> {
+  const { position: sender, context } = call;
+  const now = context.now;
+  const gathered = await host.storage.transaction((tx) => gather(tx, sender));
+  if (gathered === undefined) return { kind: "none" };
+  try {
+    await host.tellPeople.tell(gathered.telling);
+  } catch (error) {
+    try {
+      await host.storage.transaction((tx) =>
+        postponeDue(tx, {
+          due: { kind: "limit_tell", position: sender, at: now },
+          until: addDuration(now, DUE_RETRY),
+        }),
+      );
+    } catch (moveError) {
+      const said = moveError instanceof Error ? moveError.message : typeof moveError;
+      throw new AggregateError(
+        [error, moveError],
+        `The host refused a telling, and moving its mark failed too: ${said}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  await host.storage.transaction(async (tx) => {
+    // One after another: calls on one storage transaction are never made together.
+    for (const row of gathered.rows) {
+      await tx.exec(
+        "UPDATE send_limit_told SET told = 1 WHERE sender = ? AND addressee_kind = ? AND addressee = ? AND refused_at = ?",
+        [row.sender, row.addressee_kind, row.addressee, row.refused_at],
+      );
+    }
+    const [left] = await tx.query("SELECT 1 AS one FROM send_limit_told WHERE sender = ? AND told = 0 LIMIT 1", [
+      sender,
+    ]);
+    if (left === undefined) await clearDue(tx, { kind: "limit_tell", stream: sender });
+  });
+  return { kind: "told", refusals: gathered.rows.length };
+}
+
+async function gather(tx: StorageTransaction, sender: PositionId): Promise<Gathered | undefined> {
+  const rows = (
+    await tx.query(
+      `SELECT sender, addressee_kind, addressee, refused_at, limit_name, bound, told FROM send_limit_told
+WHERE sender = ? AND told = 0 ORDER BY refused_at, addressee_kind, addressee`,
+      [sender],
+    )
+  ).map((row) => toldRow.parse(row));
+  if (rows.length === 0) {
+    await clearDue(tx, { kind: "limit_tell", stream: sender });
+    return undefined;
+  }
+  const from = await placed(tx, sender);
+  const refusals: ToldRefusal[] = [];
+  // One after another: calls on one storage transaction are never made together.
+  for (const row of rows) {
+    refusals.push({
+      limit: row.limit_name,
+      bound: row.bound,
+      to: await toldAddressee(tx, countedOf(row)),
+      refusedAt: row.refused_at,
+    });
+  }
+  const telling: SendLimitTelling = {
+    kind: "send_limit",
+    topology: from.topology,
+    sender: { position: sender, key: from.key },
+    refusals,
+    text: limitTellingText({ topology: from.topology, key: from.key, refusals }),
+  };
+  return { topology: from.topology, telling, rows };
+}
+
+async function placed(tx: StorageTransaction, position: PositionId) {
+  const { state } = (await load(tx, Position, position)).model;
+  // A refusal names only a position the send loaded, and a position is never forgotten.
+  if (state.status === "absent") throw new Error(`A refusal kept names a position with no stream: ${position}`);
+  return { topology: state.topology, key: state.key };
+}
+
+async function toldAddressee(tx: StorageTransaction, counted: Counted): Promise<ToldAddressee> {
+  switch (counted.kind) {
+    case "position":
+      return { kind: "position", position: counted.position, key: (await placed(tx, counted.position)).key };
+    case "person_role":
+      return counted;
+    case "positions":
+      return counted;
+    default:
+      return unreachable(counted);
+  }
+}
+
+/**
+ * The telling's line for a person: the topology, the sender's key, and for
+ * each limit what it counted and its bound, in the order the refusals were
+ * kept, at most {@link LIMIT_LINE_NAMED} of them and the rest counted. It
+ * names keys, person roles and counts, never a message, a person or a
+ * credential.
+ */
+export function limitTellingText(told: {
+  readonly topology: TopologyName;
+  readonly key: string;
+  readonly refusals: readonly ToldRefusal[];
+}): string {
+  const named = told.refusals.slice(0, LIMIT_LINE_NAMED).map(refusalText);
+  const more = told.refusals.length - named.length;
+  const rest = more > 0 ? `; and ${more} more` : "";
+  return `In ${told.topology}, ${told.key} reached a limit on sending, so its sends there are refused: ${named.join("; ")}${rest}.`;
+}
+
+function refusalText(refusal: ToldRefusal): string {
+  const to = addresseeName(refusal.to);
+  switch (refusal.limit) {
+    case "mail_not_taken":
+      return `${refusal.bound} of its messages to ${to} not yet taken`;
+    case "pair_per_hour":
+      return `${refusal.bound} messages to ${to} in an hour`;
+    case "pair_per_day":
+      return `${refusal.bound} messages with ${to} in a day`;
+    case "sender_per_hour":
+      return `${refusal.bound} deliveries to positions in an hour`;
+    case "sender_per_day":
+      return `${refusal.bound} deliveries to positions in a day`;
+    default:
+      return unreachable(refusal.limit);
+  }
+}
+
+function addresseeName(to: ToldAddressee): string {
+  switch (to.kind) {
+    case "position":
+      return to.key;
+    case "person_role":
+      return `the ${to.role}s`;
+    case "positions":
+      return "positions";
+    default:
+      return unreachable(to);
+  }
+}

@@ -39,6 +39,7 @@ export function describeTellPeopleContract(name: string, open: () => TellPeople)
 /** A telling of one position in `topology`, as a host is given one, for a test of a host's telling. */
 export function sampleTelling(topology: string): Telling {
   return {
+    kind: "lapse",
     topology: parsed(topologyName(topology)),
     positions: [
       {

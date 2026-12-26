@@ -453,4 +453,28 @@ END`,
 )`,
     ],
   },
+  {
+    step: 23,
+    name: "send_limit_told",
+    statements: [
+      // The first refusal at a limit on sending in a day, one row for each
+      // thing a limit counts (#381, part 4): a sender and a position or a
+      // person role it sent to, for the pair's limits, or a sender and
+      // `positions`, with an empty addressee, for its own. A refusal under a
+      // day after the row's writes nothing; one at a day or later writes the
+      // row anew, untold. The telling marks it told once the host has taken
+      // it. It holds no fact of the log and no rebuild makes it again: a
+      // workspace restored without it tells each such refusal once more.
+      `CREATE TABLE send_limit_told (
+  sender TEXT NOT NULL,
+  addressee_kind TEXT NOT NULL,
+  addressee TEXT NOT NULL,
+  refused_at INTEGER NOT NULL,
+  limit_name TEXT NOT NULL,
+  bound INTEGER NOT NULL,
+  told INTEGER NOT NULL,
+  PRIMARY KEY (sender, addressee_kind, addressee)
+) WITHOUT ROWID`,
+    ],
+  },
 ];
