@@ -213,6 +213,7 @@ describe("the client", () => {
       status: 503,
       reason:
         "the server answered 503 topology_start_unknown, which the server gives while it cannot tell whether you may start a topology; it stored nothing, and asking again shortly is expected to work",
+      storedNothing: true,
     });
   });
 

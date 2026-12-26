@@ -16,7 +16,7 @@ import type { CommandId, StoredEvent } from "../event/event.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
-import type { PersonStanding } from "../identity/identity.ts";
+import type { PersonStanding, RecordedPerson } from "../identity/identity.ts";
 import { Position, type PositionEvent } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
@@ -44,7 +44,7 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 const BUILD = made(topologyName("build"));
-const ADA: Applier = { kind: "person", id: "ada" };
+const ADA = { kind: "person", id: "ada" } as const satisfies RecordedPerson;
 
 const DOCUMENT = {
   topology: "build",
@@ -469,6 +469,29 @@ describe("who may start a topology", () => {
     expect(other).toEqual(err({ code: "topology_start_unknown" }));
     expect(otherNeverApplied).toEqual(other);
     expect(owner.ok).toBe(true);
+  });
+
+  it("gives one answer for each standing that refuses, sent and sent again, whether the topology exists or not", async () => {
+    // Each standing is asked about a topology never applied and one applied,
+    // under a command id sent twice: four answers that must be one, or the
+    // answers would tell the caller whether the topology exists.
+    const elsewhere = { topology: made(topologyName("elsewhere")), document: { ...DOCUMENT, topology: "elsewhere" } };
+    await world.given(applied(), firstOwnerBound("ada"));
+    const standings = [MAY_NOT, MAKER_WHO_MAY_NOT, UNKNOWN] as const;
+
+    for (const [index, standing] of standings.entries()) {
+      const answers = [];
+      for (const [world_, overrides] of [
+        ["new", elsewhere],
+        ["applied", { baseVersion: 1 }],
+      ] as const) {
+        const sent = apply({ commandId: command(`${world_}-${index}`), appliedBy: BO(standing), ...overrides });
+        answers.push(await world.when(sent, noNewIds(5_000)), await world.when(sent, noNewIds(6_000)));
+      }
+
+      expect(answers.every((answer) => !answer.ok)).toBe(true);
+      expect(new Set(answers.map((answer) => JSON.stringify(answer))).size).toBe(1);
+    }
   });
 
   it("records only the applier's kind and id, never the standing the host gave", async () => {

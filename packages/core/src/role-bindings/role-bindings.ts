@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import { type Caller, isPersonId } from "../identity/identity.ts";
+import { type Caller, isPersonId, type RecordedPerson } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
@@ -33,7 +33,7 @@ export const ROLE_BINDINGS_MAX = 100;
 
 export type RoleBoundPayload = RoleBinding & {
   /** The person who bound the role, or the control plane for the first owner, whom the first apply binds. */
-  readonly boundBy: { readonly kind: "control_plane" } | RoleBinder;
+  readonly boundBy: { readonly kind: "control_plane" } | RecordedPerson;
 };
 
 /**
@@ -44,7 +44,7 @@ export type RoleBound = NewEvent<"RoleBound", 1, RoleBoundPayload>;
 
 export type RoleUnboundPayload = RoleBinding & {
   /** The person who unbound the role. */
-  readonly unboundBy: RoleBinder;
+  readonly unboundBy: RecordedPerson;
 };
 
 /** Asserted by the person who unbound the role, recording their act. */
@@ -210,7 +210,7 @@ export class RoleBindings {
     if (bindings.value.length >= ROLE_BINDINGS_MAX) return err({ code: "role_binding_limit_reached" });
     // Copied field by field: the event's schema is strict, and a key the
     // caller's object happened to carry would make the stream unloadable.
-    const boundBy: RoleBinder = { kind: "person", id: command.boundBy.id };
+    const boundBy: RecordedPerson = { kind: "person", id: command.boundBy.id };
     const payload: RoleBoundPayload = { person: command.person, role: command.role, boundBy };
     return ok([
       readBack(RoleBindings.events, {
@@ -231,7 +231,7 @@ export class RoleBindings {
     if (!bindings.ok) return bindings;
     if (!this.holds(command.person, command.role)) return err({ code: "role_binding_not_bound" });
     if (command.role === "owner" && owners(bindings.value) === 1) return err({ code: "role_binding_last_owner" });
-    const unboundBy: RoleBinder = { kind: "person", id: command.unboundBy.id };
+    const unboundBy: RecordedPerson = { kind: "person", id: command.unboundBy.id };
     const payload: RoleUnboundPayload = { person: command.person, role: command.role, unboundBy };
     return ok([
       readBack(RoleBindings.events, {

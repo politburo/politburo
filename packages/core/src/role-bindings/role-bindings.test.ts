@@ -9,7 +9,7 @@ import {
   topologyWorld,
 } from "../../test-support/topology/topology-world.ts";
 import type { StoredEvent } from "../event/event.ts";
-import { PERSON_ID_MAX_LENGTH } from "../identity/identity.ts";
+import { PERSON_ID_MAX_LENGTH, type RecordedPerson } from "../identity/identity.ts";
 import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
@@ -37,9 +37,9 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 const BUILD = made(topologyName("build"));
-const ADA: RoleBinder = { kind: "person", id: "ada" };
-const BEA: RoleBinder = { kind: "person", id: "bea" };
-const CAL: RoleBinder = { kind: "person", id: "cal" };
+const ADA = { kind: "person", id: "ada" } as const satisfies RecordedPerson;
+const BEA = { kind: "person", id: "bea" } as const satisfies RecordedPerson;
+const CAL = { kind: "person", id: "cal" } as const satisfies RecordedPerson;
 
 const DOCUMENT = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
 
@@ -78,7 +78,7 @@ function firstOwner(person = "ada"): RoleBound {
 }
 
 /** A RoleBound an owner's earlier BindRole would have recorded. */
-function bound(person: string, by: RoleBinder = ADA, commandId = `bind-${person}`): RoleBound {
+function bound(person: string, by: RecordedPerson = ADA, commandId = `bind-${person}`): RoleBound {
   return {
     type: "RoleBound",
     v: 1,
@@ -91,7 +91,7 @@ function bound(person: string, by: RoleBinder = ADA, commandId = `bind-${person}
 }
 
 /** A RoleUnbound an owner's earlier UnbindRole would have recorded. */
-function unbound(person: string, by: RoleBinder = ADA, commandId = `unbind-${person}`): RoleUnbound {
+function unbound(person: string, by: RecordedPerson = ADA, commandId = `unbind-${person}`): RoleUnbound {
   return {
     type: "RoleUnbound",
     v: 1,

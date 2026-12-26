@@ -11,6 +11,15 @@ export type Caller =
   | { readonly kind: "none" };
 
 /**
+ * A person as an event records them: kind and id alone (#420, 26 Dec 2026).
+ * The standing a host gives a caller is a fact of the call, never of the
+ * log, and `standing?: never` stops a caller that carries one from being
+ * recorded: a variable is not checked for keys a type lacks, so a type
+ * without the key would let a standing through to a payload.
+ */
+export type RecordedPerson = { readonly kind: "person"; readonly id: string; readonly standing?: never };
+
+/**
  * What a host says of a person beyond who they are (#420, 26 Dec 2026): the
  * facts the core needs to judge who may start a topology, which only the host
  * can know, as it holds the deployment's people and who made each workspace.
@@ -22,8 +31,10 @@ export type PersonStanding = {
    * Whether the person may start a topology in the workspace the request is
    * for: in an open workspace only its maker may, or the deployment's owner
    * once its maker was removed. `unknown` when the host cannot tell now, as
-   * when what it asks is down: a first apply then waits, and every other
-   * call goes through.
+   * when what it asks is down: an apply by anyone but an owner of the
+   * topology then waits, a first apply or one over a topology that exists
+   * alike, so the wait does not say which; an owner's apply, and every
+   * other call, goes through.
    */
   readonly startsTopology: "yes" | "no" | "unknown";
   /**

@@ -3,7 +3,7 @@ import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import { type GrantSet, grantSet, storedGrantSet } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import type { Caller } from "../identity/identity.ts";
+import type { Caller, RecordedPerson } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
@@ -80,7 +80,7 @@ export type TopologyAppliedPayload = {
    * none.
    */
   readonly terminated: readonly PositionKey[];
-  readonly appliedBy: Applier;
+  readonly appliedBy: RecordedPerson;
   /**
    * The last instant the drains this apply begins may run: the apply's time
    * plus the limit its owner gave (25 Dec 2026, #297). One instant for the
@@ -312,11 +312,13 @@ export type TopologyError =
    */
   | { readonly code: "topology_name_taken" }
   /**
-   * The topology was never applied, and the host cannot tell now whether
-   * the person may start it, as when what it asks is down: a refusal that
-   * passes, which the apply's operation gives before the command and stores
-   * nothing for, and a retry's judgement gives back (#420, 26 Dec 2026).
-   * The decision never returns it.
+   * The person is not an owner of the topology, whether it was applied or
+   * not, and the host cannot tell now whether they may start it, as when
+   * what it asks is down: a refusal that passes, which the apply's operation
+   * gives before the command and stores nothing for, and a retry's
+   * judgement gives back (#420, 26 Dec 2026). The decision never returns
+   * it: one it meets is an owner's unbound since the look, refused as
+   * `topology_version_moved`.
    */
   | { readonly code: "topology_start_unknown" }
   /** The base the command names is not the topology's current version, which this carries. */
@@ -325,7 +327,9 @@ export type TopologyError =
    * The topology moved while the operation read it before the command, so the
    * apply was not judged as it now stands: another apply came between, so
    * the keys the command names as removed or added back are another
-   * version's. Its own code, since a conflict would carry as current the base
+   * version's, or the caller the read admitted as an owner while the host
+   * could not judge their start was unbound before the command (#420, 26 Dec
+   * 2026). Its own code, since a conflict would carry as current the base
    * the command sent (#247, 23 Dec 2026). A refusal stored before #259 may
    * also have been given to a command whose read had not judged the mail of
    * a key removed, which no apply refuses since.
@@ -615,9 +619,9 @@ export class Topology {
    * Apply a version of this topology. Once the topology exists only one of
    * its owners, whom `bindings` (its role bindings) name, may apply it; that
    * is judged first, so a person who is not an owner learns nothing of its
-   * version or of what is wrong with their document. A first apply is open to
-   * any person the host identified, since it creates the topology and binds
-   * its first owner.
+   * version or of what is wrong with their document. A first apply, which
+   * creates the topology and binds its first owner, is open to a person the
+   * host says may start it or gives no standing, as `admits` says.
    */
   apply(command: ApplyTopology, judgement: ApplyJudgement): Decision {
     const { context } = judgement;
@@ -819,12 +823,13 @@ export class Topology {
     const current = this.version;
     const admitted = this.admits(bindings, command.appliedBy);
     if (!admitted.ok) {
-      // The operation refuses an unknown start before the command, on a read
-      // of a version that only grows: one at 0 then is at 0 or more now, and
-      // a start the host cannot judge never reaches a topology still at 0.
-      if (admitted.error.code === "topology_start_unknown") {
-        throw new Error(`ApplyTopology ${command.commandId} reached its decision with a start the host cannot judge`);
-      }
+      // The operation's look refuses an unknown start before the command, so
+      // one met here was an owner's at the look, who was unbound before the
+      // command: the look admitted a caller the topology no longer admits.
+      // That is the topology moving under the look, and is refused as such,
+      // stored, as an owner bound between is judged afresh; storing the wait
+      // instead would give it back to every retry of the command for good.
+      if (admitted.error.code === "topology_start_unknown") return err({ code: "topology_version_moved" });
       return admitted;
     }
     if (command.baseVersion !== current) return err({ code: "topology_version_conflict", current });

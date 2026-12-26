@@ -8,7 +8,7 @@ import {
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import { isPersonId } from "../identity/identity.ts";
+import { isPersonId, type RecordedPerson } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
@@ -37,7 +37,7 @@ export type RoleInviteIssuedPayload = {
   readonly uses: number;
   /** The first instant at which the invite is no longer accepted. */
   readonly expiresAt: Instant;
-  readonly issuedBy: Issuer;
+  readonly issuedBy: RecordedPerson;
   /** The positions of the role in the team at the time of issue, in the topology's order: the ones a redemption may take. */
   readonly positions: readonly PositionId[];
 };
