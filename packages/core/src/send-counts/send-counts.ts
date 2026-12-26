@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { StoredEvent } from "../event/event.ts";
 import { readLog } from "../event-store/event-store.ts";
+import { ID_MAX_LENGTH } from "../id/id.ts";
 import type { Addressee, DeliveryRecipient, MessageSender } from "../message-party/message-party.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { PersonRole } from "../role-bindings/role-bindings.ts";
@@ -28,6 +29,26 @@ const NAME = "send_counts";
 /** The length of the stretch one row of `send_counts` counts. */
 const MINUTE = 60_000;
 
+/** A key the index keeps: an id of the log, or a person role's name. */
+const key = z
+  .string()
+  .min(1)
+  .max(ID_MAX_LENGTH)
+  .refine((text) => text.isWellFormed());
+
+/** A row of `send_counts` as it is written. */
+const sendCountRow = z.strictObject({
+  sender: key,
+  recipient_kind: z.enum(["position", "person_role"]),
+  recipient: key,
+  minute: z.int().min(0),
+  messages: z.int().min(1),
+  deliveries: z.int().min(0),
+});
+
+/** A row of `send_not_taken` as it is written. */
+const notTakenWriteRow = z.strictObject({ sender: key, recipient: key, delivery_id: key });
+
 /** How many events of the log a rebuild reads at a time. Only memory depends on it, not the result. */
 const REBUILD_PAGE = 500;
 
@@ -44,11 +65,19 @@ export async function countMessage(
   const { sender, to, at } = message;
   if (sender.kind === "person") return;
   const recipient = recipientOf(to);
-  const minute = Math.floor(at / MINUTE);
+  // Through a parser of the rows first, so no row is written that could not be read.
+  const row = sendCountRow.parse({
+    sender: sender.position,
+    recipient_kind: recipient.kind,
+    recipient: recipient.key,
+    minute: Math.floor(at / MINUTE),
+    messages: 1,
+    deliveries: recipient.kind === "position" ? 1 : 0,
+  });
   await tx.exec(
-    `INSERT INTO send_counts (sender, recipient_kind, recipient, minute, messages, deliveries) VALUES (?, ?, ?, ?, 1, ?)
-ON CONFLICT (sender, recipient_kind, recipient, minute) DO UPDATE SET messages = messages + 1, deliveries = deliveries + excluded.deliveries`,
-    [sender.position, recipient.kind, recipient.key, minute, recipient.kind === "position" ? 1 : 0],
+    `INSERT INTO send_counts (sender, recipient_kind, recipient, minute, messages, deliveries) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (sender, recipient_kind, recipient, minute) DO UPDATE SET messages = messages + excluded.messages, deliveries = deliveries + excluded.deliveries`,
+    [row.sender, row.recipient_kind, row.recipient, row.minute, row.messages, row.deliveries],
   );
   await tx.exec("DELETE FROM send_counts WHERE sender = ? AND minute < ?", [sender.position, firstMinuteOfDay(at)]);
 }
@@ -77,10 +106,12 @@ export type DeliveryPair = {
 export async function placeTaken(tx: StorageTransaction, created: DeliveryPair): Promise<void> {
   const pair = notTakenPair(created);
   if (pair === undefined) return;
+  // Through a parser of the rows first, so no row is written that could not be read.
+  const row = notTakenWriteRow.parse({ sender: pair.sender, recipient: pair.recipient, delivery_id: created.delivery });
   await tx.exec("INSERT INTO send_not_taken (sender, recipient, delivery_id) VALUES (?, ?, ?)", [
-    pair.sender,
-    pair.recipient,
-    created.delivery,
+    row.sender,
+    row.recipient,
+    row.delivery_id,
   ]);
 }
 
