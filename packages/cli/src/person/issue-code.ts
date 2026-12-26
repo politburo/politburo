@@ -20,7 +20,7 @@ import type { PrintingIo } from "../io/io.ts";
 import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { when } from "../time-text/time-text.ts";
-import { visibleJson } from "../visible/visible.ts";
+import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 
 // `politburo issue-code <position>`: issues an enrolment code for a position
@@ -182,7 +182,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
     if (looked.kind === "refused") return failKey(io, { json, code: looked.code, message: looked.message });
     const id = looked.ids.get(key);
     if (id === undefined) throw new Error("a lookup that found its keys gave no id for one");
-    handed = await issueForPosition(call, { commandId, position: id });
+    handed = await issueForPosition(call, { commandId, position: id, key });
   }
   if (handed.kind === "ended") return handed.exit;
 
@@ -241,7 +241,12 @@ type Handed =
 
 async function issueForPosition(
   call: Call,
-  given: { readonly commandId: string; readonly position: string },
+  given: {
+    readonly commandId: string;
+    readonly position: string;
+    /** The key the owner named the position by, which the prompt names first; an id given alone is named alone. */
+    readonly key?: string;
+  },
 ): Promise<Handed> {
   const { io, json, server, credential, topology } = call;
   const result = await callRetrying(
@@ -271,13 +276,14 @@ async function issueForPosition(
       }),
     };
   }
+  const named = given.key === undefined ? given.position : `${visibleLine(given.key)} (id ${given.position})`;
   return {
     kind: "issued",
     what: "code",
     answer: { ...code, code: code.code.reveal() },
     invite: inviteText({ server, topology, code: code.code }),
-    staffing: `You are invited to staff position ${given.position} of topology ${topology} in a Politburo workspace.`,
-    expiry: `The code for position ${given.position} expires at ${when(code.expiresAt)}. It is used once.\n`,
+    staffing: `You are invited to staff position ${named} of topology ${topology} in a Politburo workspace.`,
+    expiry: `The code for position ${named} expires at ${when(code.expiresAt)}. It is used once.\n`,
   };
 }
 

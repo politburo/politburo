@@ -16,7 +16,7 @@ import { ENV, type Server, serverFrom, sessionLinkUnread, stateHome } from "../c
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { listenerRuns } from "../hook/hook.ts";
-import { atWorkParagraph, POSITION_RETIRED, sessionCommand } from "../hook/standing-instructions.ts";
+import { atWorkParagraph, POSITION_RETIRED, positionName, sessionCommand } from "../hook/standing-instructions.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
@@ -168,7 +168,7 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
     text: output,
     json,
     taken: {
-      said: `the session reported in as position ${state.position}, and its state was kept: run ${io.cli} enrol again with the same code and options to print what it says, which gives this session back with a new binding claim.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} enrol again with the same code and options to print what it says, which gives this session back with a new binding claim.`,
       fields: { position: state.position },
     },
   });
@@ -712,7 +712,7 @@ export async function redeem(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "session_at_work", position: keeping.position } })}\n`
-        : `${atWorkParagraph(io.cli, { position: keeping.position, bound, via: again })}\n`,
+        : `${atWorkParagraph(io.cli, { position: keeping.position, key: keeping.key, bound, via: again })}\n`,
     );
     return ended(EXIT.refused);
   }

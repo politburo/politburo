@@ -51,7 +51,7 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
   if (key === undefined && !position.ok) {
     return failUsage(io, {
       json,
-      message: `Name the position with --position <key or id>: ${io.cli} positions --as-person prints each position's key and id.`,
+      message: `Name the position with --position <key or id>: ${io.cli} positions --as-person --topology ${visibleLine(topology.value)} prints each position's key and id.`,
     });
   }
   const owner = await openOwner(io, values);

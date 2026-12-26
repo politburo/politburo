@@ -537,11 +537,31 @@ describe("send --to a key (#374)", () => {
     expect([unknown.exit, unknown.stdout]).toEqual([EXIT.refused, ""]);
     expect([unaddressable.exit, unaddressable.stdout]).toEqual([EXIT.refused, ""]);
     expect(unknown.stderr).toBe(
-      "politburo: No position you may address has that key: politburo positions lists those you may.\n",
+      `politburo: No position you may address has that key: politburo positions --position ${worker.position} lists those you may.\n`,
     );
     expect(unaddressable.stderr).toBe(unknown.stderr);
     expect(callsTo("send")).toEqual([]);
     expect(unaddressable.made).toEqual([]);
+  });
+
+  it("names the listing a key's refusal gives in the form the CLI was run, with the session's own position however it was chosen (#374)", async () => {
+    const { enrol } = await workspace();
+    const worker = await enrol("payments/worker");
+    const npx = "npx -y @politburo/cli@1.2.3";
+
+    const named = await worker.as(
+      ["send", "--to", "payments/nobody", "--body", "Hello.", "--position", worker.position],
+      { cli: npx },
+    );
+    const unnamed = await worker.as(["send", "--to", "payments/nobody", "--body", "Hello."], { cli: npx });
+
+    expect([named.exit, named.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: No position you may address has that key: ${npx} positions --position ${worker.position} lists those you may.\n`,
+    ]);
+    // Chosen without --position, the session is still named, so the command runs where its environment does not choose it.
+    expect(unnamed.stderr).toBe(named.stderr);
+    expect(callsTo("send")).toEqual([]);
   });
 
   it("acts as the session kept under the key --position names, and refuses a key no session here staffs", async () => {

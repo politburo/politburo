@@ -705,7 +705,7 @@ describe("join again after a hand-over, to a position the topology has again", (
     // The join tells the stop, as it tells one a heartbeat kept, and leaves what the session reads it from.
     const again = await cli(home, ["join", invite]);
 
-    expect(again.stdout).toContain(`position ${worker} is retired`);
+    expect(again.stdout).toContain(`position payments/worker (id ${worker}) is retired`);
     expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
   });
 

@@ -69,7 +69,12 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
   // A key is looked up once, before the request is made, and a lookup that worked says nothing: a session pays for every line.
   let recipient: SendRequest["to"];
   if (to.value.kind === "key") {
-    const looked = await lookUpKeys(io, { ...mailbox.value, keys: [to.value.key] });
+    const looked = await lookUpKeys(io, {
+      ...mailbox.value,
+      keys: [to.value.key],
+      // Named whichever way the session was chosen, so the command printed runs in a shell without POLITBURO_POSITION too.
+      session: mailbox.value.caller === "session" ? mailbox.value.session.state.position : undefined,
+    });
     if (looked.kind === "failed") return failMailCall(io, mailbox.value, { json, failure: looked.failure });
     if (looked.kind === "refused") return failKey(io, { json, code: looked.code, message: looked.message });
     const id = looked.ids.get(to.value.key);

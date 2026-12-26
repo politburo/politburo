@@ -966,8 +966,8 @@ describe("status", () => {
     expect([ran.exit, ran.stderr, json.exit, server.seen.length]).toEqual([EXIT.stop, "", EXIT.stop, calls]);
     expect(ran.stdout).toBe(
       [
-        `Politburo: this session was replaced (session_replaced): a later session holds position ${first.position}.`,
-        `Stop working as position ${first.position}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.`,
+        `Politburo: this session was replaced (session_replaced): a later session holds position payments/lead (id ${first.position}).`,
+        `Stop working as position payments/lead (id ${first.position}): send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.`,
         `Reported in as position ${first.position} (payments/lead): role lead in team payments of topology build, generation 1, at ${server.url} in workspace acme.`,
         "",
       ].join("\n"),

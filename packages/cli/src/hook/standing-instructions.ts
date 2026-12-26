@@ -51,6 +51,18 @@ export function enrolStep(cli: string): string {
 }
 
 /**
+ * A position as a line a person or an agent reads names it: its key first,
+ * then its id (25 Dec 2026, #374). The commands such a line prints still name
+ * the id alone, the one name that stays the session's own for as long as its
+ * state is kept, and the key is shown with its control characters escaped.
+ */
+export type NamedPosition = { readonly position: string; readonly key: string };
+
+export function positionName(named: NamedPosition): string {
+  return `${visibleLine(named.key)} (id ${named.position})`;
+}
+
+/**
  * A session's command as the agent runs it: `cli`, the command and its
  * arguments, then `--position` when a position is given, so the command acts
  * as that session whatever else is kept in the same home.
@@ -100,10 +112,10 @@ export function listenerCommand(cli: string, position?: string): string {
  * for a bound state: `boundHomeLine` and `claimedHomeLine` say what is true
  * there (22 Dec 2026, #192).
  */
-export function sharedHomeLine(position: string): string {
+export function sharedHomeLine(named: NamedPosition): string {
   // True in a home of several too, where a start that names its position is told it and another session may be
   // bound to another position: that one does not use this position, so the line says only what the home shows.
-  return `No session is bound to this home's position ${position}, so any session that shares this home may be acting as it: a session that did not enrol or join as it must not act as it, and should tell its person.`;
+  return `No session is bound to this home's position ${positionName(named)}, so any session that shares this home may be acting as it: a session that did not enrol or join as it must not act as it, and should tell its person.`;
 }
 
 /**
@@ -133,34 +145,36 @@ export function atWorkParagraph(
   cli: string,
   given: {
     readonly position: string;
+    readonly key: string;
     readonly bound: string | undefined;
     readonly via?: "enrol" | "join";
     readonly resumed?: boolean;
   },
 ): string {
   const { position, bound, via } = given;
+  const name = positionName(given);
   // A report-in run again is run again with the option, since `join --again` reads no returns and lists no mail.
   const take =
     via === undefined
       ? `\`${sessionCommand(cli, "join --again --take-from-session-at-work", position)}\``
       : `the same ${via} again, its ${via === "enrol" ? "code" : "invite"} given as before, adding \`--take-from-session-at-work\``;
-  const tell = `a monitor this session armed for position ${position} is still running among its background tasks, which is how to tell`;
+  const tell = `a monitor this session armed for position ${name} is still running among its background tasks, which is how to tell`;
   const replaces = "the monitor its texts then say to arm takes the old one's place";
   const opening =
     via === undefined
       ? ""
-      : `This ${via} gave back the session this home keeps for position ${position}, which a session is at work as. `;
-  const holds = `this session holds no position by it, and must not act as ${position} or arm anything for it`;
+      : `This ${via} gave back the session this home keeps for position ${name}, which a session is at work as. `;
+  const holds = `this session holds no position by it, and must not act as position ${name} or arm anything for it`;
   // A resume finds none of its own monitors running, so the test a compaction is given cannot be made; nor can its
   // memory of holding the position, since another session may have taken it since or the conversation be open twice.
   const unbound =
     given.resumed === true && via === undefined
-      ? `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by, and nothing here tells whether the process that takes the mail is this session's old one or another session's: another session may have taken the position since, or this conversation may be open somewhere else. Only if your person says this session holds position ${position}, run ${take}, which binds the position to this session and prints its texts again, and ${replaces}. Otherwise leave the position to the session at work, and tell your person.`
+      ? `This session was resumed, and the monitors it armed before ended with the process it ran in, so none of its own runs now to tell by, and nothing here tells whether the process that takes the mail is this session's old one or another session's: another session may have taken the position since, or this conversation may be open somewhere else. Only if your person says this session holds position ${name}, run ${take}, which binds the position to this session and prints its texts again, and ${replaces}. Otherwise leave the position to the session at work, and tell your person.`
       : `If that session is this one, after a compaction or because its binding claim lapsed before a hook took it, ${tell}: then run ${take}, which binds the position to this session and prints its texts again, and ${replaces}. If no monitor of this session's runs for it, the session at work may be another, or this session's own from before it was resumed, which nothing here tells apart: leave the position to it, and tell your person; only if your person says to take it from that session, or that this session holds it, run the same command.`;
   const body =
     bound === undefined
-      ? `Position ${position} is bound to no session, but a session takes its mail on this machine, so this bound nothing: ${holds}. ${unbound}`
-      : `Position ${position} is bound to session ${visibleLine(bound)}, which takes its mail on this machine, so this bound nothing: ${holds}. If that session is another at work, leave the position to it; only if your person says to take it from that session, run ${take}. If it is this session after a compaction, ${tell}: then this session holds the position already, and ${take} prints its texts again and binds the position to it as before, and ${replaces}.`;
+      ? `Position ${name} is bound to no session, but a session takes its mail on this machine, so this bound nothing: ${holds}. ${unbound}`
+      : `Position ${name} is bound to session ${visibleLine(bound)}, which takes its mail on this machine, so this bound nothing: ${holds}. If that session is another at work, leave the position to it; only if your person says to take it from that session, run ${take}. If it is this session after a compaction, ${tell}: then this session holds the position already, and ${take} prints its texts again and binds the position to it as before, and ${replaces}.`;
   // A role invite run again from one home gives back the session it took there, so a session that wants a position
   // of its own is told what takes one, which join's own line about an earlier join would have said.
   const ownHome =
@@ -177,8 +191,8 @@ export function atWorkParagraph(
  * that last enrolled or joined, since a run no hook saw leaves the earlier
  * binding (22 Dec 2026, #192).
  */
-export function boundHomeLine(position: string): string {
-  return `This home's position, ${position}, is bound to one session, by the tool call that enrolled or joined as it: a session that did not make that call must not act as it, and should tell its person.`;
+export function boundHomeLine(named: NamedPosition): string {
+  return `This home's position, ${positionName(named)}, is bound to one session, by the tool call that enrolled or joined as it: a session that did not make that call must not act as it, and should tell its person.`;
 }
 
 /**
@@ -187,8 +201,8 @@ export function boundHomeLine(position: string): string {
  * call ends, and a home without the hooks never binds it, which join cannot
  * tell apart (22 Dec 2026, #192).
  */
-export function claimedHomeLine(cli: string, position: string): string {
-  return `This home's position, ${position}, is bound to this session as this call ends, if the kit's hooks run in the folder this session runs in and find the claim in this call's own output; if not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person. \`${sessionCommand(cli, "status", position)}\` says which.`;
+export function claimedHomeLine(cli: string, named: NamedPosition): string {
+  return `This home's position, ${positionName(named)}, is bound to this session as this call ends, if the kit's hooks run in the folder this session runs in and find the claim in this call's own output; if not, it is used by every session that shares this home: a session that did not enrol or join as it must not act as it, and should tell its person. \`${sessionCommand(cli, "status", named.position)}\` says which.`;
 }
 
 /**
@@ -217,7 +231,7 @@ export function standingInstructions(cli: string, position?: string): string {
     `- A line that begins \`draining:\` says an apply no longer holds your position: hand over as \`${command("hand-over --help")}\` says, then run \`${command("hand-over")}\` and stop working as the position for good, whatever a hook says later.`,
     `- A line that begins \`returned:\`, or one \`inbox\` lists ending in \`returned\`, is mail your position sent that came back, no session of its recipient's position having acked receipt of it: read it once with \`${command("fetch-return <delivery>")}\`, never ack it, and decide whether to send it again or to someone else.`,
     `- Lines that begin \`server failing:\` or \`server answering:\` need no ack and do not end the listener: keep the listener armed and carry on. Once you have seen \`server failing:\`, also run \`${command("inbox")}\` about every 15 minutes, whatever \`server answering:\` says, until it lists, empty or not, or the listener prints a notice or a \`returned:\` line, as \`inbox --help\` says.`,
-    `- Find whom you may send to, and their position ids, with \`${command("positions")}\`; send to one with \`${command("send --to <id>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
+    `- Find whom you may send to with \`${command("positions")}\`; send to one by its key with \`${command("send --to <key>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
     `- To escalate to a person, message the owners with \`${command("send --to-owners --kind inform")}\`: a message to the owners is always an inform, and a directive to them is refused.`,
     ...(cli === INSTALLED_CLI
       ? [
@@ -239,16 +253,17 @@ export function standingInstructions(cli: string, position?: string): string {
  * Dec 2026, #246) or the end of its drain (#258). `code` is the server's, kept beside the state, and is shown
  * with its control characters escaped.
  */
-export function replacedLines(code: string, position: string): readonly [string, string] {
+export function replacedLines(code: string, named: NamedPosition): readonly [string, string] {
+  const position = positionName(named);
   // The position is named, since lines for the session's other positions can come before these (#250).
   if (code === POSITION_RETIRED) {
     return [
-      `Politburo: this session must stop (${visibleLine(code)}): ${stopReason(code, position)}.`,
+      `Politburo: this session must stop (${visibleLine(code)}): ${stopReason(code, named)}.`,
       `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.`,
     ];
   }
   return [
-    `Politburo: this session was replaced (${visibleLine(code)}): ${stopReason(code, position)}.`,
+    `Politburo: this session was replaced (${visibleLine(code)}): ${stopReason(code, named)}.`,
     `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. To take the position again while the topology still holds it, ask an owner of the topology for a fresh invite or a new enrolment code; once it is retired, ask them which position to staff instead.`,
   ];
 }
@@ -258,7 +273,8 @@ export function replacedLines(code: string, position: string): readonly [string,
 export const POSITION_RETIRED = "session_position_retired";
 
 /** Why a session was told to stop, from the stop's code, kept beside the state. */
-export function stopReason(code: string, position: string): string {
+export function stopReason(code: string, named: NamedPosition): string {
+  const position = positionName(named);
   return code === POSITION_RETIRED
     ? `position ${position} is retired, by an apply or the end of its drain, and no session holds it again`
     : `a later session holds position ${position}`;
