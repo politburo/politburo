@@ -1,0 +1,233 @@
+import { z } from "zod";
+import type { StoredEvent } from "../event/event.ts";
+import { readLog } from "../event-store/event-store.ts";
+import type { Addressee, DeliveryRecipient, MessageSender } from "../message-party/message-party.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import type { PersonRole } from "../role-bindings/role-bindings.ts";
+import { type Counted, type Directing, LIMIT_DAY, type RecipientCounts } from "../send-limit/send-limit.ts";
+import type { Storage, StorageTransaction } from "../storage/storage.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+
+// The counts the limits on sending are judged from (#381, part 2): a
+// write-side index, kept in the command's transaction by the three handlers
+// whose events change it (a send, a receipt ack and a return), and read by
+// the send's decision in part 3. The tables and their reader are here; each
+// model's folder reads its own events into them (`message/message-counts.ts`
+// and `delivery/delivery-counts.ts`), as a policy sits beside the events it
+// reads, so this folder imports no model. It holds no fact the log does not: every row
+// follows from the events, and a rebuild from the log writes the same rows
+// but those of minutes that had left the last day.
+
+/** The version of what the index writes for an event. Bump it when that changes, and the next open rebuilds it. */
+export const SEND_COUNTS_VERSION = 1;
+
+/** The index's name in `index_versions`. */
+const NAME = "send_counts";
+
+/** The length of the stretch one row of `send_counts` counts. */
+const MINUTE = 60_000;
+
+/** How many events of the log a rebuild reads at a time. Only memory depends on it, not the result. */
+const REBUILD_PAGE = 500;
+
+/**
+ * Adds a position's message to its minute's row for the recipient it
+ * addressed, and takes away its rows of minutes that have left the last day,
+ * so a position's rows are at most a day's. A person's message counts for
+ * nothing, since a person's sends are never limited.
+ */
+export async function countMessage(
+  tx: StorageTransaction,
+  message: { readonly sender: MessageSender; readonly to: Addressee; readonly at: Instant },
+): Promise<void> {
+  const { sender, to, at } = message;
+  if (sender.kind === "person") return;
+  const recipient = recipientOf(to);
+  const minute = Math.floor(at / MINUTE);
+  await tx.exec(
+    `INSERT INTO send_counts (sender, recipient_kind, recipient, minute, messages, deliveries) VALUES (?, ?, ?, ?, 1, ?)
+ON CONFLICT (sender, recipient_kind, recipient, minute) DO UPDATE SET messages = messages + 1, deliveries = deliveries + excluded.deliveries`,
+    [sender.position, recipient.kind, recipient.key, minute, recipient.kind === "position" ? 1 : 0],
+  );
+  await tx.exec("DELETE FROM send_counts WHERE sender = ? AND minute < ?", [sender.position, firstMinuteOfDay(at)]);
+}
+
+/** The recipient a message's counts are kept under: a session's are its position's, since the limits count pairs of positions. */
+function recipientOf(to: Addressee): { readonly kind: "position" | "person_role"; readonly key: string } {
+  switch (to.kind) {
+    case "position":
+    case "session":
+      return { kind: "position", key: to.position };
+    case "person_role":
+      return { kind: "person_role", key: to.role };
+    default:
+      return unreachable(to);
+  }
+}
+
+/** What a delivery's creation records of its pair, as the index reads it. */
+export type DeliveryPair = {
+  readonly sender: MessageSender;
+  readonly recipient: DeliveryRecipient;
+  readonly delivery: string;
+};
+
+/** Takes a place among the pair's mail not taken, for a delivery created. */
+export async function placeTaken(tx: StorageTransaction, created: DeliveryPair): Promise<void> {
+  const pair = notTakenPair(created);
+  if (pair === undefined) return;
+  await tx.exec("INSERT INTO send_not_taken (sender, recipient, delivery_id) VALUES (?, ?, ?)", [
+    pair.sender,
+    pair.recipient,
+    created.delivery,
+  ]);
+}
+
+/**
+ * Frees the place a delivery took, at its first receipt ack or its return,
+ * given what its creation recorded; a delivery whose place was already freed
+ * frees nothing.
+ */
+export async function placeFreed(tx: StorageTransaction, created: DeliveryPair): Promise<void> {
+  const pair = notTakenPair(created);
+  if (pair === undefined) return;
+  await tx.exec("DELETE FROM send_not_taken WHERE sender = ? AND recipient = ? AND delivery_id = ?", [
+    pair.sender,
+    pair.recipient,
+    created.delivery,
+  ]);
+}
+
+/** The pair a delivery takes a place of, when a position sent it to a position or a session; none for a person's. */
+function notTakenPair(
+  created: DeliveryPair,
+): { readonly sender: PositionId; readonly recipient: PositionId } | undefined {
+  const { sender, recipient } = created;
+  if (sender.kind === "person") return undefined;
+  switch (recipient.kind) {
+    case "position":
+    case "session":
+      return { sender: sender.position, recipient: recipient.position };
+    case "person":
+      return undefined;
+    default:
+      return unreachable(recipient);
+  }
+}
+
+/** The first minute whose row still counts at `at`: the minute holding the first instant of the day that ends at `at`. */
+function firstMinuteOfDay(at: Instant): number {
+  return Math.floor((at - LIMIT_DAY + 1) / MINUTE);
+}
+
+/** The counts the judge is given for one send of a position, read in the send's transaction. */
+export type SendCounts = {
+  readonly recipients: readonly RecipientCounts[];
+  readonly deliveries: readonly Counted[];
+};
+
+/** A recipient whose counts are read, with how the sender stands to it, which the topology says and the index does not. */
+export type CountedRecipient =
+  | { readonly kind: "position"; readonly position: PositionId; readonly directing: Directing }
+  | { readonly kind: "person_role"; readonly role: PersonRole };
+
+const countRow = z.strictObject({ minute: z.int().min(0), count: z.int().min(1) });
+const notTakenRow = z.strictObject({ count: z.int().min(0) });
+
+/**
+ * Reads what the judge counts for a send by `sender` to each recipient at
+ * `at`: rows of minutes that left the last day are passed over, whether or
+ * not their sender has sent since to take them away. A row's sends are
+ * counted at the minute's last instant, so they leave a window no earlier
+ * than the last of them does.
+ */
+export async function readSendCounts(
+  tx: StorageTransaction,
+  query: { readonly sender: PositionId; readonly recipients: readonly CountedRecipient[]; readonly at: Instant },
+): Promise<SendCounts> {
+  const { sender, recipients, at } = query;
+  const from = firstMinuteOfDay(at);
+  const counted = async (sql: string, parameters: readonly (string | number)[]): Promise<readonly Counted[]> =>
+    (await tx.query(sql, parameters)).map((row) => {
+      const { minute, count } = countRow.parse(row);
+      return { at: storedInstant.parse((minute + 1) * MINUTE - 1), count };
+    });
+  const messages = (from_: string, kind: string, to: string): Promise<readonly Counted[]> =>
+    counted(
+      `SELECT minute, messages AS count FROM send_counts
+WHERE sender = ? AND recipient_kind = ? AND recipient = ? AND minute >= ? ORDER BY minute`,
+      [from_, kind, to, from],
+    );
+  const read: RecipientCounts[] = [];
+  for (const recipient of recipients) {
+    if (recipient.kind === "person_role") {
+      read.push({
+        kind: "person_role",
+        role: recipient.role,
+        sent: await messages(sender, "person_role", recipient.role),
+      });
+      continue;
+    }
+    const [row] = await tx.query("SELECT COUNT(*) AS count FROM send_not_taken WHERE sender = ? AND recipient = ?", [
+      sender,
+      recipient.position,
+    ]);
+    read.push({
+      kind: "position",
+      position: recipient.position,
+      directing: recipient.directing,
+      notTaken: notTakenRow.parse(row).count,
+      sent: await messages(sender, "position", recipient.position),
+      received: await messages(recipient.position, "position", sender),
+    });
+  }
+  const deliveries = await counted(
+    `SELECT minute, SUM(deliveries) AS count FROM send_counts
+WHERE sender = ? AND minute >= ? GROUP BY minute HAVING SUM(deliveries) > 0 ORDER BY minute`,
+    [sender, from],
+  );
+  return { recipients: read, deliveries };
+}
+
+const versionRow = z.strictObject({ name: z.literal(NAME), version: z.int().min(1), rebuilt_at: storedInstant });
+
+/**
+ * Brings the index up to date when a workspace is opened: when the version
+ * recorded differs from {@link SEND_COUNTS_VERSION}, or none is recorded, as
+ * in a workspace written before step 22, it is emptied and counted again from
+ * the whole log, in one transaction, and its version recorded as rebuilt at
+ * `at`. Rows of minutes that left the last day before `at` are not kept.
+ */
+export async function openSendCounts(
+  storage: Storage,
+  options: {
+    readonly at: Instant;
+    /** Keeps the counts for some events of the log, as the handlers do: the message model's `countSending`. */
+    readonly count: (tx: StorageTransaction, events: readonly StoredEvent[]) => Promise<void>;
+  },
+): Promise<void> {
+  const { at, count } = options;
+  await storage.transaction(async (tx) => {
+    const [recorded] = await tx.query("SELECT name, version, rebuilt_at FROM index_versions WHERE name = ?", [NAME]);
+    if (recorded !== undefined && versionRow.parse(recorded).version === SEND_COUNTS_VERSION) return;
+    await tx.exec("DELETE FROM send_counts", []);
+    await tx.exec("DELETE FROM send_not_taken", []);
+    for (let after = 0; ; ) {
+      const page = await readLog(tx, { after, limit: REBUILD_PAGE });
+      const last = page.at(-1);
+      if (last === undefined) break;
+      await count(tx, page);
+      after = last.sequence;
+    }
+    await tx.exec("DELETE FROM send_counts WHERE minute < ?", [firstMinuteOfDay(at)]);
+    const row = { name: NAME, version: SEND_COUNTS_VERSION, rebuilt_at: at };
+    // Through the reader's parser first, so no row is written that could not be read.
+    versionRow.parse(row);
+    await tx.exec(
+      `INSERT INTO index_versions (name, version, rebuilt_at) VALUES (?, ?, ?)
+ON CONFLICT (name) DO UPDATE SET version = excluded.version, rebuilt_at = excluded.rebuilt_at`,
+      [row.name, row.version, row.rebuilt_at],
+    );
+  });
+}
