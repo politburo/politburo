@@ -292,6 +292,40 @@ describe("two sessions that answer each other at once, a hop every 100 ms", () =
   });
 });
 
+describe("two positions that may only message each other, answering two minutes apart", () => {
+  it("end at the inform past the pair's day of 2,500, counted both ways", { timeout: 60_000 }, async () => {
+    const [ada, bea] = await staffed(
+      {
+        roles: { peer: { grants: [{ may: "message", over: "team", to: ["peer"] }] } },
+        teams: { pair: { ada: { role: "peer" }, bea: { role: "peer" } } },
+      },
+      ["pair/ada", "pair/bea"],
+    );
+    if (ada === undefined || bea === undefined) throw new Error("The pair was not staffed");
+    // 2,490 between them earlier in the day.
+    await staged([
+      { sender: ada, recipient: bea, messages: 1_250 },
+      { sender: bea, recipient: ada, messages: 1_240 },
+    ]);
+
+    const ended = await playing(async (exchange) => {
+      for (let turn = 1; turn <= ENOUGH; turn += 1) {
+        const at = LATER + (turn - 1) * 2 * MINUTE;
+        const [from, to] = turn % 2 === 1 ? [ada, bea] : [bea, ada];
+        const sent = await exchange.send(from, { to: toPosition(to), kind: "inform", at });
+        if (!sent.ok) return { turn, from, error: sent.error };
+        await exchange.take(to, at);
+      }
+      throw new Error("No send was refused");
+    });
+
+    // The 2,500th message is the tenth turn, bea's; ada's next inform is refused.
+    expect(ended.turn).toBe(11);
+    expect(ended.from).toBe(ada);
+    expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 2_500 });
+  });
+});
+
 describe("two positions that may each direct the other, directing each other two minutes apart", () => {
   it("have no exemption, and end at the directive past the pair's day of 2,500", { timeout: 60_000 }, async () => {
     const [ada, bea] = await staffed(
@@ -325,8 +359,8 @@ describe("two positions that may each direct the other, directing each other two
   });
 });
 
-describe("a ring of three positions, each directing the next, a hop every 28 seconds", () => {
-  it("passes every bound of a pair, and ends at its first sender's 4,001st delivery of the day", {
+describe("a ring of three positions, each directing the next, a hop every 28 seconds, after 3,990 staged", () => {
+  it("counts directives towards the sender's day, which refuses its first sender's 4,001st delivery", {
     timeout: 60_000,
   }, async () => {
     // Each directs the next one way, so the pair's day never refuses the ring, though the first pair passes 2,500.
