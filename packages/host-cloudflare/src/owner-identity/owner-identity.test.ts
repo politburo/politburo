@@ -53,16 +53,29 @@ describe("the owner token", () => {
     expect([...callers, empty]).toEqual([NOBODY, NOBODY, NOBODY, NOBODY, NOBODY]);
   });
 
+  it("identifies the owner by the owner token under the Person scheme, in any case, since a person token's scheme is what the CLI sends for a token that begins as one does", async () => {
+    const identity = ownerIdentity();
+
+    const callers = await Promise.all(
+      [`Person ${TOKEN}`, `person ${TOKEN}`, `PERSON   ${TOKEN}`].map((header) =>
+        identity.identify(requestWith(header)),
+      ),
+    );
+    const another = await identity.identify(requestWith(`Person ${TOKEN.slice(0, -1)}?`));
+
+    expect([...callers, another]).toEqual([OWNER, OWNER, OWNER, NOBODY]);
+  });
+
   it("gives nobody for the owner token under another scheme", async () => {
     const identity = ownerIdentity();
 
     const callers = await Promise.all(
-      [`Bearer ${TOKEN}`, `Person ${TOKEN}`, TOKEN, `Owner${TOKEN}`].map((header) =>
+      [`Bearer ${TOKEN}`, `Persons ${TOKEN}`, TOKEN, `Owner${TOKEN}`, `Person${TOKEN}`].map((header) =>
         identity.identify(requestWith(header)),
       ),
     );
 
-    expect(callers).toEqual([NOBODY, NOBODY, NOBODY, NOBODY]);
+    expect(callers).toEqual([NOBODY, NOBODY, NOBODY, NOBODY, NOBODY]);
   });
 
   it("gives nobody when the deployment has no owner token, whatever the request carries", async () => {

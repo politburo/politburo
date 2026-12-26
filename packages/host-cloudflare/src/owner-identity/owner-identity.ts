@@ -5,15 +5,17 @@ export const OWNER_TOKEN_MIN_BYTES = 32;
 
 // The scheme in any case, as HTTP compares schemes, then the token. Not
 // `Bearer`: the core reads a bearer token as an agent's and never asks
-// identity about it.
-const OWNER = /^owner +(?<token>\S+)$/i;
+// identity about it. `Person` too, since an owner token may begin as a person
+// token does and the CLI then sends that scheme (#420): a `Person` credential
+// equal to the owner token is the owner's.
+const OWNER = /^(?:owner|person) +(?<token>\S+)$/i;
 
 const NOBODY: Caller = { kind: "none" };
 
 /**
- * The minimum version's identity: one owner token for the whole deployment.
- * A request carrying `Authorization: Owner <token>` with the deployment's
- * owner token comes from the owner, whose person id is a deployment setting;
+ * The deployment owner's identity: one owner token for the whole deployment.
+ * A request carrying `Authorization: Owner <token>`, or `Person <token>`, with
+ * the deployment's owner token comes from the owner, whose person id is a deployment setting;
  * any other request comes from nobody. With no owner token set, nobody is
  * the owner, which is an answer and not a fault.
  *

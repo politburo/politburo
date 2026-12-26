@@ -1,0 +1,93 @@
+import { type Caller, type Identity, Secret } from "@politburo/core";
+
+type PersonStanding = NonNullable<Extract<Caller, { readonly kind: "person" }>["standing"]>;
+
+import type { DirectoryPerson } from "../directory-object/directory-object.ts";
+import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
+import { PersonTokenKey } from "../person-token/person-token.ts";
+
+/** What identity asks the directory: the person it holds under an id, or absent. */
+export interface PeopleDirectory {
+  person(id: string): Promise<DirectoryPerson | undefined>;
+}
+
+/**
+ * The directory could not answer: its object threw, as one the platform
+ * reset or overloaded does. The workspace's object answers the request 503
+ * `host_unavailable`, so the caller asks again, and logs the cause.
+ */
+export class DirectoryUnavailable extends Error {
+  constructor(cause: unknown) {
+    super("The deployment's directory could not answer", { cause });
+    this.name = "DirectoryUnavailable";
+  }
+}
+
+// Until makers are recorded, every workspace is the deployment owner's (the
+// owners' ruling on PR #409): the owner starts a topology anywhere and makes
+// workspaces, and a person does neither.
+const OWNER_STANDING: PersonStanding = { startsTopology: "yes", makesWorkspaces: "yes" };
+const PERSON_STANDING: PersonStanding = { startsTopology: "no", makesWorkspaces: "no" };
+
+// The scheme in any case, then the token, as the owner's is read.
+const PERSON = /^person +(?<token>\S+)$/i;
+
+const NOBODY: Caller = { kind: "none" };
+
+/**
+ * The deployment's identity (#420): the owner by the owner token, and each
+ * person the directory holds by a person token.
+ *
+ * The owner token is read first, under `Owner` or `Person`, so an owner token
+ * that begins as a person token does goes on working. Any other `Person`
+ * credential is checked as a person token: its code first, under the key
+ * derived from `DEPLOYMENT_SECRET`, so a token nobody signed never reaches
+ * the directory; then the directory, which must hold the person, not
+ * removed, at the token's generation. Anything else is nobody: a token of an
+ * earlier generation or of a person removed, and every person token where
+ * the deployment has no directory, as before there was one.
+ *
+ * Every person comes with a standing. Only a person token's request reaches
+ * the directory, so no session and none of the owner's calls wait on it;
+ * while it cannot answer, `identify` throws {@link DirectoryUnavailable}.
+ */
+export class DeploymentIdentity implements Identity {
+  readonly #owner: OwnerIdentity;
+  readonly #deploymentSecret: Secret<string> | undefined;
+  readonly #directory: PeopleDirectory | undefined;
+
+  constructor(given: {
+    readonly owner: OwnerIdentity;
+    readonly deploymentSecret: Secret<string> | undefined;
+    readonly directory: PeopleDirectory | undefined;
+  }) {
+    this.#owner = given.owner;
+    this.#deploymentSecret = given.deploymentSecret;
+    this.#directory = given.directory;
+  }
+
+  async identify(request: Request): Promise<Caller> {
+    const owner = await this.#owner.identify(request);
+    if (owner.kind === "person") return { kind: "person", id: owner.id, standing: OWNER_STANDING };
+    const presented = PERSON.exec(request.headers.get("authorization") ?? "")?.groups?.token;
+    const directory = this.#directory;
+    if (presented === undefined || directory === undefined) return NOBODY;
+    const secret = this.#deploymentSecret;
+    if (secret === undefined) {
+      throw new Error("The deployment has no DEPLOYMENT_SECRET: no person token can be checked");
+    }
+    const subject = await (await PersonTokenKey.derive(secret)).verify(new Secret(presented));
+    if (subject === undefined) return NOBODY;
+    const held = await heldBy(directory, subject.person);
+    if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
+    return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+  }
+}
+
+async function heldBy(directory: PeopleDirectory, id: string): Promise<DirectoryPerson | undefined> {
+  try {
+    return await directory.person(id);
+  } catch (cause) {
+    throw new DirectoryUnavailable(cause);
+  }
+}

@@ -1,0 +1,121 @@
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DirectoryObject } from "./directory-object.ts";
+
+type Stub = DurableObjectStub<DirectoryObject>;
+
+function newDirectory(): Stub {
+  if (env.DIRECTORY === undefined) throw new Error("The test configuration binds DIRECTORY");
+  return env.DIRECTORY.get(env.DIRECTORY.newUniqueId());
+}
+
+function sql(stub: Stub, statement: string, params: readonly (string | number)[] = []) {
+  return runInDurableObject(stub, (instance: DirectoryObject) =>
+    instance.storage.transaction((tx) => tx.query(statement, params)),
+  );
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+// What `crypto.randomUUID` gives, from a UUID's text: the spy's return type is the platform's template type.
+function uuid(text: string): `${string}-${string}-${string}-${string}-${string}` {
+  const [a = "", b = "", c = "", d = "", e = ""] = text.split("-");
+  return `${a}-${b}-${c}-${d}-${e}`;
+}
+
+describe("the deployment's directory", () => {
+  it("adds a person at generation 1 under an id it makes, and reads them back after an eviction", async () => {
+    const stub = newDirectory();
+
+    const added = await stub.addPerson({ name: "Alice", workspaces: 2 });
+    await evictDurableObject(stub);
+
+    expect(added.generation).toBe(1);
+    expect(added.id).toMatch(/^p-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(await stub.person(added.id)).toEqual({ generation: 1, removed: false });
+    expect(await sql(stub, "SELECT id, name, generation, removed, workspaces FROM people")).toEqual([
+      { id: added.id, name: "Alice", generation: 1, removed: 0, workspaces: 2 },
+    ]);
+  });
+
+  it("gives two people two ids", async () => {
+    const stub = newDirectory();
+
+    const [first, second] = [
+      await stub.addPerson({ name: "A", workspaces: 0 }),
+      await stub.addPerson({ name: "A", workspaces: 0 }),
+    ];
+
+    expect(first.id).not.toBe(second.id);
+  });
+
+  it("holds no one under an id it never gave", async () => {
+    const stub = newDirectory();
+    await stub.addPerson({ name: "Alice", workspaces: 0 });
+
+    expect(await stub.person("p-00000000-0000-4000-8000-000000000000")).toBeUndefined();
+    expect(await stub.person(env.OWNER_PERSON_ID ?? "owner")).toBeUndefined();
+  });
+
+  it("reads a person's later generation and their removal as the table holds them", async () => {
+    const stub = newDirectory();
+    const added = await stub.addPerson({ name: "Alice", workspaces: 0 });
+
+    await sql(stub, "UPDATE people SET generation = 4, removed = 1 WHERE id = ?", [added.id]);
+
+    expect(await stub.person(added.id)).toEqual({ generation: 4, removed: true });
+  });
+
+  it("takes another id when the one drawn is the owner's person id or one already given", async () => {
+    const stub = newDirectory();
+    const given = await stub.addPerson({ name: "First", workspaces: 0 });
+    const owner = "p-11111111-1111-4111-8111-111111111111";
+    const draws = [owner, given.id, "p-22222222-2222-4222-8222-222222222222"].map((id) => id.slice(2));
+    await runInDurableObject(stub, (instance: DirectoryObject) => {
+      // The test's owner id has no drawn id's shape, so this instance is given one that has.
+      Object.defineProperty(instance, "env", { value: { ...env, OWNER_PERSON_ID: owner } });
+      vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
+        const next = draws.shift();
+        if (next === undefined) throw new Error("drew more ids than the test gives");
+        return uuid(next);
+      });
+    });
+
+    const added = await stub.addPerson({ name: "Second", workspaces: 0 });
+
+    expect(added.id).toBe("p-22222222-2222-4222-8222-222222222222");
+    expect(draws).toEqual([]);
+  });
+
+  it("refuses to open when a schema step it records differs from the code's", async () => {
+    const stub = newDirectory();
+    await stub.addPerson({ name: "Alice", workspaces: 0 });
+    await sql(stub, "UPDATE directory_schema_steps SET statements = '[]' WHERE step = 1");
+
+    // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
+    await expect(runInDurableObject(stub, (instance: DirectoryObject) => instance.person("p-anyone"))).rejects.toThrow(
+      "differs from the step recorded",
+    );
+  });
+
+  it("refuses to open when it records a step the code does not have", async () => {
+    const stub = newDirectory();
+    await stub.addPerson({ name: "Alice", workspaces: 0 });
+    await sql(stub, "INSERT INTO directory_schema_steps (step, statements) VALUES (2, '[]')");
+
+    // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
+    await expect(runInDurableObject(stub, (instance: DirectoryObject) => instance.person("p-anyone"))).rejects.toThrow(
+      "does not have",
+    );
+  });
+
+  it("keeps nothing secret: its tables hold no token, no hash and no key", async () => {
+    const stub = newDirectory();
+    await stub.addPerson({ name: "Alice", workspaces: 1 });
+
+    const columns = await sql(stub, "SELECT name FROM pragma_table_info('people') ORDER BY cid");
+
+    expect(columns.map((column) => column.name)).toEqual(["id", "name", "generation", "removed", "workspaces"]);
+  });
+});
