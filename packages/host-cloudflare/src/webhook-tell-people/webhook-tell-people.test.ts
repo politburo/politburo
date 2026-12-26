@@ -31,12 +31,18 @@ function answering(answer: () => Response | Promise<Response>): {
   };
 }
 
-function webhook(fetch: WebhookFetch, address = ADDRESS, timeoutMs?: number): WebhookTellPeople {
+// A webhook for the workspace `acme` at ADDRESS, but for what a test names.
+function webhook(given: {
+  readonly fetch: WebhookFetch;
+  readonly address?: string;
+  readonly timeoutMs?: number;
+  readonly named?: "named" | "unnamed";
+}): WebhookTellPeople {
   return new WebhookTellPeople({
-    address: new Secret(address),
-    workspace: workspace(),
-    fetch,
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    address: new Secret(given.address ?? ADDRESS),
+    workspace: given.named === "unnamed" ? undefined : workspace(),
+    fetch: given.fetch,
+    ...(given.timeoutMs === undefined ? {} : { timeoutMs: given.timeoutMs }),
   });
 }
 
@@ -50,14 +56,16 @@ async function refusal(promise: Promise<unknown>): Promise<Error> {
   throw new Error("The telling was taken");
 }
 
-describeTellPeopleContract("the webhook", () => webhook(answering(() => new Response(null, { status: 200 })).fetch));
+describeTellPeopleContract("the webhook", () =>
+  webhook({ fetch: answering(() => new Response(null, { status: 200 })).fetch }),
+);
 
 describe("the webhook's telling", () => {
   it("posts JSON whose one key is text, holding the workspace and the core's line", async () => {
     const { fetch, sent } = answering(() => new Response(null, { status: 204 }));
     const telling = sampleTelling("build");
 
-    await webhook(fetch).tell(telling);
+    await webhook({ fetch }).tell(telling);
 
     expect(sent).toHaveLength(1);
     const [only] = sent;
@@ -69,10 +77,19 @@ describe("the webhook's telling", () => {
     expect(Object.keys(JSON.parse(String(only?.init.body)))).toEqual(["text"]);
   });
 
+  it("leaves the workspace out of the text where the host could not read its name", async () => {
+    const { fetch, sent } = answering(() => new Response(null, { status: 200 }));
+    const telling = sampleTelling("build");
+
+    await webhook({ fetch, named: "unnamed" }).tell(telling);
+
+    expect(sent.map((one) => one.init.body)).toEqual([JSON.stringify({ text: `Politburo: ${telling.text}` })]);
+  });
+
   it("takes any answer from 200 to 299", async () => {
     for (const status of [200, 202, 299]) {
       await expect(
-        webhook(answering(() => new Response(null, { status })).fetch).tell(sampleTelling("build")),
+        webhook({ fetch: answering(() => new Response(null, { status })).fetch }).tell(sampleTelling("build")),
       ).resolves.toBeUndefined();
     }
   });
@@ -80,7 +97,7 @@ describe("the webhook's telling", () => {
   it("refuses an answer outside 200 to 299, a redirect included, naming only its status", async () => {
     for (const status of [300, 302, 400, 404, 429, 500, 503]) {
       const refused = await refusal(
-        webhook(answering(() => new Response(null, { status })).fetch).tell(sampleTelling("build")),
+        webhook({ fetch: answering(() => new Response(null, { status })).fetch }).tell(sampleTelling("build")),
       );
 
       expect(refused.message).toBe(`The webhook answered ${status}`);
@@ -95,15 +112,17 @@ describe("the webhook's telling", () => {
       },
     });
 
-    await webhook(answering(() => new Response(body, { status: 200 })).fetch).tell(sampleTelling("build"));
+    await webhook({ fetch: answering(() => new Response(body, { status: 200 })).fetch }).tell(sampleTelling("build"));
 
     expect(cancelled).toBe(true);
   });
 
   it("refuses when the webhook cannot be reached, with neither the address nor the platform's error", async () => {
     const refused = await refusal(
-      webhook(async () => {
-        throw new TypeError(`fetch failed: could not connect to ${ADDRESS}`);
+      webhook({
+        fetch: async () => {
+          throw new TypeError(`fetch failed: could not connect to ${ADDRESS}`);
+        },
       }).tell(sampleTelling("build")),
     );
 
@@ -115,14 +134,13 @@ describe("the webhook's telling", () => {
   it("refuses once the webhook has not answered within its time, and gives the fetch a signal that says so", async () => {
     const started = Date.now();
     const refused = await refusal(
-      webhook(
-        (_input, init) =>
+      webhook({
+        fetch: (_input, init) =>
           new Promise<Response>((_resolve, reject) => {
             init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
           }),
-        ADDRESS,
-        200,
-      ).tell(sampleTelling("build")),
+        timeoutMs: 200,
+      }).tell(sampleTelling("build")),
     );
 
     expect(refused.message).toBe("The webhook could not be reached (TimeoutError)");
@@ -142,7 +160,7 @@ describe("the webhook's telling", () => {
     ]) {
       const { fetch, sent } = answering(() => new Response(null, { status: 200 }));
 
-      const refused = await refusal(webhook(fetch, address).tell(sampleTelling("build")));
+      const refused = await refusal(webhook({ fetch, address }).tell(sampleTelling("build")));
 
       expect(refused.message).toBe("The webhook address is not an https URL");
       expect(sent).toEqual([]);
@@ -153,6 +171,10 @@ describe("the webhook's telling", () => {
 describe("the deployment's way to tell a person", () => {
   it("is the silent default when no address is set", () => {
     expect(tellPeopleFor({ address: undefined, workspace: workspace() })).toBe(silentTellPeople);
+  });
+
+  it("is the silent default when the address set is empty", () => {
+    expect(tellPeopleFor({ address: new Secret(""), workspace: workspace() })).toBe(silentTellPeople);
   });
 
   it("is the webhook when an address is set", () => {

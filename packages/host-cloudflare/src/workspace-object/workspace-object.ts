@@ -129,7 +129,7 @@ export class WorkspaceObject extends DurableObject {
             storage: this.storage,
             wake: this.#wake,
             notify: this.holds,
-            tellPeople: this.#tellPeople(this.#workspace()),
+            tellPeople: this.#tellPeople(this.#namedWorkspace()),
           },
           {
             context,
@@ -147,15 +147,25 @@ export class WorkspaceObject extends DurableObject {
 
   // The workspace this object holds, by the name it was got by.
   #workspace(): WorkspaceId {
+    const workspace = this.#namedWorkspace();
+    if (workspace === undefined) throw new Error("A workspace object was got by no name in the id syntax");
+    return workspace;
+  }
+
+  // The workspace by the name the object was got by, where it has one. An
+  // alarm reads it this way, never throwing: the platform runs an alarm with
+  // no stub, so the name may not be given there, and the alarm read none
+  // before the webhook, which only puts it in its text. A throw here would
+  // stop every kind of work due, not only a telling.
+  #namedWorkspace(): WorkspaceId | undefined {
     const name = this.ctx.id.name;
     const id = name === undefined ? undefined : workspaceId(name);
-    if (id === undefined || !id.ok) throw new Error("A workspace object was got by no name in the id syntax");
-    return id.value;
+    return id?.ok === true ? id.value : undefined;
   }
 
   // The deployment's way to tell a person, from its settings: its webhook
   // where one is set, and the core's silent default otherwise.
-  #tellPeople(workspace: WorkspaceId): TellPeople {
+  #tellPeople(workspace: WorkspaceId | undefined): TellPeople {
     return tellPeopleFor({ address: secretOf(this.env.TELL_WEBHOOK_URL), workspace });
   }
 

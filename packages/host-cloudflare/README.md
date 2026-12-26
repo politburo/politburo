@@ -53,13 +53,13 @@ Each secret is set with `wrangler secret put`, which reads the value from its in
   pnpm --dir packages/host-cloudflare exec wrangler secret put OWNER_TOKEN --config ~/politburo-deploy/politburo.jsonc < ~/politburo-deploy/owner-token
   ```
 
-- **`TELL_WEBHOOK_URL`**, optional: the `https://` address of a chat webhook through which a person is told of positions whose mail nobody has asked for. Each telling is a `POST` of JSON with one key, `{"text": "Politburo workspace <id>: <line>"}`, which incoming webhooks of the common chat services take as a message. The address is a credential, since anyone holding it can post to the channel, so set it as a secret, typing or pasting it when Wrangler asks:
+- **`TELL_WEBHOOK_URL`**, optional: the `https://` address of a chat webhook through which a person is told of positions whose mail nobody has asked for. Each telling is a `POST` of JSON with one key, `{"text": "Politburo workspace <id>: <line>"}` (or `{"text": "Politburo: <line>"}` where the platform runs the alarm without giving the workspace's name), which incoming webhooks of the common chat services take as a message. The address is a credential, since anyone holding it can post to the channel, so set it as a secret, typing or pasting it when Wrangler asks:
 
   ```sh
   pnpm --dir packages/host-cloudflare exec wrangler secret put TELL_WEBHOOK_URL --config ~/politburo-deploy/politburo.jsonc
   ```
 
-  Unset, nobody is told, and the owner's `positions --as-person --waiting` is where such positions show. An address that is not `https://`, or a webhook that does not answer 2xx within ten seconds, refuses the telling; the host logs the refusal, which names only its status or its kind of error and never the address, and the telling is tried again a minute later.
+  Unset or empty, nobody is told, and the owner's `positions --as-person --waiting` is where such positions show. An address that is not `https://`, or a webhook that does not answer 2xx within ten seconds, refuses the telling; the host logs the refusal, which names only its status or its kind of error and never the address, and the telling is tried again a minute later.
 
 Set `DEPLOYMENT_SECRET` first. Until `OWNER_TOKEN` is set nobody is the owner, so no workspace can be created; once it is, every operation that needs a workspace's credential key would be a fault without the deployment secret. Check that both are set, by name only, with `wrangler secret list --config <file>`. The settings `OWNER_PERSON_ID` and `RECEIVE_HOLD_LIMIT_MS` are not secrets; they are in the deployment's file, under `vars`, and are set by each deploy.
 

@@ -13,7 +13,8 @@ export type WebhookFetch = (input: string, init: RequestInit) => Promise<Respons
  * services the owners use take that key and have been tried with no other
  * (the owners' word on #14, step 2, change 5). The text is the core's line
  * with the workspace before it, `Politburo workspace <id>: <line>`, since the
- * core does not know its own name.
+ * core does not know its own name, or `Politburo: <line>` where the host could
+ * not read the name, as an alarm the platform runs may not give it.
  *
  * Any answer from 200 to 299 is the telling taken; anything else, a redirect
  * included, which is not followed, refuses it, and so does no answer within
@@ -25,13 +26,13 @@ export type WebhookFetch = (input: string, init: RequestInit) => Promise<Respons
  */
 export class WebhookTellPeople implements TellPeople {
   readonly #address: Secret<string>;
-  readonly #workspace: WorkspaceId;
+  readonly #workspace: WorkspaceId | undefined;
   readonly #fetch: WebhookFetch;
   readonly #timeoutMs: number;
 
   constructor(held: {
     readonly address: Secret<string>;
-    readonly workspace: WorkspaceId;
+    readonly workspace: WorkspaceId | undefined;
     readonly fetch?: WebhookFetch;
     readonly timeoutMs?: number;
   }) {
@@ -44,7 +45,8 @@ export class WebhookTellPeople implements TellPeople {
   async tell(telling: Telling): Promise<void> {
     const address = this.#address.reveal();
     if (!isHttpsUrl(address)) throw new Error("The webhook address is not an https URL");
-    const body = JSON.stringify({ text: `Politburo workspace ${this.#workspace}: ${telling.text}` });
+    const from = this.#workspace === undefined ? "Politburo" : `Politburo workspace ${this.#workspace}`;
+    const body = JSON.stringify({ text: `${from}: ${telling.text}` });
     let response: Response;
     try {
       response = await this.#fetch(address, {
@@ -68,13 +70,16 @@ export class WebhookTellPeople implements TellPeople {
 
 /**
  * The deployment's way to tell a person: its webhook where an address is
- * set, and otherwise the core's silent default, which tells no one.
+ * set, and otherwise the core's silent default, which tells no one. An empty
+ * address counts as unset, since `wrangler secret put` stores one when its
+ * prompt is answered with nothing, and a webhook with it would refuse every
+ * telling and log a fault a minute for as long as a position stays lapsed.
  */
 export function tellPeopleFor(held: {
   readonly address: Secret<string> | undefined;
-  readonly workspace: WorkspaceId;
+  readonly workspace: WorkspaceId | undefined;
 }): TellPeople {
-  return held.address === undefined
+  return held.address === undefined || held.address.reveal() === ""
     ? silentTellPeople
     : new WebhookTellPeople({ address: held.address, workspace: held.workspace });
 }
