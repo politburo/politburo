@@ -33,7 +33,7 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * topology gathered, once `TELL_GATHER` has passed, as `tellLapsed` does
  * (#14, step 2, change 4); the lapse writes it.
  */
-export type DueKind = "returns" | "drain" | "unasked" | "tell";
+export type DueKind = "returns" | "drain" | "unasked" | "tell" | "session_returns";
 
 /** One piece of work, and the first instant it is due. */
 export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
@@ -81,6 +81,7 @@ const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = {
   drain: "drain",
   unasked: "unasked",
   tell: "tell",
+  session_returns: "session_returns",
 };
 
 const dueRow = z

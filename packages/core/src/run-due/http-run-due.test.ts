@@ -662,6 +662,35 @@ describe("the alarm's call over a mark of a kind it does not know", () => {
   });
 });
 
+// A binding marks `session_returns` once mail can be sent to one session
+// (#360, part 4). This server knows the kind before any server writes it, so a
+// rollback to here reads the row, runs every other mark, and keeps the row,
+// moved a retry on, for the server that knows its work.
+describe("the alarm's call over a session's returns, which this server only moves on", () => {
+  it("runs the drain's mark beside it and moves it a retry on", async () => {
+    const mail = await send("mail");
+    await withoutUnaskedMark();
+    await handOverCutOff();
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [
+          "session_returns",
+          worker.position,
+          DUE_AT - 1,
+        ]),
+      ),
+    );
+
+    await alarm(DUE_AT);
+
+    expect(await statusOf(mail)).toBe("returned: hand_over");
+    expect(await dueRows()).toEqual([
+      { kind: "session_returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY },
+    ]);
+    expect(world.host.wake.waiting).toBe(DUE_AT + DUE_RETRY);
+  });
+});
+
 describe("the alarm's call over a mark whose work throws", () => {
   // A position stream holding an event its model's schema refuses: an
   // expiry's load of it throws, inside its transaction's own work, which is
