@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/receive-hold/receive-hold.ts";
+import { workerSettings } from "../build/build.ts";
 import { configHome, type DeployIo, deploy, VERSION_WAIT_MS, type WranglerRun } from "./deploy.ts";
 
 // The deploy command with everything it reaches given by the test: a fake
@@ -182,6 +183,27 @@ describe("the deploy command's first run", () => {
       vars: { HOST_VERSION: "1.2.0", OWNER_PERSON_ID: "alex", RECEIVE_HOLD_LIMIT_MS: "25000" },
       observability: { enabled: true, logs: { enabled: true, invocation_logs: false } },
       workers_dev: true,
+    });
+  });
+
+  it("gives Wrangler the directory's class and migration from the package's settings, so an upgrade adds them (#420)", async () => {
+    const at = folders();
+    writeFileSync(join(at.packageFolder, "dist", "worker-settings.json"), JSON.stringify(workerSettings("1.2.0")));
+
+    const result = await run({ args: ["deploy", "--name", "my-team"], at });
+
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.config()).toMatchObject({
+      durable_objects: {
+        bindings: [
+          { name: "WORKSPACE", class_name: "WorkspaceObject" },
+          { name: "DIRECTORY", class_name: "DirectoryObject" },
+        ],
+      },
+      migrations: [
+        { tag: "v1", new_sqlite_classes: ["WorkspaceObject"] },
+        { tag: "v2", new_sqlite_classes: ["DirectoryObject"] },
+      ],
     });
   });
 

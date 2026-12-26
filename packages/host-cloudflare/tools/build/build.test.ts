@@ -367,6 +367,7 @@ describe("the built Worker", () => {
     expect(printed).toContain("--dry-run: exiting now.");
     expect(code).toBe(0);
     expect(printed).toMatch(/env\.WORKSPACE \(WorkspaceObject\)\s+Durable Object/);
+    expect(printed).toMatch(/env\.DIRECTORY \(DirectoryObject\)\s+Durable Object/);
     // Uploaded as it is: Wrangler bundles nothing again, so the bytes are the package's.
     expect(readFileSync(join(dryOut, "worker.js"))).toEqual(readFileSync(join(out, BUILT_WORKER)));
   }, 60_000);

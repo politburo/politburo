@@ -22,7 +22,7 @@ mkdir -m 700 ~/politburo-deploy
 cp packages/host-cloudflare/wrangler.deploy.example.jsonc ~/politburo-deploy/politburo.jsonc
 ```
 
-The file holds a deployment's details (its name, hostnames and settings), so it never goes in this repository, which is public. It holds no secret. The part marked "kept equal to wrangler.jsonc" is the Worker itself: the compatibility date, the Durable Object's binding and the migrations. When a change to this repository adds a migration to `wrangler.jsonc`, add the same migration to the deployment's file before deploying that change; a test keeps the example equal, but nothing can check a file outside the repository.
+The file holds a deployment's details (its name, hostnames and settings), so it never goes in this repository, which is public. It holds no secret. The part marked "kept equal to wrangler.jsonc" is the Worker itself: the compatibility date, the Durable Object's binding and the migrations. When a change to this repository adds a migration to `wrangler.jsonc`, add the same migration to the deployment's file before deploying that change; a test keeps the example equal, but nothing can check a file outside the repository. The directory of the deployment's people came this way (26 Dec 2026): a second binding, `DIRECTORY`, to the class `DirectoryObject`, and the migration `v2` that creates it, both as the example shows. A deployment whose file lacks them works as before, and the smoke run tells its owner so at the end of its record, but people other than the owner can be added only once it has them.
 
 ### 2. Deploy
 

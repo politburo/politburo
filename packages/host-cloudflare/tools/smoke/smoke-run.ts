@@ -23,6 +23,17 @@ const PAUSE_MS = 1_000;
 /** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
 const LISTEN_WAIT_MS = 30_000;
 
+/** The header through which the Worker tells the owner its configuration has no directory, as `directory-told.ts` names it. */
+export const DIRECTORY_HEADER_READ = "politburo-directory";
+
+/**
+ * What the run tells the owner of a deployment whose configuration has no
+ * directory: that it is missing, and what to add. The same words will refuse
+ * `person add` on such a deployment (the owners' ruling on #420, 26 Dec 2026).
+ */
+export const DIRECTORY_MISSING_NOTE =
+  'This deployment\'s configuration has no directory of its people: the Worker was given no DIRECTORY binding. It works as before, but people other than the owner can be added only once it has one. Add the binding { "name": "DIRECTORY", "class_name": "DirectoryObject" } to durable_objects.bindings and the migration { "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] } to migrations in the deployment\'s own Wrangler file, as wrangler.deploy.example.jsonc in packages/host-cloudflare shows, then deploy again.';
+
 /** The one thing the run asks of its platform: `fetch`, or a stand-in with its shape. */
 export type SmokeFetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -96,6 +107,9 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   // It is set before each send, since a send whose answer was lost may still have been stored, and
   // cleared by the receipt ack, after which the mail is no longer unread for the worker's session.
   let mailLeft = false;
+  // Whether the Worker told the owner its configuration has no directory (#420): said once, in the footer,
+  // whether the run passed or not, since such a deployment works as before and nothing else shows it.
+  let directoryMissing = false;
   // The first listener's receive is still waiting if a step fails before its answer is read: ended then, so nothing is left open.
   const listening = new AbortController();
 
@@ -113,6 +127,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       ...(sent.signal === undefined ? {} : { signal: sent.signal }),
     });
     reached = true;
+    if (response.headers.get(DIRECTORY_HEADER_READ) === "missing") directoryMissing = true;
     const text = await response.text();
     try {
       return { status: response.status, body: JSON.parse(text) };
@@ -433,6 +448,10 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   // The owner's first request creates the workspace, whatever its answer, so
   // once a step has passed it exists, and once the Worker answered it may.
   function footer(): void {
+    if (directoryMissing) {
+      print("");
+      print(DIRECTORY_MISSING_NOTE);
+    }
     if (mailLeft) {
       print("");
       print(

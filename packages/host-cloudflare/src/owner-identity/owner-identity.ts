@@ -1,4 +1,4 @@
-import { type Caller, err, type Identity, isPersonId, ok, type Result, type Secret } from "@politburo/core";
+import { type Caller, err, type Identity, isPersonId, ok, type Result, Secret } from "@politburo/core";
 
 /** The shortest owner token accepted, in bytes of its UTF-8 text: as long as a credential key, so it cannot be guessed. */
 export const OWNER_TOKEN_MIN_BYTES = 32;
@@ -98,4 +98,25 @@ async function sameText(presented: string, held: string): Promise<boolean> {
 
 async function digest(text: string): Promise<ArrayBuffer> {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+}
+
+/**
+ * Whether `request` comes from the deployment's owner, judged from the
+ * Worker's settings as the workspace's object judges it, for a part of the
+ * host that only tells the owner something, such as the host's version
+ * (#375) or a missing directory (#420). An owner set-up that cannot identify
+ * anyone answers false, so nobody is told; the object meets the same fault
+ * on the routes that ask who the caller is.
+ */
+export async function isOwnerRequest(given: {
+  readonly request: Request;
+  readonly env: Cloudflare.Env;
+}): Promise<boolean> {
+  const { request, env } = given;
+  const identity = new OwnerIdentity({
+    token: env.OWNER_TOKEN === undefined ? undefined : new Secret(env.OWNER_TOKEN),
+    personId: env.OWNER_PERSON_ID,
+  });
+  if (!identity.setUp().ok) return false;
+  return (await identity.identify(request)).kind === "person";
 }

@@ -45,7 +45,13 @@
   // Kept equal to wrangler.jsonc.
   "compatibility_date": "2026-12-01",
   "durable_objects": {
-    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
+    "bindings": [
+      { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+      { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] }
+  ]
 }
