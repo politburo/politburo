@@ -65,7 +65,11 @@ export type CallResult<T> =
       readonly kind: "fault";
       readonly status: number;
       readonly reason: string;
-      /** Set when the server said it stored nothing, so a re-run of any command is safe, `apply --fresh` included. */
+      /**
+       * Set when the server said it stored nothing, so a re-run of any command is safe, `apply --fresh` included.
+       * {@link callRetrying} keeps it only when every try was so answered: a try before whose answer was lost
+       * may have been handled.
+       */
       readonly storedNothing?: true;
     }
   | { readonly kind: "network"; readonly reason: string };
@@ -103,7 +107,7 @@ const HOST_UNAVAILABLE_SENTENCE = "which the server gives while it restarts; ask
 // host can tell, and a new one is no second apply.
 const TOPOLOGY_START_UNKNOWN = "topology_start_unknown";
 const TOPOLOGY_START_UNKNOWN_SENTENCE =
-  "which the server gives while it cannot tell whether you may start a topology; it stored nothing, and asking again shortly is expected to work";
+  "which the server gives while it cannot tell whether you may start a topology; this answer stored nothing, and asking again shortly is expected to work";
 
 /** POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, and reads its answer. */
 export async function call<T>(request: {
@@ -252,12 +256,22 @@ export async function callRetrying<T>(
   wait: (milliseconds: number) => Promise<void>,
 ): Promise<CallResult<T>> {
   let result = await call(request);
+  // Whether every try so far was answered that nothing was stored. One that
+  // was not, such as an answer lost on the way, may have been handled.
+  let storedNothing = storedNothingIn(result);
   for (const milliseconds of RETRY_WAITS) {
     if (!retryable(result)) return result;
     await wait(milliseconds);
     result = await call(request);
+    storedNothing = storedNothing && storedNothingIn(result);
   }
-  return result;
+  return result.kind === "fault" && result.storedNothing === true && !storedNothing
+    ? { kind: "fault", status: result.status, reason: result.reason }
+    : result;
+}
+
+function storedNothingIn(result: CallResult<unknown>): boolean {
+  return result.kind === "fault" && result.storedNothing === true;
 }
 
 function retryable(result: CallResult<unknown>): boolean {

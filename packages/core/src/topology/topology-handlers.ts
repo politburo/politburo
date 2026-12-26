@@ -201,11 +201,12 @@ export async function applyTopology(
 
 /**
  * The ids the command removes and adds back, as the topology read now names
- * them; or the refusal of a first apply whose start the host cannot judge
- * now, which stores nothing, so the same command id goes through once the
- * host can (#420). It judges the applier by the decision's own rule, first
- * as the decision does, and gives only that refusal, leaving the others to
- * the decision.
+ * them; or the refusal of an apply by anyone but an owner, whether the
+ * topology was applied or not, whose start the host cannot judge now, so the
+ * wait says nothing of whether the name is used. It stores nothing, so the
+ * same command id goes through once the host can (#420). It judges the
+ * applier by the decision's own rule, first as the decision does, and gives
+ * only that refusal, leaving the others to the decision.
  */
 async function look(
   tx: StorageTransaction,

@@ -340,9 +340,29 @@ describe("apply", () => {
 
     expect(waited.exit).toBe(EXIT.fault);
     expect(waited.stderr).toContain(
-      "it stored nothing, and asking again shortly is expected to work. Running the command again is safe.",
+      "this answer stored nothing, and asking again shortly is expected to work. Running the command again is safe.",
     );
     expect(waited.stderr).not.toContain("may have been applied");
+  });
+
+  it("does not call a re-run safe when a --fresh try before the wait was applied and its answer lost", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    let tries = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/apply_topology")) return undefined;
+      tries += 1;
+      return tries === 1
+        ? { kind: "lose" }
+        : { kind: "answer", status: 503, body: JSON.stringify({ error: { code: "topology_start_unknown" } }) };
+    });
+
+    const waited = await cli(["apply", path, "--fresh"]);
+
+    const applies = (await server.world("acme").log()).filter((event) => event.type === "TopologyApplied");
+    expect(applies).toHaveLength(1);
+    expect(waited.exit).toBe(EXIT.fault);
+    expect(waited.stderr).not.toContain("Running the command again is safe.");
+    expect(waited.stderr).toContain("The apply may have been applied");
   });
 
   it("names politburo plan in the form the CLI runs in, in a lost --fresh run's line and in the conflict after", async () => {
@@ -1107,7 +1127,7 @@ describe("apply", () => {
     ]);
     expect([neverUsed.exit, neverUsed.stderr]).toEqual([taken.exit, taken.stderr]);
     expect(sentence).toContain(
-      "either it is taken and you are not one of its owners, or only the person who made the workspace may start one here",
+      "either it is taken and you are not one of its owners, or you may not start a topology in this workspace",
     );
     expect(sentence).not.toMatch(/is already in this workspace/);
   });
