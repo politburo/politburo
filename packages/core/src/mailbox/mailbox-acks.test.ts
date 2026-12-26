@@ -294,6 +294,123 @@ describe("a retried receipt", () => {
   });
 });
 
+// A delivery id no delivery of the workspace has is the caller's own text, which nothing checked: a token pasted where
+// a delivery's id goes is one, since an authentication code has an id's shape (#403).
+const PASTED = delivery("9f1c3e7a5b2d4f6081a3c5e7092b4d6f8a1c3e5b7d9f2a4c6e8b0d2f4a6c8e0b");
+
+/** Every 16 characters of `text`, which a search for it looks for, as the CLI's search for a token does. */
+function piecesOf(text: string): readonly string[] {
+  return Array.from({ length: text.length - 15 }, (_, start) => text.slice(start, start + 16));
+}
+
+async function holdsAnyPiece(text: string): Promise<boolean> {
+  const values = await world.everyValue();
+  return values.some((value) => typeof value === "string" && piecesOf(text).some((piece) => value.includes(piece)));
+}
+
+describe("a refused ack of a delivery that does not exist", () => {
+  beforeEach(async () => {
+    await sent();
+  });
+
+  it.each([
+    ["receipt", () => world.ackReceipt(receipt({ delivery: PASTED }), sendingAt(7_000))],
+    ["processing", () => world.ackProcessing(processing({ delivery: PASTED }), sendingAt(7_000))],
+  ])("keeps no part of the id it named, for a %s ack", async (_name, ack) => {
+    expect(await ack()).toEqual({ ok: false, error: { code: "delivery_unknown" } });
+
+    // The search can find what it looks for: the caller the refusal was judged for is stored with it.
+    expect(await holdsAnyPiece(`"position":"${WORKER}"`)).toBe(true);
+    expect(await holdsAnyPiece(PASTED)).toBe(false);
+  });
+
+  it("keeps the digest of the text `delivery:<id>`, as a value written out", async () => {
+    await world.ackReceipt(receipt({ delivery: PASTED }), sendingAt(7_000));
+
+    // The SHA-256 of "delivery:" and PASTED, from `sha256sum`, not from the code under test: hashing
+    // other text would turn the retry of every refusal already stored into a throw.
+    const [row] = await world.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [command("receipt")]);
+    expect(JSON.parse(String(row?.outcome))).toEqual({
+      kind: "error",
+      error: {
+        code: "delivery_unknown",
+        caller: THE_WORKER,
+        deliveryDigest: "c220b0bad40227a90b9eb002758bfc892a1fda0c39c986e880cb56106d3f919c",
+      },
+    });
+  });
+
+  it("keeps the id of a delivery that exists, in another mailbox", async () => {
+    expect(await world.ackReceipt(receipt({ caller: THE_LEAD }), sendingAt(7_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+
+    const [row] = await world.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [command("receipt")]);
+    expect(JSON.parse(String(row?.outcome))).toEqual({
+      kind: "error",
+      error: { code: "delivery_unknown", caller: THE_LEAD, delivery: "id-2" },
+    });
+  });
+
+  it("answers a retry as the first call was answered, and appends nothing", async () => {
+    await world.ackReceipt(receipt({ delivery: PASTED }), sendingAt(7_000));
+    await world.ackProcessing(processing({ delivery: PASTED }), sendingAt(7_000));
+    const log = await world.log();
+
+    expect(await world.ackReceipt(receipt({ delivery: PASTED }), sendingAt(8_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+    expect(await world.ackProcessing(processing({ delivery: PASTED }), sendingAt(8_000))).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it.each([
+    ["another delivery that does not exist", { delivery: delivery("id-9") }],
+    ["a delivery that exists", { delivery: delivery("id-2") }],
+    ["another caller", { delivery: PASTED, caller: THE_LEAD }],
+  ])("throws when its command id comes again for %s", async (_name, overrides: Partial<AckReceipt>) => {
+    await world.ackReceipt(receipt({ delivery: PASTED }), sendingAt(7_000));
+
+    await expect(world.ackReceipt(receipt(overrides), sendingAt(8_000))).rejects.toThrow(
+      "Command id receipt was handled for another ack, and sent again by",
+    );
+  });
+
+  it.each([
+    ["receipt", "AckReceipt"],
+    ["processing", "AckProcessing"],
+  ])(
+    "answers a retry of a %s ack's refusal stored before #403, which keeps the id, as before",
+    async (name, handler) => {
+      // What an ack of a delivery that does not exist stored before #403: the id as the request gave it.
+      await world.exec(
+        "INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)",
+        [
+          command(name),
+          handler,
+          JSON.stringify({ kind: "error", error: { code: "delivery_unknown", caller: THE_WORKER, delivery: "id-9" } }),
+          7_000,
+        ],
+      );
+      const ack = name === "receipt" ? world.ackReceipt.bind(world) : world.ackProcessing.bind(world);
+      const log = await world.log();
+
+      expect(
+        await ack({ ...receipt({ delivery: delivery("id-9") }), commandId: command(name) }, sendingAt(8_000)),
+      ).toEqual({ ok: false, error: { code: "delivery_unknown" } });
+      expect(await world.log()).toEqual(log);
+      await expect(
+        ack({ ...receipt({ delivery: PASTED }), commandId: command(name) }, sendingAt(8_000)),
+      ).rejects.toThrow("was handled for another ack");
+    },
+  );
+});
+
 describe("acking processing", () => {
   beforeEach(async () => {
     await sent();
