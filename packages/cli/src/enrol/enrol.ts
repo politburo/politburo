@@ -821,7 +821,7 @@ function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
       ? `the listener will not print ${them}`
       : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
   return [
-    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: enrol or join again with the same code or invite reads them" : ""}, since no session of the recipient's position said it had ${them}; ${listener}. Read each with fetch-return; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
+    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: enrol or join again with the same code or invite reads them" : ""}; ${listener}. Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
     ...returns.map(returnedLine),
   ];
 }

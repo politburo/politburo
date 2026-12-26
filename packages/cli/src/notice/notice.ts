@@ -27,13 +27,15 @@ export type Returned = NonNullable<ReceivedAnswer["returns"]>[number];
 /**
  * A return as one line, `returned: <delivery> <message> <cursor>: …`, every
  * control in it shown, with no newline. It begins with a word, never a
- * delivery id's shape, so no reader takes it for a notice. It claims only what
- * the control plane saw: no session of the recipient's position said it had the
- * message, which says nothing of whether the work it asked for was done.
+ * delivery id's shape, so no reader takes it for a notice. It says only what is
+ * true of every return, that the message came back, and leaves why to
+ * fetch-return: a message sent to one session may come back after that
+ * session acked receipt of it (#360), so the line no longer says that no
+ * session had it. Either way it says nothing of the work the message asked for.
  */
 export function returnedLine(returned: Returned): string {
   return visibleLine(
-    `returned: ${returned.delivery} ${returned.message} ${returned.cursor}: no session of the recipient's position said it had this message; read it with the fetch-return command`,
+    `returned: ${returned.delivery} ${returned.message} ${returned.cursor}: this message came back; read why with the fetch-return command`,
   );
 }
 

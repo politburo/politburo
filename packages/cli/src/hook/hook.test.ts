@@ -1167,7 +1167,7 @@ describe("the standing instructions", () => {
       "Deal with each line it prints as below.",
       `hand over as \`${CLI} hand-over --help\` says`,
       "Mail enrol or join listed is read the same way, once",
-      `read it once with \`${CLI} fetch-return <delivery>\`, never ack it`,
+      `read it once, which says why it came back, with \`${CLI} fetch-return <delivery>\`, never ack it`,
       "arm it again each time that monitor ends, whatever ended it",
       "or the listener prints a notice or a `returned:` line, as `inbox --help` says",
     ]) {

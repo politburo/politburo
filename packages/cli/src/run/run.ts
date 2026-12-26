@@ -124,9 +124,9 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["fetch-return"],
     text: `  fetch-return <delivery>
-            Print a message this session sent that came back: no session of
-            its recipient's position said it had it. Kind, recipient,
-            reference, when it was sent and returned and why, then the body.
+            Print a message this session sent that came back: kind,
+            recipient, reference, when it was sent and returned and why,
+            then the body.
             Needs no ack.
 `,
   },
@@ -177,8 +177,7 @@ const SESSION_SECTIONS: readonly Section[] = [
             When its apply gave the drain a limit, the line says the time it
             ends by and how long is left, and the JSON adds "drainEndsBy",
             that time, and "drainLeft", the time left, both in milliseconds.
-            A message this session sent that came back, since no session of
-            its recipient's position said it had it, is a line that begins
+            A message this session sent that came back is a line that begins
             "returned:", or with --json {"returned":{...}}, in its place
             among the notices; read it with fetch-return.
             Once every call has failed for ten minutes, prints a line that

@@ -247,6 +247,8 @@ export {
   type Route,
   type RouteAnswer,
   type RouteRefusal,
+  SESSIONS_HEADER,
+  SESSIONS_READS,
 } from "./http-route/http-route.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";
 export { type Caller, type Identity, isPersonId, PERSON_ID_MAX_LENGTH } from "./identity/identity.ts";

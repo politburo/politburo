@@ -996,16 +996,24 @@ export const fetchReturnRequest: z.ZodType<FetchReturnRequest> = fetchRequest;
  * recipient whose drain ended with it uncollected, its kind, its reference
  * when it has one, when it was sent, when and why it came back, and the
  * body as text.
+ *
+ * `generation` and `taken` are for a message sent to one session of the
+ * recipient's position (#360): the session's generation, and whether it had
+ * acked receipt before the message came back. No server gives them yet; one
+ * that does gives them only to a request carrying `politburo-sessions: reads`,
+ * and the CLI reads them from before then, so it is released first.
  */
 export type FetchedReturnAnswer = {
   readonly delivery: string;
   readonly message: string;
   readonly recipient: string;
+  readonly generation?: number;
   readonly kind: string;
   readonly reference?: string;
   readonly sentAt: number;
   readonly returnedAt: number;
   readonly reason: string;
+  readonly taken?: boolean;
   readonly body: string;
 };
 
@@ -1013,11 +1021,13 @@ export const fetchedReturnAnswer: z.ZodType<FetchedReturnAnswer> = answerObject(
   delivery: z.string(),
   message: z.string(),
   recipient: z.string(),
+  generation: z.int().exactOptional(),
   kind: z.string(),
   reference: z.string().exactOptional(),
   sentAt: z.int(),
   returnedAt: z.int(),
   reason: z.string(),
+  taken: z.boolean().exactOptional(),
   body: z.string(),
 });
 

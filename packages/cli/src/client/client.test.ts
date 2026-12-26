@@ -10,6 +10,8 @@ import {
   RETURNS_HEADER,
   RETURNS_READS,
   SESSION_LINK_HEADER,
+  SESSIONS_HEADER,
+  SESSIONS_READS,
   Secret,
   type SessionLink,
   sessionLink,
@@ -311,6 +313,12 @@ describe("the client", () => {
     await apply("c-names");
 
     expect(server.seen.at(-1)?.headers[NAMES_HEADER]).toBe(NAMES_READS);
+  });
+
+  it("says in every request that it reads mail sent to one session, so a fetch of a return may tell it (#360)", async () => {
+    await apply("c-sessions");
+
+    expect(server.seen.at(-1)?.headers[SESSIONS_HEADER]).toBe(SESSIONS_READS);
   });
 
   it("reads a code of the core's shape, up to the bound, and of digits too", async () => {
