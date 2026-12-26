@@ -293,6 +293,23 @@ describe("deliveries per sender", () => {
     const limits = { ...SEND_LIMITS, senderPerHour: 1 };
     expect(() => judged({ recipients: [toPosition(worker, {}), toPosition(other, {})], limits })).toThrow(RangeError);
   });
+
+  it("is not judged with no recipient", () => {
+    expect(() => judged({ recipients: [] })).toThrow(RangeError);
+  });
+
+  it("is judged with a count of one send, and not with a count of none, a part of one, or fewer than none not taken", () => {
+    const count = (each: number): Counted[] => [{ at: t(NOW - MINUTE), count: each }];
+    expect(judged({ recipients: [toPosition(worker, { sent: count(1) })] }).ok).toBe(true);
+    expect(judged({ recipients: [toOwners(count(1))], deliveries: count(1) }).ok).toBe(true);
+    expect(() => judged({ recipients: [toPosition(worker, { sent: count(0) })] })).toThrow(RangeError);
+    expect(() => judged({ recipients: [toPosition(worker, { received: count(-5) })] })).toThrow(RangeError);
+    expect(() => judged({ recipients: [toOwners(count(1.5))] })).toThrow(RangeError);
+    expect(() => judged({ recipients: [toPosition(worker, {})], deliveries: count(0) })).toThrow(RangeError);
+    expect(judged({ recipients: [toPosition(worker, { notTaken: 0 })] }).ok).toBe(true);
+    expect(() => judged({ recipients: [toPosition(worker, { notTaken: -1 })] })).toThrow(RangeError);
+    expect(() => judged({ recipients: [toPosition(worker, { notTaken: 1.5 })] })).toThrow(RangeError);
+  });
 });
 
 describe("a send that reaches several rates", () => {
@@ -333,7 +350,13 @@ describe("a send that reaches several rates", () => {
 
 type Sent = { readonly from: PositionId; readonly to: PositionId; readonly at: number };
 
-function countsFrom(log: readonly Sent[], from: PositionId, to: PositionId, directing: Directing): RecipientCounts {
+function countsFrom(pair: {
+  readonly log: readonly Sent[];
+  readonly from: PositionId;
+  readonly to: PositionId;
+  readonly directing: Directing;
+}): RecipientCounts {
+  const { log, from, to, directing } = pair;
   const counted = (sent: readonly Sent[]) => sent.map((each) => ({ at: t(each.at), count: 1 }));
   return toPosition(to, {
     directing,
@@ -362,7 +385,7 @@ function playRing(
     const deliveries = log.filter((each) => each.from === from).map((each) => ({ at: t(each.at), count: 1 }));
     const judgedSend: SendToJudge = {
       kind: options.kind,
-      recipients: [countsFrom(log, from, to, options.directing)],
+      recipients: [countsFrom({ log, from, to, directing: options.directing })],
       deliveries,
       at: t(at),
       limits: SEND_LIMITS,
@@ -468,15 +491,16 @@ const smallLimits = fc.record({
 });
 const directing = fc.array(fc.array(fc.boolean(), { minLength: 3, maxLength: 3 }), { minLength: 3, maxLength: 3 });
 
-type Kept = { readonly from: number; readonly to: Target; readonly at: number; taken: boolean };
+type Kept = { readonly from: number; readonly to: Target; readonly at: number; readonly taken: boolean };
 
 /** What the model says the send reaches, each bound counted from the list. */
-function modelReaches(
-  kept: readonly Kept[],
-  send: { from: number; to: Target; message: MessageKind; at: number },
-  limits: SendLimits,
-  oneWay: boolean,
-) {
+function modelReaches(model: {
+  readonly kept: readonly Kept[];
+  readonly send: { readonly from: number; readonly to: Target; readonly message: MessageKind; readonly at: number };
+  readonly limits: SendLimits;
+  readonly directing: Directing;
+}) {
+  const { kept, send, limits, directing } = model;
   const inLast = (window: number) => kept.filter((each) => each.at > send.at - window);
   const reached: string[] = [];
   if (
@@ -492,7 +516,7 @@ function modelReaches(
       (each.from === send.from && each.to === send.to) ||
       (send.to !== "owners" && each.from === send.to && each.to === send.from),
   ).length;
-  if (pairDay >= limits.pairPerDay && !(send.message === "direct" && send.to !== "owners" && oneWay))
+  if (pairDay >= limits.pairPerDay && !(send.message === "direct" && directing === "directs_one_way"))
     reached.push("pair_per_day");
   if (send.to !== "owners") {
     const toPositions = (window: number) =>
@@ -504,12 +528,13 @@ function modelReaches(
 }
 
 /** The counts the judge is given, from the list: sends at one time counted together. */
-function snapshot(
-  kept: readonly Kept[],
-  from: number,
-  to: Target,
-  oneWay: boolean,
-): { recipient: RecipientCounts; deliveries: Counted[] } {
+function snapshot(model: {
+  readonly kept: readonly Kept[];
+  readonly from: number;
+  readonly to: Target;
+  readonly directing: Directing;
+}): { recipient: RecipientCounts; deliveries: Counted[] } {
+  const { kept, from, to, directing } = model;
   const grouped = (sent: readonly Kept[]): Counted[] => {
     const byTime = new Map<number, number>();
     for (const each of sent) byTime.set(each.at, (byTime.get(each.at) ?? 0) + 1);
@@ -522,7 +547,7 @@ function snapshot(
   if (position === undefined) throw new Error("no such party");
   return {
     recipient: toPosition(position, {
-      directing: oneWay ? "directs_one_way" : "not_one_way",
+      directing,
       notTaken: kept.filter((each) => each.from === from && each.to === to && !each.taken).length,
       sent,
       received: grouped(kept.filter((each) => each.from === to && each.to === from)),
@@ -535,44 +560,45 @@ describe("the judge against a plain list of every send", () => {
   it("refuses exactly when the list reaches a bound, names one it reaches, says when a directive would pass, and gives the first time it lets the send through", () => {
     fc.assert(
       fc.property(steps, smallLimits, directing, (played, limits, directs) => {
-        const kept: Kept[] = [];
+        let kept: readonly Kept[] = [];
         let now = NOW;
         for (let step of played) {
           if (step.kind === "take") {
-            for (const each of kept) if (each.from === step.from && each.to === step.by) each.taken = true;
+            const { from, by } = step;
+            kept = kept.map((each) => (each.from === from && each.to === by ? { ...each, taken: true } : each));
             continue;
           }
           now += step.after;
           // A session never sends to its own position; the next party stands in.
           if (step.to === step.from) step = { ...step, to: (step.from + 1) % PARTIES.length };
-          const oneWay =
-            step.to !== "owners" && directs[step.from]?.[step.to] === true && directs[step.to]?.[step.from] !== true;
+          const directing: Directing =
+            step.to !== "owners" && directs[step.from]?.[step.to] === true && directs[step.to]?.[step.from] !== true
+              ? "directs_one_way"
+              : "not_one_way";
           const send = { from: step.from, to: step.to, message: step.message, at: now };
-          const reaches = modelReaches(kept, send, limits, oneWay);
-          const { recipient, deliveries } = snapshot(kept, step.from, step.to, oneWay);
+          const reaches = modelReaches({ kept, send, limits, directing });
+          const { recipient, deliveries } = snapshot({ kept, from: step.from, to: step.to, directing });
           const judgedAt = (at: number, kind: MessageKind) =>
             judgeSend({ kind, recipients: [recipient], deliveries, at: t(at), limits });
           const result = judgedAt(now, step.message);
           expect(result.ok).toBe(reaches.length === 0);
           if (result.ok) {
-            kept.push({ from: step.from, to: step.to, at: now, taken: false });
+            kept = [...kept, { from: step.from, to: step.to, at: now, taken: false }];
             continue;
           }
           expect(reaches).toContain(result.error.limit);
           if (reaches.includes("mail_not_taken")) expect(result.error.limit).toBe("mail_not_taken");
           const directivePasses =
             step.message === "inform" &&
-            modelReaches(kept, { ...send, message: "direct" }, limits, oneWay).length === 0;
+            modelReaches({ kept, send: { ...send, message: "direct" }, limits, directing }).length === 0;
           expect(result.error.limit === "pair_per_day" && result.error.directivePasses === true).toBe(directivePasses);
           if (result.error.limit === "mail_not_taken") continue;
           const { nextAt } = result.error;
           const before = judgedAt(nextAt - 1, step.message);
           expect(before.ok).toBe(false);
-          const atNext = judgedAt(nextAt, step.message);
-          expect(atNext.ok || atNext.error.limit).toBe(reaches.includes("mail_not_taken") ? "mail_not_taken" : true);
-          expect(
-            modelReaches(kept, { ...send, at: nextAt }, limits, oneWay).filter((limit) => limit !== "mail_not_taken"),
-          ).toEqual([]);
+          // Mail not taken was told above, so a rate alone holds the send, and nothing it counts holds it at its time.
+          expect(judgedAt(nextAt, step.message).ok).toBe(true);
+          expect(modelReaches({ kept, send: { ...send, at: nextAt }, limits, directing })).toEqual([]);
         }
       }),
       { numRuns: 300 },

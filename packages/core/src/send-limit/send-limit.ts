@@ -132,9 +132,17 @@ export type SendLimitReached =
  *
  * Throws when a send's own deliveries are more than a bound allows, which no
  * time would free: a send has one addressee today, and a send to several
- * must bound how many it addresses before it is judged.
+ * must bound how many it addresses before it is judged. Throws too for a
+ * send with no recipient, and for counts the index could never hold: a
+ * count of no sends, or of a part of one, would let a send past a bound.
  */
 export function judgeSend(send: SendToJudge): Result<undefined, SendLimitReached> {
+  if (send.recipients.length === 0) throw new RangeError("A send to judge has no recipient");
+  for (const counted of countsOf(send)) {
+    if (!Number.isInteger(counted.count) || counted.count < 1) {
+      throw new RangeError(`A count of ${String(counted.count)} sends is not one the index holds`);
+    }
+  }
   const reached = limitsReached(send);
   const first = reached[0];
   if (first === undefined) return ok(undefined);
@@ -147,6 +155,26 @@ export function judgeSend(send: SendToJudge): Result<undefined, SendLimitReached
     return err({ ...latest, directivePasses: true });
   }
   return err(latest);
+}
+
+function countsOf(send: SendToJudge): readonly Counted[] {
+  const counts: Counted[] = [...send.deliveries];
+  for (const recipient of send.recipients) {
+    switch (recipient.kind) {
+      case "position":
+        if (!Number.isInteger(recipient.notTaken) || recipient.notTaken < 0) {
+          throw new RangeError(`${String(recipient.notTaken)} deliveries not taken is not a count the index holds`);
+        }
+        counts.push(...recipient.sent, ...recipient.received);
+        break;
+      case "person_role":
+        counts.push(...recipient.sent);
+        break;
+      default:
+        unreachable(recipient);
+    }
+  }
+  return counts;
 }
 
 function limitsReached(send: SendToJudge): readonly SendLimitReached[] {
