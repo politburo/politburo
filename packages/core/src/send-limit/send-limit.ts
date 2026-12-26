@@ -92,8 +92,8 @@ export type LimitedAddressee =
  * A send refused at a bound. A rate's refusal gives the time this send
  * could next pass by the counts it was judged on. At the pair's day,
  * `directivePasses` says that the same send as a directive would pass, which
- * is so when the sender directs the recipient one way and no other bound is
- * reached.
+ * is so when every bound the send reached is the pair's day for a recipient
+ * the sender directs one way.
  */
 export type SendLimitReached =
   | {
@@ -127,8 +127,11 @@ export type SendLimitReached =
 /** A rate reached: every refusal but mail not taken, each with its time. */
 type RateReached = Exclude<SendLimitReached, { readonly limit: "mail_not_taken" }>;
 
+/** Mail not taken reached: the one refusal that gives no time. */
+type NotTakenReached = Extract<SendLimitReached, { readonly limit: "mail_not_taken" }>;
+
 /** What a send reaches, mail not taken apart, since no time frees it. */
-type Reached = { readonly notTaken: readonly SendLimitReached[]; readonly rates: readonly RateReached[] };
+type Reached = { readonly notTaken: readonly NotTakenReached[]; readonly rates: readonly RateReached[] };
 
 /**
  * Whether a session's send passes every bound. Mail not taken is reported
@@ -195,7 +198,7 @@ function countsOf(send: SendToJudge): readonly Counted[] {
 }
 
 function limitsReached(send: SendToJudge): Reached {
-  const notTaken: SendLimitReached[] = [];
+  const notTaken: NotTakenReached[] = [];
   const reached: RateReached[] = [];
   const { limits, at } = send;
   let positions = 0;
