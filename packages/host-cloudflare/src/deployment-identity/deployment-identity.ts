@@ -1,7 +1,4 @@
-import { type Caller, type Identity, Secret } from "@politburo/core";
-
-type PersonStanding = NonNullable<Extract<Caller, { readonly kind: "person" }>["standing"]>;
-
+import { type Caller, type Identity, type PersonStanding, Secret } from "@politburo/core";
 import type { DirectoryPerson } from "../directory-object/directory-object.ts";
 import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
@@ -12,9 +9,12 @@ export interface PeopleDirectory {
 }
 
 /**
- * The directory could not answer: its object threw, as one the platform
- * reset or overloaded does. The workspace's object answers the request 503
- * `host_unavailable`, so the caller asks again, and logs the cause.
+ * The directory could not answer: its stub threw an error the platform marks
+ * `retryable` or `overloaded`, as a reset or a busy object's is. The
+ * workspace's object answers the request 503 `host_unavailable`, so the
+ * caller asks again, and logs the cause. Any other error from the directory,
+ * such as a schema step that differs, is a fault, answered 500, since asking
+ * again would meet it again.
  */
 export class DirectoryUnavailable extends Error {
   constructor(cause: unknown) {
@@ -88,6 +88,10 @@ async function heldBy(directory: PeopleDirectory, id: string): Promise<Directory
   try {
     return await directory.person(id);
   } catch (cause) {
-    throw new DirectoryUnavailable(cause);
+    throw marked(cause, "retryable") || marked(cause, "overloaded") ? new DirectoryUnavailable(cause) : cause;
   }
+}
+
+function marked(error: unknown, mark: "retryable" | "overloaded"): boolean {
+  return error instanceof Error && mark in error && Reflect.get(error, mark) === true;
 }

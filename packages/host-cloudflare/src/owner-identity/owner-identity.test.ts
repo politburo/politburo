@@ -117,6 +117,9 @@ describe("an owner token the deployment cannot use", () => {
     await expect(identity.identify(requestWith(`Owner ${token}`))).rejects.toThrow("OWNER_TOKEN is shorter");
     await expect(identity.identify(requestWith("Owner a-wrong-token"))).rejects.toThrow("OWNER_TOKEN is shorter");
     expect(await identity.identify(requestWith())).toEqual(NOBODY);
+    // Under `Person` it is nobody, so a person's token goes on to be checked as one.
+    expect(await identity.identify(requestWith(`Person ${token}`))).toEqual(NOBODY);
+    expect(await identity.identify(requestWith(`person ${token}`))).toEqual(NOBODY);
   });
 
   it("is a fault when it holds whitespace, such as a newline left by pasting it, which no presented token can", async () => {

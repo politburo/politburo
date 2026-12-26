@@ -252,7 +252,13 @@ export {
   SESSIONS_READS,
 } from "./http-route/http-route.ts";
 export { ID_MAX_LENGTH, type Id, type IdConstructor, type IdError, idConstructor } from "./id/id.ts";
-export { type Caller, type Identity, isPersonId, PERSON_ID_MAX_LENGTH } from "./identity/identity.ts";
+export {
+  type Caller,
+  type Identity,
+  isPersonId,
+  PERSON_ID_MAX_LENGTH,
+  type PersonStanding,
+} from "./identity/identity.ts";
 export {
   INBOX_PAGE_MAX,
   type InboxEntry,

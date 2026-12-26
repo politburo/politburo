@@ -27,9 +27,16 @@ function directoryOf(
   };
 }
 
-const DOWN: PeopleDirectory = {
-  person: () => Promise.reject(new Error("Durable Object reset because its code was updated.")),
-};
+// An error as the platform's stub throws it, with its marks.
+function stubError(message: string, marks: { readonly retryable?: true; readonly overloaded?: true }): Error {
+  return Object.assign(new Error(message), marks);
+}
+
+function failingWith(error: Error): PeopleDirectory {
+  return { person: () => Promise.reject(error) };
+}
+
+const DOWN = failingWith(stubError("Durable Object reset because its code was updated.", { retryable: true }));
 
 // No default for the secret: a default applies to an explicit `undefined` too.
 function identityWith(directory: PeopleDirectory | undefined): DeploymentIdentity {
@@ -163,6 +170,40 @@ describe("the deployment's identity", () => {
 
     expect(met).toBeInstanceOf(DirectoryUnavailable);
     expect(met instanceof DirectoryUnavailable && String(met.cause)).toContain("reset");
+  });
+
+  it("throws DirectoryUnavailable for an error the platform marks overloaded", async () => {
+    const met = await identityWith(failingWith(stubError("Durable Object is overloaded.", { overloaded: true })))
+      .identify(requestWith(`Person ${aliceToken}`))
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+    expect(met).toBeInstanceOf(DirectoryUnavailable);
+  });
+
+  it("throws the directory's own error, a fault, for one the platform marks neither retryable nor overloaded", async () => {
+    const fault = stubError("The directory's schema step 1 differs from the step recorded", {});
+    const met = await identityWith(failingWith(fault))
+      .identify(requestWith(`Person ${aliceToken}`))
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+    expect(met).toBe(fault);
+  });
+
+  it("checks a person token when the owner set-up cannot be used, and keeps the owner's fault for Owner", async () => {
+    const identity = new DeploymentIdentity({
+      owner: new OwnerIdentity({ token: new Secret("too-short"), personId: "owner" }),
+      deploymentSecret: SECRET,
+      directory: directoryOf({ [ALICE]: { generation: 1, removed: false } }),
+    });
+
+    expect(await identity.identify(requestWith(`Person ${aliceToken}`))).toEqual(ALICE_CALLER);
+    await expect(identity.identify(requestWith("Owner too-short"))).rejects.toThrow("OWNER_TOKEN is shorter");
   });
 
   it("does not wait on a directory that is down for the owner or for anyone it gives nobody without asking", async () => {

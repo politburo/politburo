@@ -67,10 +67,15 @@ export class DirectoryObject extends DurableObject {
   /**
    * Adds a person at generation 1 under an id the directory makes: `p-` and a
    * random UUID, taken again in the one case it equals `OWNER_PERSON_ID` or
-   * an id already given. The deployment owner's `person add` will call it;
-   * until then only tests do.
+   * an id already given. The deployment owner's `person add` will call it,
+   * having parsed the name at the boundary; until then only tests do. Throws
+   * for an empty name, or one that is not well formed, which SQLite would
+   * keep as U+FFFD and so give back as another name.
    */
   async addPerson(person: { readonly name: string; readonly workspaces: number }): Promise<AddedPerson> {
+    if (person.name.length === 0 || !person.name.isWellFormed()) {
+      throw new Error("A person is added only under a name that is not empty and is well formed");
+    }
     return this.#open(async (tx) => {
       for (;;) {
         const id = `p-${crypto.randomUUID()}`;

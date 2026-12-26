@@ -23,6 +23,9 @@ export const PERSON_TOKEN_KEY_MESSAGE = "politburo person token key";
 // so each subject has one text.
 const SHAPE = /^pbp1\.(?<person>[a-z0-9-]{1,64})\.(?<generation>[1-9][0-9]{0,15})\.(?<code>[0-9a-f]{64})$/;
 
+// The subject as `sign` writes it, held to the same rules as the shape.
+const SUBJECT = /^[a-z0-9-]{1,64}\.[1-9][0-9]{0,15}$/;
+
 type HmacKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
 
 /**
@@ -59,9 +62,16 @@ export class PersonTokenKey {
     return new PersonTokenKey(key);
   }
 
-  /** The token for a person at a generation: the same every time for the same key. */
+  /**
+   * The token for a person at a generation: the same every time for the same
+   * key. Throws for a subject no token can name, an id the directory never
+   * makes or a generation that is not one, since `verify` would refuse it.
+   */
   async sign(subject: PersonTokenSubject): Promise<Secret<string>> {
     const signed = subjectText(subject);
+    if (!SUBJECT.test(signed) || !Number.isSafeInteger(subject.generation)) {
+      throw new Error("A person token is signed only for an id the directory makes and a generation from 1");
+    }
     const code = await crypto.subtle.sign("HMAC", this.#key, new TextEncoder().encode(signed));
     return new Secret(`${PERSON_TOKEN_PREFIX}.${signed}.${hex(new Uint8Array(code))}`);
   }

@@ -88,6 +88,19 @@ describe("the deployment's directory", () => {
     expect(draws).toEqual([]);
   });
 
+  it("adds no one under an empty name or one that is not well formed, which SQLite would give back as another", async () => {
+    const stub = newDirectory();
+
+    // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
+    for (const name of ["", "Al\uD800ice"]) {
+      await expect(
+        runInDurableObject(stub, (instance: DirectoryObject) => instance.addPerson({ name, workspaces: 0 })),
+      ).rejects.toThrow("not empty and is well formed");
+    }
+    const added = await stub.addPerson({ name: "A", workspaces: 0 });
+    expect(await sql(stub, "SELECT id, name FROM people")).toEqual([{ id: added.id, name: "A" }]);
+  });
+
   it("refuses to open when a schema step it records differs from the code's", async () => {
     const stub = newDirectory();
     await stub.addPerson({ name: "Alice", workspaces: 0 });

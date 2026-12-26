@@ -81,6 +81,26 @@ describe("a person token", () => {
     expect(await verified(past)).toBeUndefined();
   });
 
+  it("is signed only for a subject verify would read: an id the directory makes and a generation from 1", async () => {
+    const key = await PersonTokenKey.derive(SECRET);
+    const refused = [
+      { ...PERSON, person: "p-with.a-dot" },
+      { ...PERSON, person: "P-capital" },
+      { ...PERSON, person: "" },
+      { ...PERSON, person: "p".repeat(65) },
+      { ...PERSON, generation: 0 },
+      { ...PERSON, generation: -1 },
+      { ...PERSON, generation: 1.5 },
+      { ...PERSON, generation: Number.MAX_SAFE_INTEGER + 1 },
+    ];
+
+    for (const subject of refused) await expect(key.sign(subject)).rejects.toThrow("signed only for");
+    expect(await verified(await signed({ ...PERSON, person: "p".repeat(64), generation: 1 }))).toEqual({
+      person: "p".repeat(64),
+      generation: 1,
+    });
+  });
+
   it("is derived with a message no workspace id can be, so its key is never a workspace's credential key", () => {
     // Each workspace's key is derived from the same secret with its id.
     expect(workspaceId(PERSON_TOKEN_KEY_MESSAGE).ok).toBe(false);

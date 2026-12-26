@@ -138,7 +138,9 @@ describe("a person token through the Worker", () => {
     await openedBy(workspace);
     const person = await directory().addPerson({ name: "Alice", workspaces: 0 });
     await giveDirectory(workspace, () =>
-      Promise.reject(new Error("Durable Object reset because its code was updated.")),
+      Promise.reject(
+        Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true }),
+      ),
     );
 
     const down = await exports.default.fetch(
@@ -160,6 +162,25 @@ describe("a person token through the Worker", () => {
     expect(down.headers.get("retry-after")).toBe("1");
     expect(await down.json()).toEqual({ error: { code: "host_unavailable" } });
     expect(owner.status).toBe(200);
+  });
+
+  it("is answered 500 for an error from the directory the platform does not mark, which asking again would meet again", async () => {
+    const workspace = "people-directory-fault";
+    await openedBy(workspace);
+    const person = await directory().addPerson({ name: "Alice", workspaces: 0 });
+    await giveDirectory(workspace, () =>
+      Promise.reject(new Error("The directory's schema step 1 differs from the step recorded")),
+    );
+
+    const fault = await exports.default.fetch(
+      request(`/w/${workspace}/v1/list_positions`, `Person ${await tokenFor(person.id, 1)}`, {
+        topology: "build",
+        after: 0,
+      }),
+    );
+
+    expect(fault.status).toBe(500);
+    expect(await fault.json()).toEqual({ error: { code: "fault" } });
   });
 
   it("never reaches the directory for a workspace not yet opened, which answers it route_unknown", async () => {
