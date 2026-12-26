@@ -205,8 +205,10 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
   // The owner token itself, pasted where the path goes, would be the name of a file made to hold a new token,
   // and every later line and the settings would print and keep it. So a file given that does not exist, and
   // whose last part reads as an owner token, is refused before anything is done, and named by its start and
-  // length alone; no file is then ever named after a token, and a new file is named and kept as any other.
-  if (parsed.ownerTokenFile !== undefined && !existsSync(tokenPath) && OWNER_TOKEN.test(basename(tokenPath))) {
+  // length alone; a new file is named and kept as any other. The name is trimmed first, since a token copied
+  // with a space after it and quoted is still a token. A token that holds a slash has a last part too short
+  // to read as one, so the refusals of a file given in no folder that exists name it the same way below.
+  if (parsed.ownerTokenFile !== undefined && !existsSync(tokenPath) && OWNER_TOKEN.test(basename(tokenPath).trim())) {
     io.err(
       `${sentence(givenFileNamed("--owner-token-file", parsed.ownerTokenFile))} does not exist, and its name reads as an owner token, not a path. Give the path of the file to keep the token in, with a name shorter than 32 characters.`,
     );
@@ -235,6 +237,8 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
   // The token's file is read or written only once the Worker is deployed, so a file that cannot be is
   // refused here, before anything is, and not as a fault after the deploy. The deployment's own folder
   // is made before the token is written, so only a file given elsewhere needs a folder already there.
+  const tokenFileNamed =
+    parsed.ownerTokenFile === undefined ? tokenPath : givenFileNamed("--owner-token-file", parsed.ownerTokenFile);
   const tokenRefusal = existsSync(tokenPath)
     ? !statSync(tokenPath).isFile()
       ? `${tokenPath} is not a file, so it holds no owner token.`
@@ -244,10 +248,12 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     : dirname(tokenPath) === folder
       ? undefined
       : !existsSync(dirname(tokenPath))
-        ? `${tokenPath} is in no folder that exists, so the owner token could not be kept there.`
+        ? `${sentence(tokenFileNamed)} is in no folder that exists, so the owner token could not be kept there.`
         : statSync(dirname(tokenPath)).isDirectory()
           ? undefined
-          : `${dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`;
+          : parsed.ownerTokenFile === undefined
+            ? `${dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`
+            : `${sentence(tokenFileNamed)} is under a file, not a folder, so the owner token could not be kept there.`;
   if (tokenRefusal !== undefined) {
     io.err(tokenRefusal);
     return 1;
@@ -342,7 +348,13 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
           ...kept,
           ...(at === undefined ? {} : { address: at }),
           version: io.version,
-          ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
+          // A file given that holds nothing while the token is already set is a slip, such as a mistyped
+          // path: the file kept before, which may hold the token, stays kept.
+          ...(ownerTokenFile === undefined || (progress.ownerToken && !existsSync(tokenPath))
+            ? before?.ownerTokenFile === undefined
+              ? {}
+              : { ownerTokenFile: before.ownerTokenFile }
+            : { ownerTokenFile }),
         },
       });
 

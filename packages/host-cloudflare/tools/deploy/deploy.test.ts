@@ -566,7 +566,10 @@ describe("a run that fails midway", () => {
     expect(result.code).toBe(1);
     expect(result.calls).toEqual([]);
     expect(result.kept).toBeUndefined();
-    expect(result.err.join("\n")).toContain(`${parent} is not a folder, so the owner token could not be kept in it.`);
+    const given = join(parent, "token");
+    expect(result.err).toEqual([
+      `The file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters) is under a file, not a folder, so the owner token could not be kept there.`,
+    ]);
   });
 
   it("keeps a new token file given in place of the one kept, once the deploy has worked", async () => {
@@ -615,6 +618,83 @@ describe("a run that fails midway", () => {
     }
     expect(readdirSync(folder)).toEqual([]);
     expect(existsSync(join(at.home, "my-team"))).toBe(false);
+  });
+
+  it("refuses an owner token pasted with a space after it, the name trimmed, at 32 characters", async () => {
+    const at = folders();
+    const token = "pbo_0123456789abcdef0123456789ab";
+    expect(token).toHaveLength(32);
+    const folder = join(at.home, "..", "pasted");
+    mkdirSync(folder, { recursive: true });
+    const given = join(folder, `${token} `);
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", given] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.kept).toBeUndefined();
+    expect(result.err.join("\n")).toContain("its name reads as an owner token, not a path");
+    const written = [...result.out, ...result.err].join("\n");
+    for (let start = 0; start + 16 <= token.length; start += 1)
+      expect(written).not.toContain(token.slice(start, start + 16));
+    expect(readdirSync(folder)).toEqual([]);
+  });
+
+  it("takes a new file of 31 characters as the file it names, and refuses one of 32", async () => {
+    const at = folders();
+    const folder = join(at.home, "..", "bound");
+    mkdirSync(folder, { recursive: true });
+    const under = join(folder, "a".repeat(31));
+    const taken = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", under] });
+    expect(taken.code, taken.err.join("\n")).toBe(0);
+    expect(taken.kept).toMatchObject({ ownerTokenFile: under });
+    expect(existsSync(under)).toBe(true);
+    const at32 = folders();
+    const refused = await run({
+      at: at32,
+      args: ["deploy", "--name", "my-team", "--owner-token-file", join(folder, "a".repeat(32))],
+    });
+    expect(refused.code).toBe(1);
+    expect(refused.calls).toEqual([]);
+    expect(refused.err.join("\n")).toContain("its name reads as an owner token, not a path");
+    expect(readdirSync(folder)).toEqual(["a".repeat(31)]);
+  });
+
+  it("names a token holding a slash, pasted as the path, by its start and length alone", async () => {
+    const at = folders();
+    // As `openssl rand -base64 32` may give: its last part, after the slash, is too short to read as a token.
+    const token = "q3Rk8vZp1Lm0Xc7Wn2Yt5/Ub4Hs9Ja6Ge3Df0Kq8Pw=";
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", token] });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.kept).toBeUndefined();
+    expect(result.err).toEqual([
+      `The file given with --owner-token-file (starting ${token.slice(0, 8)}, ${token.length} characters) is in no folder that exists, so the owner token could not be kept there.`,
+    ]);
+    const written = [...result.out, ...result.err].join("\n");
+    for (let start = 0; start + 16 <= token.length; start += 1)
+      expect(written).not.toContain(token.slice(start, start + 16));
+  });
+
+  it("keeps the file kept before when a file given holds nothing and the token is already set", async () => {
+    const at = folders();
+    const kept = join(at.home, "..", "token-kept");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    const first = await run({ args: ["deploy", "--name", "my-team", "--owner-token-file", kept], at });
+    expect(first.code, first.err.join("\n")).toBe(0);
+    const mistyped = join(at.home, "..", "token-kpet");
+    const slip = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", mistyped],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(slip.code, slip.err.join("\n")).toBe(0);
+    expect(slip.out.join("\n")).toContain(`${mistyped} holds no copy of it`);
+    expect(existsSync(mistyped)).toBe(false);
+    expect(slip.kept).toMatchObject({ ownerTokenFile: kept });
   });
 
   it("takes a file of a token's length that already exists as the file it names", async () => {
