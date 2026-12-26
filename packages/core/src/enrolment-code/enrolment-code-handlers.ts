@@ -1,8 +1,7 @@
 import { CredentialKey } from "../credential/credential.ts";
 import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
-import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
-import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
+import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -51,9 +50,9 @@ const issueEnrolmentCodeHandler: Handler<IssueEnrolmentCodeAs, IssueRefusal> = {
     const { model: code } = await models.load(EnrolmentCode, command.code);
     return code.issue(command, { position, bindings }, context);
   },
-  async judgeRetry(models, command, earlier) {
-    const issued = (event: StoredEvent) => parseEvent(EnrolmentCode, event).type === "EnrolmentCodeIssued";
-    sameCommandRetried({ handler: "IssueEnrolmentCode", command }, earlier, issued);
+  async judgeRetry(models, command) {
+    // No check of `earlier` here: replay already refuses an outcome another handler stored, and every outcome this
+    // handler stores begins with `EnrolmentCodeIssued`, so a check of its first event could never fail.
     const { model: bindings } = await models.load(RoleBindings, command.topology);
     const issuer = command.issuedBy.id;
     // A code issued for a position of another topology than the retry names is judged by `issueEnrolmentCode` once

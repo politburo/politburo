@@ -2,7 +2,7 @@ import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { CredentialKey } from "../credential/credential.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
-import { type Command, type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
+import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -75,9 +75,9 @@ const issueRoleInviteHandler: Handler<IssueRoleInviteAs, IssueRoleInviteRefusal>
     const { model: invite } = await models.load(RoleInvite, command.invite);
     return invite.issue(command, { bindings, topology }, context);
   },
-  async judgeRetry(models, command, earlier) {
-    const issued = (event: StoredEvent) => parseEvent(RoleInvite, event).type === "RoleInviteIssued";
-    sameCommandRetried({ handler: "IssueRoleInvite", command }, earlier, issued);
+  async judgeRetry(models, command) {
+    // No check of `earlier` here, as for an enrolment code's retry: replay already refuses an outcome another
+    // handler stored, and every outcome this handler stores begins with `RoleInviteIssued`.
     const { model: bindings } = await models.load(RoleBindings, command.topology);
     const issuer = command.issuedBy.id;
     // An invite of another topology than the retry names is judged by `issueRoleInvite` once the stored outcome is
