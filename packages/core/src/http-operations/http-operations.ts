@@ -701,6 +701,8 @@ export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
   topology: idOf(topologyName),
   to: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("position"), position: idOf(positionId) }),
+    // One session of a position, which a server from before #360 part 5 refuses as `request_invalid`.
+    z.strictObject({ kind: z.literal("session"), position: idOf(positionId), generation: z.int().min(1) }),
     z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
   ]),
   kind: storedMessageKind,
@@ -929,13 +931,18 @@ export type StampAnswer =
  * A message as its recipient fetches it: its kind, sender, stamp, reference
  * when it has one, and the body as text. A position sender's `key` is in it
  * only for a request that reads names, by `politburo-names: reads`, since a
- * CLI up to 0.5.0 reads it with a strict schema.
+ * CLI up to 0.5.0 reads it with a strict schema. `to` is in it only for a
+ * message sent to one session of the caller's position, and only for a
+ * request that reads such mail, by `politburo-sessions: reads`, for the same
+ * reason: it names the session's generation, and says the message goes back
+ * to its sender if that session ends before it is done with it (#360).
  */
 export type FetchedAnswer = {
   readonly kind: string;
   readonly sender:
     | { readonly kind: "position"; readonly position: string; readonly generation: number; readonly key?: string }
     | { readonly kind: "person"; readonly person: string };
+  readonly to?: { readonly kind: "session"; readonly generation: number };
   readonly stamp: StampAnswer;
   readonly reference?: string;
   readonly body: string;
@@ -971,20 +978,23 @@ export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
   ]),
   reference: z.string().exactOptional(),
   body: z.string(),
+  to: answerObject({ kind: z.literal("session"), generation: z.int().min(1) }).exactOptional(),
 });
 
 const fetchRoute: Route<CallerRefusal | HandOverError> = route({
   caller: PERSON_OR_SESSION,
   input: fetchRequest,
-  run: (host, { caller, input, context, readsNames }) =>
+  run: (host, { caller, input, context, readsNames, readsSessions }) =>
     fetchMessage(host, {
       request: { ...input, caller: mailboxCallerOf(caller) },
       context,
       names: readsNames ? "given" : "passed_over",
+      sessions: readsSessions ? "given" : "passed_over",
     }),
-  answer: ({ senderKey, sender, ...fetched }: FetchedMessage): FetchedAnswer => ({
+  answer: ({ senderKey, sender, forSession, ...fetched }: FetchedMessage): FetchedAnswer => ({
     ...fetched,
     sender: senderKey === undefined || sender.kind !== "position" ? sender : { ...sender, key: senderKey },
+    ...(forSession === undefined ? {} : { to: { kind: "session", generation: forSession } }),
   }),
 });
 
@@ -997,16 +1007,17 @@ export const fetchReturnRequest: z.ZodType<FetchReturnRequest> = fetchRequest;
 
 /**
  * A returned message as its sender fetches it: the delivery and message, the
- * recipient whose drain ended with it uncollected, its kind, its reference
+ * recipient position whose mailbox it left, by a drain's end, an apply that
+ * retired the position with no session, or a later session's binding, its kind, its reference
  * when it has one, when it was sent, when and why it came back, and the
  * body as text.
  *
  * `generation` and `taken` are for a message sent to one session of the
  * recipient's position (#360): the session's generation, and whether it had
  * acked receipt before the message came back, given together, and an
- * answer with one alone does not read. No server gives them yet; one
- * that does gives them only to a request carrying `politburo-sessions: reads`,
- * and the CLI reads them from before then, so it is released first.
+ * answer with one alone does not read. They are given only to a request
+ * carrying `politburo-sessions: reads`, which the CLI sent from before any
+ * server gave them, so it was released first (26 Dec 2026, #360 part 5).
  */
 export type FetchedReturnAnswer = {
   readonly delivery: string;
@@ -1044,8 +1055,12 @@ export const fetchedReturnAnswer: z.ZodType<FetchedReturnAnswer> = answerObject(
 const fetchReturnRoute: Route<CallerRefusal | HandOverError> = route({
   caller: PERSON_OR_SESSION,
   input: fetchReturnRequest,
-  run: (host, { caller, input }) => fetchReturn(host, { request: { ...input, caller: mailboxCallerOf(caller) } }),
-  answer: (fetched: ReturnedMessage): FetchedReturnAnswer => fetched,
+  run: (host, { caller, input, readsSessions }) =>
+    fetchReturn(host, {
+      request: { ...input, caller: mailboxCallerOf(caller) },
+      sessions: readsSessions ? "given" : "passed_over",
+    }),
+  answer: ({ session, ...fetched }: ReturnedMessage): FetchedReturnAnswer => ({ ...fetched, ...session }),
 });
 
 // --- list_returns ----------------------------------------------------------
@@ -1137,7 +1152,7 @@ export const listSentRequest: z.ZodType<ListSentRequest> = z
  * charter names people (#348).
  */
 export type SentRecipientAnswer =
-  | { readonly kind: "position"; readonly position: string; readonly key?: string }
+  | { readonly kind: "position"; readonly position: string; readonly key?: string; readonly generation?: number }
   | { readonly kind: "person"; readonly role: string };
 
 /** One delivery as its sender's list gives it, with the reason it came back when it did. */
@@ -1165,8 +1180,10 @@ export type ListedSentAnswer = {
 
 /**
  * A sent delivery's recipient as the list names it. Mail for one session is
- * listed as its position's: no send names a session before #360's part 5,
- * which gives the list the session's generation beside its position.
+ * listed as its position's, with the session's generation beside it, not as
+ * a kind of its own: no CLI that reads the list with a strict schema was
+ * released, and a CLI from #205 passes over a key it does not know where it
+ * would refuse a kind (26 Dec 2026, #360 part 5).
  */
 function sentRecipient(entry: SentListed): SentRecipientAnswer {
   const { recipient } = entry;
@@ -1177,6 +1194,7 @@ function sentRecipient(entry: SentListed): SentRecipientAnswer {
         kind: "position",
         position: recipient.position,
         ...(entry.recipientKey === undefined ? {} : { key: entry.recipientKey }),
+        ...(recipient.kind === "session" ? { generation: recipient.generation } : {}),
       };
     case "person":
       return { kind: "person", role: recipient.role };
@@ -1193,7 +1211,12 @@ export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
       cursor: z.int(),
       kind: z.string(),
       recipient: z.discriminatedUnion("kind", [
-        answerObject({ kind: z.literal("position"), position: z.string(), key: z.string().exactOptional() }),
+        answerObject({
+          kind: z.literal("position"),
+          position: z.string(),
+          key: z.string().exactOptional(),
+          generation: z.int().min(1).exactOptional(),
+        }),
         answerObject({ kind: z.literal("person"), role: z.string() }),
       ]),
       reference: z.string().exactOptional(),

@@ -1087,12 +1087,12 @@ describe("the delivery's fold over returns", () => {
     expect(deliveryOf(creation, returned(reason)).state).toEqual({
       status: "returned",
       ...creation.payload,
-      reason,
+      returned: { ...TO_WORKER, reason },
     });
     expect(deliveryOf(creation, handedOverIn(1), handedOverIn(2), returned(reason)).state).toEqual({
       status: "returned",
       ...creation.payload,
-      reason,
+      returned: { ...TO_WORKER, reason },
     });
   });
 
@@ -1136,7 +1136,7 @@ describe("the delivery's fold over returns", () => {
         expect(deliveryOf(creation, ...life, sessionReturned(recipient)).state).toEqual({
           status: "returned",
           ...creation.payload,
-          reason,
+          returned: recipient,
         });
       }
     },
@@ -1207,7 +1207,7 @@ describe("the delivery's fold over returns", () => {
           expect(deliveryOf(life.created, ...life.events, returned(reason)).state).toEqual({
             ...created,
             status: "returned",
-            reason,
+            returned: { ...TO_WORKER, reason },
           });
         } else {
           expect(() => deliveryOf(life.created, ...life.events, returned(reason))).toThrow(
@@ -1241,6 +1241,28 @@ describe("deciding on a returned delivery", () => {
     expect(() => delivery.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toThrow("was returned");
     expect(() => delivery.ackProcessing(ackProcessing(), WORKER_READING, CONTEXT)).toThrow("was returned");
   });
+
+  // One session's mail is returned only once that session ends, by a later
+  // binding or its position's drain, and a session that ended is refused
+  // before the delivery is looked at; so the session it was for reaching it
+  // is a bug too. The reading's current session is the delivery's own here,
+  // so only the model's own check stands between the call and the return.
+  it.each(SESSION_REASONS)(
+    "throws on a handover, a receipt or a processing ack by the session its %s return was for, let call",
+    (reason) => {
+      const delivery = deliveryOf(
+        createdEvent(toWorkerSession(2)),
+        handedOverIn(2),
+        sessionReturned({ kind: "session", position: WORKER, generation: 2, reason, taken: false }),
+      );
+
+      expect(() => delivery.handOver(handOver(), WORKER_READING, CONTEXT)).toThrow(
+        "was returned, but its recipient was let call",
+      );
+      expect(() => delivery.ackReceipt(ackReceipt(), WORKER_READING, CONTEXT)).toThrow("was returned");
+      expect(() => delivery.ackProcessing(ackProcessing(), WORKER_READING, CONTEXT)).toThrow("was returned");
+    },
+  );
 
   it("still refuses another caller as delivery_unknown, before it looks at the return", () => {
     const delivery = deliveryOf(...RETURNED);
@@ -1277,7 +1299,10 @@ describe("returning a delivery", () => {
         ],
       });
       if (!decided.ok) throw new Error("Expected a return");
-      expect(deliveryOf(...before, ...decided.value).state).toMatchObject({ status: "returned", reason });
+      expect(deliveryOf(...before, ...decided.value).state).toMatchObject({
+        status: "returned",
+        returned: { ...TO_WORKER, reason },
+      });
     }
   });
 
@@ -1334,7 +1359,10 @@ describe("returning a delivery", () => {
         expect(decided.value.map((event) => event.payload)).toEqual([
           expect.objectContaining({ recipient: { kind: "session", position: WORKER, generation: 2, reason, taken } }),
         ]);
-        expect(deliveryOf(...before, ...decided.value).state).toMatchObject({ status: "returned", reason });
+        expect(deliveryOf(...before, ...decided.value).state).toMatchObject({
+          status: "returned",
+          returned: { kind: "session", position: WORKER, generation: 2, reason, taken },
+        });
       }
     },
   );
@@ -1373,7 +1401,7 @@ describe("returning a delivery", () => {
           if (!decided.ok) throw new Error("Expected a return");
           expect(deliveryOf(life.created, ...life.events, ...decided.value).state).toMatchObject({
             status: "returned",
-            reason,
+            returned: { ...TO_WORKER, reason },
           });
         } else {
           expect(() => delivery.returnToSender(returnTo({ reason }), CONTEXT)).toThrow("a session acked receipt of it");

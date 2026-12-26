@@ -151,7 +151,11 @@ describe("the stored DeliveryReturned v1", () => {
 
     const { creation, state } = await reopened(fixture);
 
-    expect(state).toEqual({ status: "returned", ...creation.payload, reason: "hand_over" });
+    expect(state).toEqual({
+      status: "returned",
+      ...creation.payload,
+      returned: { ...creation.payload.recipient, reason: "hand_over" },
+    });
     expect(fixture.assertedBy).toEqual({ kind: "control_plane" });
     expect(fixture.payload).toEqual({ ...PAYLOAD_OF_THE_SCENARIO, message: fixture.payload.message });
   });
@@ -174,7 +178,11 @@ describe("the stored DeliveryReturned v2", () => {
 
     const { creation, state } = await reopened(fixture);
 
-    expect(state).toEqual({ status: "returned", ...creation.payload, reason: "hand_over" });
+    expect(state).toEqual({
+      status: "returned",
+      ...creation.payload,
+      returned: { ...creation.payload.recipient, reason: "hand_over" },
+    });
     expect(fixture.assertedBy).toEqual({ kind: "control_plane" });
     expect(fixture.payload).toEqual({ ...PAYLOAD_OF_THE_SCENARIO, message: fixture.payload.message });
   });
@@ -206,7 +214,11 @@ describe("the stored DeliveryReturned v3", () => {
 
     const { creation, state } = await reopened(fixture);
 
-    expect(state).toEqual({ status: "returned", ...creation.payload, reason: "hand_over" });
+    expect(state).toEqual({
+      status: "returned",
+      ...creation.payload,
+      returned: { ...creation.payload.recipient, reason: "hand_over" },
+    });
     expect(fixture.assertedBy).toEqual({ kind: "control_plane" });
     expect(fixture.payload).toEqual({ ...PAYLOAD_NOW, message: fixture.payload.message });
   });

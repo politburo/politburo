@@ -11,7 +11,7 @@ import {
 import { made } from "../../test-support/topology/topology-world.ts";
 import { commandId } from "../event/event.ts";
 import { storedCommandId } from "../http-caller/http-caller.ts";
-import { NAMES_HEADER, NAMES_READS } from "../http-route/http-route.ts";
+import { NAMES_HEADER, NAMES_READS, SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
 import type { JsonObject } from "../json/json.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Result } from "../result/result.ts";
@@ -20,8 +20,10 @@ import {
   ackedAnswer,
   appliedTopologyAnswer,
   fetchedAnswer,
+  fetchedReturnAnswer,
   issuedEnrolmentCodeAnswer,
   issuedMailboxTokenAnswer,
+  listedSentAnswer,
   RECEIVE_WAIT_MAX,
   receivedAnswer,
   reportedInAnswer,
@@ -684,6 +686,114 @@ describe("the receive cursor", () => {
   });
 });
 
+describe("a send to one session of a position (#360)", () => {
+  const toSession = (position: string, generation: number) => ({ kind: "session", position, generation });
+
+  it("is received by that session, and notifies its position", async () => {
+    const { lead, worker } = await staffed();
+
+    const delivery = onlyDelivery(await send(as(lead.token), toSession(worker.position, 1)));
+
+    expect(world.host.notify.sent).toEqual([worker.position]);
+    const received = receivedAnswer.parse(resultOf(await receive(as(worker.token))));
+    expect(received.notices.map((notice) => notice.delivery)).toEqual([delivery]);
+  });
+
+  it("is refused with 409 once a later session holds the position, and stores no message", async () => {
+    const { lead, worker } = await staffed();
+    await reportIn(worker.position, "worker-2");
+    const before = (await world.log()).length;
+
+    expect(refusal(await send(as(lead.token), toSession(worker.position, 1)))).toEqual({
+      status: 409,
+      error: { code: "message_recipient_session_not_current" },
+    });
+    expect(await world.log()).toHaveLength(before);
+    expect(world.host.notify.sent).toEqual([]);
+  });
+
+  const readsSessions = (from: PostOptions): PostOptions => ({
+    ...from,
+    headers: { [SESSIONS_HEADER]: SESSIONS_READS },
+  });
+
+  it("is fetched as for that session, by a request that reads such mail", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toSession(worker.position, 1)));
+
+    const fetched = fetchedAnswer.parse(resultOf(await fetchMail(readsSessions(as(worker.token)), delivery)));
+
+    expect(fetched.to).toEqual({ kind: "session", generation: 1 });
+  });
+
+  it("is fetched as the position's mail by a request that does not read it, which a CLI up to 0.5.0 reads", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toSession(worker.position, 1)));
+    const other = { ...as(worker.token), headers: { [SESSIONS_HEADER]: "ignores" } };
+
+    for (const from of [as(worker.token), other]) {
+      expect(RELEASED_FETCHED.parse(resultOf(await fetchMail(from, delivery)))).toMatchObject({ body: BODY });
+    }
+  });
+
+  it("is told apart from the position's mail, which a fetch that reads such mail gives as before", async () => {
+    const { lead, worker } = await staffed();
+    const delivery = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+
+    const fetched = fetchedAnswer.parse(resultOf(await fetchMail(readsSessions(as(worker.token)), delivery)));
+
+    expect(Object.hasOwn(fetched, "to")).toBe(false);
+  });
+
+  it("is listed to its sender under the position, with the session's generation beside it", async () => {
+    const { lead, worker } = await staffed();
+    const forSession = onlyDelivery(await send(as(lead.token), toSession(worker.position, 1)));
+    const forPosition = onlyDelivery(
+      await send(as(lead.token), toPosition(worker.position), { commandId: "to-position" }),
+    );
+
+    const listed = listedSentAnswer.parse(
+      resultOf(await world.post("list_sent", { topology: "build" }, as(lead.token))),
+    );
+    const recipientOf = (delivery: string) => listed.sent.find((each) => each.delivery === delivery)?.recipient;
+
+    expect(recipientOf(forSession)).toEqual({ kind: "position", position: worker.position, generation: 1 });
+    expect(recipientOf(forPosition)).toEqual({ kind: "position", position: worker.position });
+  });
+
+  it("comes back to its sender once a later session holds the position, with whether the session had taken it", async () => {
+    const { lead, worker } = await staffed();
+    const taken = onlyDelivery(await send(as(lead.token), toSession(worker.position, 1), { commandId: "taken" }));
+    const untaken = onlyDelivery(await send(as(lead.token), toSession(worker.position, 1), { commandId: "untaken" }));
+    resultOf(await fetchMail(as(worker.token), taken));
+    resultOf(await ackReceipt(as(worker.token), taken));
+    await reportIn(worker.position, "worker-2");
+    await world.core(
+      (core, host, context) =>
+        core.runDue(host, {
+          context,
+          passedOver: (passed) => {
+            throw new Error(`A mark was passed over: ${JSON.stringify(passed)}`);
+          },
+        }),
+      REPORTED_AT,
+    );
+    const fetchReturn = (from: PostOptions, delivery: string) =>
+      world.post("fetch_return", { topology: "build", delivery }, from);
+
+    for (const [delivery, wasTaken] of [
+      [taken, true],
+      [untaken, false],
+    ] as const) {
+      const read = fetchedReturnAnswer.parse(resultOf(await fetchReturn(readsSessions(as(lead.token)), delivery)));
+      expect(read).toMatchObject({ reason: "session_replaced", generation: 1, taken: wasTaken });
+      const passed = fetchedReturnAnswer.parse(resultOf(await fetchReturn(as(lead.token), delivery)));
+      expect(passed).toMatchObject({ reason: "session_replaced" });
+      expect(Object.hasOwn(passed, "generation") || Object.hasOwn(passed, "taken")).toBe(false);
+    }
+  });
+});
+
 describe("refusals", () => {
   it("passes a send's refusals through with their statuses", async () => {
     const { lead, worker } = await staffed();
@@ -736,6 +846,10 @@ describe("refusals", () => {
       [{ body: 7 }, ["body"]],
       [{ to: { kind: "position" } }, ["to", "position"]],
       [{ to: { kind: "person_role", role: "lead" } }, ["to", "role"]],
+      [{ to: { kind: "session", position: "position-1" } }, ["to", "generation"]],
+      [{ to: { kind: "session", position: "position-1", generation: 0 } }, ["to", "generation"]],
+      [{ to: { kind: "session", position: "position-1", generation: "1" } }, ["to", "generation"]],
+      [{ to: { kind: "session", position: "position-1", generation: 1.5 } }, ["to", "generation"]],
       [{ reference: 7 }, ["reference"]],
       [{ commandId: "" }, ["commandId"]],
     ] as const) {

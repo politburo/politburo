@@ -191,10 +191,21 @@ export type FetchedMessage = {
    * keep a list of its own (25 Dec 2026, #348).
    */
   readonly senderKey?: PositionKey;
+  /**
+   * The generation of the one session of the recipient's position the
+   * message was sent to, for a call that reads such mail and a message sent
+   * to one session: it goes back to its sender if that session ends before
+   * it is done with it, where mail to the position waits for whoever holds
+   * it (26 Dec 2026, #360 part 5).
+   */
+  readonly forSession?: number;
 };
 
 /** Whether a call gives the names of the parties to the mail it reads: only a client that reads them asks. */
 export type Names = "given" | "passed_over";
+
+/** Whether a call gives what is particular to mail sent to one session: only a client that reads it asks (#360). */
+export type Sessions = "given" | "passed_over";
 
 // Keyed by itself, as the ack codes are, so a code the caller's judgement gains is a compile error here: a schema
 // written as a union of literals compiled without one, and the handover threw on it as a refusal that does not parse.
@@ -643,9 +654,14 @@ async function waitingReturns(
  */
 export async function fetchMessage(
   host: MailboxHost,
-  call: { readonly request: FetchMessage; readonly context: CallContext; readonly names?: Names },
+  call: {
+    readonly request: FetchMessage;
+    readonly context: CallContext;
+    readonly names?: Names;
+    readonly sessions?: Sessions;
+  },
 ): Promise<Result<FetchedMessage, HandOverError>> {
-  const { request, context, names = "passed_over" } = call;
+  const { request, context, names = "passed_over", sessions = "passed_over" } = call;
   const handed = await handOver(host, { request, delivery: request.delivery, route: "fetch", context });
   if (!handed.ok) return handed;
   return ok(
@@ -654,8 +670,9 @@ export async function fetchMessage(
       if (state.status === "absent") throw new Error(`Delivery ${request.delivery} was handed over and is absent`);
       const body = await readMessageBody(tx, state.message);
       if (body === undefined) throw new Error(`Message ${state.message} of delivery ${request.delivery} has no body`);
-      const { kind, sender, stamp, reference } = state;
+      const { kind, sender, stamp, reference, recipient } = state;
       const senderKey = names === "given" ? await keyOf(tx, sender) : undefined;
+      const forSession = sessions === "given" && recipient.kind === "session" ? recipient.generation : undefined;
       return {
         kind,
         sender,
@@ -663,6 +680,7 @@ export async function fetchMessage(
         ...(reference === undefined ? {} : { reference }),
         body,
         ...(senderKey === undefined ? {} : { senderKey }),
+        ...(forSession === undefined ? {} : { forSession }),
       };
     }),
   );
@@ -696,14 +714,17 @@ export type FetchReturn = {
 
 /**
  * A returned message as its sender fetches it: what the return and its
- * delivery recorded, and the body. A return says only that no session of
- * the recipient acked receipt of the message before the recipient's drain
- * ended, never that no one read it.
+ * delivery recorded, and the body. A return of a position's mail says only
+ * that no session of the position acked receipt of it before the position
+ * retired, by a drain's end or an apply with no session bound; one of a
+ * session's mail, that the session was not done with it when a later
+ * session was bound or the position retired. Neither says that no one read
+ * it.
  */
 export type ReturnedMessage = {
   readonly delivery: DeliveryId;
   readonly message: MessageId;
-  /** The position whose drain ended with the delivery in its mailbox. */
+  /** The position whose mailbox the delivery left: for one session's mail, that session's position. */
   readonly recipient: PositionId;
   readonly kind: MessageKind;
   readonly reference?: string;
@@ -711,6 +732,13 @@ export type ReturnedMessage = {
   readonly returnedAt: Instant;
   readonly reason: GivenReturnReason;
   readonly body: string;
+  /**
+   * For a call that reads mail sent to one session and a message sent to
+   * one: that session's generation, and whether it had acked receipt before
+   * the message came back, which says which of the two things a return of
+   * such mail claims (#360).
+   */
+  readonly session?: { readonly generation: number; readonly taken: boolean };
 };
 
 /**
@@ -723,9 +751,10 @@ export type ReturnedMessage = {
  */
 export async function fetchReturn(
   host: MailboxHost,
-  call: { readonly request: FetchReturn },
+  call: { readonly request: FetchReturn; readonly sessions?: Sessions },
 ): Promise<Result<ReturnedMessage, HandOverError>> {
   const { topology, caller, delivery } = call.request;
+  const { sessions = "passed_over" } = call;
   return host.storage.transaction(async (tx) => {
     const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
@@ -735,6 +764,7 @@ export async function fetchReturn(
     const body = await readMessageBody(tx, entry.message);
     if (body === undefined) throw new Error(`Message ${entry.message} of returned delivery ${delivery} has no body`);
     const { message, recipient, kind, reference, sentAt, returnedAt, reason } = entry;
+    const session = sessions === "given" ? await sessionReturned(tx, delivery) : undefined;
     return ok({
       delivery,
       message,
@@ -745,8 +775,29 @@ export async function fetchReturn(
       returnedAt,
       reason,
       body,
+      ...(session === undefined ? {} : { session }),
     });
   });
+}
+
+/**
+ * The session a returned delivery was for, and whether it had taken the
+ * message, as the delivery's own stream recorded the return; none for a
+ * position's mail. The inbox keeps neither, and a read may load a model as
+ * a decision does. A return the inbox lists that its stream lacks is a bug.
+ */
+async function sessionReturned(tx: StorageTransaction, delivery: DeliveryId): Promise<ReturnedMessage["session"]> {
+  const { state } = (await load(tx, Delivery, delivery)).model;
+  if (state.status !== "returned") throw new Error(`Delivery ${delivery} is listed as returned and is ${state.status}`);
+  const { returned } = state;
+  switch (returned.kind) {
+    case "position":
+      return undefined;
+    case "session":
+      return { generation: returned.generation, taken: returned.taken };
+    default:
+      return unreachable(returned);
+  }
 }
 
 /** List the returns in the caller's mailbox after a cursor, as their sender. */

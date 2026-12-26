@@ -96,7 +96,7 @@ describe("a send from a position to a position it may reach", () => {
     const [stored] = (await world.log()).slice(GIVEN);
     expect(stored).toEqual({
       type: "MessageStored",
-      v: 1,
+      v: 2,
       stream: { kind: "message", id: "id-1" },
       streamVersion: 1,
       sequence: GIVEN + 1,
@@ -663,6 +663,136 @@ describe("a send naming a retired position", () => {
 
     expect(result).toEqual({ ok: false, error: { code: "message_recipient_unknown" } });
     expect(await world.log()).toHaveLength(GIVEN + 1);
+  });
+});
+
+describe("a send to one session of a position (#360)", () => {
+  const SESSION = { kind: "session", position: WORKER, generation: 1 } as const;
+
+  it("stores the session addressed and the one delivery to it, and notifies its position", async () => {
+    await world.given(bound(WORKER, 1));
+
+    const result = await world.send(send({ to: SESSION }), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: true, value: { message: "id-1", deliveries: ["id-2"] } });
+    const [stored, delivery] = (await world.log()).slice(GIVEN + 1);
+    expect(stored).toMatchObject({
+      type: "MessageStored",
+      v: 2,
+      payload: { to: SESSION, deliveries: [{ delivery: "id-2", recipient: SESSION }] },
+    });
+    expect(delivery).toMatchObject({ type: "DeliveryCreated", v: 2, payload: { recipient: SESSION } });
+    expect(world.notices()).toEqual([WORKER]);
+  });
+
+  it("reaches a draining session, which still holds its position until its drain ends", async () => {
+    await world.given(bound(WORKER, 1), {
+      type: "PositionDrainApplied",
+      v: 1,
+      stream: { kind: "position", id: WORKER },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(900)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2, generation: 1 },
+    });
+
+    // An owner may send to a draining position, and so to its session.
+    const result = await world.send(send({ sender: { kind: "person", person: "ada" }, to: SESSION }), sendingAt(5_000));
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("is message_recipient_session_not_current once a later session holds the position, storing nothing", async () => {
+    await world.given(bound(WORKER, 1), bound(WORKER, 2));
+
+    const result = await world.send(send({ to: SESSION }), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_session_not_current" } });
+    expect(await world.log()).toHaveLength(GIVEN + 2);
+    expect(await world.bodies()).toEqual([]);
+    expect(world.notices()).toEqual([]);
+  });
+
+  it("is message_recipient_session_not_current for a generation not yet bound, and for a position no session holds", async () => {
+    const unbound = await world.send(send({ to: SESSION }), sendingAt(5_000));
+    await world.given(bound(WORKER, 1));
+    const ahead = await world.send(
+      send({ commandId: command("ahead"), to: { ...SESSION, generation: 2 } }),
+      sendingAt(6_000),
+    );
+
+    expect([unbound, ahead]).toEqual([
+      { ok: false, error: { code: "message_recipient_session_not_current" } },
+      { ok: false, error: { code: "message_recipient_session_not_current" } },
+    ]);
+    expect(await world.bodies()).toEqual([]);
+  });
+
+  it("is judged after the grant: a sender the check refuses learns nothing of the position's sessions", async () => {
+    await world.given(bound(WORKER, 1));
+
+    // The worker may not direct the lead, whose first session holds its position, nor any session of it.
+    const result = await world.send(
+      send({
+        sender: { kind: "position", position: WORKER, generation: 1 },
+        to: { kind: "session", position: LEAD, generation: 2 },
+      }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
+  });
+
+  it("is judged before the body: an empty body to a session not current gives the session's refusal", async () => {
+    const result = await world.send(send({ to: SESSION, body: "" }), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_session_not_current" } });
+  });
+
+  it("is message_recipient_unknown for a position of another topology, as a send to the position is", async () => {
+    const result = await world.send(
+      send({ to: { kind: "session", position: ELSEWHERE, generation: 1 } }),
+      sendingAt(5_000),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_unknown" } });
+  });
+
+  it("is message_recipient_retired for a position an apply retired, whatever session it names", async () => {
+    // Retired while no session held it: one that was held drains first, and its last session's mail goes back.
+    await world.given({
+      type: "PositionRetired",
+      v: 1,
+      stream: { kind: "position", id: WORKER },
+      assertedBy: { kind: "control_plane" },
+      occurredAt: made(instant(900)),
+      commandId: command("reapply"),
+      payload: { topologyVersion: 2 },
+    });
+
+    const result = await world.send(send({ to: SESSION }), sendingAt(5_000));
+
+    expect(result).toEqual({ ok: false, error: { code: "message_recipient_retired" } });
+  });
+
+  it("stays refused on a retry once a later session holds it, from the stored refusal", async () => {
+    await world.given(bound(WORKER, 1), bound(WORKER, 2));
+    const first = await world.send(send({ to: SESSION }), sendingAt(5_000));
+
+    expect(await world.send(send({ to: SESSION }), sendingAt(6_000))).toEqual(first);
+    expect(await world.outcomes()).toEqual([
+      {
+        command_id: "send",
+        command_name: "SendMessage",
+        outcome: JSON.stringify({
+          kind: "error",
+          error: {
+            code: "message_recipient_session_not_current",
+            sender: { kind: "position", position: LEAD, generation: 1 },
+          },
+        }),
+      },
+    ]);
   });
 });
 

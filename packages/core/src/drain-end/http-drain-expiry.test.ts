@@ -66,7 +66,7 @@ async function statusOf(delivery: string): Promise<string> {
   return world.core((core, host) =>
     host.storage.transaction(async (tx) => {
       const { state } = (await core.load(tx, core.Delivery, made(deliveryId(delivery)))).model;
-      return state.status === "returned" ? `returned: ${state.reason}` : state.status;
+      return state.status === "returned" ? `returned: ${state.returned.reason}` : state.status;
     }),
   );
 }

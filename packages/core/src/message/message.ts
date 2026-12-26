@@ -22,11 +22,13 @@ import type { MessageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
 import {
   type Addressee,
-  type MessageRecipient,
+  type DeliveryRecipient,
   type MessageSender,
   storedAddressee,
+  storedDeliveryRecipient,
   storedMessageRecipient,
   storedMessageSender,
+  storedPositionId,
 } from "../message-party/message-party.ts";
 import { isMessageReference, storedMessageReference } from "../message-reference/message-reference.ts";
 import type { EventBody } from "../model/model.ts";
@@ -34,11 +36,12 @@ import type { Position } from "../position/position.ts";
 import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import type { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { type RoleBindings, storedPersonRole } from "../role-bindings/role-bindings.ts";
 import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import { upcastMessageStoredV1 } from "./message-upcasters.ts";
 
 // One message, in a stream of its own whose id is the message's id. The
 // message decides the send: the authority check, from the state of the
@@ -49,11 +52,11 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // transaction.
 
 /** One delivery a send makes: its id, and the recipient whose mailbox it is in. */
-export type DeliveryEntry = { readonly delivery: DeliveryId; readonly recipient: MessageRecipient };
+export type DeliveryEntry = { readonly delivery: DeliveryId; readonly recipient: DeliveryRecipient };
 
 export type MessageStoredPayload = {
   readonly sender: MessageSender;
-  /** Whom the send was addressed to: a position, or the holders of a person role. */
+  /** Whom the send was addressed to: a position, one session of a position, or the holders of a person role. */
   readonly to: Addressee;
   readonly kind: MessageKind;
   /** What the send relied on, exactly as the authority check gave it. */
@@ -62,9 +65,9 @@ export type MessageStoredPayload = {
   readonly bodyBytes: number;
   readonly reference?: string;
   /**
-   * One delivery per recipient: the position addressed, or each person who
-   * held the role addressed at the time of the send, in the order they were
-   * bound. Never none.
+   * One delivery per recipient: the position addressed, the session
+   * addressed, or each person who held the role addressed at the time of the
+   * send, in the order they were bound. Never none.
    */
   readonly deliveries: readonly DeliveryEntry[];
 };
@@ -74,7 +77,7 @@ export type MessageStoredPayload = {
  * its own records, and the sender is named in the payload. It claims only
  * that the message is stored, not that anyone has it.
  */
-export type MessageStored = NewEvent<"MessageStored", 1, MessageStoredPayload>;
+export type MessageStored = NewEvent<"MessageStored", 2, MessageStoredPayload>;
 export type MessageEvent = MessageStored;
 
 const storedDeliveryId = z.string().transform((input, context) => {
@@ -84,20 +87,41 @@ const storedDeliveryId = z.string().transform((input, context) => {
   return z.NEVER;
 });
 
+const storedFields = {
+  sender: storedMessageSender,
+  kind: storedMessageKind,
+  stamp: storedAuthorityStamp,
+  bodyBytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
+  reference: storedMessageReference.exactOptional(),
+};
+
 const messageEvents = z.discriminatedUnion("type", [
-  z.strictObject({
-    type: z.literal("MessageStored"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      sender: storedMessageSender,
-      to: storedAddressee,
-      kind: storedMessageKind,
-      stamp: storedAuthorityStamp,
-      bodyBytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
-      reference: storedMessageReference.exactOptional(),
-      deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedMessageRecipient })).min(1),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("MessageStored"),
+        v: z.literal(1),
+        payload: z.strictObject({
+          ...storedFields,
+          // What version 1 could address: no session, which only version 2 names.
+          to: z.discriminatedUnion("kind", [
+            z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+            z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
+          ]),
+          deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedMessageRecipient })).min(1),
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastMessageStoredV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("MessageStored"),
+      v: z.literal(2),
+      payload: z.strictObject({
+        ...storedFields,
+        to: storedAddressee,
+        deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedDeliveryRecipient })).min(1),
+      }),
     }),
-  }),
+  ]),
 ]);
 
 /** Each status carries only what exists in it: a message not stored has no sender. */
@@ -119,6 +143,14 @@ export type SendError =
   | { readonly code: "message_recipient_unknown" }
   /** The position addressed is a position of the topology the send names that an apply retired: nothing is delivered to it again. */
   | { readonly code: "message_recipient_retired" }
+  /**
+   * The session addressed does not hold its position: a later session does,
+   * the position has none, or the generation was never bound. It names no
+   * current generation, so a sender learns no more of the position's
+   * bindings than that this one is not current; to reach whoever holds it,
+   * send to the position.
+   */
+  | { readonly code: "message_recipient_session_not_current" }
   /**
    * A position of the send is draining, and the send is not one a drain
    * allows: a draining position's session sends only an inform, and only to
@@ -155,6 +187,7 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
   z.strictObject({ code: z.literal("session_position_retired"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_unknown"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_retired"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("message_recipient_session_not_current"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("position_draining"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_empty"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_too_large"), sender: storedMessageSender }),
@@ -217,7 +250,9 @@ export class Message {
 
   /** The positions a send names, as sender or recipient, each once. */
   static positionsNamed(command: SendMessage): readonly PositionId[] {
-    const named = [command.sender, command.to].flatMap((party) => (party.kind === "position" ? [party.position] : []));
+    const named = [command.sender, command.to].flatMap((party) =>
+      party.kind === "position" || party.kind === "session" ? [party.position] : [],
+    );
     return [...new Set(named)];
   }
 
@@ -233,7 +268,9 @@ export class Message {
    * who holds no role in it, learn nothing of its positions. Then the
    * recipient, a position of another topology refused like one never
    * created; then, where a position of the send drains, what a drain allows
-   * (see {@link judgedSend}); then the check; then the body and the
+   * (see {@link judgedSend}); then the check; then, for a session addressed,
+   * whether it holds its position, after the check so a sender the check
+   * refuses learns nothing of the position's bindings; then the body and the
    * reference. A refused send stores nothing.
    *
    * Takes a new id from the context for each delivery, recorded in the
@@ -262,6 +299,10 @@ export class Message {
     if (!judged.ok) return refuse(judged.error);
     const authorised = authoriseSend(judged.value.source, judged.value.send);
     if (!authorised.ok) return refuse(authorised.error);
+    const { to: addressed } = command;
+    if (addressed.kind === "session" && !loadedPosition(reading, addressed.position).admits(addressed.generation)) {
+      return refuse({ code: "message_recipient_session_not_current" });
+    }
     const bodyBytes = measureBody(command.body);
     if (!bodyBytes.ok) return refuse(bodyBytes.error);
     const { reference } = command;
@@ -280,14 +321,14 @@ export class Message {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Message.events.safeParse({ type: "MessageStored", v: 1, payload });
+    const readBack = Message.events.safeParse({ type: "MessageStored", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`SendMessage decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "MessageStored",
-        v: 1,
+        v: 2,
         stream: Message.stream(command.message),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -354,10 +395,12 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Side<
 function recipientParty(
   command: SendMessageAs,
   reading: SendReading,
-): Result<{ readonly side: Side<Recipient>; readonly recipients: readonly MessageRecipient[] }, SendError> {
+): Result<{ readonly side: Side<Recipient>; readonly recipients: readonly DeliveryRecipient[] }, SendError> {
   const { to } = command;
   switch (to.kind) {
-    case "position": {
+    case "position":
+    case "session": {
+      // A session is judged as its position is, and whether it holds the position only once the check allows the send.
       const party = positionParty(loadedPosition(reading, to.position), command.topology);
       switch (party.kind) {
         case "unknown":
@@ -366,7 +409,14 @@ function recipientParty(
           return err({ code: "message_recipient_retired" });
         case "holding":
         case "draining":
-          return ok({ side: party, recipients: [{ kind: "position", position: to.position }] });
+          return ok({
+            side: party,
+            recipients: [
+              to.kind === "position"
+                ? { kind: "position", position: to.position }
+                : { kind: "session", position: to.position, generation: to.generation },
+            ],
+          });
         default:
           return unreachable(party);
       }
@@ -619,6 +669,8 @@ function copyAddressee(to: Addressee): Addressee {
   switch (to.kind) {
     case "position":
       return { kind: "position", position: to.position };
+    case "session":
+      return { kind: "session", position: to.position, generation: to.generation };
     case "person_role":
       return { kind: "person_role", role: to.role };
     default:

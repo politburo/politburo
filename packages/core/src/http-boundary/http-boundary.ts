@@ -115,6 +115,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   message_sender_earlier_session: { status: 409 },
   message_recipient_unknown: { status: 404 },
   message_recipient_retired: { status: 409 },
+  message_recipient_session_not_current: { status: 409 },
   position_draining: { status: 409 },
   send_not_authorised: { status: 403 },
   message_body_empty: { status: 422 },

@@ -170,15 +170,16 @@ export async function sendMessage(
   // for the mark its first call wrote, which a lost first ask would otherwise
   // leave to the next call to meet it; asked before notifying, so a notify
   // that throws leaves no mark without the alarm called for.
+  // A session's mail waits in its position's mailbox, so its position is marked and notified as the position's is.
   const positions = sent.deliveries.flatMap(({ recipient }) =>
-    recipient.kind === "position" ? [recipient.position] : [],
+    recipient.kind === "person" ? [] : [recipient.position],
   );
   const due =
     positions.length === 0 ? undefined : await host.storage.transaction((tx) => earliestUnasked(tx, positions));
   if (due !== undefined) await host.wake.callAt(due);
   // One after another, after the commit, so a listener that acts on a notice finds the mail.
   for (const { recipient } of sent.deliveries) {
-    if (recipient.kind === "position") await host.notify.mailWaiting(recipient.position);
+    if (recipient.kind !== "person") await host.notify.mailWaiting(recipient.position);
   }
   return ok({ message: sent.message, deliveries: sent.deliveries.map(({ delivery }) => delivery) });
 }
