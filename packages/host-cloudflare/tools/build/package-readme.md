@@ -44,6 +44,16 @@ When it finishes, it prints the Worker's address. Give that to [`@politburo/cli`
 - `--take-over`: deploy over a Worker of that name that this machine keeps nothing of, such as one deployed from a checkout. Whichever secrets it already has are kept.
 - `--older`: deploy a version older than the one last deployed (see below).
 
+## Telling a person of mail nobody asks for
+
+The Worker can tell a person when a position's mail has waited with no session asking for it, by posting to a chat webhook. Each telling is a `POST` of JSON with one key, `text`, which incoming webhooks of the common chat services take as a message. The command does not set this up: the Worker tells no one until you set `TELL_WEBHOOK_URL` to the webhook's `https://` address. The address is a credential, since anyone holding it can post to the channel, so set it as a secret, typing or pasting it when Wrangler asks:
+
+```sh
+npx --package @politburo/host-cloudflare wrangler secret put TELL_WEBHOOK_URL --name my-team
+```
+
+A secret set this way takes effect at once, and a later deploy keeps it. Remove it with `wrangler secret delete TELL_WEBHOOK_URL --name my-team` to stop the tellings.
+
 ## When a run stops partway
 
 A run that fails says what it left: whether the settings are kept, the Worker is deployed and each secret is set. Run the same command again to finish. A run again deploys the Worker again, keeps each secret already set, and sets an owner token it already made and kept, never a new one.

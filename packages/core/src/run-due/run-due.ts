@@ -41,8 +41,9 @@ import type { Wake } from "../wake/wake.ts";
  * the call it asks for at once after a full page nor any other before then
  * meets it again. It is given before the move, so a move that fails, or a
  * later throw that ends the run, loses none. The telling of people failing
- * is the `tell` mark's own failure, so a channel that is down holds back no
- * drain or return after it; and a `tell` run gives `passedOver`, as kind
+ * is the `tell` mark's own failure, so a drain or a return after it still
+ * runs when a channel is down, later by as long as the host waited; and a
+ * `tell` run gives `passedOver`, as kind
  * `tell`, another position it gathered whose stream failed to read, each
  * position once a run, however many tellings and its own mark meet it. A throw
  * from any other host part the work was given, storage refusing a
