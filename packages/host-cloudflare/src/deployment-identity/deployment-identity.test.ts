@@ -36,6 +36,29 @@ function failingWith(error: Error): PeopleDirectory {
   return { person: () => Promise.reject(error) };
 }
 
+// Stubs made in turn, one for each try, the last made again once they run out.
+function stubsInTurn(stubs: readonly PeopleDirectory[]): { readonly make: () => PeopleDirectory; made: number } {
+  const counted = {
+    made: 0,
+    make: (): PeopleDirectory => {
+      const stub = stubs[Math.min(counted.made, stubs.length - 1)];
+      counted.made += 1;
+      if (stub === undefined) throw new Error("The test gives a stub");
+      return stub;
+    },
+  };
+  return counted;
+}
+
+function identityMaking(make: () => PeopleDirectory): DeploymentIdentity {
+  return new DeploymentIdentity({
+    owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
+    ownerPersonId: "owner",
+    deploymentSecret: SECRET,
+    directory: make,
+  });
+}
+
 const DOWN = failingWith(stubError("Durable Object reset because its code was updated.", { retryable: true }));
 
 // No default for the secret: a default applies to an explicit `undefined` too.
@@ -47,9 +70,12 @@ function identityOf(given: {
   readonly directory: PeopleDirectory | undefined;
   readonly deploymentSecret: Secret<string> | undefined;
 }): DeploymentIdentity {
+  const { directory, deploymentSecret } = given;
   return new DeploymentIdentity({
     owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
-    ...given,
+    ownerPersonId: "owner",
+    deploymentSecret,
+    directory: directory === undefined ? undefined : () => directory,
   });
 }
 
@@ -160,8 +186,16 @@ describe("the deployment's identity", () => {
     expect(await identityWith(undefined).identify(requestWith(`Owner ${OWNER_TOKEN}`))).toEqual(OWNER);
   });
 
-  it("throws DirectoryUnavailable, carrying the cause, when the directory cannot answer a person token", async () => {
-    const met = await identityWith(DOWN)
+  it("asks a new stub once more after a reset, and gives the person it answers", async () => {
+    const stubs = stubsInTurn([DOWN, directoryOf({ [ALICE]: { generation: 1, removed: false } })]);
+
+    expect(await identityMaking(stubs.make).identify(requestWith(`Person ${aliceToken}`))).toEqual(ALICE_CALLER);
+    expect(stubs.made).toBe(2);
+  });
+
+  it("throws DirectoryUnavailable, carrying the cause, when a second stub cannot answer either", async () => {
+    const stubs = stubsInTurn([DOWN]);
+    const met = await identityMaking(stubs.make)
       .identify(requestWith(`Person ${aliceToken}`))
       .then(
         () => undefined,
@@ -170,10 +204,27 @@ describe("the deployment's identity", () => {
 
     expect(met).toBeInstanceOf(DirectoryUnavailable);
     expect(met instanceof DirectoryUnavailable && String(met.cause)).toContain("reset");
+    expect(stubs.made).toBe(2);
   });
 
-  it("throws DirectoryUnavailable for an error the platform marks overloaded", async () => {
-    const met = await identityWith(failingWith(stubError("Durable Object is overloaded.", { overloaded: true })))
+  it("throws the second try's own error, a fault, when that one is marked neither way", async () => {
+    const fault = stubError("The directory's schema step 1 differs from the step recorded", {});
+    const met = await identityMaking(stubsInTurn([DOWN, failingWith(fault)]).make)
+      .identify(requestWith(`Person ${aliceToken}`))
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+    expect(met).toBe(fault);
+  });
+
+  it("throws DirectoryUnavailable for an error the platform marks overloaded, asking no second stub", async () => {
+    const stubs = stubsInTurn([
+      failingWith(stubError("Durable Object is overloaded.", { retryable: true, overloaded: true })),
+      directoryOf({ [ALICE]: { generation: 1, removed: false } }),
+    ]);
+    const met = await identityMaking(stubs.make)
       .identify(requestWith(`Person ${aliceToken}`))
       .then(
         () => undefined,
@@ -181,6 +232,7 @@ describe("the deployment's identity", () => {
       );
 
     expect(met).toBeInstanceOf(DirectoryUnavailable);
+    expect(stubs.made).toBe(1);
   });
 
   it("throws the directory's own error, a fault, for one the platform marks neither retryable nor overloaded", async () => {
@@ -198,12 +250,25 @@ describe("the deployment's identity", () => {
   it("checks a person token when the owner set-up cannot be used, and keeps the owner's fault for Owner", async () => {
     const identity = new DeploymentIdentity({
       owner: new OwnerIdentity({ token: new Secret("too-short"), personId: "owner" }),
+      ownerPersonId: "owner",
       deploymentSecret: SECRET,
-      directory: directoryOf({ [ALICE]: { generation: 1, removed: false } }),
+      directory: () => directoryOf({ [ALICE]: { generation: 1, removed: false } }),
     });
 
     expect(await identity.identify(requestWith(`Person ${aliceToken}`))).toEqual(ALICE_CALLER);
     await expect(identity.identify(requestWith("Owner too-short"))).rejects.toThrow("OWNER_TOKEN is shorter");
+  });
+
+  it("gives nobody for a person token whose person is the owner's id, though the directory holds that id", async () => {
+    const directory = directoryOf({
+      owner: { generation: 1, removed: false },
+      [ALICE]: { generation: 1, removed: false },
+    });
+    const identity = identityWith(directory);
+
+    expect(await identity.identify(requestWith(`Person ${await tokenOf("owner", 1)}`))).toEqual(NOBODY);
+    expect(directory.asked).toEqual([]);
+    expect(await identity.identify(requestWith(`Person ${aliceToken}`))).toEqual(ALICE_CALLER);
   });
 
   it("does not wait on a directory that is down for the owner or for anyone it gives nobody without asking", async () => {

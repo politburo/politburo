@@ -38,7 +38,7 @@ A deployment goes forward only: once a release that adds a schema step or a new 
 
 Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret makes a new version of the deployed Worker. A workspace already running keeps the version it has until the platform starts it again, so for a while a busy workspace may still run with the old value. After a deploy the platform waits up to about five minutes by default before it restarts an active workspace; that a secret's new version is held to the same wait is our reading, not something the platform promises, so after changing a secret to revoke tokens, check that a token issued before is refused before you rely on it.
 
-- **`DEPLOYMENT_SECRET`**: what each workspace's credential key is derived from. At least 32 bytes. Nobody needs to read it, so generate it straight into Wrangler:
+- **`DEPLOYMENT_SECRET`**: what each workspace's credential key, and the key of every person token, is derived from. At least 32 bytes. Changing it ends every person token, as it ends every workspace's codes and session tokens. Nobody needs to read it, so generate it straight into Wrangler:
 
   ```sh
   openssl rand -hex 32 | pnpm --dir packages/host-cloudflare exec wrangler secret put DEPLOYMENT_SECRET --config ~/politburo-deploy/politburo.jsonc

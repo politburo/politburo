@@ -6,8 +6,10 @@
 //                               `Authorization: Owner <token>`; 32 bytes or
 //                               more. Unset, nobody is the owner.
 //   OWNER_PERSON_ID    setting  The person id the owner token identifies.
-//   DEPLOYMENT_SECRET  secret   What each workspace's credential key is
-//                               derived from; 32 bytes or more. Never change
+//   DEPLOYMENT_SECRET  secret   What each workspace's credential key and
+//                               the person tokens' key are derived from; 32
+//                               bytes or more. Changing it ends every person
+//                               token. Never change
 //                               it back to an earlier value: the codes and
 //                               tokens issued under it would check again.
 //   RECEIVE_HOLD_LIMIT_MS setting The longest the object holds a receive

@@ -17,7 +17,7 @@ import {
 import { DeploymentIdentity, DirectoryUnavailable } from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
-import { faultResponse, logFault, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
+import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { logPassedOver } from "../passed-over/passed-over.ts";
@@ -83,8 +83,9 @@ export class WorkspaceObject extends DurableObject {
    * A throw is a fault. It is logged here, where it was met, and answered
    * 500 with a fixed body, so no detail of it leaves the object. The one
    * throw that is no fault of the call is the directory's not answering a
-   * person token's request: logged too, it is answered 503
-   * `host_unavailable`, so the person asks again.
+   * person token's request, after it was asked once more where the platform
+   * allows: logged as a notice, as the Worker logs a reset of this object,
+   * it is answered 503 `host_unavailable`, so the person asks again.
    *
    * A workspace never opened is opened only by the owner, read without the
    * directory, so no person token reaches the directory for a workspace that
@@ -107,8 +108,17 @@ export class WorkspaceObject extends DurableObject {
         signal: request.signal,
       });
     } catch (error) {
-      logFault("the workspace object", error);
-      return error instanceof DirectoryUnavailable ? unavailableResponse() : faultResponse();
+      if (!(error instanceof DirectoryUnavailable)) {
+        logFault("the workspace object", error);
+        return faultResponse();
+      }
+      logNotice({
+        where: "the workspace object",
+        what: "the deployment's directory could not answer a person token's request",
+        error,
+        ending: "points_to_readme",
+      });
+      return unavailableResponse();
     }
   }
 
@@ -202,8 +212,9 @@ export class WorkspaceObject extends DurableObject {
       tellPeople: this.#tellPeople(workspace),
       identity: new DeploymentIdentity({
         owner: this.#owner(),
+        ownerPersonId: this.env.OWNER_PERSON_ID,
         deploymentSecret: secretOf(DEPLOYMENT_SECRET),
-        directory: DIRECTORY === undefined ? undefined : DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+        directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
       }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,

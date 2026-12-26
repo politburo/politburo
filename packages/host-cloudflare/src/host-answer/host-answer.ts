@@ -13,7 +13,8 @@ export function faultResponse(): Response {
 
 /**
  * The answer when the workspace's object was cut off by the platform twice
- * in one request, as a reset does: 503 `host_unavailable`, with
+ * in one request, as a reset does, or the deployment's directory could not
+ * answer a person token's request: 503 `host_unavailable`, with
  * `Retry-After: 1`. It is the host's code, as `fault` is, in the core's
  * error envelope, and like `fault` it carries no `stop`: asking again a
  * moment later is what the caller should do.
@@ -58,15 +59,16 @@ export function logFault(where: string, error: unknown): void {
  * every call.
  */
 export function logNotice(notice: {
+  /** Where it was met: the Worker, or the workspace's object for its own calls. */
+  readonly where: "the Worker" | "the workspace object";
   readonly what: string;
   readonly error: unknown;
   readonly ending: "points_to_readme" | "plain";
 }): void {
-  const { what, error, ending } = notice;
+  const { where, what, error, ending } = notice;
   const detail = JSON.stringify(detailOf(error, "without_stack"));
-  if (ending === "points_to_readme")
-    console.info(`Politburo: a notice from the Worker: ${what}`, detail, FAULT_POINTER);
-  else console.info(`Politburo: a notice from the Worker: ${what}`, detail);
+  if (ending === "points_to_readme") console.info(`Politburo: a notice from ${where}: ${what}`, detail, FAULT_POINTER);
+  else console.info(`Politburo: a notice from ${where}: ${what}`, detail);
 }
 
 // The marks the platform documents on an error a Durable Object's stub throws.

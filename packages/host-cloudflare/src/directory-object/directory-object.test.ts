@@ -1,6 +1,8 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { Secret } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PersonTokenKey } from "../person-token/person-token.ts";
 import type { DirectoryObject } from "./directory-object.ts";
 
 type Stub = DurableObjectStub<DirectoryObject>;
@@ -123,12 +125,55 @@ describe("the deployment's directory", () => {
     );
   });
 
-  it("keeps nothing secret: its tables hold no token, no hash and no key", async () => {
+  it("keeps nothing secret: no part of a person's token is in any value of any table", async () => {
     const stub = newDirectory();
-    await stub.addPerson({ name: "Alice", workspaces: 1 });
+    const added = await stub.addPerson({ name: "Alice", workspaces: 1 });
+    const token = await (await PersonTokenKey.derive(new Secret("a-deployment-secret-of-forty-bytes-long!"))).sign({
+      person: added.id,
+      generation: added.generation,
+    });
+    const code = token.reveal().slice(token.reveal().lastIndexOf(".") + 1);
 
-    const columns = await sql(stub, "SELECT name FROM pragma_table_info('people') ORDER BY cid");
+    const tables = await sql(
+      stub,
+      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'",
+    );
+    const values: string[] = [];
+    for (const table of tables) {
+      for (const row of await sql(stub, `SELECT * FROM "${String(table.name)}"`)) {
+        values.push(...Object.values(row).map((value) => String(value)));
+      }
+    }
+    const runs = Array.from({ length: code.length - 15 }, (_, at) => code.slice(at, at + 16));
+    const holds = (text: string): boolean => values.some((value) => value.includes(text));
 
-    expect(columns.map((column) => column.name)).toEqual(["id", "name", "generation", "removed", "workspaces"]);
+    expect(tables.map((table) => table.name)).toContain("people");
+    // The same search finds what is stored.
+    expect(holds(added.id)).toBe(true);
+    expect(runs.length).toBeGreaterThan(0);
+    expect(runs.filter(holds)).toEqual([]);
+  });
+
+  it("keeps each bound of its people at the bound and refuses one past it", async () => {
+    const stub = newDirectory();
+    await stub.addPerson({ name: "Alice", workspaces: 0 });
+    const insert = (id: string, generation: number, removed: number, workspaces: number) =>
+      sql(stub, "INSERT INTO people (id, name, generation, removed, workspaces) VALUES (?, 'P', ?, ?, ?)", [
+        id,
+        generation,
+        removed,
+        workspaces,
+      ]);
+
+    await insert("p-at-bounds", 1, 1, 0);
+    await expect(insert("p-generation-0", 0, 0, 0)).rejects.toThrow("CHECK constraint failed");
+    await expect(insert("p-removed-2", 1, 2, 0)).rejects.toThrow("CHECK constraint failed");
+    await expect(insert("p-removed-minus-1", 1, -1, 0)).rejects.toThrow("CHECK constraint failed");
+    await expect(insert("p-workspaces-minus-1", 1, 0, -1)).rejects.toThrow("CHECK constraint failed");
+    // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
+    await expect(
+      runInDurableObject(stub, (instance: DirectoryObject) => instance.addPerson({ name: "Bob", workspaces: -1 })),
+    ).rejects.toThrow("CHECK constraint failed");
+    expect(await sql(stub, "SELECT id FROM people WHERE name IN ('P', 'Bob')")).toEqual([{ id: "p-at-bounds" }]);
   });
 });

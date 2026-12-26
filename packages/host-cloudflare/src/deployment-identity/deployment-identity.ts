@@ -1,5 +1,6 @@
 import { type Caller, type Identity, type PersonStanding, Secret } from "@politburo/core";
 import type { DirectoryPerson } from "../directory-object/directory-object.ts";
+import { afterThrow } from "../object-call/object-call.ts";
 import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 
@@ -10,11 +11,14 @@ export interface PeopleDirectory {
 
 /**
  * The directory could not answer: its stub threw an error the platform marks
- * `retryable` or `overloaded`, as a reset or a busy object's is. The
- * workspace's object answers the request 503 `host_unavailable`, so the
- * caller asks again, and logs the cause. Any other error from the directory,
- * such as a schema step that differs, is a fault, answered 500, since asking
- * again would meet it again.
+ * `retryable` or `overloaded`, as a reset or a busy object's is. A
+ * `retryable` error is asked once more of a new stub first, as the Worker
+ * asks a workspace's object, unless it is also `overloaded`, since asking
+ * again adds to the load; this is thrown when that try fails too, or for an
+ * `overloaded` one at once. The workspace's object answers the request 503
+ * `host_unavailable`, so the caller asks again, and logs the cause as a
+ * notice. Any other error from the directory, such as a schema step that
+ * differs, is a fault, answered 500, since asking again would meet it again.
  */
 export class DirectoryUnavailable extends Error {
   constructor(cause: unknown) {
@@ -39,7 +43,11 @@ const NOBODY: Caller = { kind: "none" };
  * person the directory holds by a person token.
  *
  * The owner token is read first, under `Owner` or `Person`, so an owner token
- * that begins as a person token does goes on working. Any other `Person`
+ * that begins as a person token does goes on working. No person token gives
+ * the owner's id: the directory draws no person's id equal to
+ * `OWNER_PERSON_ID`, and a token whose person is the owner's id of today,
+ * which a setting changed to an id the directory gave could make, is nobody,
+ * so it never takes up the owner's roles. Any other `Person`
  * credential is checked as a person token: its code first, under the key
  * derived from `DEPLOYMENT_SECRET`, so a token nobody signed never reaches
  * the directory; then the directory, which must hold the person, not
@@ -53,15 +61,20 @@ const NOBODY: Caller = { kind: "none" };
  */
 export class DeploymentIdentity implements Identity {
   readonly #owner: OwnerIdentity;
+  readonly #ownerPersonId: string | undefined;
   readonly #deploymentSecret: Secret<string> | undefined;
-  readonly #directory: PeopleDirectory | undefined;
+  readonly #directory: (() => PeopleDirectory) | undefined;
 
   constructor(given: {
     readonly owner: OwnerIdentity;
+    /** `OWNER_PERSON_ID` as set now, which no person token may give. */
+    readonly ownerPersonId: string | undefined;
     readonly deploymentSecret: Secret<string> | undefined;
-    readonly directory: PeopleDirectory | undefined;
+    /** A new stub for the deployment's directory, made for each try. */
+    readonly directory: (() => PeopleDirectory) | undefined;
   }) {
     this.#owner = given.owner;
+    this.#ownerPersonId = given.ownerPersonId;
     this.#deploymentSecret = given.deploymentSecret;
     this.#directory = given.directory;
   }
@@ -77,19 +90,28 @@ export class DeploymentIdentity implements Identity {
       throw new Error("The deployment has no DEPLOYMENT_SECRET: no person token can be checked");
     }
     const subject = await (await PersonTokenKey.derive(secret)).verify(new Secret(presented));
-    if (subject === undefined) return NOBODY;
+    if (subject === undefined || subject.person === this.#ownerPersonId) return NOBODY;
     const held = await heldBy(directory, subject.person);
     if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
     return { kind: "person", id: subject.person, standing: PERSON_STANDING };
   }
 }
 
-async function heldBy(directory: PeopleDirectory, id: string): Promise<DirectoryPerson | undefined> {
+async function heldBy(directory: () => PeopleDirectory, id: string): Promise<DirectoryPerson | undefined> {
   try {
-    return await directory.person(id);
-  } catch (cause) {
-    throw marked(cause, "retryable") || marked(cause, "overloaded") ? new DirectoryUnavailable(cause) : cause;
+    return await directory().person(id);
+  } catch (first) {
+    if (afterThrow(first) === "answer") throw unavailableOr(first);
+    try {
+      return await directory().person(id);
+    } catch (second) {
+      throw unavailableOr(second);
+    }
   }
+}
+
+function unavailableOr(cause: unknown): unknown {
+  return marked(cause, "retryable") || marked(cause, "overloaded") ? new DirectoryUnavailable(cause) : cause;
 }
 
 function marked(error: unknown, mark: "retryable" | "overloaded"): boolean {

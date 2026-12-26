@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { Secret } from "@politburo/core";
-import { describe, expect, it } from "vitest";
+import { type OperationName, Secret } from "@politburo/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import type { WorkspaceObject } from "./workspace-object.ts";
@@ -14,25 +14,36 @@ import type { WorkspaceObject } from "./workspace-object.ts";
 const ORIGIN = "https://politburo.invalid";
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
 
-// Every route whose caller rule takes a person: `person`, `person_or_session`
-// and `receiver` in the core's table of operations.
-const PERSON_ROUTES = [
-  "apply_topology",
-  "plan_topology",
-  "issue_enrolment_code",
-  "issue_role_invite",
-  "bind_role",
-  "unbind_role",
-  "send",
-  "receive",
-  "fetch",
-  "fetch_return",
-  "list_returns",
-  "ack_receipt",
-  "ack_processing",
-  "list_positions",
-  "end_drain",
-] as const;
+// Whether each route's caller rule takes a person: `person`,
+// `person_or_session` and `receiver` in the core's table of operations do.
+// Typed over every route, so the compiler asks about a route added.
+const TAKES_PERSON: Readonly<Record<OperationName, "takes_person" | "takes_no_person">> = {
+  apply_topology: "takes_person",
+  plan_topology: "takes_person",
+  issue_enrolment_code: "takes_person",
+  issue_role_invite: "takes_person",
+  report_in: "takes_no_person",
+  bind_role: "takes_person",
+  unbind_role: "takes_person",
+  send: "takes_person",
+  receive: "takes_person",
+  fetch: "takes_person",
+  fetch_return: "takes_person",
+  list_returns: "takes_person",
+  list_sent: "takes_no_person",
+  ack_receipt: "takes_person",
+  ack_processing: "takes_person",
+  issue_mailbox_token: "takes_no_person",
+  heartbeat: "takes_no_person",
+  fetch_charter: "takes_no_person",
+  list_positions: "takes_person",
+  hand_over: "takes_no_person",
+  end_drain: "takes_person",
+};
+
+const PERSON_ROUTES = Object.entries(TAKES_PERSON)
+  .filter(([, takes]) => takes === "takes_person")
+  .map(([route]) => route);
 
 function required(value: string | undefined, name: string): string {
   if (value === undefined) throw new Error(`The test configuration sets ${name}`);
@@ -94,6 +105,10 @@ function giveDirectory(workspace: string, person: (id: string) => Promise<unknow
 }
 
 describe("a person token through the Worker", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("reads as nobody on every route a person may call, once its generation is earlier or its person removed", async () => {
     const workspace = "people-every-route";
     await openedBy(workspace);
@@ -143,6 +158,8 @@ describe("a person token through the Worker", () => {
       ),
     );
 
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const down = await exports.default.fetch(
       request(`/w/${workspace}/v1/list_positions`, `Person ${await tokenFor(person.id, 1)}`, {
         topology: "build",
@@ -160,8 +177,41 @@ describe("a person token through the Worker", () => {
 
     expect(down.status).toBe(503);
     expect(down.headers.get("retry-after")).toBe("1");
+    expect(error.mock.calls.flat().join(" ")).not.toContain("the deployment's directory");
+    expect(info.mock.calls.map((call) => String(call[0]))).toContain(
+      "Politburo: a notice from the workspace object: the deployment's directory could not answer a person token's request",
+    );
     expect(await down.json()).toEqual({ error: { code: "host_unavailable" } });
     expect(owner.status).toBe(200);
+  });
+
+  it("is served once a second stub answers after one reset of the directory", async () => {
+    const workspace = "people-directory-reset-once";
+    await openedBy(workspace);
+    const person = await directory().addPerson({ name: "Alice", workspaces: 0 });
+    let tries = 0;
+    await giveDirectory(workspace, (id) => {
+      tries += 1;
+      return tries === 1
+        ? Promise.reject(
+            Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true }),
+          )
+        : Promise.resolve(id === person.id ? { generation: 1, removed: false } : undefined);
+    });
+
+    const served = await exports.default.fetch(
+      request(`/w/${workspace}/v1/list_positions`, `Person ${await tokenFor(person.id, 1)}`, {
+        topology: "build",
+        after: 0,
+      }),
+    );
+
+    // A person, read as one, who holds no role there: not nobody, and not the 503.
+    expect({ status: served.status, body: await served.json() }).toEqual({
+      status: 403,
+      body: { error: { code: "position_list_not_owner" } },
+    });
+    expect(tries).toBe(2);
   });
 
   it("is answered 500 for an error from the directory the platform does not mark, which asking again would meet again", async () => {
