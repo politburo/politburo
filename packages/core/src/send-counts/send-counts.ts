@@ -5,15 +5,15 @@ import { ID_MAX_LENGTH } from "../id/id.ts";
 import type { Addressee, DeliveryRecipient, MessageSender } from "../message-party/message-party.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { PersonRole } from "../role-bindings/role-bindings.ts";
-import { type Counted, type Directing, LIMIT_DAY, type RecipientCounts } from "../send-limit/send-limit.ts";
+import { type Counted, LIMIT_DAY, type LimitedAddressee } from "../send-limit/send-limit.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The counts the limits on sending are judged from (#381, part 2): a
 // write-side index, kept in the command's transaction by the three handlers
-// whose events change it (a send, a receipt ack and a return), and read by
-// the send's decision in part 3. The tables and their reader are here; each
+// whose events change it (a send, a receipt ack and a return), and read in
+// the send's transaction for its decision (part 3). The tables and their reader are here; each
 // model's folder reads its own events into them (`message/message-counts.ts`
 // and `delivery/delivery-counts.ts`), as a policy sits beside the events it
 // reads, so this folder imports neither of those models, and the folders
@@ -153,16 +153,29 @@ function firstMinuteOfDay(at: Instant): number {
   return Math.floor((at - LIMIT_DAY + 1) / MINUTE);
 }
 
-/** The counts the judge is given for one send of a position, read in the send's transaction. */
+/**
+ * What the index counts for one recipient of a send: the judge's counts but
+ * how the sender stands to it, which the topology says and the index does
+ * not, so the decision adds it.
+ */
+export type RecipientCountsRead =
+  | {
+      readonly kind: "position";
+      readonly position: PositionId;
+      readonly notTaken: number;
+      readonly sent: readonly Counted[];
+      readonly received: readonly Counted[];
+    }
+  | { readonly kind: "person_role"; readonly role: PersonRole; readonly sent: readonly Counted[] };
+
+/** The counts the index gives for one send of a position, read in the send's transaction. */
 export type SendCounts = {
-  readonly recipients: readonly RecipientCounts[];
+  readonly recipients: readonly RecipientCountsRead[];
   readonly deliveries: readonly Counted[];
 };
 
-/** A recipient whose counts are read, with how the sender stands to it, which the topology says and the index does not. */
-export type CountedRecipient =
-  | { readonly kind: "position"; readonly position: PositionId; readonly directing: Directing }
-  | { readonly kind: "person_role"; readonly role: PersonRole };
+/** A recipient whose counts are read, as the send addresses it. */
+export type CountedRecipient = LimitedAddressee;
 
 const countRow = z.strictObject({ minute: z.int().min(0), count: z.int().min(1) });
 const notTakenRow = z.strictObject({ count: z.int().min(0) });
@@ -175,7 +188,7 @@ const notTakenRow = z.strictObject({ count: z.int().min(0) });
  * than the last of them does.
  */
 export async function readSendCounts(
-  tx: StorageTransaction,
+  tx: Pick<StorageTransaction, "query">,
   query: { readonly sender: PositionId; readonly recipients: readonly CountedRecipient[]; readonly at: Instant },
 ): Promise<SendCounts> {
   const { sender, recipients, at } = query;
@@ -191,7 +204,7 @@ export async function readSendCounts(
 WHERE sender = ? AND recipient_kind = ? AND recipient = ? AND minute >= ? ORDER BY minute`,
       [from_, kind, to, from],
     );
-  const read: RecipientCounts[] = [];
+  const read: RecipientCountsRead[] = [];
   for (const recipient of recipients) {
     if (recipient.kind === "person_role") {
       read.push({
@@ -208,7 +221,6 @@ WHERE sender = ? AND recipient_kind = ? AND recipient = ? AND minute >= ? ORDER 
     read.push({
       kind: "position",
       position: recipient.position,
-      directing: recipient.directing,
       notTaken: notTakenRow.parse(row).count,
       sent: await messages(sender, "position", recipient.position),
       // A position that writes to itself, which a topology may allow, would find each message in both lists,

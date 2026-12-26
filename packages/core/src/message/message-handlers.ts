@@ -16,6 +16,7 @@ import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { readSendCounts } from "../send-counts/send-counts.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
@@ -53,8 +54,9 @@ export type SendHost = Pick<Host, "storage" | "notify" | "wake">;
 export type SentMessage = { readonly message: MessageId; readonly deliveries: readonly DeliveryId[] };
 
 /**
- * Thin: the topology, its role bindings where a person is a party, and each
- * position named are read, and the message decides. The policy has each
+ * Thin: the topology, its role bindings where a person is a party, each
+ * position named and, for a position's send, the counts the limits on
+ * sending are judged on are read, and the message decides. The policy has each
  * delivery create itself, and the body is stored after the events.
  */
 const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
@@ -78,7 +80,24 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     // One after another: calls on one storage transaction are never made together.
     for (const id of Message.positionsNamed(command)) positions.set(id, (await models.load(Position, id)).model);
     const { model: message } = await models.load(Message, command.message);
-    return message.send(command, { topology, positions, ...(bindings === undefined ? {} : { bindings }) }, context);
+    // Read in the send's own transaction, so two sends at once cannot both pass a limit (#381, part 3).
+    const { sender } = command;
+    const counts =
+      sender.kind === "person"
+        ? undefined
+        : await models.readIndex((tx) =>
+            readSendCounts(tx, { sender: sender.position, recipients: Message.counted(command), at: context.now }),
+          );
+    return message.send(
+      command,
+      {
+        topology,
+        positions,
+        ...(bindings === undefined ? {} : { bindings }),
+        ...(counts === undefined ? {} : { counts }),
+      },
+      context,
+    );
   },
   // A session's retry is judged by its token; a person's by whether they still hold a role, as the decision judges first.
   async judgeRetry(models, command, earlier) {

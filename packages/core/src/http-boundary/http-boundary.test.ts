@@ -667,6 +667,7 @@ describe("refusals", () => {
       | "message_body_too_large"
       | "message_body_invalid"
       | "message_reference_invalid"
+      | "send_limit_reached"
       | "mailbox_unknown"
       | "mailbox_session_not_current"
       | "receive_cursor_invalid"

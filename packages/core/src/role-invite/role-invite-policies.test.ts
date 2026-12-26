@@ -16,6 +16,9 @@ const NO_LOADS: ModelLoader = {
   load: () => {
     throw new Error("The policy loaded a model for an event that leads to nothing");
   },
+  readIndex: () => {
+    throw new Error("The policy read an index");
+  },
 };
 
 const ISSUED: StoredEvent<RoleInviteIssued> = {

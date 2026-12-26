@@ -132,7 +132,7 @@ async function countsOf(
 
 function recipients(): readonly CountedRecipient[] {
   return [
-    { kind: "position", position: made(positionId(worker.position)), directing: "directs_one_way" },
+    { kind: "position", position: made(positionId(worker.position)) },
     { kind: "person_role", role: "owner" },
   ];
 }
@@ -168,7 +168,6 @@ describe("a send", () => {
         {
           kind: "position",
           position: worker.position,
-          directing: "directs_one_way",
           notTaken: 2,
           sent: [{ at: COUNTED_AT, count: 2 }],
           received: [],
@@ -194,7 +193,6 @@ describe("a send", () => {
         {
           kind: "position",
           position: worker.position,
-          directing: "directs_one_way",
           notTaken: 0,
           sent: [],
           received: [],
@@ -216,9 +214,7 @@ describe("a send", () => {
     expect(toWorker).toMatchObject({ sent: [{ at: COUNTED_AT, count: 1 }], received: [{ at: COUNTED_AT, count: 2 }] });
     expect((await countsOf(lead)).deliveries).toEqual([{ at: COUNTED_AT, count: 2 }]);
     const [fromWorker] = (
-      await countsOf(worker, NOW, [
-        { kind: "position", position: made(positionId(lead.position)), directing: "not_one_way" },
-      ])
+      await countsOf(worker, NOW, [{ kind: "position", position: made(positionId(lead.position)) }])
     ).recipients;
     expect(fromWorker).toMatchObject({ notTaken: 2, sent: [{ at: COUNTED_AT, count: 2 }], received: [{ count: 1 }] });
   });
@@ -247,7 +243,6 @@ describe("a send", () => {
     const self: CountedRecipient = {
       kind: "position",
       position: made(positionId(worker.position)),
-      directing: "not_one_way",
     };
     const [counted] = (await countsOf(worker, NOW, [self])).recipients;
     expect(counted).toMatchObject({ sent: [{ count: 1 }], received: [] });
