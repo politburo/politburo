@@ -253,10 +253,12 @@ function topologyFile(): string {
 type Under = (step: () => Promise<Ran>, ...leave: readonly string[]) => Promise<Seen>;
 
 /**
- * What a report-in's answer names for the CLI to keep: the position, its two
- * tokens and its charters' topology. A charter's own text takes the hostile text.
+ * What a report-in's answer names for the CLI to keep and checks by its shape:
+ * the position and its charters' topology. A charter's own text takes the
+ * hostile text. The two tokens need no entry, since their schemas refuse the
+ * hostile text and `hostileAnswer` puts back any string a schema refuses so.
  */
-const KEPT_BY_REPORT_IN = ["position", "token", "mailboxToken.text", "charters.topology"];
+const KEPT_BY_REPORT_IN = ["position", "charters.topology"];
 
 /**
  * One scenario for each command that calls the server and each hook, each
@@ -469,6 +471,13 @@ const PRINTS_NO_TEXT_PLAINLY: { readonly [name: string]: string } = {
     "Its prompt names the position by the key it was asked for and the id the list gave, and carries the code, which the invite checks.",
 };
 
+/** The hooks that print none of a server's text, each with its reason; every other hook is held to showing it. */
+const HOOKS_PRINTING_NO_TEXT: { readonly [name: string]: string } = {
+  "tool-use":
+    "It prints no charter: its lines tell a stop kept beside the state or a line its listener kept, which a fetched charter does not reach, and each goes through visibleLine.",
+  "prompt-submit": "It prints one short line of its own, that a session's listener stopped, and no charter.",
+};
+
 function scenarioFor(name: string): (under: Under) => Promise<Seen> {
   const scenario = Object.hasOwn(SCENARIOS, name) ? SCENARIOS[name] : undefined;
   if (scenario === undefined) throw new Error(`No scenario for ${name}: add one to SCENARIOS`);
@@ -512,8 +521,12 @@ describe("text a server gave", () => {
     const scenario = Object.hasOwn(HOOK_SCENARIOS, name) ? HOOK_SCENARIOS[name] : undefined;
     if (scenario === undefined) throw new Error(`No scenario for hook ${name}: add one to HOOK_SCENARIOS`);
     const seen = await scenario();
+    const printed = `hook ${name} printed: ${JSON.stringify(seen.ran)}`;
     expect(seen.tainted, "the hook was given hostile text").toBeGreaterThan(0);
-    expect(rawIn(seen.ran), `hook ${name} printed: ${JSON.stringify(seen.ran)}`).toEqual([]);
+    expect(rawIn(seen.ran), printed).toEqual([]);
+    // A hook that printed none of the charter would pass the check above for nothing.
+    if (!Object.hasOwn(HOOKS_PRINTING_NO_TEXT, name))
+      expect(`${seen.ran.stdout}${seen.ran.stderr}`, printed).toContain(SHOWN);
   });
 
   it.each(Object.keys(KEPT_SCENARIOS).flatMap((name) => [[name, false] as const, [name, true] as const]))(
@@ -526,6 +539,7 @@ describe("text a server gave", () => {
       expect(seen.tainted, "the kept answer was given hostile text").toBeGreaterThan(0);
       expect(seen.ran.exit, printed).toBe(EXIT.ok);
       expect(rawIn(seen.ran), printed).toEqual([]);
+      expect(`${seen.ran.stdout}${seen.ran.stderr}`, printed).toContain(SHOWN);
     },
   );
 
@@ -535,5 +549,6 @@ describe("text a server gave", () => {
     for (const name of Object.keys(NO_TEXT_ANSWERED)) expect(serverCommandNames()).toContain(name);
     for (const name of Object.keys(PRINTS_NO_TEXT_PLAINLY)) expect(serverCommandNames()).toContain(name);
     for (const name of Object.keys(KEPT_SCENARIOS)) expect(serverCommandNames()).not.toContain(name);
+    for (const name of Object.keys(HOOKS_PRINTING_NO_TEXT)) expect(hookNames()).toContain(name);
   });
 });
