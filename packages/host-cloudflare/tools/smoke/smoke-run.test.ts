@@ -49,7 +49,10 @@ type Change =
    * Passes the request to the Worker without the client's signal, as
    * Wrangler's local dev server does, so the Worker's hold outlives the
    * client: the run's request still ends at its abort, and the Worker's goes
-   * on unseen.
+   * on unseen. The Worker is given the request only at the abort, so its hold
+   * of the tests' 3-second limit starts one pause before the second send, not
+   * two, and the run's next request, that send, throws if the hold has ended
+   * all the same, so a runner too slow for it says so instead of passing.
    */
   | { readonly kind: "no_disconnect"; readonly index: number };
 
@@ -98,13 +101,17 @@ function setClock(roundTrip: number): SetClock {
 /** The run's `fetch`: the Worker's default export, keeping each answer's text, with one answer changed if asked. */
 function through(answers: string[], change: Change | undefined): SmokeFetch {
   let count = 0;
+  const hold = { open: false };
   return async (url, init) => {
     const index = count;
     count += 1;
+    if (change?.kind === "no_disconnect" && change.index + 1 === index && !hold.open) {
+      throw new Error("The hold that outlived its client ended before the second send, so step 17 shows nothing");
+    }
     if (change?.kind === "fault" && change.index === index) {
       return Response.json({ error: { code: "fault" } }, { status: 500 });
     }
-    if (change?.kind === "no_disconnect" && change.index === index) return withoutDisconnect(url, init);
+    if (change?.kind === "no_disconnect" && change.index === index) return withoutDisconnect(url, init, hold);
     const sent = change?.kind === "unheld" && change.index === index ? unheld(init) : init;
     const response = await exports.default.fetch(new Request(url, sent));
     const text = await response.text();
@@ -116,12 +123,18 @@ function through(answers: string[], change: Change | undefined): SmokeFetch {
   };
 }
 
-function withoutDisconnect(url: string, init: RequestInit): Promise<Response> {
+function withoutDisconnect(url: string, init: RequestInit, hold: { open: boolean }): Promise<Response> {
   const { signal, ...rest } = init;
-  const served = exports.default.fetch(new Request(url, rest));
+  if (signal === undefined || signal === null) throw new Error("The request to hold has no signal to outlive");
   return new Promise((resolve, reject) => {
-    served.then(resolve, reject);
-    signal?.addEventListener("abort", () => reject(new DOMException("The client went away", "AbortError")));
+    signal.addEventListener("abort", () => {
+      reject(new DOMException("The client went away", "AbortError"));
+      hold.open = true;
+      const ended = (): void => {
+        hold.open = false;
+      };
+      exports.default.fetch(new Request(url, rest)).then(ended, ended);
+    });
   });
 }
 
@@ -323,7 +336,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     }
   }, 60_000);
 
-  it("fails at step 17 when the hold outlives its client, and warns of no telling, since the receipt it refused was acked", async () => {
+  it("fails at step 17 when the hold outlives its client, and warns of no telling, since the receipt ack it expected to be refused was accepted", async () => {
     const { outcome, out } = await smoke("smoke-no-disconnect", {
       pauseMs: QUICK_PAUSE_MS,
       change: { kind: "no_disconnect", index: 14 },

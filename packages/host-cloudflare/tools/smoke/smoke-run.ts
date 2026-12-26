@@ -393,7 +393,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
         operation: "ack_receipt",
         body: { commandId: `${run}-ack-early`, topology, delivery: second },
       });
-      // An ack that answered took the message out of unread, so no telling can come of it.
+      // An ack the server accepted (200) took the message out of unread, so no telling can come of it.
       if (answer.status === 200) mailLeft = false;
       check(
         answer.status === 409 && errorCode(answer.body) === "delivery_not_handed_over",
