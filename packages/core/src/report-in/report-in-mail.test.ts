@@ -342,7 +342,7 @@ describe("a report-in with more open mail than a page", () => {
 });
 
 describe("retrying a report-in", () => {
-  it("returns the mail open at the retry, handed over again by new commands, not what the first call returned", async () => {
+  it("returns the mail open at the retry, not what the first call returned, recording a handover only of mail the session was not given", async () => {
     await sent("a");
     await sent("b");
     const first = reported(await reportIn("code-a", { at: 9_000, prefix: "first" }));
@@ -367,8 +367,7 @@ describe("retrying a report-in", () => {
     expect(ids(first.mail)).toEqual(["a-2", "b-2"]);
     expect(ids(again.mail)).toEqual(["b-2", "c-2"]);
     expect((await handovers()).slice(before)).toEqual([
-      { stream: { kind: "delivery", id: "b-2" }, commandId: "again-1", payload: { route: "report_in", generation: 2 } },
-      { stream: { kind: "delivery", id: "c-2" }, commandId: "again-2", payload: { route: "report_in", generation: 2 } },
+      { stream: { kind: "delivery", id: "c-2" }, commandId: "again-1", payload: { route: "report_in", generation: 2 } },
     ]);
     expect(again.generation).toBe(first.generation);
     expect(again.token.reveal()).toBe(first.token.reveal());

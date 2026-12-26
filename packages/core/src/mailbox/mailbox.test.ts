@@ -140,7 +140,7 @@ describe("receiving", () => {
     ]);
   });
 
-  it("returns the same deliveries in the same order from an old cursor, and hands each over again", async () => {
+  it("returns the same deliveries in the same order from an old cursor, and records a handover only of the one not given before", async () => {
     await sent(send({ commandId: command("a") }), "a");
     await sent(send({ commandId: command("b") }), "b");
     const first = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "receive")));
@@ -154,9 +154,7 @@ describe("receiving", () => {
     expect((await handovers()).map((each) => [each.stream.id, each.commandId])).toEqual([
       ["a-2", "receive-1"],
       ["b-2", "receive-2"],
-      ["a-2", "again-1"],
-      ["b-2", "again-2"],
-      ["c-2", "again-3"],
+      ["c-2", "again-1"],
     ]);
   });
 
@@ -417,13 +415,14 @@ describe("who may receive", () => {
     expect(receipt).toEqual({ ok: true, value: undefined });
     expect(fetched).toMatchObject({ ok: true, value: { kind: "direct", body: BODY } });
     expect(processing).toEqual({ ok: true, value: undefined });
+    // The fetch after the receipt hands the delivery to the session the receive gave it, which adds no fact (#417).
     expect((await world.log()).slice(-3)).toMatchObject([
-      { type: "ReceiptAcked", stream: { kind: "delivery", id: "id-2" }, payload: { generation: 1 } },
       {
         type: "DeliveryHandedOver",
         stream: { kind: "delivery", id: "id-2" },
-        payload: { route: "fetch", generation: 1 },
+        payload: { route: "receive", generation: 1 },
       },
+      { type: "ReceiptAcked", stream: { kind: "delivery", id: "id-2" }, payload: { generation: 1 } },
       {
         type: "ProcessingAcked",
         stream: { kind: "delivery", id: "id-2" },
@@ -609,6 +608,30 @@ describe("who may receive", () => {
     expect(await handovers()).toEqual([]);
   });
 
+  it("is refused when a later session is bound before its first handover, though its page begins with mail given before", async () => {
+    received(await world.receive(receiving(THE_WORKER), sendingAt(5_500, "first")));
+    await sent(send({ commandId: command("b") }), "b");
+
+    // The read is the first transaction; id-2 needs no handover, so b-2's is the second.
+    const answer = await receiveReplacedAt(2);
+
+    expect(answer).toEqual({ ok: false, error: { code: "mailbox_session_not_current" } });
+    expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2"]);
+  });
+
+  it("answers with what it gave, old mail first, when a later session is bound after one of its handovers", async () => {
+    received(await world.receive(receiving(THE_WORKER), sendingAt(5_500, "first")));
+    await sent(send({ commandId: command("b") }), "b");
+    await sent(send({ commandId: command("c") }), "c");
+
+    // The read, then b-2's handover; the later session comes before c-2's.
+    const mail = received(await receiveReplacedAt(3));
+
+    expect(deliveries(mail)).toEqual(["id-2", "b-2"]);
+    expect(mail.next).toBe(mail.notices[1]?.cursor);
+    expect((await handovers()).map((each) => each.stream.id)).toEqual(["id-2", "b-2"]);
+  });
+
   it("throws on a delivery the inbox lists in a mailbox its delivery does not name, a corrupt row", async () => {
     await world.exec("UPDATE inbox SET mailbox = ?, recipient = ?", [
       JSON.stringify(["position", LEAD]),
@@ -651,7 +674,7 @@ describe("fetching", () => {
     expect(fetched.ok && Object.hasOwn(fetched.value, "reference")).toBe(false);
   });
 
-  it("hands the delivery over by fetch each time it is fetched", async () => {
+  it("records the handover of a fetch once, since a second fetch by the same session adds no fact", async () => {
     await sent(send(), "id");
 
     await world.fetch(fetching(THE_WORKER, "id-2"), sendingAt(6_000, "fetch"));
@@ -659,7 +682,6 @@ describe("fetching", () => {
 
     expect(await handovers()).toEqual([
       { stream: { kind: "delivery", id: "id-2" }, commandId: "fetch-1", payload: { route: "fetch", generation: 1 } },
-      { stream: { kind: "delivery", id: "id-2" }, commandId: "again-1", payload: { route: "fetch", generation: 1 } },
     ]);
   });
 

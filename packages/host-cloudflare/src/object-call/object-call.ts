@@ -43,8 +43,9 @@ export function afterThrow(error: unknown): "ask_again" | "answer" {
  * only on the second try. Any other throw, at either try, is a fault:
  * logged as one and answered 500. A caller that went away before the first
  * try threw is not asked for again. Every command is safe to send again under its command id,
- * and a receive asked again hands over what is still open, so a
- * handover a cut-off call recorded stays recorded and is handed over again.
+ * and a receive asked again gives what is still open, so a
+ * handover a cut-off call recorded stays recorded and the delivery is given
+ * again, with no second handover recorded for the same session (#417).
  */
 export async function callObject(given: {
   readonly request: Request;

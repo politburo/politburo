@@ -84,8 +84,10 @@ export type DeliveryHandedOverPayload = {
 /**
  * Asserted by the control plane: it gave the message, by the route named, to
  * a caller it judged to be the recipient. It claims only that something
- * asked, not that anyone read it. Each giving is one event, so a message
- * given twice is handed over twice.
+ * asked, not that anyone read it. Since #417 an event is recorded only for a
+ * giving that adds a fact (the first to each session, a generation of the
+ * position or a person, while the delivery is open), so the events do not
+ * count how often a message was given; a log from before records one for every giving.
  */
 export type DeliveryHandedOver = NewEvent<"DeliveryHandedOver", 1, DeliveryHandedOverPayload>;
 
@@ -361,14 +363,26 @@ const deliveryEvents = z.discriminatedUnion("type", [
 export type DeliveryState =
   | { readonly status: "absent" }
   | ({ readonly status: "created" } & DeliveryCreatedPayload)
-  | ({ readonly status: "handed_over" } & DeliveryCreatedPayload)
-  | ({ readonly status: "receipt_acked"; readonly receipt: ReceiptAckedPayload } & DeliveryCreatedPayload)
+  | ({ readonly status: "handed_over"; readonly handedOverTo: HandedOverTo } & DeliveryCreatedPayload)
+  | ({
+      readonly status: "receipt_acked";
+      readonly receipt: ReceiptAckedPayload;
+      readonly handedOverTo: HandedOverTo;
+    } & DeliveryCreatedPayload)
   | ({ readonly status: "processing_acked" } & DeliveryCreatedPayload)
   | ({
       readonly status: "returned";
       /** The recipient as the return named it, with its reason and, for one session's mail, whether that session had taken it. */
       readonly returned: ReturnedRecipient;
     } & DeliveryCreatedPayload);
+
+/**
+ * The latest session the delivery was handed over to: the generation of the
+ * position's session, or none for a person, who has one session. Only the
+ * current session may ask for mail, so a session past the latest is one the
+ * delivery was never given to, and one at it was (#417).
+ */
+export type HandedOverTo = { readonly generation?: number };
 
 /** The delivery's stream is already open. Only a policy creates deliveries, with new ids, so this is a bug where it is seen. */
 export type DeliveryError = { readonly code: "delivery_already_created" };
@@ -527,11 +541,13 @@ export class Delivery {
    * caller is judged first, from `reading`, the stream `callerStream`
    * names: a position whose session is not the current one is refused before
    * anything of the delivery is looked at. A delivery never created and one
-   * in another mailbox are refused alike.
+   * in another mailbox are refused alike. A handover that adds no fact, as
+   * {@link handOverAddsFact} says, records nothing.
    */
   handOver(command: HandOverDelivery, reading: CallerReading, context: CallContext): Decision<HandOverError> {
-    const mine = this.#recipients(command, reading);
-    if (!mine.ok) return mine;
+    const adds = this.handOverAddsFact(command, reading);
+    if (!adds.ok) return adds;
+    if (!adds.value) return ok([]);
     const payload: DeliveryHandedOverPayload = { route: command.route, ...sessionOf(command.caller) };
     return ok([
       this.#decided({
@@ -541,6 +557,37 @@ export class Delivery {
         by: { kind: "control_plane" },
       }),
     ]);
+  }
+
+  /**
+   * Whether handing the delivery over to `caller` now records a fact, once
+   * the caller is judged and the delivery found in their mailbox as for a
+   * handover, which is refused alike (26 Dec 2026, #417). It does for a
+   * delivery never handed over, and for an open one, receipt acked or not, the
+   * caller's session was not given before: a position's later session. It
+   * does not for a session given it already, nor for one processing acked,
+   * since a handover then leaves the delivery's state as it is and tells no
+   * one anything. A receive, a report-in and a fetch ask it before they hand
+   * over, so a look back through old mail writes nothing.
+   */
+  handOverAddsFact(
+    command: { readonly topology: TopologyName; readonly caller: MailboxCaller },
+    reading: CallerReading,
+  ): Result<boolean, HandOverError> {
+    const mine = this.#recipients(command, reading);
+    if (!mine.ok) return mine;
+    const state = mine.value;
+    switch (state.status) {
+      case "created":
+        return ok(true);
+      case "handed_over":
+      case "receipt_acked":
+        return ok(laterGeneration(state.handedOverTo, sessionOf(command.caller)));
+      case "processing_acked":
+        return ok(false);
+      default:
+        return unreachable(state);
+    }
   }
 
   /**
@@ -725,8 +772,23 @@ export class Delivery {
       case "DeliveryHandedOver": {
         const state = this.#created(event);
         if (state.status === "returned") throw cannotFollow(event, state);
-        // A later handover, and one after a receipt, leave the delivery as it is.
-        return state.status === "created" ? new Delivery({ status: "handed_over", ...createdOf(state) }) : this;
+        // A later handover, and one after a receipt, leave the delivery's
+        // status as it is, and move the session it was handed over to on.
+        // Only the latest counts, and a log never holds an earlier one after
+        // it, since a replaced session is refused; the fold keeps the later of
+        // the two all the same, as it never refuses an event.
+        const handedOverTo = latestHandedOverTo(state, event.payload);
+        switch (state.status) {
+          case "created":
+          case "handed_over":
+            return new Delivery({ status: "handed_over", ...createdOf(state), handedOverTo });
+          case "receipt_acked":
+            return new Delivery({ ...state, handedOverTo });
+          case "processing_acked":
+            return this;
+          default:
+            return unreachable(state);
+        }
       }
       case "ReceiptAcked": {
         const state = this.#created(event);
@@ -747,7 +809,12 @@ export class Delivery {
           default:
             return unreachable(state);
         }
-        return new Delivery({ status: "receipt_acked", ...createdOf(state), receipt: event.payload });
+        return new Delivery({
+          status: "receipt_acked",
+          ...createdOf(state),
+          receipt: event.payload,
+          handedOverTo: state.handedOverTo,
+        });
       }
       case "ProcessingAcked": {
         const state = this.#created(event);
@@ -820,6 +887,25 @@ export function sessionOf(caller: MailboxCaller): { readonly generation?: number
 /** Whether `receipt` was acked in the session `caller` acts in: the same generation of the position, or the person. */
 function sameSession(receipt: ReceiptAckedPayload, caller: MailboxCaller): boolean {
   return receipt.generation === sessionOf(caller).generation;
+}
+
+/** Whether `caller` is a later session of the position than the one the delivery was handed over to. A person, never. */
+function laterGeneration(handedOverTo: HandedOverTo, caller: HandedOverTo): boolean {
+  return (
+    handedOverTo.generation !== undefined &&
+    caller.generation !== undefined &&
+    caller.generation > handedOverTo.generation
+  );
+}
+
+/** The session a handover leaves the delivery handed over to: the event's, or the one before when that is later. */
+function latestHandedOverTo(
+  state: Exclude<CreatedState, { readonly status: "returned" }>,
+  payload: DeliveryHandedOverPayload,
+): HandedOverTo {
+  const handed: HandedOverTo = payload.generation === undefined ? {} : { generation: payload.generation };
+  if (state.status !== "handed_over" && state.status !== "receipt_acked") return handed;
+  return laterGeneration(handed, state.handedOverTo) ? state.handedOverTo : handed;
 }
 
 /** Whether `later` is from a later session of the position than `earlier`. A person has one session, so never. */
@@ -901,13 +987,16 @@ function sameReturned(a: ReturnedRecipient, b: ReturnedRecipient): boolean {
 // Each status's own keys taken off by name, so a key the creation gains is carried along.
 function createdOf(state: CreatedState): DeliveryCreatedPayload {
   switch (state.status) {
-    case "created":
-    case "handed_over": {
+    case "created": {
       const { status: _status, ...created } = state;
       return created;
     }
+    case "handed_over": {
+      const { status: _status, handedOverTo: _handedOverTo, ...created } = state;
+      return created;
+    }
     case "receipt_acked": {
-      const { status: _status, receipt: _receipt, ...created } = state;
+      const { status: _status, receipt: _receipt, handedOverTo: _handedOverTo, ...created } = state;
       return created;
     }
     case "processing_acked": {

@@ -183,17 +183,66 @@ describe("handing a delivery over", () => {
     expect(Object.hasOwn(decided.value[0].payload, "generation")).toBe(false);
   });
 
-  it("hands over again a delivery already handed over: each handover is its own event", () => {
-    const first = deliveryOf(createdEvent(TO_WORKER)).handOver(handOver(), WORKER_READING, CONTEXT);
-    if (!first.ok || first.value[0] === undefined) throw new Error("Expected a handover");
+  it.each([
+    ["handed over", [createdEvent(TO_WORKER), handedOverIn(2)]],
+    ["receipt acked", [createdEvent(TO_WORKER), handedOverIn(2), workerReceipt(2)]],
+    ["processing acked", [createdEvent(TO_WORKER), handedOverIn(2), workerReceipt(2), workerProcessed(2)]],
+    [
+      "processing acked by an earlier session",
+      [createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), workerProcessed(1)],
+    ],
+  ])(
+    "records nothing for a handover that adds no fact, to the session given it already or of a delivery %s",
+    (_name, events: readonly DeliveryEvent[]) => {
+      const delivery = deliveryOf(...events);
+      const again = handOver({ commandId: command("fetch-1"), route: "fetch" });
 
-    const again = deliveryOf(createdEvent(TO_WORKER), first.value[0]).handOver(
-      handOver({ commandId: command("fetch-1"), route: "fetch" }),
-      WORKER_READING,
-      CONTEXT,
-    );
+      expect(delivery.handOverAddsFact(again, WORKER_READING)).toEqual({ ok: true, value: false });
+      expect(delivery.handOver(again, WORKER_READING, CONTEXT)).toEqual({ ok: true, value: [] });
+    },
+  );
 
-    expect(again).toMatchObject({ ok: true, value: [{ type: "DeliveryHandedOver", payload: { route: "fetch" } }] });
+  it.each([
+    ["handed over", [createdEvent(), handedOverIn()]],
+    ["receipt acked", [createdEvent(), handedOverIn(), ADA_RECEIPT]],
+  ])(
+    "records nothing for a person's second handover of a delivery %s, since a person has one session",
+    (_name, events: readonly DeliveryEvent[]) => {
+      const again = handOver({ caller: ADA, route: "fetch" });
+
+      expect(deliveryOf(...events).handOver(again, ADA_READING, CONTEXT)).toEqual({ ok: true, value: [] });
+    },
+  );
+
+  it.each([
+    ["handed over to it", [createdEvent(TO_WORKER), handedOverIn(1)]],
+    ["receipt acked by it", [createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1)]],
+  ])(
+    "records the handover to a later session of a delivery an earlier session was %s, since who has it is a new fact",
+    (_name, events: readonly DeliveryEvent[]) => {
+      const decided = deliveryOf(...events).handOver(handOver(), WORKER_READING, CONTEXT);
+
+      expect(decided).toMatchObject({
+        ok: true,
+        value: [{ type: "DeliveryHandedOver", payload: { route: "receive", generation: 2 } }],
+      });
+    },
+  );
+
+  it("judges the caller before it says whether a handover adds a fact, as the handover itself would", () => {
+    const earlier = handOver({ caller: { ...WORKER_NOW, generation: 1 } });
+    const done = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), workerProcessed(1));
+
+    expect(done.handOverAddsFact(earlier, WORKER_READING)).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+    expect(
+      deliveryOf(createdEvent({ kind: "position", position: LEAD })).handOverAddsFact(handOver(), WORKER_READING),
+    ).toEqual({
+      ok: false,
+      error: { code: "delivery_unknown" },
+    });
   });
 
   it("refuses a delivery never created as delivery_unknown", () => {
@@ -304,17 +353,28 @@ describe("the delivery's fold over handovers", () => {
   it("is created until the first handover, and handed over from it on, with the delivery's message unchanged", () => {
     fc.assert(
       fc.property(
-        fc.array(fc.tuple(fc.constantFrom(...ROUTES), fc.option(fc.integer({ min: 1, max: 9 }), { nil: undefined })), {
-          maxLength: 6,
-        }),
-        (handovers) => {
-          const creation = createdEvent();
+        fc.boolean(),
+        fc.array(fc.tuple(fc.constantFrom(...ROUTES), fc.integer({ min: 1, max: 9 })), { maxLength: 6 }),
+        (toPerson, handovers) => {
+          const creation = createdEvent(toPerson ? undefined : TO_WORKER);
           const { state } = deliveryOf(
             creation,
-            ...handovers.map(([route, generation]) => handedOver(route, generation)),
+            ...handovers.map(([route, generation]) => handedOver(route, toPerson ? undefined : generation)),
           );
 
-          expect(state).toEqual({ status: handovers.length === 0 ? "created" : "handed_over", ...creation.payload });
+          if (handovers.length === 0) {
+            expect(state).toEqual({ status: "created", ...creation.payload });
+            return;
+          }
+          // The latest session it was handed over to: a person's one, or the highest generation. A higher
+          // generation after a lower is the ordinary case, a new session given the mail; a lower after a
+          // higher, which only a replaced session could leave in a log from before #417, does not lower it.
+          const latest = Math.max(...handovers.map(([, generation]) => generation));
+          expect(state).toEqual({
+            status: "handed_over",
+            ...creation.payload,
+            handedOverTo: toPerson ? {} : { generation: latest },
+          });
         },
       ),
     );
@@ -458,6 +518,7 @@ describe("acking receipt", () => {
       status: "receipt_acked",
       ...createdEvent(TO_WORKER).payload,
       receipt: { generation: 2 },
+      handedOverTo: { generation: 1 },
     });
   });
 
@@ -498,7 +559,12 @@ describe("the delivery's fold over receipts", () => {
   it("leaves a delivery receipt acked when it is handed over again", () => {
     const { state } = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), handedOverIn(2));
 
-    expect(state).toEqual({ status: "receipt_acked", ...createdEvent(TO_WORKER).payload, receipt: { generation: 1 } });
+    expect(state).toEqual({
+      status: "receipt_acked",
+      ...createdEvent(TO_WORKER).payload,
+      receipt: { generation: 1 },
+      handedOverTo: { generation: 2 },
+    });
   });
 
   it.each([
@@ -808,13 +874,14 @@ const STEPS = fc.array(
 /**
  * A delivery's life as the rules in the design read it, kept apart from the
  * model: which steps would be recorded, the events they record, and the
- * state they leave. A handover is always recorded; a receipt needs a
- * handover, no processing ack, and no receipt from the same session; a
+ * state they leave. A handover is recorded when the delivery is not
+ * processed and the session asking was not the last given it (#417); a
+ * receipt needs a handover, no processing ack, and no receipt from the same session; a
  * processing ack needs the current session's receipt and none before it.
  */
 function lifeOf(to: "position" | "person", steps: readonly Step[]) {
   let generation = 1;
-  let handedOver = false;
+  let given: number | "person" | undefined;
   let receipt: number | "person" | undefined;
   let processed = false;
   const session = (): { readonly generation?: number } => (to === "position" ? { generation } : {});
@@ -833,19 +900,23 @@ function lifeOf(to: "position" | "person", steps: readonly Step[]) {
         if (to === "position") generation += 1;
         recorded.push(false);
         continue;
-      case "handover":
-        events.push({
-          ...envelope,
-          type: "DeliveryHandedOver",
-          v: 1,
-          assertedBy: { kind: "control_plane" },
-          payload: { route: "fetch", ...session() },
-        });
-        handedOver = true;
-        recorded.push(true);
+      case "handover": {
+        const adds = !processed && given !== current;
+        if (adds) {
+          events.push({
+            ...envelope,
+            type: "DeliveryHandedOver",
+            v: 1,
+            assertedBy: { kind: "control_plane" },
+            payload: { route: "fetch", ...session() },
+          });
+          given = current;
+        }
+        recorded.push(adds);
         continue;
+      }
       case "receipt": {
-        const allowed = handedOver && !processed && receipt !== current;
+        const allowed = given !== undefined && !processed && receipt !== current;
         if (allowed) {
           events.push({ ...envelope, type: "ReceiptAcked", v: 1, assertedBy: by, payload: session() });
           receipt = current;
@@ -868,11 +939,14 @@ function lifeOf(to: "position" | "person", steps: readonly Step[]) {
   }
   const created = createdEvent(to === "position" ? TO_WORKER : CREATE.recipient);
   const receiptPayload = receipt === undefined || receipt === "person" ? {} : { generation: receipt };
+  const handedOverTo = given === undefined || given === "person" ? {} : { generation: given };
   const state = processed
     ? { status: "processing_acked", ...created.payload }
     : receipt !== undefined
-      ? { status: "receipt_acked", ...created.payload, receipt: receiptPayload }
-      : { status: handedOver ? "handed_over" : "created", ...created.payload };
+      ? { status: "receipt_acked", ...created.payload, receipt: receiptPayload, handedOverTo }
+      : given !== undefined
+        ? { status: "handed_over", ...created.payload, handedOverTo }
+        : { status: "created", ...created.payload };
   return { created, events, recorded, state, generation };
 }
 
@@ -920,7 +994,8 @@ describe("the delivery's fold over its whole life", () => {
             if (to === "position") generation += 1;
             return;
           }
-          expect(decided?.ok).toBe(life.recorded[index]);
+          // A handover that adds no fact is decided, with no event, so what counts is whether one was recorded.
+          expect(decided?.ok === true && decided.value.length > 0).toBe(life.recorded[index]);
           if (decided?.ok) events.push(...decided.value);
         });
 
@@ -1203,9 +1278,9 @@ describe("the delivery's fold over returns", () => {
         const life = lifeOf("position", steps);
         const { status } = life.state;
         if (status === "created" || status === "handed_over") {
-          const { status: _status, ...created } = life.state;
+          // The returned state keeps the creation alone, not the session last given it.
           expect(deliveryOf(life.created, ...life.events, returned(reason)).state).toEqual({
-            ...created,
+            ...life.created.payload,
             status: "returned",
             returned: { ...TO_WORKER, reason },
           });

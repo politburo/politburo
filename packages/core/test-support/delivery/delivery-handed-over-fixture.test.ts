@@ -88,7 +88,7 @@ describe("the stored DeliveryHandedOver v1", () => {
     expect(fixture.streamVersion).toBe(2);
     expect((await world.log()).at(-1)).toEqual({ ...fixture, sequence: 2 });
     const { state } = (await world.loadDelivery(made(deliveryId(fixture.stream.id)))).model;
-    expect(state).toEqual({ status: "handed_over", ...creation.payload });
+    expect(state).toEqual({ status: "handed_over", ...creation.payload, handedOverTo: { generation: 2 } });
     expect(fixture.payload).toEqual({ route: "receive", generation: 2 });
   });
 });

@@ -105,7 +105,12 @@ describe("the stored ReceiptAcked v1", () => {
     expect(fixture.streamVersion).toBe(3);
     expect((await world.log()).at(-1)).toEqual({ ...fixture, sequence: 3 });
     const { state } = (await world.loadDelivery(made(deliveryId(fixture.stream.id)))).model;
-    expect(state).toEqual({ status: "receipt_acked", ...creation.payload, receipt: { generation: 2 } });
+    expect(state).toEqual({
+      status: "receipt_acked",
+      ...creation.payload,
+      receipt: { generation: 2 },
+      handedOverTo: { generation: 2 },
+    });
     expect(fixture.assertedBy).toEqual({ kind: "position", id: WORKER });
     expect(fixture.payload).toEqual({ generation: 2 });
   });
