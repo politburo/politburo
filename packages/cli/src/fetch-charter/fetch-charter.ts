@@ -5,7 +5,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { obtainCharter } from "../obtain-charter/obtain-charter.ts";
-import { clearCharterDue, type KeptCharters } from "../state/kept-charter.ts";
+import { charterText, clearCharterDue, type KeptCharters } from "../state/kept-charter.ts";
 import { keepStopTold } from "../state/kept-heartbeat.ts";
 import { visibleJson } from "../visible/visible.ts";
 
@@ -70,10 +70,5 @@ export async function fetchCharter(io: PrintingIo, args: readonly string[]): Pro
 // What is printed of the charters: their text, or for a script the session, the version and the charters.
 function printed(charters: KeptCharters, version: number, json: boolean): string {
   const { format: _format, ...answer } = charters;
-  return json ? `${visibleJson({ ...answer, version })}\n` : textOf(charters);
-}
-
-// Each charter's text, as the server gave it, ending with a newline, and a blank line between two.
-function textOf(kept: KeptCharters): string {
-  return kept.charters.map((each) => (each.text.endsWith("\n") ? each.text : `${each.text}\n`)).join("\n");
+  return json ? `${visibleJson({ ...answer, version })}\n` : charterText(charters);
 }

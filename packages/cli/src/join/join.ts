@@ -7,7 +7,7 @@ import { ENV, linked, type Server, serverFrom, stateHome } from "../configuratio
 import { claimLine, dropClaim, readEveryReturn, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { charterText, HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
+import { HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
 import {
   atWorkParagraph,
   charterAgain,
@@ -26,7 +26,7 @@ import { joinedHomeKept, openSession } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
 import { BINDING_CLAIM_LIFETIME_MS, claimWaits, keepBindingClaim, readBinding } from "../state/kept-binding.ts";
-import { readCharters } from "../state/kept-charter.ts";
+import { charterText, readCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, readStop } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
