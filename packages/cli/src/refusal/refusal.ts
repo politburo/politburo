@@ -165,6 +165,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_body_invalid: "The body is not well-formed text: send text that is UTF-8 throughout.",
   message_reference_invalid:
     "The reference is not a URI the server takes: give an ASCII URI with a scheme, such as https://example.org/pulls/7, of at most 2,048 characters.",
+  send_limit_reached:
+    "This position has reached a limit on sending, which `limit` names with its `bound`. For mail_not_taken, pair_per_hour and pair_per_day, stop sending to that recipient, and say so to whoever directs you; when that is the recipient, say so to the owners with politburo send --to-owners --kind inform, and when the owners are the recipient, wait until `nextAt` and send nothing more to them before it. pair_per_day counts the messages both ways between this position and a position, but only this position's own to the owners, since a person's sends are never counted. For sender_per_hour and sender_per_day, which count what this position sends to every position, stop sending to positions, and tell the owners with politburo send --to-owners --kind inform, which those two never count. For mail_not_taken, the recipient has not acked receipt of 50 of this position's messages, which no time frees: politburo sent --not-acked lists those this session sent, but not those an earlier session of the position sent. For a rate, `nextAt` is the earliest time, in milliseconds since the epoch, at which the send might pass, which is no promise. When `directivePasses` is true, the message would pass as a directive: send it with --kind direct only if it is one. A later try is a new send, under a new command id.",
   mailbox_unknown: `The server does not know this session's mailbox in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   mailbox_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it.",
@@ -293,6 +295,8 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_body_too_large: REFUSAL_SENTENCES.message_body_too_large,
   message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,
   message_reference_invalid: REFUSAL_SENTENCES.message_reference_invalid,
+  send_limit_reached:
+    "A person's sends are not counted towards the limits on sending, so this is the server's fault: report it as a bug.",
   mailbox_unknown:
     "You hold no role in this topology, so you have no mailbox in it: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner to bind you with politburo bind-role.",
   mailbox_session_not_current: SESSION_ONLY,

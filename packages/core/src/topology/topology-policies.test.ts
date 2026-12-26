@@ -18,6 +18,9 @@ const NO_LOADS: ModelLoader = {
   load: () => {
     throw new Error("The policy loaded a model before checking the event");
   },
+  readIndex: () => {
+    throw new Error("The policy read an index");
+  },
 };
 
 function appliedWith(order: readonly number[], version = 1): StoredEvent<TopologyApplied> {

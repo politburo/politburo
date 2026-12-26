@@ -239,8 +239,11 @@ describe("receiving", () => {
   });
 
   describe("with 101 deliveries in the mailbox", () => {
+    // From the owner, whose sends no limit counts: one position may leave no
+    // more than 50 of its own untaken with another (#381).
     beforeEach(async () => {
-      for (let index = 0; index < 101; index += 1) await sent(send({ commandId: command(`s${index}`) }), `s${index}`);
+      for (let index = 0; index < 101; index += 1)
+        await sent(send({ commandId: command(`s${index}`), sender: { kind: "person", person: "ada" } }), `s${index}`);
     });
 
     it("returns at most 100 and hands over those alone, and the next receive returns the 101st", async () => {

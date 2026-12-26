@@ -50,13 +50,34 @@ const TEAMS = { payments: { lead: { role: "lead" }, worker: { role: "worker" } }
  */
 export async function drainingWorker(
   world: HttpWorld,
-  options: { readonly workerSessions: 1 | 2; readonly drainEndsBy?: number } = { workerSessions: 1 },
-): Promise<{ readonly lead: ReportedSession; readonly worker: ReportedSession; readonly replaced?: ReportedSession }> {
+  options: {
+    readonly workerSessions: 1 | 2;
+    readonly drainEndsBy?: number;
+    /** How many more workers drain beside the first, each with a session of its own: see `alsoDraining`. */
+    readonly moreWorkers?: number;
+  } = { workerSessions: 1 },
+): Promise<{
+  readonly lead: ReportedSession;
+  readonly worker: ReportedSession;
+  readonly replaced?: ReportedSession;
+  readonly others: readonly ReportedSession[];
+}> {
+  const more = Array.from({ length: options.moreWorkers ?? 0 }, (_, index) => `worker-${index + 2}`);
   const applied = appliedTopologyAnswer.parse(
     resultOf(
       await world.post(
         "apply_topology",
-        { commandId: "apply", topology: "build", baseVersion: 0, document: { topology: "build", teams: TEAMS } },
+        {
+          commandId: "apply",
+          topology: "build",
+          baseVersion: 0,
+          document: {
+            topology: "build",
+            teams: {
+              payments: { ...TEAMS.payments, ...Object.fromEntries(more.map((name) => [name, { role: "worker" }])) },
+            },
+          },
+        },
         ADA,
       ),
     ),
@@ -69,13 +90,22 @@ export async function drainingWorker(
   const lead = await reportIn(world, idOf("payments/lead"));
   const first = await reportIn(world, idOf("payments/worker"));
   const worker = options.workerSessions === 2 ? await reportIn(world, first.position, "again") : first;
+  const others: ReportedSession[] = [];
+  const alsoDraining: { readonly name: string; readonly id: string; readonly generation: number }[] = [];
+  for (const name of more) {
+    const session = await reportIn(world, idOf(`payments/${name}`));
+    others.push(session);
+    // Reported in once, so each holds its first session whatever `workerSessions` gives the first worker.
+    alsoDraining.push({ name, id: session.position, generation: 1 });
+  }
   await giveDrain(world, {
     lead: lead.position,
     worker: worker.position,
     generation: options.workerSessions,
     ...(options.drainEndsBy === undefined ? {} : { drainEndsBy: options.drainEndsBy }),
+    ...(alsoDraining.length === 0 ? {} : { alsoDraining }),
   });
-  return options.workerSessions === 2 ? { lead, worker, replaced: first } : { lead, worker };
+  return options.workerSessions === 2 ? { lead, worker, replaced: first, others } : { lead, worker, others };
 }
 
 /**
@@ -145,10 +175,17 @@ export type DrainIds = {
   /** The drain's limit, its last instant, as an apply that gives one records it, with its mark; none when absent. */
   readonly drainEndsBy?: number;
   readonly kept?: readonly { readonly name: string; readonly role: string; readonly id: string }[];
+  /**
+   * More workers of `payments`, each retired by version 2 and draining at the
+   * generation given with it, the session it holds, so a test can have one sender's
+   * returns run past the 50 untaken that a send to one position may leave (#381).
+   */
+  readonly alsoDraining?: readonly { readonly name: string; readonly id: string; readonly generation: number }[];
 };
 
 function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
   const others = ids.kept ?? [];
+  const draining = ids.alsoDraining ?? [];
   const document = normaliseTopology({
     topology: "build",
     teams: {
@@ -180,7 +217,13 @@ function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
       positions: [{ key: lead, id: made(positionId(ids.lead)) }, ...keptOthers],
       added: [],
       kept: [lead, ...keptOthers.map((other) => other.key)],
-      retired: [{ key: made(parsePositionKey("payments/worker")), id: made(positionId(ids.worker)) }],
+      retired: [
+        { key: made(parsePositionKey("payments/worker")), id: made(positionId(ids.worker)) },
+        ...draining.map((each) => ({
+          key: made(parsePositionKey(`payments/${each.name}`)),
+          id: made(positionId(each.id)),
+        })),
+      ],
       terminated: [],
       appliedBy: { kind: "person", id: "ada" },
     },
@@ -207,18 +250,20 @@ function drainEvents(ids: DrainIds, when: number): readonly NewEvent[] {
         payload: { topologyVersion: 2 },
       }),
     ),
-    {
-      type: "PositionDrainApplied",
-      v: 2,
-      stream: { kind: "position", id: ids.worker },
-      assertedBy: control,
-      occurredAt: at,
-      commandId: command("reapply"),
-      payload: {
-        topologyVersion: 2,
-        generation: ids.generation,
-        ...(ids.drainEndsBy === undefined ? {} : { drainEndsBy: ids.drainEndsBy }),
-      },
-    },
+    ...[{ id: ids.worker, generation: ids.generation }, ...draining].map(
+      ({ id, generation }): NewEvent => ({
+        type: "PositionDrainApplied",
+        v: 2,
+        stream: { kind: "position", id },
+        assertedBy: control,
+        occurredAt: at,
+        commandId: command("reapply"),
+        payload: {
+          topologyVersion: 2,
+          generation,
+          ...(ids.drainEndsBy === undefined ? {} : { drainEndsBy: ids.drainEndsBy }),
+        },
+      }),
+    ),
   ];
 }

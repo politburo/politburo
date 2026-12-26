@@ -17,9 +17,22 @@ export type Command = { readonly commandId: CommandId };
 /** The streams a handler reads and the streams it appends to, for one command. */
 export type DeclaredStreams = { readonly reads: readonly StreamRef[]; readonly writes: readonly StreamRef[] };
 
-/** How a handler loads a model: only from a stream it declared it reads. */
+/** What a decision may do with a write-side index: read it. */
+export type IndexReader = Pick<StorageTransaction, "query">;
+
+/**
+ * How a handler loads a model, only from a stream it declared it reads, and
+ * reads a write-side index of the domain in the command's own transaction,
+ * so that two commands at once cannot both pass a check the index decides,
+ * as two sends at once could both pass a limit on sending if the counts were
+ * read before `handle` (#381, part 3). It is given only `query`, so a
+ * decision cannot write through it, and a refusal, whose outcome commits in
+ * the same transaction, keeps nothing it wrote; that it reads an index, never
+ * a query model, which a decision never reads, is a rule for review.
+ */
 export interface ModelLoader {
   load<M, Body extends EventBody>(model: ModelClass<M, Body>, id: string): Promise<Loaded<M>>;
+  readIndex<T>(read: (tx: IndexReader) => Promise<T>): Promise<T>;
 }
 
 /**
@@ -255,6 +268,10 @@ class StreamAccess implements ModelLoader {
     const loaded = await load(this.#tx, model, id);
     this.#versions.set(key(stream), loaded.version);
     return loaded;
+  }
+
+  readIndex<T>(read: (tx: IndexReader) => Promise<T>): Promise<T> {
+    return read(this.#tx);
   }
 
   /** Appends events in the order given, one run of consecutive events for one stream at a time. */

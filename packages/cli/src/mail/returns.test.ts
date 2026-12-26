@@ -155,6 +155,68 @@ async function enrolled(
   return { lead, worker };
 }
 
+/**
+ * `build` applied by Ada with three workers, a session enrolled with the CLI
+ * to each position, every worker draining, and then `count` messages from the
+ * lead spread over the three and handed back by each worker's hand-over: no
+ * worker is sent more than the 50 untaken one position may leave with another
+ * (#381), so the lead's returns can run past a page.
+ */
+async function returnedPastAPage(count: number): Promise<{ readonly lead: Enrolled }> {
+  const world = server.world("acme");
+  const more = ["worker-2", "worker-3"];
+  const document = {
+    topology: "build",
+    teams: {
+      payments: { ...TEAM.teams.payments, ...Object.fromEntries(more.map((name) => [name, { role: "worker" }])) },
+    },
+  };
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "apply", topology: "build", baseVersion: 0, document },
+        { ...ADA, now: NOW },
+      ),
+    ),
+  );
+  const idOf = (key: string): string => {
+    const found = applied.positions.find((each) => each.key === key)?.id;
+    if (found === undefined) throw new Error(`No position ${key}`);
+    return found;
+  };
+  const lead = { position: idOf("payments/lead"), home: join(root, "lead") };
+  const workers = ["worker", ...more].map((name) => ({
+    name,
+    position: idOf(`payments/${name}`),
+    home: join(root, name),
+  }));
+  for (const each of [lead, ...workers]) {
+    const ran = await enrol(each);
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  }
+  const [first, ...others] = workers;
+  if (first === undefined) throw new Error("There are three workers");
+  await giveDrain(
+    world,
+    {
+      lead: lead.position,
+      worker: first.position,
+      generation: 1,
+      alsoDraining: others.map((each) => ({ name: each.name, id: each.position, generation: 1 })),
+    },
+    NOW,
+  );
+  for (let sent = 0; sent < count; sent += 1) {
+    const to = workers[sent % workers.length];
+    if (to === undefined) throw new Error("There are three workers");
+    const ran = await cli(lead.home, ["send", "--to", to.position, "--body", `Message ${sent}.`]);
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  }
+  for (const each of workers) expect((await cli(each.home, ["hand-over"])).exit).toBe(EXIT.ok);
+  return { lead };
+}
+
 /** Joins a session to the position with an invite holding a code of its own. */
 async function joinAs(session: Enrolled): Promise<Ran> {
   codes += 1;
@@ -759,13 +821,8 @@ describe("a return", () => {
   it("is listed by enrol past report-in's first page, every one before the cursor kept", {
     timeout: 120_000,
   }, async () => {
-    const { lead, worker } = await enrolled();
     const count = INBOX_PAGE_MAX + 1;
-    for (let sent = 0; sent < count; sent += 1) {
-      const ran = await cli(lead.home, ["send", "--to", worker.position, "--body", `Message ${sent}.`]);
-      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    }
-    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const { lead } = await returnedPastAPage(count);
     // A delivery after every return, so report-in's next is past them all.
     await fromAda(lead);
     const returns = await returnsOf(lead);
@@ -794,12 +851,7 @@ describe("a return", () => {
   it("past report-in's first page are read by enrol without handing over mail acked as done", {
     timeout: 120_000,
   }, async () => {
-    const { lead, worker } = await enrolled();
-    for (let sent = 0; sent <= INBOX_PAGE_MAX; sent += 1) {
-      const ran = await cli(lead.home, ["send", "--to", worker.position, "--body", `Message ${sent}.`]);
-      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    }
-    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const { lead } = await returnedPastAPage(INBOX_PAGE_MAX + 1);
     await fromAda(lead);
     const [notice] = JSON.parse((await cli(lead.home, ["inbox", "--json"])).stdout).notices;
     for (const step of [["read"], ["ack"], ["ack", "--done"]]) {
@@ -827,12 +879,7 @@ describe("a return", () => {
   it("past report-in's first page are read by enrol once the new session's state is kept, and when the read fails a report-in again is named", {
     timeout: 120_000,
   }, async () => {
-    const { lead, worker } = await enrolled();
-    for (let sent = 0; sent <= INBOX_PAGE_MAX; sent += 1) {
-      const ran = await cli(lead.home, ["send", "--to", worker.position, "--body", `Message ${sent}.`]);
-      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    }
-    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const { lead } = await returnedPastAPage(INBOX_PAGE_MAX + 1);
     await fromAda(lead);
     const stateFile = join(lead.home, "sessions", "acme", `${lead.position}.json`);
     const generationOf = (): unknown => JSON.parse(readFileSync(stateFile, "utf8")).generation;
@@ -861,12 +908,7 @@ describe("a return", () => {
   it("past report-in's first page are read by join once where it joined, the state and the binding claim are kept", {
     timeout: 120_000,
   }, async () => {
-    const { lead, worker } = await enrolled();
-    for (let sent = 0; sent <= INBOX_PAGE_MAX; sent += 1) {
-      const ran = await cli(lead.home, ["send", "--to", worker.position, "--body", `Message ${sent}.`]);
-      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    }
-    expect((await cli(worker.home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const { lead } = await returnedPastAPage(INBOX_PAGE_MAX + 1);
     await fromAda(lead);
     const folder = join(lead.home, "sessions", "acme");
     const earlier = JSON.parse(readFileSync(join(folder, `${lead.position}.json`), "utf8")).generation;

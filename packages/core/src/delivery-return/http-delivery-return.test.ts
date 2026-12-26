@@ -162,6 +162,48 @@ const RELEASED_MAIL = z.strictObject({
 const ending = { commandId: "end", topology: "build", position: "" };
 const endDrain = () => world.post("end_drain", { ...ending, position: worker.position }, ADA);
 
+/**
+ * The lead's mail spread over three draining workers, none given more than
+ * the 50 untaken one position may leave with another (#381): a world built
+ * again with two more workers, for a test of a page or more of the lead's
+ * returns. Each id names its body; once sent, every drain ends.
+ */
+async function leadMailReturned(ids: readonly string[]): Promise<readonly string[]> {
+  world.dispose();
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  const built = await drainingWorker(world, { workerSessions: 1, moreWorkers: 2 });
+  ({ lead, worker } = built);
+  const workers = [worker, ...built.others];
+  const sent: string[] = [];
+  for (const [index, id] of ids.entries()) {
+    const to = workers[index % workers.length];
+    if (to === undefined) throw new Error("There are three workers");
+    const answer = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            commandId: id,
+            topology: "build",
+            to: { kind: "position", position: to.position },
+            kind: "direct",
+            body: id,
+          },
+          asSession(lead),
+        ),
+      ),
+    );
+    sent.push(...answer.deliveries);
+  }
+  for (const each of workers) {
+    expect(
+      await world.post("end_drain", { ...ending, commandId: `end-${each.position}`, position: each.position }, ADA),
+    ).toMatchObject({ status: 200 });
+  }
+  return sent;
+}
+
 describe("the end of a drain", () => {
   it("by the session's hand-over returns the mail no session acked receipt of, as handed over", async () => {
     const mail = await mailToWorker();
@@ -508,20 +550,7 @@ describe("a receive across a page of deliveries and returns", () => {
   // A page of the lead's mail returned, then one delivery to it after the
   // returns: a read that gives returns pages over both, a page at a time.
   it("gives a page of both at most, and the rest from the cursor it gave", { timeout: 60_000 }, async () => {
-    for (let each = 0; each < INBOX_PAGE_MAX; each += 1) {
-      await world.post(
-        "send",
-        {
-          commandId: `mail-${each}`,
-          topology: "build",
-          to: { kind: "position", position: worker.position },
-          kind: "direct",
-          body: `mail-${each}`,
-        },
-        asSession(lead),
-      );
-    }
-    expect(await endDrain()).toMatchObject({ status: 200 });
+    await leadMailReturned(Array.from({ length: INBOX_PAGE_MAX }, (_, each) => `mail-${each}`));
     const last = await sendTo(lead.position, "to-lead");
 
     const first = await receiveAs(0, { "politburo-returns": "reads" });
@@ -622,7 +651,8 @@ describe("a drain's end over a page of uncollected mail or more", () => {
     { count: INBOX_PAGE_MAX + 1, at: "one past a page" },
   ])("returns all of it, $at", { timeout: 60_000 }, async ({ count }) => {
     const sent: string[] = [];
-    for (let each = 0; each < count; each += 1) sent.push(await send(`mail-${each}`, asSession(lead)));
+    // From the owner, whose sends no limit counts: the lead may leave no more than 50 untaken with one position (#381).
+    for (let each = 0; each < count; each += 1) sent.push(await send(`mail-${each}`, ADA));
 
     await world.post("hand_over", { commandId: "hand-over" }, asSession(worker));
 
@@ -1049,10 +1079,7 @@ describe("the returns listed by their sender", () => {
   it("gives a page at most, says whether one more follows, and the rest from its cursor", {
     timeout: 120_000,
   }, async () => {
-    const sent: string[] = [];
-    for (let each = 0; each <= INBOX_PAGE_MAX; each += 1)
-      sent.push(...(await sendToWorker(`mail-${each}`, asSession(lead))));
-    expect(await endDrain()).toMatchObject({ status: 200 });
+    const sent = await leadMailReturned(Array.from({ length: INBOX_PAGE_MAX + 1 }, (_, each) => `mail-${each}`));
 
     const first = await listedOf(asSession(lead), 0);
     const second = await listedOf(asSession(lead), first.next);
@@ -1065,8 +1092,7 @@ describe("the returns listed by their sender", () => {
   });
 
   it("says no more follows a page that holds every return", { timeout: 120_000 }, async () => {
-    for (let each = 0; each < INBOX_PAGE_MAX; each += 1) await sendToWorker(`mail-${each}`, asSession(lead));
-    expect(await endDrain()).toMatchObject({ status: 200 });
+    await leadMailReturned(Array.from({ length: INBOX_PAGE_MAX }, (_, each) => `mail-${each}`));
 
     const first = await listedOf(asSession(lead), 0);
 

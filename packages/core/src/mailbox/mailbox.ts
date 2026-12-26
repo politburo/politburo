@@ -491,7 +491,7 @@ export async function receiveMail(
   const request = { topology, caller };
   if (!Number.isSafeInteger(after) || after < 0) return err({ code: "receive_cursor_invalid" });
   const page = await host.storage.transaction(async (tx) => {
-    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const reading = await readCaller(models, { caller, topology });
     const judged = judgeCaller({ caller, topology, reading });
     if (!judged.ok) return judged;
@@ -614,7 +614,7 @@ export async function handOverWaiting(
   const { request, context } = call;
   const mailbox = mailboxOf(request.caller);
   const read = await host.storage.transaction(async (tx) => {
-    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const page = await readOpenDeliveries(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
     const beyond = await readOpenDeliveries(tx, { mailbox, after: page.next, limit: 1 });
     const deliveries = page.entries.map(({ delivery }) => delivery);
@@ -694,7 +694,7 @@ export async function fetchMessage(
 ): Promise<Result<FetchedMessage, HandOverError>> {
   const { request, context, names = "passed_over", sessions = "passed_over" } = call;
   const adding = await host.storage.transaction(async (tx) => {
-    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const reading = await readCaller(models, request);
     return addingFact(models, { ...request, deliveries: [request.delivery], reading });
   });
@@ -794,7 +794,7 @@ export async function fetchReturn(
   const { topology, caller, delivery } = call.request;
   const { sessions = "passed_over" } = call;
   return host.storage.transaction(async (tx) => {
-    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
     if (!judged.ok) return judged;
     const entry = await readReturn(tx, { mailbox: mailboxOf(caller), delivery });
@@ -875,7 +875,7 @@ export async function listReturns(
   const { topology, caller, after } = call.request;
   if (!Number.isSafeInteger(after) || after < 0) return err({ code: "receive_cursor_invalid" });
   return host.storage.transaction(async (tx) => {
-    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
     if (!judged.ok) return judged;
     const mailbox = mailboxOf(caller);
@@ -942,7 +942,7 @@ export async function listSent(
   const { request, names = "passed_over" } = call;
   const { topology, caller, select } = request;
   return host.storage.transaction(async (tx) => {
-    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
     if (!judged.ok) return judged;
     const by = { position: caller.position, generation: caller.generation };

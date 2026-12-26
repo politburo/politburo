@@ -37,6 +37,15 @@ import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { type RoleBindings, storedPersonRole } from "../role-bindings/role-bindings.ts";
+import type { CountedRecipient, SendCounts } from "../send-counts/send-counts.ts";
+import {
+  type Directing,
+  judgeSend,
+  type RecipientCounts,
+  SEND_LIMITS,
+  type SendLimitReached,
+} from "../send-limit/send-limit.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
 import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
@@ -165,7 +174,9 @@ export type SendError =
   | { readonly code: "position_draining" }
   | MessageBodyError
   /** The reference is not a URI, or is longer than 2,048 characters. */
-  | { readonly code: "message_reference_invalid" };
+  | { readonly code: "message_reference_invalid" }
+  /** A session's send would pass one of the limits on sending; see {@link SendLimitReached}. */
+  | SendLimitReached;
 
 /**
  * A refusal as the message decides and stores it: the error, with the sender
@@ -175,6 +186,30 @@ export type SendError =
  * given to another.
  */
 export type SendRefusal = SendError & { readonly sender: MessageSender };
+
+/**
+ * The refusal at a limit, as stored: a strict object per limit, read as one
+ * code, since every limit is refused as `send_limit_reached`.
+ */
+function storedSendLimitReached() {
+  const base = { code: z.literal("send_limit_reached"), bound: z.int().min(1), sender: storedMessageSender };
+  const recipient = z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
+  ]);
+  return z.discriminatedUnion("limit", [
+    z.strictObject({ ...base, limit: z.literal("mail_not_taken"), recipient }),
+    z.strictObject({ ...base, limit: z.literal("pair_per_hour"), recipient, nextAt: storedInstant }),
+    z.strictObject({
+      ...base,
+      limit: z.literal("pair_per_day"),
+      recipient,
+      nextAt: storedInstant,
+      directivePasses: z.literal(true).exactOptional(),
+    }),
+    z.strictObject({ ...base, limit: z.enum(["sender_per_hour", "sender_per_day"]), nextAt: storedInstant }),
+  ]);
+}
 
 export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", [
   z.strictObject({
@@ -193,6 +228,7 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
   z.strictObject({ code: z.literal("message_body_too_large"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_body_invalid"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_reference_invalid"), sender: storedMessageSender }),
+  storedSendLimitReached(),
 ]);
 
 /**
@@ -226,6 +262,12 @@ export type SendReading = {
   readonly topology: Topology;
   readonly bindings?: RoleBindings;
   readonly positions: ReadonlyMap<PositionId, Position>;
+  /**
+   * For a position's send, what the index counts for each recipient
+   * {@link Message.counted} names, read in the send's transaction; a
+   * person's send reads none, since a person's sends are not limited.
+   */
+  readonly counts?: SendCounts;
 };
 
 type Decision = Result<readonly MessageEvent[], SendRefusal>;
@@ -256,6 +298,25 @@ export class Message {
     return [...new Set(named)];
   }
 
+  /**
+   * The recipients whose counts a send reads, each as it addresses them, a
+   * session under its position; none for a person's send, which is not
+   * limited and counts towards no bound.
+   */
+  static counted(command: SendMessage): readonly CountedRecipient[] {
+    if (command.sender.kind === "person") return [];
+    const { to } = command;
+    switch (to.kind) {
+      case "position":
+      case "session":
+        return [{ kind: "position", position: to.position }];
+      case "person_role":
+        return [{ kind: "person_role", role: to.role }];
+      default:
+        return unreachable(to);
+    }
+  }
+
   /** Whether a person is a party to a send, so its topology's role bindings are read. */
   static namesPerson(command: SendMessage): boolean {
     return command.sender.kind === "person" || command.to.kind === "person_role";
@@ -271,7 +332,10 @@ export class Message {
    * (see {@link judgedSend}); then the check; then, for a session addressed,
    * whether it holds its position, after the check so a sender the check
    * refuses learns nothing of the position's bindings; then the body and the
-   * reference. A refused send stores nothing.
+   * reference; then, for a position's send, the limits on sending, last, so
+   * a send refused for anything else is told that and not a limit, and a
+   * session at a limit learns nothing it could not learn otherwise. A
+   * refused send stores nothing, and so counts towards no bound.
    *
    * Takes a new id from the context for each delivery, recorded in the
    * event, so the policy that creates them reads them from it.
@@ -309,6 +373,8 @@ export class Message {
     if (reference !== undefined && !isMessageReference(reference)) {
       return refuse({ code: "message_reference_invalid" });
     }
+    const limited = judgedLimits(command, { reading, judged: judged.value, now: context.now });
+    if (!limited.ok) return refuse(limited.error);
 
     const payload: MessageStoredPayload = {
       sender,
@@ -353,6 +419,78 @@ export class Message {
         return unreachable(event.type);
     }
   }
+}
+
+/**
+ * Whether a position's send passes the limits on sending, judged on the
+ * counts read for it at the send's time. Each position recipient is given
+ * how the sender stands to it at the version the send is judged at: whether
+ * the sender may direct it and it may not direct the sender back, the case
+ * in which the pair's day never refuses a directive. A person's send passes
+ * without being judged.
+ *
+ * Throws when a position's send was read no counts, or a person's was, or
+ * when the counts name other recipients than {@link Message.counted} does:
+ * each a bug in the handler that reads them.
+ */
+function judgedLimits(
+  command: SendMessageAs,
+  given: {
+    readonly reading: SendReading;
+    readonly judged: { readonly source: AuthoritySource; readonly send: Send };
+    readonly now: Instant;
+  },
+): Result<undefined, SendLimitReached> {
+  const { reading, judged, now } = given;
+  if (command.sender.kind === "person") {
+    if (reading.counts !== undefined) throw new Error("A person's send was read counts, though it is not limited");
+    return ok(undefined);
+  }
+  const { counts } = reading;
+  if (counts === undefined) throw new Error("A position's send was read no counts to judge");
+  const expected = Message.counted(command);
+  const named = counts.recipients;
+  if (
+    named.length !== expected.length ||
+    named.some((read, index) => {
+      const wanted = expected[index];
+      return (
+        wanted === undefined ||
+        (read.kind === "position"
+          ? wanted.kind !== "position" || wanted.position !== read.position
+          : wanted.kind !== "person_role" || wanted.role !== read.role)
+      );
+    })
+  ) {
+    throw new Error("The counts read for a send name other recipients than the send addresses");
+  }
+  const recipients: readonly RecipientCounts[] = named.map((read) =>
+    read.kind === "position" ? { ...read, directing: directingOf(judged) } : read,
+  );
+  return judgeSend({
+    kind: command.kind,
+    recipients,
+    deliveries: counts.deliveries,
+    at: now,
+    limits: SEND_LIMITS,
+  });
+}
+
+/**
+ * How a position sender stands to the position it sends to, by the grants of
+ * the version the send is judged at: one way when the sender may direct it
+ * and it may not direct the sender back. The send has one recipient today,
+ * the one the check judged.
+ */
+function directingOf(judged: { readonly source: AuthoritySource; readonly send: Send }): Directing {
+  const { source, send } = judged;
+  const { sender, recipient } = send;
+  if (sender.kind !== "position" || recipient.kind !== "position") {
+    throw new Error("Directing was asked of a send that is not from a position to a position");
+  }
+  const directs = authoriseSend(source, { sender, recipient, kind: "direct" }).ok;
+  const directedBack = authoriseSend(source, { sender: recipient, recipient: sender, kind: "direct" }).ok;
+  return directs && !directedBack ? "directs_one_way" : "not_one_way";
 }
 
 /** The sender as the authority check sees it, from loaded state alone, or why it may not send. */
