@@ -3,21 +3,33 @@
 // clear the screen, as a command to itself, so a sender could otherwise
 // rewrite what the reader sees. Some characters that are not controls do as
 // much harm in another way (#130): U+2028 and U+2029 end a line in some
-// readers; the bidi embeddings, overrides and isolates make a line read in
-// another order than it is; and the tag characters cannot be seen by a person
-// but are read by an agent. Each is shown as `\xHH`, `\uHHHH` or `\u{HHHHH}`
-// instead. The bidi marks (U+200E, U+200F, U+061C) and the joiners (U+200C,
-// U+200D) are left: ordinary text in several scripts, and most compound emoji,
-// need them, and none reorders a line on its own. A few flag emoji are built
-// from tag characters and print as escapes, which the owners accepted.
+// readers, and every character Unicode calls ignorable by default
+// (`\p{Default_Ignorable_Code_Point}`) is one a reader is not meant to see,
+// among them the bidi embeddings, overrides and isolates, which make a line
+// read in another order than it is, the tag characters, which a person cannot
+// see and an agent can read, the zero-width space, the word joiner, the byte
+// order mark, the soft hyphen, the variation selectors and the fillers. Each is
+// shown as `\xHH`, `\uHHHH` or `\u{HHHHH}` instead. The owners named the
+// property, which moves with Unicode, rather than a list. Left as they are, by
+// name: the bidi marks (U+061C, U+200E, U+200F) and the joiners (U+200C,
+// U+200D), which ordinary text in several scripts and most compound emoji need
+// and none of which reorders a line on its own, and U+FE0E and U+FE0F, which
+// choose a symbol's text or emoji form. A few flag emoji built from tag
+// characters, and the rare ideographs and scripts that use the other variation
+// selectors, print with escapes, which the owners accepted. This makes hiding
+// text harder; a sender can still hide a message in a pattern of the
+// characters left alone.
 
-// What is escaped beside the controls: line and paragraph separators, bidi
-// embeddings, overrides and isolates, and tag characters.
-const NOT_CONTROLS = "\u2028\u2029\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}";
+// The characters of the property left as they are, by name.
+const LEFT_BY_NAME = "\\u061c\\u200c-\\u200f\\ufe0e\\ufe0f";
 
-// Control characters (C0, DEL and C1) and the others above; and the same without a tab and a newline.
-const ANY_ESCAPED = new RegExp(`[\\p{Cc}${NOT_CONTROLS}]`, "gu");
-const ESCAPED_BUT_TAB_AND_NEWLINE = new RegExp(`[^\\P{Cc}\\t\\n]|[${NOT_CONTROLS}]`, "gu");
+// What is escaped: the controls (C0, DEL and C1), the separators and the
+// property, but for the characters left by name.
+const ESCAPABLE = "\\p{Cc}\\u2028\\u2029\\p{Default_Ignorable_Code_Point}";
+
+// Every character above; and the same without a tab and a newline.
+const ANY_ESCAPED = new RegExp(`(?![${LEFT_BY_NAME}])[${ESCAPABLE}]`, "gu");
+const ESCAPED_BUT_TAB_AND_NEWLINE = new RegExp(`(?![\\t\\n${LEFT_BY_NAME}])[${ESCAPABLE}]`, "gu");
 
 /** A line with every character above shown, so none can end it, reorder it or add a line that reads as one of ours. */
 export function visibleLine(text: string): string {
@@ -42,9 +54,10 @@ function hex4(code: number): string {
   return code.toString(16).padStart(4, "0");
 }
 
-// What JSON.stringify leaves as it is of the characters above: DEL, C1 and the
-// rest, since it escapes C0 alone.
-const LEFT_BY_JSON = new RegExp(`[\\u007f-\\u009f${NOT_CONTROLS}]`, "gu");
+// What JSON.stringify leaves as it is of the characters above: all but C0,
+// which it escapes in a string itself, and whose only use outside one is the
+// newlines of an indented value.
+const LEFT_BY_JSON = new RegExp(`(?![\\u0000-\\u001f${LEFT_BY_NAME}])[${ESCAPABLE}]`, "gu");
 
 /**
  * A value as JSON with every character `visibleLine` shows escaped:

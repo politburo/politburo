@@ -33,8 +33,20 @@ import { run, serverCommandNames, takesOption } from "../run/run.ts";
 // hook added later fails here until it has a scenario.
 
 /** The characters the rule escapes, one of each kind, at the end of every string an answer's schema still reads. */
-const HOSTILE = "\u001b]0;x\u0007\u009b2J\u007f\u2028\u2029\u202e\u2066\u{e0041}";
-const RAW = ["\u001b", "\u0007", "\u009b", "\u007f", "\u2028", "\u2029", "\u202e", "\u2066", "\u{e0041}"];
+const HOSTILE = "\u001b]0;x\u0007\u009b2J\u007f\u2028\u2029\u202e\u2066\u{e0041}\u200b\ufe00";
+const RAW = [
+  "\u001b",
+  "\u0007",
+  "\u009b",
+  "\u007f",
+  "\u2028",
+  "\u2029",
+  "\u202e",
+  "\u2066",
+  "\u{e0041}",
+  "\u200b",
+  "\ufe00",
+];
 
 const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
