@@ -36,10 +36,10 @@ function wranglerBin(folder: string): string {
   return join(dirname(manifestPath), command);
 }
 
-/** Runs Wrangler in `cwd`, showing its output on standard error as it comes, and keeps its streams for the command to read. */
+/** Runs Wrangler in `cwd`, showing its output on standard error as it comes when `show` is true, and keeps its streams for the command to read. */
 function wrangler(
   args: readonly string[],
-  { cwd, input }: { readonly cwd: string; readonly input?: string },
+  { cwd, input, show }: { readonly cwd: string; readonly input?: string; readonly show: boolean },
 ): Promise<WranglerRun> {
   return new Promise((resolve, reject) => {
     // Found at each call, not when the command starts, so a usage error is told where no Wrangler is installed.
@@ -50,7 +50,7 @@ function wrangler(
     const stdout: Buffer[] = [];
     const take = (chunk: Buffer): void => {
       out.push(chunk);
-      process.stderr.write(chunk);
+      if (show) process.stderr.write(chunk);
     };
     child.stdout.on("data", (chunk: Buffer) => {
       stdout.push(chunk);

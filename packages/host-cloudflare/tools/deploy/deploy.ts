@@ -42,7 +42,7 @@ type Kept = {
   readonly ownerTokenFile?: string;
 };
 
-/** Wrangler's exit code, its two streams together as a person saw them, and its standard output alone, which holds what a command asked to print as JSON. */
+/** Wrangler's exit code, its two streams together as it wrote them, and its standard output alone, which holds what a command asked to print as JSON. */
 export type WranglerRun = { readonly code: number; readonly out: string; readonly stdout: string };
 
 /** What the command reaches beyond its own code, so a test gives each its own. */
@@ -56,13 +56,14 @@ export type DeployIo = {
   readonly out: (line: string) => void;
   readonly err: (line: string) => void;
   /**
-   * Runs Wrangler with `args` in the folder `cwd`, with `input` on its standard input. Wrangler reads a
-   * configuration and `.env` files from the folder it runs in, so every call runs in a folder of the
-   * deployment's own and names its settings with `--config`, never the folder the command was started in.
+   * Runs Wrangler with `args` in the folder `cwd`, with `input` on its standard input, and shows its output
+   * as it comes only when `show` is true. Wrangler reads a configuration and `.env` files from the folder it
+   * runs in, so every call runs in a folder of the deployment's own and names its settings with `--config`,
+   * never the folder the command was started in.
    */
   readonly wrangler: (
     args: readonly string[],
-    run: { readonly cwd: string; readonly input?: string },
+    run: { readonly cwd: string; readonly input?: string; readonly show: boolean },
   ) => Promise<WranglerRun>;
   readonly fetch: (
     url: string,
@@ -77,13 +78,64 @@ const OPTIONS = {
   "owner-person-id": { type: "string" },
   "hold-limit-ms": { type: "string" },
   "owner-token-file": { type: "string" },
+  "tell-webhook-file": { type: "string" },
   "dry-run": { type: "boolean" },
   older: { type: "boolean" },
   "take-over": { type: "boolean" },
+  "show-wrangler": { type: "boolean" },
+  help: { type: "boolean" },
 } as const;
 
-const USAGE = `usage: deploy --name <worker> [--domain <host>] [--owner-person-id <id>] [--hold-limit-ms <ms>]
-              [--owner-token-file <path>] [--dry-run] [--older] [--take-over]`;
+/**
+ * A line of help for each option, typed over the options parsed, so an option added without its line does
+ * not compile, and the usage line and the help both follow from this table.
+ */
+const HELP: { readonly [Option in keyof typeof OPTIONS]: { readonly value?: string; readonly line: string } } = {
+  name: { value: "<worker>", line: "The Worker's name in your account: lowercase letters, digits and hyphens." },
+  domain: {
+    value: "<host>",
+    line: "Serve it on a domain of your own, a zone in the same account, not the account's workers.dev address.",
+  },
+  "owner-person-id": {
+    value: "<id>",
+    line: "The person id the owner token stands for: owner, unless you give another.",
+  },
+  "hold-limit-ms": { value: "<ms>", line: "How long a receive is held, from 1000 to 300000 milliseconds." },
+  "owner-token-file": {
+    value: "<path>",
+    line: "Keep the owner token in this file, or take one kept there, instead of beside the settings.",
+  },
+  "tell-webhook-file": {
+    value: "<path>",
+    line: "Set TELL_WEBHOOK_URL from this file, a chat webhook's https: address, to tell a person of mail nobody asks for.",
+  },
+  "dry-run": { line: "Build the Worker without deploying it. Needs no account, and keeps nothing." },
+  older: { line: "Deploy a version older than the one last deployed." },
+  "take-over": { line: "Deploy over a Worker of that name that this machine keeps nothing of." },
+  "show-wrangler": { line: "Show Wrangler's own output as it runs, not only for a step that fails." },
+  help: { line: "Print this help." },
+};
+
+const USAGE = `usage: deploy --name <worker> ${Object.entries(HELP)
+  .filter(([option]) => option !== "name")
+  .map(([option, { value }]) => `[--${option}${value === undefined ? "" : ` ${value}`}]`)
+  .join(" ")}`;
+
+/** The help `--help` prints: the usage line, what the command does, and each option with its line. */
+function helpText(): string {
+  const named = Object.entries(HELP).map(
+    ([option, { value, line }]) => [`--${option}${value === undefined ? "" : ` ${value}`}`, line] as const,
+  );
+  const width = Math.max(...named.map(([option]) => option.length));
+  return [
+    USAGE,
+    "",
+    "Deploys the Worker this package holds to your Cloudflare account, with Wrangler, and keeps its settings",
+    "in politburo/<worker> under $XDG_CONFIG_HOME when that is an absolute path, and under ~/.config otherwise.",
+    "",
+    ...named.map(([option, line]) => `  ${option.padEnd(width)}  ${line}`),
+  ].join("\n");
+}
 
 /** Invocation logs off, as the example deployment's file explains: the platform's record of each call would keep its URL and headers. */
 const OBSERVABILITY = { enabled: true, logs: { enabled: true, invocation_logs: false } } as const;
@@ -96,6 +148,8 @@ const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2
 const OWNER_TOKEN = /^[\x21-\x7e]{32,}$/;
 /** A person id as the core takes one. */
 const PERSON_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+/** A webhook's address as the command sets one: visible ASCII, and a URL whose scheme is `https:`, which the Worker also checks before each telling. */
+const WEBHOOK = /^[\x21-\x7e]+$/;
 /** An address the Worker answers at, as a deploy keeps one: `https://` and a host, nothing after. */
 const ADDRESS = /^https:\/\/[a-z0-9.-]+$/;
 /** The bounds the Worker takes for its hold limit, `HOLD_LIMIT_MIN` and `HOLD_LIMIT_MAX` in the host's source. */
@@ -108,6 +162,8 @@ type Progress = {
   readonly worker: "absent" | "earlier" | "deployed";
   readonly deploymentSecret: boolean;
   readonly ownerToken: boolean;
+  /** Whether the address given with --tell-webhook-file is set, or none was given. */
+  readonly tellWebhook: "not_given" | "unset" | "set";
 };
 
 /** How long the command waits for the Worker to say which version it runs. */
@@ -116,11 +172,22 @@ export const VERSION_WAIT_MS = 10_000;
 /** Runs the command and returns its exit code: 0 done, 1 refused or failed, 2 a usage error. */
 export async function deploy(io: DeployIo): Promise<number> {
   const parsed = parse(io.args);
-  if (typeof parsed === "string") {
-    io.err(parsed);
+  if (parsed.kind === "usage_error") {
+    io.err(parsed.message);
     io.err(USAGE);
     return 2;
   }
+  if (parsed.kind === "help") {
+    io.out(helpText());
+    return 0;
+  }
+  return deployWith({ io, parsed });
+}
+
+async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly parsed: Options }): Promise<number> {
+  // Wrangler's own output is shown as it runs only when asked for; otherwise it is kept, and printed for a
+  // step that fails, so a run that works says only its own few lines.
+  const shown = parsed.showWrangler;
   const { name } = parsed;
   const folder = join(io.home, name);
   const keptPath = join(folder, "deployment.json");
@@ -149,7 +216,7 @@ export async function deploy(io: DeployIo): Promise<number> {
     ...(before?.ownerTokenFile === undefined ? {} : { ownerTokenFile: before.ownerTokenFile }),
   };
 
-  if (parsed.dryRun) return dryRun(io, kept);
+  if (parsed.dryRun) return dryRun({ io, kept, shown });
 
   // The token's file is read or written only once the Worker is deployed, so a file that cannot be is
   // refused here, before anything is, and not as a fault after the deploy. The deployment's own folder
@@ -171,6 +238,13 @@ export async function deploy(io: DeployIo): Promise<number> {
     io.err(tokenRefusal);
     return 1;
   }
+  // Read now, so a file that holds no address is refused before anything is deployed. The address is a
+  // credential: it goes to Wrangler on standard input alone, and neither it nor the file's path is kept.
+  const webhook = parsed.tellWebhookFile === undefined ? undefined : readWebhook(resolve(parsed.tellWebhookFile));
+  if (webhook?.kind === "refused") {
+    io.err(webhook.message);
+    return 1;
+  }
 
   if (before?.version !== undefined && compareReleaseVersions(io.version, before.version) < 0 && !parsed.older) {
     io.err(
@@ -189,10 +263,10 @@ export async function deploy(io: DeployIo): Promise<number> {
     return 1;
   }
   try {
-    const secrets = await listSecrets(io, kept);
+    const secrets = await listSecrets({ io, kept, shown });
     if (secrets.kind === "failed") {
       io.err(`Wrangler could not list the Worker's secrets, so whether a Worker named ${name} exists is unknown:`);
-      io.err(secrets.out);
+      if (!shown) io.err(secrets.out);
       return 1;
     }
     if (before === undefined && secrets.kind === "listed" && !parsed.takeOver) {
@@ -221,10 +295,11 @@ export async function deploy(io: DeployIo): Promise<number> {
       worker: secrets.kind === "listed" ? "earlier" : "absent",
       deploymentSecret: set.has("DEPLOYMENT_SECRET"),
       ownerToken: set.has("OWNER_TOKEN"),
+      tellWebhook: webhook === undefined ? "not_given" : "unset",
     };
     const fail = (what: string, detail: string): number => {
       io.err(what);
-      if (detail !== "") io.err(detail);
+      if (!shown && detail !== "") io.err(detail);
       io.err(leftBehind({ progress, keptPath, tokenPath }));
       return 1;
     };
@@ -240,7 +315,7 @@ export async function deploy(io: DeployIo): Promise<number> {
     // A fault from here on, such as Wrangler that cannot be started, still says what exists before it ends the run.
     try {
       const config = writeConfig({ io, folder, kept });
-      const inFolder = { cwd: folder };
+      const inFolder = { cwd: folder, show: shown };
       const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
       if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
       progress = { ...progress, worker: "deployed" };
@@ -279,6 +354,15 @@ export async function deploy(io: DeployIo): Promise<number> {
           `OWNER_TOKEN was already set, and ${tokenPath} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
         );
       }
+      if (webhook !== undefined) {
+        // Set on every run that gives it, so a later run with another file replaces the address.
+        const put = await io.wrangler(["secret", "put", "TELL_WEBHOOK_URL", "--name", name, "--config", config], {
+          ...inFolder,
+          input: webhook.address,
+        });
+        if (put.code !== 0) return fail("Wrangler did not set TELL_WEBHOOK_URL:", put.out);
+        progress = { ...progress, tellWebhook: "set" };
+      }
 
       // The token's file is named only when it holds the token: a token set before and kept elsewhere is not in it.
       const tokenKept = existsSync(tokenPath);
@@ -286,6 +370,13 @@ export async function deploy(io: DeployIo): Promise<number> {
       io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenPath}` : ""}.`);
       io.out(
         `Next, apply a topology with @politburo/cli, with POLITBURO_URL=${at ?? "<the Worker's address>"} and POLITBURO_OWNER_TOKEN holding ${tokenKept ? "the token in that file" : "the owner token"}.`,
+      );
+      io.out(
+        webhook !== undefined
+          ? "TELL_WEBHOOK_URL is set to the address in that file, so a person is told in its chat channel of mail that waits with no session asking for it."
+          : set.has("TELL_WEBHOOK_URL")
+            ? "A person is told in a chat channel through the TELL_WEBHOOK_URL set before; --tell-webhook-file <path> replaces it."
+            : "A person can be told in a chat channel of mail that waits with no session asking for it: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
       );
       return 0;
     } catch (error) {
@@ -346,15 +437,23 @@ function takeLock({ folder, name }: { readonly folder: string; readonly name: st
   };
 }
 
-async function dryRun(io: DeployIo, kept: Kept): Promise<number> {
+async function dryRun({
+  io,
+  kept,
+  shown,
+}: {
+  readonly io: DeployIo;
+  readonly kept: Kept;
+  readonly shown: boolean;
+}): Promise<number> {
   // Nothing is kept: the settings go to a folder of their own, removed after.
   const scratch = mkdtempSync(join(tmpdir(), "politburo-deploy-"));
   try {
     const config = writeConfig({ io, folder: scratch, kept });
-    const built = await io.wrangler(["deploy", "--dry-run", "--config", config], { cwd: scratch });
+    const built = await io.wrangler(["deploy", "--dry-run", "--config", config], { cwd: scratch, show: shown });
     if (built.code !== 0) {
       io.err("Wrangler did not build the Worker:");
-      io.err(built.out);
+      if (!shown) io.err(built.out);
       return 1;
     }
     io.out(`Built @politburo/host-cloudflare ${io.version} as ${kept.name}, without deploying it.`);
@@ -370,45 +469,83 @@ type Options = {
   readonly ownerPersonId?: string;
   readonly holdLimitMs?: number;
   readonly ownerTokenFile?: string;
+  readonly tellWebhookFile?: string;
   readonly dryRun: boolean;
   readonly older: boolean;
   readonly takeOver: boolean;
+  readonly showWrangler: boolean;
 };
 
-function parse(args: readonly string[]): Options | string {
-  if (args[0] !== "deploy") return "The one command is deploy.";
+type Parsed =
+  | ({ readonly kind: "options" } & Options)
+  | { readonly kind: "help" }
+  | { readonly kind: "usage_error"; readonly message: string };
+
+function parse(args: readonly string[]): Parsed {
+  const refused = (message: string): Parsed => ({ kind: "usage_error", message });
+  // A newcomer's first try: `--help` alone, as well as `deploy --help`.
+  if (args.length === 1 && args[0] === "--help") return { kind: "help" };
+  if (args[0] !== "deploy") return refused("The one command is deploy.");
   let values: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; args: string[] }>>["values"];
   try {
     ({ values } = parseArgs({ args: args.slice(1), options: OPTIONS, strict: true, allowPositionals: false }));
   } catch {
     // parseArgs repeats what it was given, which may be a token pasted in the wrong place.
-    return "The command line is not one deploy reads.";
+    return refused("The command line is not one deploy reads.");
   }
+  if (values.help === true) return { kind: "help" };
   const { name, domain } = values;
   const person = values["owner-person-id"];
   const hold = values["hold-limit-ms"];
   const tokenFile = values["owner-token-file"];
-  if (name === undefined) return "Give --name, the Worker's name.";
+  const webhookFile = values["tell-webhook-file"];
+  if (name === undefined) return refused("Give --name, the Worker's name.");
   if (!WORKER_NAME.test(name))
-    return "--name is not a Worker's name: lowercase letters, digits and hyphens, at most 63.";
+    return refused("--name is not a Worker's name: lowercase letters, digits and hyphens, at most 63.");
   if (domain !== undefined && !DOMAIN.test(domain))
-    return "--domain is not a host name, such as politburo.example.org.";
-  if (person !== undefined && !PERSON_ID.test(person)) return "--owner-person-id is not a person id.";
+    return refused("--domain is not a host name, such as politburo.example.org.");
+  if (person !== undefined && !PERSON_ID.test(person)) return refused("--owner-person-id is not a person id.");
   const holdLimitMs = hold === undefined ? undefined : /^\d+$/.test(hold) ? Number(hold) : Number.NaN;
   if (holdLimitMs !== undefined && !(holdLimitMs >= HOLD_LIMIT.min && holdLimitMs <= HOLD_LIMIT.max)) {
-    return "--hold-limit-ms is a number of milliseconds from 1000 to 300000.";
+    return refused("--hold-limit-ms is a number of milliseconds from 1000 to 300000.");
   }
-  if (values.older === true && values["dry-run"] === true) return "--older deploys; --dry-run does not.";
+  if (values.older === true && values["dry-run"] === true) return refused("--older deploys; --dry-run does not.");
+  if (webhookFile !== undefined && values["dry-run"] === true)
+    return refused("--tell-webhook-file sets a secret; --dry-run sets none.");
   return {
+    kind: "options",
     name,
     ...(domain === undefined ? {} : { domain }),
     ...(person === undefined ? {} : { ownerPersonId: person }),
     ...(holdLimitMs === undefined ? {} : { holdLimitMs }),
     ...(tokenFile === undefined ? {} : { ownerTokenFile: tokenFile }),
+    ...(webhookFile === undefined ? {} : { tellWebhookFile: webhookFile }),
     dryRun: values["dry-run"] === true,
     older: values.older === true,
     takeOver: values["take-over"] === true,
+    showWrangler: values["show-wrangler"] === true,
   };
+}
+
+type Webhook =
+  | { readonly kind: "address"; readonly address: string }
+  | { readonly kind: "refused"; readonly message: string };
+
+/**
+ * The webhook's address held in `path`, trimmed. A refusal names the file and never what it holds, which
+ * may be a credential put in the wrong file or an address cut short.
+ */
+function readWebhook(path: string): Webhook {
+  if (!existsSync(path)) return { kind: "refused", message: `${path} does not exist, so it holds no webhook address.` };
+  if (!statSync(path).isFile())
+    return { kind: "refused", message: `${path} is not a file, so it holds no webhook address.` };
+  const address = readFileSync(path, "utf8").trim();
+  return WEBHOOK.test(address) && URL.canParse(address) && new URL(address).protocol === "https:"
+    ? { kind: "address", address }
+    : {
+        kind: "refused",
+        message: `${path} does not hold a webhook address: one line, an https: address and nothing else.`,
+      };
 }
 
 /**
@@ -532,13 +669,22 @@ type Secrets =
  * list is read from standard output alone, where a warning Wrangler prints on
  * its error stream cannot come before it.
  */
-async function listSecrets(io: DeployIo, kept: Kept): Promise<Secrets> {
+async function listSecrets({
+  io,
+  kept,
+  shown,
+}: {
+  readonly io: DeployIo;
+  readonly kept: Kept;
+  readonly shown: boolean;
+}): Promise<Secrets> {
   const scratch = mkdtempSync(join(tmpdir(), "politburo-deploy-"));
   let listed: WranglerRun;
   try {
     const config = writeConfig({ io, folder: scratch, kept });
     listed = await io.wrangler(["secret", "list", "--name", kept.name, "--format", "json", "--config", config], {
       cwd: scratch,
+      show: shown,
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -627,6 +773,7 @@ function leftBehind({
     }[progress.worker],
     `DEPLOYMENT_SECRET ${is(progress.deploymentSecret)} set.`,
     `OWNER_TOKEN ${is(progress.ownerToken)} set${existsSync(tokenPath) ? `, and its token is kept in ${tokenPath}` : ""}.`,
+    ...(progress.tellWebhook === "not_given" ? [] : [`TELL_WEBHOOK_URL ${is(progress.tellWebhook === "set")} set.`]),
     "Run the same command again to finish.",
   ].join(" ");
 }

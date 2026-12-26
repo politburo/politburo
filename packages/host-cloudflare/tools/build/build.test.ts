@@ -102,6 +102,12 @@ describe("the host's package", () => {
     );
     expect(Reflect.get(Object(usage), "code")).toBe(2);
     expect(String(Reflect.get(Object(usage), "stderr"))).toContain("The one command is deploy.");
+    // A newcomer's first try lists the options and ends with 0, again needing no Wrangler.
+    const help = await run(process.execPath, [join(out, BUILT_COMMAND), "deploy", "--help"], {
+      env: { PATH: "", HOME: home },
+    });
+    expect(help.stdout).toContain("--tell-webhook-file <path>");
+    expect(help.stderr).toBe("");
   });
 
   it("locks Wrangler's tree as the lockfile resolves it, with each command npm must link", () => {

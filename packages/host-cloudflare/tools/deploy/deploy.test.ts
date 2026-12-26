@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/receive-hold/receive-hold.ts";
 import { configHome, type DeployIo, deploy, VERSION_WAIT_MS, type WranglerRun } from "./deploy.ts";
@@ -31,6 +31,7 @@ type Call = {
   readonly args: readonly string[];
   readonly input?: string;
   readonly cwd: string;
+  readonly show: boolean;
   readonly kept: boolean;
   readonly token: boolean;
 };
@@ -76,12 +77,13 @@ async function run(options: {
     version: options.version ?? "1.2.0",
     out: (line) => out.push(line),
     err: (line) => err.push(line),
-    wrangler: async (args, { cwd, input }) => {
+    wrangler: async (args, { cwd, input, show }) => {
       const name = "my-team";
       calls.push({
         args,
         ...(input === undefined ? {} : { input }),
         cwd,
+        show,
         kept: existsSync(join(at.home, name, "deployment.json")),
         token: existsSync(join(at.home, name, "owner-token")),
       });
@@ -813,5 +815,253 @@ describe("where deployments are kept", () => {
     expect(configHome({ XDG_CONFIG_HOME: "/x/config" }, "/home/a")).toBe("/x/config/politburo");
     expect(configHome({ XDG_CONFIG_HOME: "relative" }, "/home/a")).toBe("/home/a/.config/politburo");
     expect(configHome({}, "/home/a")).toBe("/home/a/.config/politburo");
+  });
+});
+
+describe("help", () => {
+  const OPTIONS = [
+    "--name <worker>",
+    "--domain <host>",
+    "--owner-person-id <id>",
+    "--hold-limit-ms <ms>",
+    "--owner-token-file <path>",
+    "--tell-webhook-file <path>",
+    "--dry-run",
+    "--older",
+    "--take-over",
+    "--show-wrangler",
+    "--help",
+  ];
+
+  it.each([[["--help"]], [["deploy", "--help"]], [["deploy", "--name", "my-team", "--help"]]])(
+    "%j prints the usage line and every option with a line of its own, and ends with 0",
+    async (args) => {
+      const result = await run({ args });
+      expect(result.code).toBe(0);
+      expect(result.err).toEqual([]);
+      expect(result.calls).toEqual([]);
+      const lines = result.out.join("\n").split("\n");
+      expect(lines[0]).toMatch(/^usage: deploy --name <worker> /);
+      for (const option of OPTIONS) {
+        const line = lines.find((each) => each.trimStart().startsWith(`${option}  `));
+        expect(line, option).toMatch(/\S+\s{2,}\S.*\.$/);
+      }
+      expect(lines.filter((line) => line.trimStart().startsWith("--"))).toHaveLength(OPTIONS.length);
+    },
+  );
+
+  it("names every option in the usage line a usage error prints", async () => {
+    const result = await run({ args: ["deploy"] });
+    for (const option of OPTIONS) expect(result.err[1]).toContain(option);
+  });
+});
+
+describe("Wrangler's own output", () => {
+  const WRANGLER_SAID = "Wrangler's own words, such as its notice about telemetry";
+  const saying = (args: readonly string[]): Answer => {
+    if (args[0] === "secret" && args[1] === "list") return { ...NO_WORKER, out: `${WRANGLER_SAID}\n${NO_WORKER.out}` };
+    if (args[0] === "deploy") return { code: 0, out: `${WRANGLER_SAID}\n${DEPLOYED.out}` };
+    return { code: 0, out: `${WRANGLER_SAID}\n✨ Success! Uploaded secret` };
+  };
+
+  it("is not shown for a run that works, which says only its own lines", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"], answer: saying });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls.map((call) => call.show)).toEqual([false, false, false, false]);
+    expect([...result.out, ...result.err].join("\n")).not.toContain(WRANGLER_SAID);
+    // The address is still read from what Wrangler said.
+    expect(result.kept.address).toBe("https://my-team.example-account.workers.dev");
+  });
+
+  it("is kept and printed for a step that fails", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team"],
+      answer: (args) => (args[0] === "deploy" ? { code: 1, out: `${WRANGLER_SAID}\nthe upload failed` } : saying(args)),
+    });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(`${WRANGLER_SAID}\nthe upload failed`);
+  });
+
+  it("is kept and printed when the dry run fails, and not shown when it works", async () => {
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--dry-run"],
+      answer: () => ({ code: 1, out: `${WRANGLER_SAID}\nthe build failed` }),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.err).toContain(`${WRANGLER_SAID}\nthe build failed`);
+    const built = await run({ args: ["deploy", "--name", "my-team", "--dry-run"], answer: saying });
+    expect(built.code).toBe(0);
+    expect(built.calls.map((call) => call.show)).toEqual([false]);
+    expect([...built.out, ...built.err].join("\n")).not.toContain(WRANGLER_SAID);
+  });
+
+  it("is shown as it runs with --show-wrangler, and then not printed a second time for a step that fails", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--show-wrangler"],
+      answer: (args) => (args[0] === "deploy" ? { code: 1, out: `${WRANGLER_SAID}\nthe upload failed` } : saying(args)),
+    });
+    expect(result.code).toBe(1);
+    expect(result.calls.map((call) => call.show)).toEqual([true, true]);
+    expect(result.err.join("\n")).not.toContain(WRANGLER_SAID);
+    expect(result.err[0]).toBe("Wrangler did not deploy the Worker:");
+    const listing = await run({
+      args: ["deploy", "--name", "my-team", "--show-wrangler"],
+      answer: () => ({ code: 1, out: `${WRANGLER_SAID}\nno login` }),
+    });
+    expect(listing.code).toBe(1);
+    expect(listing.err.join("\n")).not.toContain(WRANGLER_SAID);
+  });
+});
+
+describe("telling a person in a chat channel", () => {
+  const ADDRESS = "https://chat.example.org/hooks/T0123456789/B0123456789/abcdefghijklmnopqrstuvwx";
+
+  function webhookFile(at: { readonly home: string }, text: string): string {
+    const path = join(dirname(at.home), "webhook");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    return path;
+  }
+
+  it("sets TELL_WEBHOOK_URL from the file, on standard input, after the owner token, and keeps neither the address nor the path", async () => {
+    const at = folders();
+    const path = webhookFile(at, `${ADDRESS}\n`);
+    const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    const config = join(at.home, "my-team", "wrangler.json");
+    expect(result.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
+      "secret list --name",
+      "deploy --config " + config,
+      "secret put DEPLOYMENT_SECRET",
+      "secret put OWNER_TOKEN",
+      "secret put TELL_WEBHOOK_URL",
+    ]);
+    const put = result.calls[4];
+    expect(put?.args).toEqual(["secret", "put", "TELL_WEBHOOK_URL", "--name", "my-team", "--config", config]);
+    expect(put?.input).toBe(ADDRESS);
+    const kept = readFileSync(join(at.home, "my-team", "deployment.json"), "utf8");
+    expect(kept).not.toContain("webhook");
+    expect(kept).not.toContain("chat.example.org");
+    expect(result.out.at(-1)).toContain("TELL_WEBHOOK_URL is set");
+  });
+
+  it("prints no 16 characters of the address on either stream or in an argument, whether the run works or fails", async () => {
+    const at = folders();
+    const path = webhookFile(at, ADDRESS);
+    const worked = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+    const failed = await run({
+      args: ["deploy", "--name", "my-team", "--tell-webhook-file", path],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "put" && args[2] === "TELL_WEBHOOK_URL"
+          ? { code: 1, out: "✘ [ERROR] the secret was not taken" }
+          : args[0] === "secret" && args[1] === "list"
+            ? { code: 0, out: JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }]) }
+            : DEPLOYED,
+    });
+    expect([worked.code, failed.code]).toEqual([0, 1]);
+    const printed = [worked, failed]
+      .flatMap((result) => [...result.out, ...result.err, ...result.calls.flatMap((call) => call.args)])
+      .join("\n");
+    // The search finds what is printed: the Worker's name, which is no secret.
+    expect(printed).toContain("my-team");
+    for (let start = 0; start + 16 <= ADDRESS.length; start += 1)
+      expect(printed).not.toContain(ADDRESS.slice(start, start + 16));
+    expect(failed.err.join("\n")).toContain("TELL_WEBHOOK_URL is not set.");
+  });
+
+  it("sets it again on a later run with another file, replacing the address", async () => {
+    const at = folders();
+    await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", webhookFile(at, ADDRESS)], at });
+    const other = `${ADDRESS}-other`;
+    const later = await run({
+      args: ["deploy", "--name", "my-team", "--tell-webhook-file", webhookFile(at, other)],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: JSON.stringify([
+                { name: "DEPLOYMENT_SECRET" },
+                { name: "OWNER_TOKEN" },
+                { name: "TELL_WEBHOOK_URL" },
+              ]),
+            }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "✨ Success! Uploaded secret" },
+    });
+    expect(later.code, later.err.join("\n")).toBe(0);
+    expect(later.calls.filter((call) => call.args[1] === "put").map((call) => [call.args[2], call.input])).toEqual([
+      ["TELL_WEBHOOK_URL", other],
+    ]);
+  });
+
+  it("sets nothing without the option, and says in its last line which option would", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    expect(result.calls.some((call) => call.args[2] === "TELL_WEBHOOK_URL")).toBe(false);
+    expect(result.out.at(-1)).toBe(
+      "A person can be told in a chat channel of mail that waits with no session asking for it: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
+    );
+  });
+
+  it("says, without the option, that an address set before stays and how to replace it", async () => {
+    const result = await run({
+      args: ["deploy", "--name", "my-team", "--take-over"],
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? {
+              code: 0,
+              out: JSON.stringify([
+                { name: "DEPLOYMENT_SECRET" },
+                { name: "OWNER_TOKEN" },
+                { name: "TELL_WEBHOOK_URL" },
+              ]),
+            }
+          : DEPLOYED,
+    });
+    expect(result.code, result.err.join("\n")).toBe(0);
+    expect(result.calls.some((call) => call.args[2] === "TELL_WEBHOOK_URL")).toBe(false);
+    expect(result.out.at(-1)).toContain("--tell-webhook-file <path> replaces it");
+  });
+
+  it.each([
+    ["an http: address", "http://chat.example.org/hooks/abcdefghijklmnop"],
+    ["an empty file", ""],
+    ["text that is no URL", "abcdefghijklmnopqrstuvwxyz0123456789"],
+    ["two lines", `${ADDRESS}\n${ADDRESS}`],
+    ["an address with a space", "https://chat.example.org/hooks/abc defghijklmnop"],
+  ])("refuses %s before calling Wrangler, saying nothing of what the file holds", async (_, text) => {
+    const at = folders();
+    const path = webhookFile(at, text);
+    const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+    expect(result.code).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.err).toEqual([
+      `${path} does not hold a webhook address: one line, an https: address and nothing else.`,
+    ]);
+    for (let start = 0; start + 16 <= text.length; start += 1)
+      expect(result.err.join("\n")).not.toContain(text.slice(start, start + 16));
+  });
+
+  it("refuses a file that does not exist, or a folder, before calling Wrangler", async () => {
+    const at = folders();
+    const missing = join(dirname(at.home), "no-such-file");
+    const folder = at.packageFolder;
+    for (const [path, said] of [
+      [missing, "does not exist"],
+      [folder, "is not a file"],
+    ] as const) {
+      const result = await run({ args: ["deploy", "--name", "my-team", "--tell-webhook-file", path], at });
+      expect(result.code).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.err[0]).toBe(`${path} ${said}, so it holds no webhook address.`);
+    }
+  });
+
+  it("is a usage error beside --dry-run, which sets no secret", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--dry-run", "--tell-webhook-file", "x"] });
+    expect(result.code).toBe(2);
+    expect(result.err[0]).toBe("--tell-webhook-file sets a secret; --dry-run sets none.");
   });
 });
