@@ -252,7 +252,14 @@ describe("the deploy command's first run", () => {
     // The list runs before anything is kept, from settings in a folder removed after it.
     expect(list?.args.at(-1)).toBe(join(list?.cwd ?? "", "wrangler.json"));
     expect(existsSync(list?.cwd ?? folder)).toBe(false);
-    expect(rest.map((call) => call.cwd)).toEqual(rest.map(() => folder));
+    // The rest read the deployment's settings, but run in one empty folder, removed after them, so a .env
+    // beside the deployment is not read.
+    const [deploy] = rest;
+    expect(rest.map((call) => call.args.at(-1))).toEqual(rest.map(() => join(folder, "wrangler.json")));
+    expect(deploy?.cwd).not.toBe(folder);
+    expect(deploy?.cwd).not.toBe(list?.cwd);
+    expect(rest.map((call) => call.cwd)).toEqual(rest.map(() => deploy?.cwd));
+    expect(existsSync(deploy?.cwd ?? folder)).toBe(false);
   });
 
   it("reads the secrets' list from Wrangler's standard output alone, so a warning on its error stream changes nothing", async () => {
@@ -502,7 +509,7 @@ describe("the deploy command's first run", () => {
     expect(again.kept.address).toBe("https://my-team.other-account.workers.dev");
     expect(again.out.join("\n")).toContain("at https://my-team.other-account.workers.dev.");
     expect(again.out.filter((said) => said.includes(line))).toEqual([
-      `A Worker named my-team was deployed from this home before, as ${again.at.home}/my-team/deployment.json records, and the account has none of that name now, so a new one is made.`,
+      `A Worker named my-team was deployed from this home before, as ${again.at.home}/my-team/deployment.json records, and the account has none of that name now, so a new one is made. A login to another account than before is the likely cause, and the Worker before then still runs there. The new one starts with no workspaces and a new DEPLOYMENT_SECRET, so no session of the one before can use it.`,
     ]);
     // The new Worker is deployed and given both secrets, as on a first run.
     expect(again.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
@@ -524,6 +531,60 @@ describe("the deploy command's first run", () => {
     });
     expect(listed.code, listed.err.join("\n")).toBe(0);
     expect(listed.out.join("\n")).not.toContain(line);
+  });
+
+  it("keeps no address for a Worker made again whose deploy fails, so the next run reads the new one's", async () => {
+    const at = folders();
+    const first = await run({ args: ["deploy", "--name", "my-team"], at });
+    expect(first.kept.address).toBe("https://my-team.example-account.workers.dev");
+    // Not found, then made in another account by a deploy that fails after Wrangler made the Worker.
+    const failed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? NO_WORKER
+          : args[0] === "deploy"
+            ? { code: 1, out: "fault" }
+            : SECRET_SET,
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.kept).toBeDefined();
+    expect(Object.hasOwn(failed.kept ?? {}, "address")).toBe(false);
+    // The Worker is listed now, and its deploy prints the other account's address.
+    const elsewhere: Answer = { ...DEPLOYED, out: DEPLOYED.out.replace("example-account", "other-account") };
+    const again = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? { code: 0, out: "[]" }
+          : args[0] === "deploy"
+            ? elsewhere
+            : SECRET_SET,
+    });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.kept.address).toBe("https://my-team.other-account.workers.dev");
+    expect(again.out.join("\n")).toContain("POLITBURO_URL=https://my-team.other-account.workers.dev ");
+    expect(again.out.join("\n")).not.toContain("example-account");
+  });
+
+  it("keeps a person's own domain for a Worker made again there", async () => {
+    const at = folders();
+    const first = await run({ args: ["deploy", "--name", "my-team", "--domain", "politburo.example.org"], at });
+    expect(first.code, first.err.join("\n")).toBe(0);
+    expect(first.kept.address).toBe("https://politburo.example.org");
+    const elsewhere: Answer = { ...DEPLOYED, out: DEPLOYED.out.replace("example-account", "other-account") };
+    const again = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list" ? NO_WORKER : args[0] === "deploy" ? elsewhere : SECRET_SET,
+    });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.out.join("\n")).toContain("was deployed from this home before");
+    expect(again.kept.address).toBe("https://politburo.example.org");
+    expect(again.out.join("\n")).toContain("at https://politburo.example.org.");
   });
 
   it("does not say a Worker was deployed before when the run before kept its file and failed to deploy", async () => {

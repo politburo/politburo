@@ -301,9 +301,14 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     const gone = before?.version !== undefined && secrets.kind === "no_worker";
     if (gone) {
       io.out(
-        `A Worker named ${name} was deployed from this home before, as ${keptPath} records, and the account has none of that name now, so a new one is made.`,
+        `A Worker named ${name} was deployed from this home before, as ${keptPath} records, and the account has none of that name now, so a new one is made. A login to another account than before is the likely cause, and the Worker before then still runs there. The new one starts with no workspaces and a new DEPLOYMENT_SECRET, so no session of the one before can use it.`,
       );
     }
+    // The address kept for a Worker made again on workers.dev may be another account's, so it is not kept
+    // through this run's first write: a deploy that fails after Wrangler made the Worker would otherwise leave
+    // it for the next run, which finds the Worker listed and sends the person, and the token, there.
+    const { address: _earlier, ...unplaced } = kept;
+    const keeping: Kept = gone && domain === undefined ? unplaced : kept;
     const set = secrets.kind === "listed" ? secrets.names : new Set<string>();
 
     // Asked only at the address an earlier deploy from this machine recorded, never at one just given, which may
@@ -338,13 +343,17 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
         `Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.`,
       );
     }
-    writeKept({ folder, path: keptPath, kept });
+    writeKept({ folder, path: keptPath, kept: keeping });
     progress = { ...progress, file: true };
 
+    const empty = mkdtempSync(join(tmpdir(), "politburo-deploy-"));
     // A fault from here on, such as Wrangler that cannot be started, still says what exists before it ends the run.
     try {
-      const config = writeConfig({ io, folder, kept });
-      const inFolder = { cwd: folder, show: shown };
+      const config = writeConfig({ io, folder, kept: keeping });
+      // Each step runs in a folder of its own that holds nothing, as the list does, since Wrangler loads a
+      // `.env` from the folder it runs in, and one beside the deployment setting CLOUDFLARE_ENV would send
+      // the code to another Worker than the secrets.
+      const inFolder = { cwd: empty, show: shown };
       const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
       if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
       passOnWarnings({ io, shown, step: "deploying the Worker", run: deployed });
@@ -356,7 +365,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
         folder,
         path: keptPath,
         kept: {
-          ...kept,
+          ...keeping,
           ...(at === undefined ? {} : { address: at }),
           version: io.version,
           // A file given that holds nothing while the token is already set is a slip, such as a mistyped
@@ -423,6 +432,8 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     } catch (error) {
       io.err(leftBehind({ progress, keptPath, tokenPath }));
       throw error;
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
     }
   } finally {
     lock.release();

@@ -72,9 +72,16 @@ async function deployAgainst(
   args: readonly string[],
   answer: (method: string, path: string) => Reply | undefined,
   shell: Readonly<Record<string, string>> = {},
+  /** Files to put in the deployment's own folder before the run, by name. */
+  beside: Readonly<Record<string, string>> = {},
 ) {
   made += 1;
   const root = join(scratch, String(made));
+  const deployment = join(root, "config", "politburo", "my-team");
+  for (const [name, text] of Object.entries(beside)) {
+    mkdirSync(deployment, { recursive: true });
+    writeFileSync(join(deployment, name), text);
+  }
   const packageFolder = join(root, "package");
   mkdirSync(join(packageFolder, "dist"), { recursive: true });
   writeFileSync(join(packageFolder, "dist", "worker.js"), "export default {};\n");
@@ -197,6 +204,29 @@ describe("the pinned Wrangler's own answers, read by the deploy command", () => 
         expect(result.proxied).toEqual([]);
         // Wrangler would send the code to another Worker than the list and the secrets went to, which the server
         // does not answer; every path asked names my-team, the upload among them.
+        expect(result.asked).toContain("PUT /workers/scripts/my-team");
+        expect(result.asked.every((asked) => answer(...split(asked)))).toBe(true);
+      },
+      WRANGLER_TIMEOUT_MS,
+    );
+  }
+
+  for (const [variable, value] of [
+    ["CLOUDFLARE_ENV", "staging"],
+    ["WRANGLER_CI_OVERRIDE_NAME", "other-team"],
+  ] as const) {
+    it(
+      `deploys a new name whole with ${variable} in a .env beside the deployment, every step to the Worker it names`,
+      async () => {
+        const answer = platform({ worker: "none", secrets: [] });
+        const result = await deployAgainst(
+          ["deploy", "--name", "my-team"],
+          answer,
+          {},
+          { ".env": `${variable}=${value}\n` },
+        );
+        expect(result.code, [...result.err, ...result.said].join("\n")).toBe(0);
+        expect(result.proxied).toEqual([]);
         expect(result.asked).toContain("PUT /workers/scripts/my-team");
         expect(result.asked.every((asked) => answer(...split(asked)))).toBe(true);
       },
