@@ -96,6 +96,22 @@ export function positionNamed(named: string | undefined): PositionNamed | undefi
   return isPositionKey(named) ? { kind: "key" } : { kind: "id", id: named };
 }
 
+/** How much of a value that matches nothing a line shows: under the 16 characters a search for a secret looks for. */
+export const UNMATCHED_SHOWN = 8;
+
+/**
+ * A value given where an id goes that matches nothing this home keeps, as a
+ * line may name it: its first characters and its length, never whole, since
+ * a token of 64 hex digits has an id's shape and may be pasted in the wrong
+ * place (#386). A value that matches a state kept is named as it is.
+ */
+export function unmatchedNamed(value: string): string {
+  const characters = [...value];
+  const shown = characters.slice(0, UNMATCHED_SHOWN).join("");
+  const cut = characters.length > UNMATCHED_SHOWN ? "…" : "";
+  return `${visibleLine(shown)}${cut}, ${characters.length} characters long`;
+}
+
 /**
  * What to tell a home that joined one server and workspace when the flags or
  * the environment name another with no session kept here, or undefined when
@@ -117,17 +133,20 @@ export async function joinedElsewhere(given: {
   const { home, server, joined, position } = given;
   if (joined === undefined || (joined.server === server.base && joined.workspace === server.workspace))
     return undefined;
+  const kept = await joinedHomeKept({ home, joined });
+  // An id is named whole only when it is a position this home keeps, which the line lists anyway (#386).
   const of =
     position === undefined
       ? ""
       : position.kind === "key"
         ? "a position with that key of "
-        : `position ${visibleLine(position.id)} of `;
+        : kept?.positions.includes(position.id) === true
+          ? `position ${visibleLine(position.id)} of `
+          : `the position given (${unmatchedNamed(position.id)}) of `;
   // A position named is among what to unset, or a stale one in the environment would still find no session.
   const names =
     position === undefined ? `${ENV.url}, ${ENV.workspace}` : `${ENV.url}, ${ENV.workspace}, ${ENV.position}`;
   const named = `No session is kept here for ${of}workspace ${server.workspace} at ${server.base}, which ${names} or a flag names`;
-  const kept = await joinedHomeKept({ home, joined });
   if (kept === undefined) {
     return `${named}; this home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
   }
@@ -174,7 +193,15 @@ export async function joinedHomeKept(given: {
   readonly home: string;
   readonly joined: Joined;
   readonly reader?: KeptReader;
-}): Promise<{ readonly line: string; readonly kept: number; readonly joinedSessions: number } | undefined> {
+}): Promise<
+  | {
+      readonly line: string;
+      readonly kept: number;
+      readonly joinedSessions: number;
+      readonly positions: readonly string[];
+    }
+  | undefined
+> {
   const { home, joined, reader = KEPT_READER } = given;
   const listed = await reader.list(home, joined.workspace);
   if (!listed.ok && listed.error.code === "state_absent") return undefined;
@@ -189,7 +216,7 @@ export async function joinedHomeKept(given: {
     found = await keptAmong({ home, joined, reader }, again);
     if (found.kept.length === 0) return undefined;
   }
-  const { kept, joinedSessions, names } = found;
+  const { kept, joinedSessions, names, positions } = found;
   const one = kept.length === 1;
   const sessions = one ? "the session kept here" : "the sessions kept here";
   return {
@@ -197,6 +224,7 @@ export async function joinedHomeKept(given: {
     // Unset, a command counts every name listed, read or not, so the hint counts them too.
     kept: Math.max(names, kept.length),
     joinedSessions,
+    positions,
   };
 }
 
@@ -210,21 +238,28 @@ export async function joinedHomeKept(given: {
 async function keptAmong(
   at: { readonly home: string; readonly joined: Joined; readonly reader: KeptReader },
   listed: Awaited<ReturnType<KeptReader["list"]>>,
-): Promise<{ readonly kept: readonly string[]; readonly joinedSessions: number; readonly names: number }> {
+): Promise<{
+  readonly kept: readonly string[];
+  readonly joinedSessions: number;
+  readonly names: number;
+  readonly positions: readonly string[];
+}> {
   const { home, joined, reader } = at;
-  if (!listed.ok) return { kept: ["a state folder that cannot be listed"], joinedSessions: 0, names: 0 };
+  if (!listed.ok) return { kept: ["a state folder that cannot be listed"], joinedSessions: 0, names: 0, positions: [] };
   const kept: string[] = [];
+  const positions: string[] = [];
   let joinedSessions = 0;
   for (const position of listed.value) {
     const read = await reader.read(home, { workspace: joined.workspace, position });
     if (!read.ok && read.error.code === "state_absent") continue;
+    positions.push(position);
     if (!read.ok) kept.push(`position ${position}, whose state cannot be read`);
     else {
       kept.push(`position ${position} at ${visibleLine(read.value.server)}`);
       if (read.value.server === joined.server) joinedSessions += 1;
     }
   }
-  return { kept, joinedSessions, names: listed.value.length };
+  return { kept, joinedSessions, names: listed.value.length, positions };
 }
 
 /**
