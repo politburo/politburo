@@ -69,8 +69,9 @@ afterEach(() => world.dispose());
 const GIVEN = 6;
 const BODY = "Ship the release notes by noon.";
 
-const LEADS: Mailbox = { kind: "position", position: LEAD };
-const WORKERS: Mailbox = { kind: "position", position: WORKER };
+const LEADS = { kind: "position", position: LEAD } as const satisfies Mailbox;
+const WORKERS = { kind: "position", position: WORKER } as const satisfies Mailbox;
+const WORKER_ENDED = { kind: "position_ended", position: WORKER } as const;
 const ADAS: Mailbox = { kind: "person", person: "ada" };
 
 /** The lead, in its first session, directs the worker. */
@@ -468,11 +469,52 @@ describe("a session's own mail (#360)", () => {
     expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: undefined }))).toEqual({ kind: "none" });
   });
 
-  it("is not what goes back when the position ends, which part 4 of #360 returns apart", async () => {
+  it("goes back when the position ends, whichever session it is for, beside the position's own (#360, part 4)", async () => {
     await givenMail(["s1", FIRST], ["p1", POSITION], ["s2", SECOND]);
+    const ended = { kind: "position_ended", position: WORKER } as const;
 
-    expect(ids(await inTx((tx) => readGoingBack(tx, { mailbox: WORKERS, after: 0, limit: 100 })))).toEqual(["p1"]);
-    expect(await inTx((tx) => countGoingBack(tx, WORKERS))).toBe(1);
+    expect(ids(await inTx((tx) => readGoingBack(tx, { from: ended, after: 0, limit: 100 })))).toEqual([
+      "s1",
+      "p1",
+      "s2",
+    ]);
+    expect(await inTx((tx) => countGoingBack(tx, ended))).toBe(3);
+  });
+
+  it.each([
+    [1, []],
+    [2, ["s1"]],
+    [3, ["s1", "s2"]],
+  ] as const)(
+    "goes back for sessions before generation %i only when sent to one of them, never the position's",
+    async (generation, expected) => {
+      await givenMail(["s1", FIRST], ["p1", POSITION], ["s2", SECOND]);
+      const before = { kind: "sessions_before", position: WORKER, generation } as const;
+
+      expect(ids(await inTx((tx) => readGoingBack(tx, { from: before, after: 0, limit: 100 })))).toEqual(expected);
+      expect(await inTx((tx) => countGoingBack(tx, before))).toBe(expected.length);
+    },
+  );
+
+  // A session acks receipt of its own mail and is done with it only by a
+  // processing ack, so a receipt keeps its mail going back, as a position's
+  // receipt does not (#360, part 4).
+  it("goes back once receipt is acked, and not once the session is done with it", async () => {
+    await givenMail(["s1", FIRST], ["s1r", FIRST], ["s1d", FIRST]);
+    await world.inbox(WORKERS);
+    await world.exec("UPDATE inbox SET state = ? WHERE delivery_id = ?", ["receipt_acked", "s1r"]);
+    await world.exec("UPDATE inbox SET state = ? WHERE delivery_id = ?", ["done", "s1d"]);
+    const before = { kind: "sessions_before", position: WORKER, generation: 2 } as const;
+
+    expect(ids(await inTx((tx) => readGoingBack(tx, { from: before, after: 0, limit: 100 })))).toEqual(["s1", "s1r"]);
+    expect(await inTx((tx) => countGoingBack(tx, before))).toBe(2);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])("refuses to read sessions before generation %s", async (generation) => {
+    const before = { kind: "sessions_before", position: WORKER, generation } as const;
+
+    await expect(inTx((tx) => countGoingBack(tx, before))).rejects.toThrow(RangeError);
+    await expect(inTx((tx) => readGoingBack(tx, { from: before, after: 0, limit: 100 }))).rejects.toThrow(RangeError);
   });
 
   it("is among the directives a plan reads for the position, whichever session it is for", async () => {
@@ -519,11 +561,17 @@ describe("a session's own mail (#360)", () => {
 });
 
 describe("a mailbox's mail that goes back when its position ends", () => {
-  const goingBack = (mailbox: Mailbox, page: { after?: number; limit?: number } = {}) =>
+  const endOf = (mailbox: Extract<Mailbox, { readonly kind: "position" }>) =>
+    ({ kind: "position_ended", position: mailbox.position }) as const;
+  const goingBack = (
+    mailbox: Extract<Mailbox, { readonly kind: "position" }>,
+    page: { after?: number; limit?: number } = {},
+  ) =>
     world.inTransaction((_core, tx) =>
-      readGoingBack(tx, { mailbox, after: page.after ?? 0, limit: page.limit ?? 100 }),
+      readGoingBack(tx, { from: endOf(mailbox), after: page.after ?? 0, limit: page.limit ?? 100 }),
     );
-  const counted = (mailbox: Mailbox) => world.inTransaction((_core, tx) => countGoingBack(tx, mailbox));
+  const counted = (mailbox: Extract<Mailbox, { readonly kind: "position" }>) =>
+    world.inTransaction((_core, tx) => countGoingBack(tx, endOf(mailbox)));
 
   it("is the mail no session collected, handed over or not, and the count is what the read gives (#360)", async () => {
     for (const id of ["a", "b", "c", "d"]) await sent(send({ commandId: command(id) }), id);
@@ -571,8 +619,8 @@ describe("a mailbox's mail that goes back when its position ends", () => {
   });
 
   it.each([
-    ["the read", (tx: StorageTransaction) => readGoingBack(tx, { mailbox: WORKERS, after: 0, limit: 100 })],
-    ["the count", (tx: StorageTransaction) => countGoingBack(tx, WORKERS)],
+    ["the read", (tx: StorageTransaction) => readGoingBack(tx, { from: WORKER_ENDED, after: 0, limit: 100 })],
+    ["the count", (tx: StorageTransaction) => countGoingBack(tx, WORKER_ENDED)],
   ] as const)("serves %s through the partial index of deliveries not yet processed", async (_what, read) => {
     const plan = await world.inTransaction(async (_core, tx) => {
       const ran: { sql: string; params: readonly SqlValue[] }[] = [];
@@ -725,15 +773,15 @@ describe("a returned delivery", () => {
       throw new Error(`Expected a position's delivery handed over, got one that is ${state.status}`);
     }
     const { sender, message, kind } = state;
-    const recipient = { kind: "position", position: state.recipient.position } as const;
+    const recipient = { kind: "position", position: state.recipient.position, reason: "hand_over" } as const;
     return {
       type: "DeliveryReturned",
-      v: 2,
+      v: 3,
       stream: { kind: "delivery", id },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(9_000)),
       commandId: command(`return-${id}`),
-      payload: { sender, recipient, message, kind, reason: "hand_over" },
+      payload: { sender, recipient, message, kind },
     };
   }
   const returns = (mailbox: Mailbox) =>
@@ -753,9 +801,9 @@ describe("a returned delivery", () => {
     expect(ids(workers)).toEqual([kept]);
     expect(ids(await openMail(WORKERS))).toEqual([kept]);
     expect(
-      ids(await world.inTransaction((_core, tx) => readGoingBack(tx, { mailbox: WORKERS, after: 0, limit: 100 }))),
+      ids(await world.inTransaction((_core, tx) => readGoingBack(tx, { from: WORKER_ENDED, after: 0, limit: 100 }))),
     ).toEqual([kept]);
-    expect(await world.inTransaction((_core, tx) => countGoingBack(tx, WORKERS))).toBe(1);
+    expect(await world.inTransaction((_core, tx) => countGoingBack(tx, WORKER_ENDED))).toBe(1);
     const directives = await world.inTransaction((_core, tx) => readOpenDirectives(tx, WORKER));
     expect(directives.map((directive) => directive.delivery)).toEqual([kept]);
     expect(await world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }))).toEqual({
@@ -1033,9 +1081,9 @@ function returnEvent(returned: {
   return {
     ...returned.envelope,
     type: "DeliveryReturned",
-    v: 2,
+    v: 3,
     assertedBy: { kind: "control_plane" },
-    payload: { sender, recipient, message, kind, reason: "owner_ended" },
+    payload: { sender, recipient: { ...recipient, reason: "owner_ended" }, message, kind },
   };
 }
 

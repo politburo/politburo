@@ -1,4 +1,4 @@
-import { countGoingBack, countOpenDeliveries } from "../inbox/inbox.ts";
+import { countGoingBack, countOpenToPosition } from "../inbox/inbox.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -23,13 +23,15 @@ import { unreachable } from "../unreachable/unreachable.ts";
 export type PositionHolding = {
   readonly bound: boolean;
   /**
-   * How many of its deliveries are open, with no processing ack. The key keeps
+   * How many of its deliveries are open, with no processing ack, those to
+   * any of its sessions included (#360, part 4). The key keeps
    * the older word, since a plan's answer spreads it and the key is released (#314).
    */
   readonly outstanding: number;
   /**
-   * How many of those no session collected, acking its receipt: the mail
-   * that goes back to its senders if the position retires (#326).
+   * How many of those go back to their senders if the position retires
+   * (#326): its own mail no session collected, acking its receipt, and the
+   * mail of any of its sessions that is not done with it (#360, part 4).
    */
   readonly uncollected: number;
   /**
@@ -50,9 +52,8 @@ export async function readHoldings(
   for (const { key, id } of positions) {
     const { model } = await load(tx, Position, id);
     const bound = boundOf(model, key);
-    const mailbox = { kind: "position", position: id } as const;
-    const outstanding = await countOpenDeliveries(tx, mailbox);
-    const uncollected = await countGoingBack(tx, mailbox);
+    const outstanding = await countOpenToPosition(tx, id);
+    const uncollected = await countGoingBack(tx, { kind: "position_ended", position: id });
     const heard = model.state.status === "bound" ? await lastHeardFrom(tx, id) : undefined;
     const current = model.state.status === "bound" && heard?.generation === model.state.session.generation;
     holdings.set(key, {

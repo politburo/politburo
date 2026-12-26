@@ -1,5 +1,6 @@
 import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { CredentialKey } from "../credential/credential.ts";
+import { markReplacedSessionMail } from "../delivery-return/delivery-return.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
@@ -181,7 +182,11 @@ const redeemRoleInviteHandler: Handler<RedeemRoleInvite, RedeemRoleInviteRefusal
   },
   policies: [bindInvitedSession],
   // The mail the binding holds is marked in its own transaction, not only at the contact after it.
-  writeIndexes: (tx, { context, events }) => markBoundMail(tx, { events, now: context.now }),
+  writeIndexes: async (tx, { context, events }) => {
+    await markBoundMail(tx, { events, now: context.now });
+    // Finds nothing today: an invite binds only a position no session has held.
+    await markReplacedSessionMail(tx, { events, now: context.now });
+  },
 };
 
 /**

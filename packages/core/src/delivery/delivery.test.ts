@@ -23,7 +23,10 @@ import {
   type HandoverRoute,
   RETURN_REASONS,
   type ReturnDelivery,
+  type ReturnedRecipient,
   type ReturnReason,
+  SESSION_RETURN_REASONS,
+  type SessionReturnReason,
 } from "./delivery.ts";
 import { RETURN_REASONS_V1 } from "./delivery-upcasters.ts";
 
@@ -935,63 +938,145 @@ function returned(
   const { sender, message, kind } = createdEvent(TO_WORKER).payload;
   return {
     type: "DeliveryReturned",
-    v: 2,
+    v: 3,
     stream: { kind: "delivery", id: DELIVERY },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(9_000)),
     commandId: command(`return-${reason}`),
-    payload: { sender, recipient: TO_WORKER, message, kind, reason, ...changes },
+    payload: { sender, recipient: { ...TO_WORKER, reason }, message, kind, ...changes },
+  };
+}
+
+/** The control plane's return of one session's delivery, as that session's end would record it. */
+function sessionReturned(
+  recipient: Extract<ReturnedRecipient, { readonly kind: "session" }>,
+  generation = recipient.generation,
+): DeliveryEvent {
+  const { sender, message, kind } = createdEvent(toWorkerSession(generation)).payload;
+  return {
+    type: "DeliveryReturned",
+    v: 3,
+    stream: { kind: "delivery", id: DELIVERY },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(9_000)),
+    commandId: command(`return-${recipient.reason}`),
+    payload: { sender, recipient, message, kind },
   };
 }
 
 const REASONS: readonly ReturnReason[] = Object.values(RETURN_REASONS);
+const SESSION_REASONS: readonly SessionReturnReason[] = Object.values(SESSION_RETURN_REASONS);
 
 describe("a stored DeliveryReturned", () => {
   const stored = (v: number, payload: unknown) => Delivery.events.safeParse({ type: "DeliveryReturned", v, payload });
   const event = returned("hand_over");
   if (event.type !== "DeliveryReturned") throw new Error("Expected a return");
   const { payload } = event;
-  const { reason: _reason, ...withoutReason } = payload;
-
-  it.each(REASONS)("reads back as written at version 2, with the reason %s", (reason) => {
-    expect(stored(2, { ...payload, reason })).toEqual({
-      success: true,
-      data: { type: "DeliveryReturned", v: 2, payload: { ...payload, reason } },
-    });
+  const { sender, message, kind } = payload;
+  /** A return as version 1 or 2 recorded it: a position's, with the reason beside the recipient. */
+  const older = (reason: string) => ({ sender, recipient: TO_WORKER, message, kind, reason });
+  const toSession = (changes: Record<string, unknown> = {}) => ({
+    ...payload,
+    recipient: {
+      kind: "session",
+      position: WORKER,
+      generation: 2,
+      reason: "session_replaced",
+      taken: false,
+      ...changes,
+    },
   });
 
-  it.each(Object.values(RETURN_REASONS_V1))(
-    "reads a version 1 return with the reason %s as version 2, every field kept as it was",
+  it.each(REASONS)("reads back as written at version 3, with a position's reason %s", (reason) => {
+    const written = { ...payload, recipient: { ...TO_WORKER, reason } };
+
+    expect(stored(3, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 3, payload: written } });
+  });
+
+  it.each(SESSION_REASONS)("reads back as written at version 3, with one session's reason %s", (reason) => {
+    for (const taken of [false, true]) {
+      const written = toSession({ reason, taken });
+
+      expect(stored(3, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 3, payload: written } });
+    }
+  });
+
+  it.each(REASONS)(
+    "reads a version 2 return with the reason %s as version 3, the reason under its recipient",
     (reason) => {
-      const read = stored(1, { ...payload, reason });
+      const read = stored(2, older(reason));
 
       expect(read).toEqual({
         success: true,
-        data: { type: "DeliveryReturned", v: 2, payload: { ...payload, reason } },
+        data: { type: "DeliveryReturned", v: 3, payload: { ...payload, recipient: { ...TO_WORKER, reason } } },
       });
       expect(read.success && read.data.type === "DeliveryReturned" && Object.keys(read.data.payload)).toEqual(
         Object.keys(payload),
       );
+      expect(read.success && read.data.type === "DeliveryReturned" && Object.keys(read.data.payload.recipient)).toEqual(
+        ["kind", "position", "reason"],
+      );
+    },
+  );
+
+  it.each(Object.values(RETURN_REASONS_V1))(
+    "reads a version 1 return with the reason %s as version 3, through version 2",
+    (reason) => {
+      expect(stored(1, older(reason))).toEqual({
+        success: true,
+        data: { type: "DeliveryReturned", v: 3, payload: { ...payload, recipient: { ...TO_WORKER, reason } } },
+      });
     },
   );
 
   it("refuses drain_expired at version 1, which gave no such reason, so the upcaster never makes one", () => {
-    expect(stored(1, { ...payload, reason: "drain_expired" }).success).toBe(false);
-    expect(stored(2, { ...payload, reason: "drain_expired" }).success).toBe(true);
+    expect(stored(1, older("drain_expired")).success).toBe(false);
+    expect(stored(2, older("drain_expired")).success).toBe(true);
   });
 
   it("refuses a version it does not know", () => {
-    expect(stored(3, payload).success).toBe(false);
+    expect(stored(4, payload).success).toBe(false);
   });
 
   it.each([
-    ["a person as its recipient", { ...payload, recipient: { kind: "person", person: "ada" } }],
-    ["a reason it does not know", { ...payload, reason: "drain_ended" }],
-    ["a key it does not know", { ...payload, receiptAcked: false }],
-    ["no reason", withoutReason],
-  ])("is refused with %s, at either version", (_case, refused) => {
+    ["a person as its recipient", { ...older("hand_over"), recipient: { kind: "person", person: "ada" } }],
+    ["one session as its recipient", { ...older("hand_over"), recipient: toSession().recipient }],
+    ["a reason it does not know", older("drain_ended")],
+    ["a reason only a session's end gives", older("session_replaced")],
+    ["a key it does not know", { ...older("hand_over"), receiptAcked: false }],
+    ["no reason", { sender, recipient: TO_WORKER, message, kind }],
+  ])("is refused with %s, at version 1 or 2", (_case, refused) => {
     expect(stored(1, refused).success).toBe(false);
     expect(stored(2, refused).success).toBe(false);
+  });
+
+  it.each([
+    [
+      "a position's reason beside its recipient",
+      { ...older("hand_over"), recipient: { ...TO_WORKER, reason: "hand_over" } },
+    ],
+    ["a position's recipient with no reason", { ...payload, recipient: TO_WORKER }],
+    [
+      "a position's recipient with a reason only a session's end gives",
+      { ...payload, recipient: { ...TO_WORKER, reason: "session_replaced" } },
+    ],
+    [
+      "a position's recipient that says it was taken",
+      { ...payload, recipient: { ...TO_WORKER, reason: "hand_over", taken: false } },
+    ],
+    ["a session's recipient whose position had none bound", toSession({ reason: "no_session" })],
+    [
+      "a session's recipient with no word of whether it was taken",
+      { ...payload, recipient: { kind: "session", position: WORKER, generation: 2, reason: "hand_over" } },
+    ],
+    [
+      "a session's recipient with no generation",
+      { ...payload, recipient: { kind: "session", position: WORKER, reason: "hand_over", taken: false } },
+    ],
+    ["a session's recipient of generation 0", toSession({ generation: 0 })],
+    ["a person as its recipient", { ...payload, recipient: { kind: "person", person: "ada", reason: "hand_over" } }],
+  ])("is refused at version 3 with %s", (_case, refused) => {
+    expect(stored(3, refused).success).toBe(false);
   });
 });
 
@@ -1036,9 +1121,55 @@ describe("the delivery's fold over returns", () => {
     );
   });
 
-  it("throws on a return of a delivery in one session's mailbox", () => {
-    expect(() => deliveryOf(createdEvent(toWorkerSession()), returned("owner_ended"))).toThrow(
-      "DeliveryReturned of a delivery in one session's mailbox, in delivery/delivery-1 at stream version 2",
+  it.each(SESSION_REASONS)(
+    "is returned from one session's mailbox, with the reason %s, created, handed over or acked by it",
+    (reason) => {
+      const creation = createdEvent(toWorkerSession());
+      const lives: readonly (readonly [readonly DeliveryEvent[], boolean])[] = [
+        [[], false],
+        [[handedOverIn(2)], false],
+        [[handedOverIn(2), workerReceipt(2)], true],
+      ];
+      for (const [life, taken] of lives) {
+        const recipient = { kind: "session", position: WORKER, generation: 2, reason, taken } as const;
+
+        expect(deliveryOf(creation, ...life, sessionReturned(recipient)).state).toEqual({
+          status: "returned",
+          ...creation.payload,
+          reason,
+        });
+      }
+    },
+  );
+
+  it.each([
+    ["says a session took what it never acked", [], { taken: true }],
+    ["says a session did not take what it acked", [handedOverIn(2), workerReceipt(2)], { taken: false }],
+    ["names another session", [], { generation: 3 }],
+    ["names its recipient as a position", [], { kind: "position" }],
+  ] as const)("throws on a return of one session's delivery that %s", (_case, life, changes) => {
+    const recipient = { kind: "session", position: WORKER, generation: 2, reason: "hand_over", taken: false } as const;
+    const event = sessionReturned(recipient, 2);
+    if (event.type !== "DeliveryReturned") throw new Error("Expected a return");
+    const { kind: _kind, generation: _generation, taken: _taken, ...rest } = recipient;
+    const changed = "kind" in changes ? { ...rest, kind: "position" as const } : { ...recipient, ...changes };
+
+    expect(() =>
+      deliveryOf(createdEvent(toWorkerSession()), ...life, {
+        ...event,
+        payload: { ...event.payload, recipient: changed },
+      }),
+    ).toThrow(
+      `DeliveryReturned names its recipient otherwise than the delivery's state, in delivery/delivery-1 at stream version ${life.length + 2}`,
+    );
+  });
+
+  it("throws on a return of one session's delivery it was done with", () => {
+    const recipient = { kind: "session", position: WORKER, generation: 2, reason: "hand_over", taken: true } as const;
+    const life = [handedOverIn(2), workerReceipt(2), workerProcessed(2)];
+
+    expect(() => deliveryOf(createdEvent(toWorkerSession()), ...life, sessionReturned(recipient))).toThrow(
+      "DeliveryReturned cannot follow a delivery that is processing_acked, in delivery/delivery-1 at stream version 5",
     );
   });
 
@@ -1046,7 +1177,7 @@ describe("the delivery's fold over returns", () => {
     ["sender", { sender: { kind: "position", position: WORKER, generation: 3 } }],
     ["sender's generation", { sender: { kind: "position", position: LEAD, generation: 4 } }],
     ["sender's kind", { sender: { kind: "person", person: "ada" } }],
-    ["recipient", { recipient: { kind: "position", position: LEAD } }],
+    ["recipient", { recipient: { kind: "position", position: LEAD, reason: "hand_over" } }],
     ["message", { message: made(messageId("message-2")) }],
     ["kind", { kind: "direct" }],
   ] as const)("throws on a return that names another %s than the delivery's creation", (_field, changes) => {
@@ -1098,8 +1229,8 @@ describe("deciding on a returned delivery", () => {
     });
   });
 
-  // Only a retired position's mail is returned, and a retired position's
-  // session is refused before the delivery is looked at, so a recipient
+  // A position's mail is returned only once the position retires, and its
+  // sessions are refused before the delivery is looked at, so a recipient
   // that reaches a returned delivery is a bug.
   it("throws on a handover, a receipt or a processing ack by a recipient that was let call", () => {
     const delivery = deliveryOf(...RETURNED);
@@ -1136,12 +1267,12 @@ describe("returning a delivery", () => {
         value: [
           {
             type: "DeliveryReturned",
-            v: 2,
+            v: 3,
             stream: { kind: "delivery", id: DELIVERY },
             assertedBy: { kind: "control_plane" },
             occurredAt: CONTEXT.now,
             commandId: command("return-1"),
-            payload: { sender, recipient: TO_WORKER, message, kind, reason },
+            payload: { sender, recipient: { ...TO_WORKER, reason }, message, kind },
           },
         ],
       });
@@ -1185,6 +1316,50 @@ describe("returning a delivery", () => {
     ],
   ])("throws on a delivery %s: the operation names only uncollected mail of the position", (_case, before, message) => {
     expect(() => deliveryOf(...before).returnToSender(returnTo(), CONTEXT)).toThrow(message);
+  });
+
+  it.each(SESSION_REASONS)(
+    "returns one session's delivery with the reason %s, saying whether that session acked receipt",
+    (reason) => {
+      const lives: readonly (readonly [readonly DeliveryEvent[], boolean])[] = [
+        [[], false],
+        [[handedOverIn(2)], false],
+        [[handedOverIn(2), workerReceipt(2)], true],
+      ];
+      for (const [life, taken] of lives) {
+        const before = [createdEvent(toWorkerSession()), ...life];
+        const decided = deliveryOf(...before).returnToSender(returnTo({ reason }), CONTEXT);
+        if (!decided.ok) throw new Error("Expected a return");
+
+        expect(decided.value.map((event) => event.payload)).toEqual([
+          expect.objectContaining({ recipient: { kind: "session", position: WORKER, generation: 2, reason, taken } }),
+        ]);
+        expect(deliveryOf(...before, ...decided.value).state).toMatchObject({ status: "returned", reason });
+      }
+    },
+  );
+
+  it.each([
+    [
+      "one session's delivery as its position's with none bound",
+      toWorkerSession(),
+      "no_session",
+      "returned as a position's with none bound",
+    ],
+    [
+      "a position's delivery as its session's replacement",
+      TO_WORKER,
+      "session_replaced",
+      "returned as its session's replacement",
+    ],
+  ] as const)("throws on a return of %s", (_case, recipient, reason, message) => {
+    expect(() => deliveryOf(createdEvent(recipient)).returnToSender(returnTo({ reason }), CONTEXT)).toThrow(message);
+  });
+
+  it("throws on a return of one session's delivery it was done with", () => {
+    const before = [createdEvent(toWorkerSession()), handedOverIn(2), workerReceipt(2), workerProcessed(2)];
+
+    expect(() => deliveryOf(...before).returnToSender(returnTo(), CONTEXT)).toThrow("a session acked receipt of it");
   });
 
   it("decides a return for any life of a position's delivery exactly when its fold accepts one", () => {

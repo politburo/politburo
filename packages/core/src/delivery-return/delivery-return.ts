@@ -1,25 +1,30 @@
 import { z } from "zod";
-import { Delivery, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
+import { Delivery, type GivenReturnReason, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
-import { clearDue } from "../due/due.ts";
+import { clearDue, DUE_RETRY, markDueUnlessMarked, postponeDue } from "../due/due.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { countGoingBack, INBOX_PAGE_MAX, readGoingBack } from "../inbox/inbox.ts";
-import type { MessageSender } from "../message-party/message-party.ts";
+import { countGoingBack, type GoingBack, INBOX_PAGE_MAX, readGoingBack } from "../inbox/inbox.ts";
+import { type MessageSender, storedPositionId } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
+import { addDuration, type Instant } from "../time/time.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 
-// Once a position's drain ends, the mail no session of it acked receipt of
-// goes back to its senders (23 Dec 2026, #259): a delivery handed over and
-// not acked is returned too, since nobody said they had it. Mail a session
-// acked receipt of stays where it is, its sender's to follow up. A position
-// an apply retired with no session bound gives its mail back too, as
-// `no_session` (24 Dec 2026, #259). Each return is a command of its own on
-// the delivery's stream, as each handover is.
+// Once a position's drain ends, the position's mail no session of it acked
+// receipt of goes back to its senders (23 Dec 2026, #259): a delivery handed
+// over and not acked is returned too, since nobody said they had it. A
+// position's mail a session acked receipt of stays where it is, its sender's
+// to follow up. Mail to one session goes back once a later session is bound,
+// or once the drain ends, whether or not that session acked receipt, since no
+// later session can take it (26 Dec 2026, #360, part 4). A position an apply
+// retired with no session bound gives its mail back too, as `no_session` (24
+// Dec 2026, #259). Each return is a command of its own on the delivery's
+// stream, as each handover is.
 
 const returnError: z.ZodType<ReturnError> = z.strictObject({ code: z.literal("delivery_already_returned") });
 
@@ -27,9 +32,13 @@ const returnError: z.ZodType<ReturnError> = z.strictObject({ code: z.literal("de
 type ReturnUncollected = Omit<ReturnDelivery, "reason">;
 
 // The reason is read from the position in the command's own transaction, so a
-// return finished by an owner's end after a hand-over gives the hand-over's.
-// A position not retired returns nothing: the operation reads that first, and
-// nothing undoes a retirement, so meeting one here is a bug.
+// return finished by an owner's end after a hand-over gives the hand-over's,
+// and for each delivery from the recipient it was for (#360, part 4): a
+// position's mail by how the position retired, one session's by how that
+// session ended, replaced by a later binding or holding the position to the
+// end of its drain. The operations read only mail whose recipient ended, and
+// nothing undoes a retirement or a replacement, so a recipient met here that
+// has not ended is a bug, and so is a delivery never created.
 const returnHandler: Handler<ReturnUncollected, ReturnError> = {
   name: "ReturnDelivery",
   error: returnError,
@@ -39,18 +48,61 @@ const returnHandler: Handler<ReturnUncollected, ReturnError> = {
   }),
   async decide(models, command, context) {
     const { model: position } = await models.load(Position, command.position);
-    const reason = position.returnReason();
-    if (reason === undefined) {
-      throw new Error(`Delivery ${command.delivery} is returned, but position ${command.position} is not retired`);
-    }
     const { model: delivery } = await models.load(Delivery, command.delivery);
+    const reason = endedBy({ position, delivery, command });
     return delivery.returnToSender({ ...command, reason }, context);
   },
 };
 
+/** How the recipient of `delivery` ended, which a return of it gives as its reason. */
+function endedBy(read: {
+  readonly position: Position;
+  readonly delivery: Delivery;
+  readonly command: ReturnUncollected;
+}): GivenReturnReason {
+  const { position, delivery, command } = read;
+  const { state } = delivery;
+  if (state.status === "absent") {
+    throw new Error(`Delivery ${command.delivery} is returned, but was never created`);
+  }
+  const { recipient } = state;
+  const notEnded = new Error(
+    `Delivery ${command.delivery} is returned, but its recipient in position ${command.position} has not ended`,
+  );
+  switch (recipient.kind) {
+    // A person's mail is never returned: the delivery decides that it is in another mailbox.
+    case "person":
+    case "position": {
+      const reason = position.returnReason();
+      if (reason === undefined) throw notEnded;
+      return reason;
+    }
+    case "session": {
+      const standing = position.standing(recipient.generation);
+      switch (standing) {
+        case "replaced":
+          return "session_replaced";
+        case "retired": {
+          const reason = position.returnReason();
+          if (reason === undefined) throw notEnded;
+          return reason;
+        }
+        case "current":
+        case "unbound":
+          throw notEnded;
+        default:
+          return unreachable(standing);
+      }
+    }
+    default:
+      return unreachable(recipient);
+  }
+}
+
 /**
  * Return to their senders the deliveries in `position`'s mailbox that no
- * session acked receipt of, once it has retired, by its drain's end or by
+ * session acked receipt of, and those to one of its sessions that the session
+ * is not done with, a receipt included, once it has retired, by its drain's end or by
  * an apply with no session bound; before then it returns nothing. The mailbox is read in a
  * transaction of its own, then each delivery is returned by a command of its
  * own with an id from the call context.
@@ -75,8 +127,20 @@ export async function returnUncollected(
 ): Promise<readonly DeliveryId[]> {
   const { position, context } = call;
   const uncollected = await host.storage.transaction((tx) => readUncollected(tx, position));
+  const returned = await returnEach(host, { position, deliveries: uncollected, context });
+  await host.storage.transaction((tx) => clearDue(tx, { kind: "returns", stream: position }));
+  return returned;
+}
+
+// One command each, with an id from the call context, passing over a delivery
+// another run returned between the read and its command.
+async function returnEach(
+  host: Pick<Host, "storage" | "notify">,
+  call: { readonly position: PositionId; readonly deliveries: readonly DeliveryId[]; readonly context: CallContext },
+): Promise<readonly DeliveryId[]> {
+  const { position, deliveries, context } = call;
   const returned: DeliveryId[] = [];
-  for (const delivery of uncollected) {
+  for (const delivery of deliveries) {
     const handled = await handle(host.storage, {
       handler: returnHandler,
       command: { commandId: newCommandId(context), delivery, position },
@@ -92,7 +156,6 @@ export async function returnUncollected(
     const sender = senderOf(handled.value);
     if (sender.kind === "position") await host.notify.mailWaiting(sender.position);
   }
-  await host.storage.transaction((tx) => clearDue(tx, { kind: "returns", stream: position }));
   return returned;
 }
 
@@ -113,16 +176,24 @@ function senderOf(stored: readonly StoredEvent[]): MessageSender {
  */
 export async function uncollectedAt(tx: StorageTransaction, position: PositionId): Promise<number> {
   if ((await load(tx, Position, position)).model.returnReason() === undefined) return 0;
-  return countGoingBack(tx, { kind: "position", position });
+  return countGoingBack(tx, { kind: "position_ended", position });
 }
 
-/** The deliveries of a retired position that go back, by the inbox's one rule: none for a position not retired. */
+/**
+ * The deliveries of a retired position that go back, by the inbox's one
+ * rule, those of every session it had among them (#360, part 4): none for a
+ * position not retired.
+ */
 async function readUncollected(tx: StorageTransaction, position: PositionId): Promise<readonly DeliveryId[]> {
   if ((await load(tx, Position, position)).model.returnReason() === undefined) return [];
-  const mailbox = { kind: "position", position } as const;
+  return readAllGoingBack(tx, { kind: "position_ended", position });
+}
+
+// Every page of what goes back at the end `from` names, in one transaction.
+async function readAllGoingBack(tx: StorageTransaction, from: GoingBack): Promise<readonly DeliveryId[]> {
   const found: DeliveryId[] = [];
   for (let after = 0; ; ) {
-    const page = await readGoingBack(tx, { mailbox, after, limit: INBOX_PAGE_MAX });
+    const page = await readGoingBack(tx, { from, after, limit: INBOX_PAGE_MAX });
     for (const entry of page.entries) found.push(entry.delivery);
     if (page.entries.length < INBOX_PAGE_MAX) break;
     after = page.next;
@@ -134,4 +205,100 @@ function newCommandId(context: CallContext): CommandId {
   const made = commandId(context.newId());
   if (!made.ok) throw new Error(`The call context gave a new id that does not parse: ${made.error.code}`);
   return made.value;
+}
+
+/**
+ * Return to their senders the mail of `position` sent to one of its sessions
+ * that a later binding replaced, as `session_replaced` (#360, part 4): the
+ * work of the position's `session_returns` mark, which the binding wrote.
+ * The mail below the generation bound last is read in a transaction of its
+ * own, then each delivery is returned by a command of its own, as
+ * {@link returnUncollected} returns, and passed over when another run
+ * returned it first.
+ *
+ * The mark is taken away only in a transaction that first looks again for
+ * open mail sent to a generation below the one bound last, whether that
+ * session still holds the position or the position has since retired: a
+ * binding between the read and that look leaves its replaced session's mail
+ * open, and its own mark found this one there and wrote nothing, so the look
+ * finds that mail and moves the mark {@link DUE_RETRY} on for the next run.
+ * The last session of a retired position is the drain's to return, by the
+ * position's own `returns` mark, so a hand-over before this run leaves
+ * nothing more for it. Safe to run again, and late: a run that finds nothing
+ * takes the mark away. Gives the deliveries it returned.
+ */
+export async function returnReplacedSessionMail(
+  host: Pick<Host, "storage" | "notify">,
+  call: { readonly position: PositionId; readonly context: CallContext },
+): Promise<readonly DeliveryId[]> {
+  const { position, context } = call;
+  const replaced = await host.storage.transaction(async (tx) => {
+    const below = lastBound((await load(tx, Position, position)).model);
+    return below === undefined ? [] : readAllGoingBack(tx, { kind: "sessions_before", position, generation: below });
+  });
+  const returned = await returnEach(host, { position, deliveries: replaced, context });
+  await host.storage.transaction(async (tx) => {
+    const below = lastBound((await load(tx, Position, position)).model);
+    const left =
+      below === undefined ? 0 : await countGoingBack(tx, { kind: "sessions_before", position, generation: below });
+    const work = { kind: "session_returns", stream: position } as const;
+    if (left === 0) await clearDue(tx, work);
+    else
+      await postponeDue(tx, {
+        due: { kind: "session_returns", position, at: context.now },
+        until: addDuration(context.now, DUE_RETRY),
+      });
+  });
+  return returned;
+}
+
+/**
+ * The generation of the session bound last to `position`, whether it holds
+ * the position now or held it to the end of its drain; none for a position
+ * never bound, or one an apply retired with none bound.
+ */
+function lastBound(position: Position): number | undefined {
+  const { state } = position;
+  switch (state.status) {
+    case "absent":
+    case "created":
+      return undefined;
+    case "bound":
+    case "draining":
+      return state.session.generation;
+    case "retired":
+      return state.retiredBy === "drain_end" ? state.lastGeneration : undefined;
+    default:
+      return unreachable(state);
+  }
+}
+
+/**
+ * Marks, in a binding's own transaction, that the mail its earlier sessions
+ * left open is due to go back (`due`, kind `session_returns`, due at once),
+ * for each `SessionBound` among `events` whose position holds open mail sent
+ * to a generation below the one bound (#360, part 4). A mark already there is
+ * kept: one run returns all of it. A binding with no such mail marks nothing,
+ * so a first binding, and every binding of a position no session's mail has
+ * reached, costs no alarm. Report-in and a role invite's policy bind, and
+ * each calls it from its handler's `writeIndexes`; the report-in route asks
+ * wake for the mark once the command is stored. A role invite's binding
+ * finds nothing today, since an invite binds only a position no session has
+ * held, so no mail of an earlier session is there; the call is kept for the
+ * day an invite binds a position again, and no test can reach it until then.
+ */
+export async function markReplacedSessionMail(
+  tx: StorageTransaction,
+  written: { readonly events: readonly StoredEvent[]; readonly now: Instant },
+): Promise<void> {
+  // One after another: calls on one storage transaction are never made together.
+  for (const each of written.events) {
+    if (each.stream.kind !== Position.streamKind) continue;
+    const event = parseEvent(Position, each);
+    if (event.type !== "SessionBound") continue;
+    const position = storedPositionId.parse(each.stream.id);
+    const from = { kind: "sessions_before", position, generation: event.payload.generation } as const;
+    if ((await countGoingBack(tx, from)) === 0) continue;
+    await markDueUnlessMarked(tx, { kind: "session_returns", position, at: written.now });
+  }
 }

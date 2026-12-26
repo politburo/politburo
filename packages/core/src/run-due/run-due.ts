@@ -1,5 +1,5 @@
 import { lapseUnasked } from "../ask-lapse/ask-lapse.ts";
-import { returnUncollected } from "../delivery-return/delivery-return.ts";
+import { returnReplacedSessionMail, returnUncollected } from "../delivery-return/delivery-return.ts";
 import { expireDrain } from "../drain-end/drain-end.ts";
 import { DUE_PAGE, DUE_RETRY, type Due, type DueKind, earliestDue, postponeDue, readDue } from "../due/due.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -169,13 +169,7 @@ async function run(
       });
       return;
     case "session_returns":
-      // Known before any server writes one (#360, part 3): a binding will mark
-      // it once mail can be sent to one session, and a server rolled back from
-      // there to here must read it, or its page throws and no mark in the
-      // workspace runs. It keeps the mark, moved a retry on, since taking it
-      // away would lose the returns behind it until some later binding, which
-      // may never come; the server that knows its work runs it once back.
-      await postpone(host, { work, context });
+      await returnReplacedSessionMail(host, { position: work.position, context });
       return;
     default:
       unreachable(work.kind);

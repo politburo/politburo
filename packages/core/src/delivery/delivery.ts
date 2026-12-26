@@ -32,6 +32,7 @@ import {
   RETURN_REASONS_V1,
   upcastDeliveryCreatedV1,
   upcastDeliveryReturnedV1,
+  upcastDeliveryReturnedV2,
   upcastProcessingAckedV1,
 } from "./delivery-upcasters.ts";
 
@@ -143,40 +144,83 @@ export type ProcessingAcked = NewEvent<"ProcessingAcked", 2, ProcessingAckedPayl
  */
 export type ReturnReason = "hand_over" | "owner_ended" | "no_session" | "drain_expired";
 
+/**
+ * How the session a delivery was for ended (#360): a later session bound its
+ * position, or it held the position to the end of its drain, which ended by
+ * one of the drain's own reasons. A position retired with no session bound
+ * had no session to send to, so `no_session` is not among them.
+ */
+export type SessionReturnReason = "session_replaced" | Exclude<ReturnReason, "no_session">;
+
+/** Any reason a return gives, for a position's mail or one session's. */
+export type GivenReturnReason = ReturnReason | SessionReturnReason;
+
+/**
+ * The recipient a return names, with what ended it: a position, whose drain
+ * ended, or the one session of a position the delivery was for, which ended,
+ * with whether that session had said it had the message (`taken`), by
+ * acking its receipt. Each kind carries only what can happen to it.
+ */
+export type ReturnedRecipient =
+  | { readonly kind: "position"; readonly position: PositionId; readonly reason: ReturnReason }
+  | {
+      readonly kind: "session";
+      readonly position: PositionId;
+      readonly generation: number;
+      readonly reason: SessionReturnReason;
+      readonly taken: boolean;
+    };
+
 export type DeliveryReturnedPayload = {
   /** Whose mailbox the return goes to, as the delivery's creation recorded the sender, generation included. */
   readonly sender: MessageSender;
-  /** The position whose drain ended. Only a position drains, so only a position's delivery is returned. */
-  readonly recipient: { readonly kind: "position"; readonly position: PositionId };
+  /** The recipient the creation named, and how it ended. A person's mail is never returned. */
+  readonly recipient: ReturnedRecipient;
   readonly message: MessageId;
   readonly kind: MessageKind;
-  readonly reason: ReturnReason;
 };
 
 /**
- * Asserted by the control plane, whatever ended the drain: returning is its
- * own decision about its own records. It took the delivery out of its
- * recipient's open mail and put a return in its sender's mailbox. Only
- * uncollected mail is returned: a delivery no session of the position acked
- * receipt of. It claims only that nobody said they had the message: not that
- * the sender saw the return, and not that no session fetched the message
- * without saying so. A return ends the delivery: no event follows it.
+ * Asserted by the control plane, whatever ended the recipient: returning is
+ * its own decision about its own records. It took the delivery out of its
+ * recipient's open mail and put a return in its sender's mailbox. A
+ * position's mail goes back when its drain ends, if no session of it acked
+ * receipt; a session's mail goes back when that session ends, if it is not
+ * done with the message, and says whether the session had acked receipt. It
+ * claims only what sessions said: not that the sender saw the return, and
+ * not that no session fetched the message without saying so. A return ends
+ * the delivery: no event follows it.
  *
- * Version 2 (25 Dec 2026, #297) widens the reason with `drain_expired` and
- * changes nothing else; version 1 reads as version 2 through
- * `upcastDeliveryReturnedV1`. It is released (25 Dec 2026, deployed with
- * CLI 0.12.0), so what #332 needs of this event is a version 3.
+ * Version 3 (26 Dec 2026, #360 part 4) lets the recipient be one session,
+ * and moves the reason into the recipient, since each kind has reasons of
+ * its own. Version 2 (25 Dec 2026, #297) widened the reason with
+ * `drain_expired`; both are released and read as version 3 through
+ * `upcastDeliveryReturnedV1` and `upcastDeliveryReturnedV2`.
  */
-export type DeliveryReturned = NewEvent<"DeliveryReturned", 2, DeliveryReturnedPayload>;
+export type DeliveryReturned = NewEvent<"DeliveryReturned", 3, DeliveryReturnedPayload>;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked | DeliveryReturned;
 
 // Each reason keyed by itself, so the compiler refuses a reason missing or misspelled.
-/** Every reason a return can give, which the compiler holds to `ReturnReason`. */
+/** Every reason a return of a position's mail can give, which the compiler holds to `ReturnReason`. */
 export const RETURN_REASONS: { readonly [Reason in ReturnReason]: Reason } = {
   hand_over: "hand_over",
   owner_ended: "owner_ended",
   no_session: "no_session",
   drain_expired: "drain_expired",
+};
+
+/** Every reason a return of one session's mail can give, which the compiler holds to `SessionReturnReason`. */
+export const SESSION_RETURN_REASONS: { readonly [Reason in SessionReturnReason]: Reason } = {
+  session_replaced: "session_replaced",
+  hand_over: "hand_over",
+  owner_ended: "owner_ended",
+  drain_expired: "drain_expired",
+};
+
+/** Every reason any return can give, which the compiler holds to `GivenReturnReason`. */
+export const GIVEN_RETURN_REASONS: { readonly [Reason in GivenReturnReason]: Reason } = {
+  ...RETURN_REASONS,
+  session_replaced: "session_replaced",
 };
 
 // Each route keyed by itself, so the compiler refuses a route missing or misspelled.
@@ -260,16 +304,45 @@ const deliveryEvents = z.discriminatedUnion("type", [
           reason: z.enum(RETURN_REASONS_V1),
         }),
       })
-      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastDeliveryReturnedV1(body.payload) })),
+      .transform((body) => ({
+        type: body.type,
+        v: 3 as const,
+        payload: upcastDeliveryReturnedV2(upcastDeliveryReturnedV1(body.payload)),
+      })),
+    z
+      .strictObject({
+        type: z.literal("DeliveryReturned"),
+        v: z.literal(2),
+        payload: z.strictObject({
+          sender: storedMessageSender,
+          recipient: z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+          message: storedMessageId,
+          kind: storedMessageKind,
+          reason: z.enum(RETURN_REASONS),
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 3 as const, payload: upcastDeliveryReturnedV2(body.payload) })),
     z.strictObject({
       type: z.literal("DeliveryReturned"),
-      v: z.literal(2),
+      v: z.literal(3),
       payload: z.strictObject({
         sender: storedMessageSender,
-        recipient: z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+        recipient: z.discriminatedUnion("kind", [
+          z.strictObject({
+            kind: z.literal("position"),
+            position: storedPositionId,
+            reason: z.enum(RETURN_REASONS),
+          }),
+          z.strictObject({
+            kind: z.literal("session"),
+            position: storedPositionId,
+            generation: z.int().min(1),
+            reason: z.enum(SESSION_RETURN_REASONS),
+            taken: z.boolean(),
+          }),
+        ]),
         message: storedMessageId,
         kind: storedMessageKind,
-        reason: z.enum(RETURN_REASONS),
       }),
     }),
   ]),
@@ -281,7 +354,8 @@ const deliveryEvents = z.discriminatedUnion("type", [
  * acked from its first receipt and processing acked from its processing
  * ack, which ends it; a handover after an ack leaves it as it is. The
  * receipt is the latest: a later session's replaces an earlier one's. A
- * return ends a delivery no session acked receipt of.
+ * return ends a position's delivery no session acked receipt of, or one
+ * session's delivery that session is not done with.
  */
 export type DeliveryState =
   | { readonly status: "absent" }
@@ -291,7 +365,7 @@ export type DeliveryState =
   | ({ readonly status: "processing_acked" } & DeliveryCreatedPayload)
   | ({
       readonly status: "returned";
-      readonly reason: ReturnReason;
+      readonly reason: GivenReturnReason;
     } & DeliveryCreatedPayload);
 
 /** The delivery's stream is already open. Only a policy creates deliveries, with new ids, so this is a bug where it is seen. */
@@ -348,15 +422,15 @@ export type AckReceipt = Command & {
 export type AckProcessing = AckReceipt;
 
 /**
- * Return the delivery `delivery`, in the mailbox of `position`, whose drain
- * ended, giving `reason`, read from how it ended. Issued once the drain has
- * ended by the operation that returns the position's uncollected mail, never
- * by a caller.
+ * Return the delivery `delivery`, in the mailbox of `position`, whose
+ * recipient ended, giving `reason`, read from how it ended: a position's
+ * from its drain's end, one session's from that session's end. Issued by the
+ * operation that returns the mail that goes back, never by a caller.
  */
 export type ReturnDelivery = Command & {
   readonly delivery: DeliveryId;
   readonly position: PositionId;
-  readonly reason: ReturnReason;
+  readonly reason: GivenReturnReason;
 };
 
 /**
@@ -533,13 +607,15 @@ export class Delivery {
   }
 
   /**
-   * Return the delivery to its sender, when no session of its position acked
-   * receipt of it: created, or handed over by any route. A delivery returned
-   * already is refused, so the returns of one drain can be finished twice
-   * at once. The operation names only what its read of the inbox found
-   * uncollected in the position's mailbox, after the drain ended, and no
-   * session of a retired position is let ack, so a delivery that is absent,
-   * in another mailbox or collected is a bug, which throws.
+   * Return the delivery to its sender, as the inbox's one rule says what goes
+   * back: a position's mail when no session of it acked receipt, created or
+   * handed over by any route; one session's mail when that session is not
+   * done with it, saying whether it acked receipt (`taken`). A delivery
+   * returned already is refused, so two runs can reach one delivery. The
+   * operation names only what its read of the inbox found going back, once
+   * its recipient ended, and no session that ended is let ack, so a delivery
+   * that is absent, in another mailbox, collected or done is a bug, which
+   * throws, and so is a reason the recipient's kind cannot give.
    */
   returnToSender(command: ReturnDelivery, context: CallContext): Decision<ReturnError> {
     const { state } = this;
@@ -548,8 +624,8 @@ export class Delivery {
         throw new Error(`Delivery ${command.delivery} is returned, but was never created`);
       case "created":
       case "handed_over":
-        break;
       case "receipt_acked":
+        break;
       case "processing_acked":
         throw new Error(`Delivery ${command.delivery} is returned, but a session acked receipt of it`);
       case "returned":
@@ -557,21 +633,26 @@ export class Delivery {
       default:
         return unreachable(state);
     }
-    if (state.recipient.kind !== "position" || state.recipient.position !== command.position) {
+    const { recipient } = state;
+    if (recipient.kind === "person" || recipient.position !== command.position) {
       throw new Error(
         `Delivery ${command.delivery} is returned from another mailbox than position ${command.position}'s`,
       );
     }
+    const returned = returnedRecipient({
+      delivery: command.delivery,
+      state: { ...state, recipient },
+      reason: command.reason,
+    });
     const payload: DeliveryReturnedPayload = {
       sender: state.sender,
-      recipient: { kind: "position", position: state.recipient.position },
+      recipient: returned,
       message: state.message,
       kind: state.kind,
-      reason: command.reason,
     };
     return ok([
       this.#decided({
-        body: { type: "DeliveryReturned", v: 2, payload },
+        body: { type: "DeliveryReturned", v: 3, payload },
         command,
         context,
         by: { kind: "control_plane" },
@@ -596,9 +677,11 @@ export class Delivery {
     if (state.status === "absent" || !isRecipient(command.caller, state.recipient)) {
       return err({ code: "delivery_unknown" });
     }
-    // Only a retired position's mail is returned, and the caller was judged
-    // first: a session of a retired position is refused, and a person's mail
-    // is never returned.
+    // Only a retired position's mail, and mail to a session a later binding
+    // replaced, is returned, and the caller was judged first: a session of a
+    // retired position and a replaced session are refused, a later session is
+    // not the recipient of an earlier one's mail, and a person's mail is never
+    // returned.
     if (state.status === "returned")
       throw new Error(`Delivery of ${state.message} was returned, but its recipient was let call`);
     return ok(state);
@@ -678,9 +761,8 @@ export class Delivery {
         switch (state.status) {
           case "created":
           case "handed_over":
-            break;
-          // Mail a session said it had is collected: only uncollected mail goes back.
           case "receipt_acked":
+            break;
           case "processing_acked":
           case "returned":
             throw cannotFollow(event, state);
@@ -688,19 +770,33 @@ export class Delivery {
             return unreachable(state);
         }
         const { payload } = event;
-        if (state.recipient.kind !== "position") {
-          const mailbox = state.recipient.kind === "person" ? "a person's mailbox" : "one session's mailbox";
-          throw new Error(`DeliveryReturned of a delivery in ${mailbox}, ${where(event)}`);
+        const { recipient } = state;
+        if (recipient.kind === "person") {
+          throw new Error(`DeliveryReturned of a delivery in a person's mailbox, ${where(event)}`);
         }
+        // Mail a session of its position said it had is collected; only one
+        // session's own mail goes back once it acked receipt.
+        if (recipient.kind === "position" && state.status === "receipt_acked") throw cannotFollow(event, state);
         if (
           !senderAsRecorded(payload.sender, state.sender) ||
-          payload.recipient.position !== state.recipient.position ||
+          payload.recipient.position !== recipient.position ||
           payload.message !== state.message ||
           payload.kind !== state.kind
         ) {
           throw new Error(`DeliveryReturned names another message than the delivery's creation, ${where(event)}`);
         }
-        return new Delivery({ status: "returned", ...createdOf(state), reason: payload.reason });
+        // What the decision would have made of this state, so the fold holds
+        // the event to the same rule: mail a position's session said it had
+        // is collected, and a session's return says whether it was taken.
+        const expected = returnedRecipient({
+          delivery: event.stream.id,
+          state: { ...state, recipient },
+          reason: payload.recipient.reason,
+        });
+        if (!sameReturned(payload.recipient, expected)) {
+          throw new Error(`DeliveryReturned names its recipient otherwise than the delivery's state, ${where(event)}`);
+        }
+        return new Delivery({ status: "returned", ...createdOf(state), reason: payload.recipient.reason });
       }
       default:
         return unreachable(event);
@@ -738,6 +834,64 @@ export function asserter(caller: MailboxCaller): AssertedBy {
       return { kind: "person", id: caller.person };
     default:
       return unreachable(caller);
+  }
+}
+
+/** A delivery that can go back: one in a position's mailbox, to the position or one session of it. */
+type Returnable = Extract<CreatedState, { readonly status: "created" | "handed_over" | "receipt_acked" }> & {
+  readonly recipient: Exclude<DeliveryRecipient, { readonly kind: "person" }>;
+};
+
+/**
+ * The recipient a return of `state` names, giving `reason`. A position's
+ * mail a session acked receipt of is collected, and stays; a reason only a
+ * session's end gives, or only a position's, is refused for the other kind.
+ * Each throws, as only a bug asks for one.
+ */
+function returnedRecipient(asked: {
+  readonly delivery: string;
+  readonly state: Returnable;
+  readonly reason: GivenReturnReason;
+}): ReturnedRecipient {
+  const { delivery, state, reason } = asked;
+  const { recipient } = state;
+  switch (recipient.kind) {
+    case "position":
+      if (state.status === "receipt_acked")
+        throw new Error(`Delivery ${delivery} is returned, but a session acked receipt of it`);
+      if (reason === "session_replaced")
+        throw new Error(`Delivery ${delivery} to a position is returned as its session's replacement`);
+      return { kind: "position", position: recipient.position, reason };
+    case "session":
+      if (reason === "no_session")
+        throw new Error(`Delivery ${delivery} to one session is returned as a position's with none bound`);
+      return {
+        kind: "session",
+        position: recipient.position,
+        generation: recipient.generation,
+        reason,
+        taken: state.status === "receipt_acked",
+      };
+    default:
+      return unreachable(recipient);
+  }
+}
+
+/** Whether two returned recipients are the same, key for key. */
+function sameReturned(a: ReturnedRecipient, b: ReturnedRecipient): boolean {
+  switch (a.kind) {
+    case "position":
+      return b.kind === "position" && a.position === b.position && a.reason === b.reason;
+    case "session":
+      return (
+        b.kind === "session" &&
+        a.position === b.position &&
+        a.generation === b.generation &&
+        a.reason === b.reason &&
+        a.taken === b.taken
+      );
+    default:
+      return unreachable(a);
   }
 }
 
