@@ -15,7 +15,7 @@ import { positionId } from "../position-id/position-id.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
 import { sessionLink } from "../session-link/session-link.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import type { ToldPosition } from "../tell-people/tell-people.ts";
+import type { LapseTelling, ToldPosition } from "../tell-people/tell-people.ts";
 import { instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
@@ -165,6 +165,11 @@ async function unreadable(position: string): Promise<void> {
   );
 }
 
+/** The lapse tellings taken, the only kind these tests make, narrowed so their positions read. */
+function lapseTellings(): readonly LapseTelling[] {
+  return world.host.tellPeople.told.flatMap((telling) => (telling.kind === "lapse" ? [telling] : []));
+}
+
 function unexpected(mark: { readonly error: unknown }): never {
   throw new Error("A mark was passed over", { cause: mark.error });
 }
@@ -203,7 +208,7 @@ async function unaskedRows(): Promise<readonly unknown[]> {
 
 /** Who each telling the host took was about, by key, in the order told. */
 function told(): readonly (readonly string[])[] {
-  return world.host.tellPeople.told.map((telling) => telling.positions.map((each) => each.key));
+  return lapseTellings().map((telling) => telling.positions.map((each) => each.key));
 }
 
 describe("telling a person of a lapse", () => {
@@ -241,7 +246,7 @@ describe("telling a person of a lapse", () => {
     await alarm(TELL_DUE);
 
     expect(told()).toEqual([["payments/worker-1", "payments/worker-2", "payments/worker-3"]]);
-    expect(world.host.tellPeople.told[0]?.topology).toBe("build");
+    expect(lapseTellings()[0]?.topology).toBe("build");
     expect(await tellRows()).toEqual([]);
   });
 
@@ -343,9 +348,7 @@ describe("telling a person of a lapse", () => {
 
     await alarm(TELL_DUE);
 
-    expect(
-      world.host.tellPeople.told.map((telling) => [telling.topology, telling.positions.map((p) => p.key)]),
-    ).toEqual(
+    expect(lapseTellings().map((telling) => [telling.topology, telling.positions.map((p) => p.key)])).toEqual(
       expect.arrayContaining([
         ["build", ["payments/worker-1"]],
         ["ops", ["payments/worker-1"]],
@@ -383,10 +386,10 @@ describe("telling a person of a lapse", () => {
     await alarm(TELL_DUE);
 
     expect(told()).toEqual([["payments/worker-1", "payments/worker-2"]]);
-    const read = world.host.tellPeople.told[0]?.positions[1];
+    const read = lapseTellings()[0]?.positions[1];
     expect(read?.unread).toBe(0);
     expect(read === undefined || Object.hasOwn(read, "unreadSince")).toBe(false);
-    expect(world.host.tellPeople.told[0]?.text).toContain("payments/worker-2: no message waiting now;");
+    expect(lapseTellings()[0]?.text).toContain("payments/worker-2: no message waiting now;");
     expect(await tellRows()).toEqual([]);
   });
 
@@ -755,7 +758,7 @@ describe("what a telling says of each position", () => {
 
     await alarm(TELL_DUE);
 
-    const [telling] = world.host.tellPeople.told;
+    const [telling] = lapseTellings();
     expect(telling?.positions).toEqual([
       {
         position: first.position,
@@ -804,7 +807,7 @@ describe("what a telling says of each position", () => {
 
     await alarm(TELL_DUE);
 
-    expect(world.host.tellPeople.told[0]?.positions[0]?.present).toBe(false);
+    expect(lapseTellings()[0]?.positions[0]?.present).toBe(false);
   });
 
   it("gives no link nor contact kept for an earlier session, which say nothing of the session bound now", async () => {
@@ -826,7 +829,7 @@ describe("what a telling says of each position", () => {
 
     await alarm(lapsedAt + TELL_GATHER);
 
-    const [position] = world.host.tellPeople.told[0]?.positions ?? [];
+    const [position] = lapseTellings()[0]?.positions ?? [];
     expect(position).toMatchObject({ generation: 2, present: false });
     expect(position === undefined ? [] : Object.keys(position)).not.toContain("link");
     expect(position === undefined ? [] : Object.keys(position)).not.toContain("lastHeardAt");

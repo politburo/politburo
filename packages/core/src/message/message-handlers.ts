@@ -17,6 +17,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { readSendCounts } from "../send-counts/send-counts.ts";
+import { keepLimitReached, limitTellDueAt } from "../send-limit-told/send-limit-told.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
@@ -120,6 +121,11 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     for (const position of recipientPositions(events)) await markUnasked(tx, { position, now: context.now });
     await countSending(tx, events);
   },
+  // A refusal at a limit keeps its first moment of the day, for a person to be told (#381, part 4).
+  async writeRefusalIndexes(tx, { context, error }) {
+    if (error.code !== "send_limit_reached" || error.sender.kind === "person") return;
+    await keepLimitReached(tx, { sender: error.sender.position, refusal: error, now: context.now });
+  },
 };
 
 /** The positions a send's events created deliveries for, each once, in their order; a person's mailbox is never marked. */
@@ -183,6 +189,11 @@ export async function sendMessage(
     // as a retry that is given the outcome asks below.
     const due = await host.storage.transaction((tx) => earliestUnaskedStored(tx, command));
     if (due !== undefined) await host.wake.callAt(due);
+    // A refusal at a limit kept its telling's mark with its outcome; a retry asks again, as a lost first ask needs.
+    if (error.code === "send_limit_reached" && sender.kind === "position") {
+      const tell = await host.storage.transaction((tx) => limitTellDueAt(tx, sender.position));
+      if (tell !== undefined) await host.wake.callAt(tell);
+    }
     return err(error);
   }
   const sent = outcome(handled.value);

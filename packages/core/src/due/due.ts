@@ -36,9 +36,13 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * sessions was open, and that mail is to go back to its senders, as
  * `returnReplacedSessionMail` does (#360, part 4); the binding writes it, due at once,
  * where none is marked, and the run takes it away only once it finds no such
- * mail left.
+ * mail left. `limit_tell`: a position's send was refused at a limit on
+ * sending, the first such refusal for what the limit counts in a day, and a
+ * person is to be told, as `tellLimitsReached` does (#381, part 4); the
+ * refusal writes it, due at once, where none is marked, and the run takes it
+ * away once it finds nothing of the sender's left untold.
  */
-export type DueKind = "returns" | "drain" | "unasked" | "tell" | "session_returns";
+export type DueKind = "returns" | "drain" | "unasked" | "tell" | "session_returns" | "limit_tell";
 
 /** One piece of work, and the first instant it is due. */
 export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
@@ -87,6 +91,7 @@ const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = {
   unasked: "unasked",
   tell: "tell",
   session_returns: "session_returns",
+  limit_tell: "limit_tell",
 };
 
 const dueRow = z

@@ -95,6 +95,7 @@ export async function tellLapsed(
   const gathered = await host.storage.transaction((tx) => gather(tx, { position, now, passedOver }));
   if (gathered === undefined || gathered.told.length === 0) return { kind: "none" };
   const telling: Telling = {
+    kind: "lapse",
     topology: gathered.topology,
     positions: gathered.told,
     text: tellingText({ ...gathered, now }),

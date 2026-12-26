@@ -618,6 +618,8 @@ describe("a workspace written before the ask was kept", () => {
         // Step 22's tables, the counts of sending.
         for (const table of ["send_counts", "send_not_taken", "index_versions"])
           await tx.exec(`DROP TABLE ${table}`, []);
+        // Step 23's table, the refusals told at a limit.
+        await tx.exec("DROP TABLE send_limit_told", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );
