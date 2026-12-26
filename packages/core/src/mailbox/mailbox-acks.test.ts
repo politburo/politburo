@@ -324,6 +324,22 @@ describe("a refused ack of a delivery that does not exist", () => {
     expect(await holdsAnyPiece(PASTED)).toBe(false);
   });
 
+  it("keeps the digest of the text `delivery:<id>`, as a value written out", async () => {
+    await world.ackReceipt(receipt({ delivery: PASTED }), sendingAt(7_000));
+
+    // The SHA-256 of "delivery:" and PASTED, from `sha256sum`, not from the code under test: hashing
+    // other text would turn the retry of every refusal already stored into a throw.
+    const [row] = await world.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [command("receipt")]);
+    expect(JSON.parse(String(row?.outcome))).toEqual({
+      kind: "error",
+      error: {
+        code: "delivery_unknown",
+        caller: THE_WORKER,
+        deliveryDigest: "c220b0bad40227a90b9eb002758bfc892a1fda0c39c986e880cb56106d3f919c",
+      },
+    });
+  });
+
   it("keeps the id of a delivery that exists, in another mailbox", async () => {
     expect(await world.ackReceipt(receipt({ caller: THE_LEAD }), sendingAt(7_000))).toEqual({
       ok: false,
