@@ -931,7 +931,7 @@ describe("telling a person in a chat channel", () => {
     const config = join(at.home, "my-team", "wrangler.json");
     expect(result.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
       "secret list --name",
-      "deploy --config " + config,
+      `deploy --config ${config}`,
       "secret put DEPLOYMENT_SECRET",
       "secret put OWNER_TOKEN",
       "secret put TELL_WEBHOOK_URL",
