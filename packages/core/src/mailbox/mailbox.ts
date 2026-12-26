@@ -15,6 +15,7 @@ import {
   type ReceiptAckError,
   sessionOf,
 } from "../delivery/delivery.ts";
+import { countDeliveries } from "../delivery/delivery-counts.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import { type AssertedBy, type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -355,6 +356,10 @@ const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
     const decided = delivery.ackReceipt(command, reading, context);
     if (decided.ok) return decided;
     return err({ ...decided.error, caller: command.caller, ...(await judgedDelivery(delivery, command.delivery)) });
+  },
+  // A first receipt ack frees the place the delivery took among its pair's mail not taken.
+  async writeIndexes(tx, { events }) {
+    await countDeliveries(tx, events);
   },
   // A session's retry is judged by its token; a person's by whether they still hold a role in the topology.
   async judgeRetry(models, command) {

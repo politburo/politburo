@@ -414,4 +414,43 @@ END`,
       "ALTER TABLE inbox ADD COLUMN recipient_generation INTEGER",
     ],
   },
+  {
+    step: 22,
+    name: "send_counts",
+    statements: [
+      // What a position sent in each minute to each recipient it addressed, a
+      // position or a person role, as the limits on sending count it (#381,
+      // part 2): its messages, and its deliveries to positions. Rows of
+      // minutes that left the last day go when their sender next sends.
+      // Without a rowid the key is the table, so a send writes one row here,
+      // whether it adds the minute's row or adds to it, and one more for
+      // each of its sender's rows out of the day that it takes away.
+      `CREATE TABLE send_counts (
+  sender TEXT NOT NULL,
+  recipient_kind TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  minute INTEGER NOT NULL,
+  messages INTEGER NOT NULL,
+  deliveries INTEGER NOT NULL,
+  PRIMARY KEY (sender, recipient_kind, recipient, minute)
+) WITHOUT ROWID`,
+      // A position's deliveries to another with no receipt acked and not
+      // returned, one row each, written when the delivery is created and
+      // taken away at its first receipt ack or its return, so a second ack
+      // takes nothing and the count is the rows of the pair, however old.
+      `CREATE TABLE send_not_taken (
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  delivery_id TEXT NOT NULL,
+  PRIMARY KEY (sender, recipient, delivery_id)
+) WITHOUT ROWID`,
+      // The version each write-side index was last rebuilt at from the log,
+      // as `projector_versions` is for the query models.
+      `CREATE TABLE index_versions (
+  name TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  rebuilt_at INTEGER NOT NULL
+)`,
+    ],
+  },
 ];

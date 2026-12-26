@@ -288,11 +288,14 @@ describe("the rows a call writes", () => {
       "an empty held receive": 0,
       "a heartbeat": 0,
       // Three of them are the mark of the recipient's unread mail to be judged (#14, step 2, change 3): the row,
-      // its primary key's index and `due_by_time`, as a drain's end's mark counts.
-      "a send to one position": 16,
+      // its primary key's index and `due_by_time`, as a drain's end's mark counts. Two more are the counts the
+      // limits on sending read (#381, part 2): the minute's row of `send_counts` and the delivery's place in
+      // `send_not_taken`, each a table without a rowid, so one row each with no index beside it.
+      "a send to one position": 18,
       "a receive that hands over a notice": 6,
       "a fetch": 4,
-      "an ack of receipt": 6,
+      // One of them takes the delivery's place out of `send_not_taken` (#381, part 2).
+      "an ack of receipt": 7,
       "an ack of processing": 5,
       "a person's list of positions": 0,
       "a heartbeat a minute after the time kept": 1,

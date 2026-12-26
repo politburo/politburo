@@ -28,6 +28,7 @@ import {
   type SendRefusal,
   sendRefusal,
 } from "./message.ts";
+import { countSending } from "./message-counts.ts";
 import { createDeliveries } from "./message-policies.ts";
 
 // Sending is a command through `handle`, then a notice to each position the
@@ -98,6 +99,7 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
   // One after another: calls on one storage transaction are never made together.
   async writeIndexes(tx, { context, events }) {
     for (const position of recipientPositions(events)) await markUnasked(tx, { position, now: context.now });
+    await countSending(tx, events);
   },
 };
 

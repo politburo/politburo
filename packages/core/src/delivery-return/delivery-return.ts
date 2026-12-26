@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Delivery, type GivenReturnReason, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
+import { countDeliveries } from "../delivery/delivery-counts.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import { clearDue, DUE_RETRY, markDueUnlessMarked, postponeDue } from "../due/due.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
@@ -51,6 +52,10 @@ const returnHandler: Handler<ReturnUncollected, ReturnError> = {
     const { model: delivery } = await models.load(Delivery, command.delivery);
     const reason = endedBy({ position, delivery, command });
     return delivery.returnToSender({ ...command, reason }, context);
+  },
+  // A return frees the place the delivery took among its pair's mail not taken.
+  async writeIndexes(tx, { events }) {
+    await countDeliveries(tx, events);
   },
 };
 
