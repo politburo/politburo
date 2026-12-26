@@ -122,10 +122,14 @@ async function since(before: readonly unknown[]): Promise<readonly (readonly unk
       event.type,
       event.stream.id,
       event.assertedBy.kind,
-      ...(event.type === "DeliveryReturned" && typeof event.payload === "object" && event.payload !== null
-        ? [Reflect.get(event.payload, "reason")]
-        : []),
+      ...(event.type === "DeliveryReturned" ? [returnReasonOf(event.payload)] : []),
     ]);
+}
+
+/** The reason a stored return gives, which version 3 keeps under its recipient. */
+function returnReasonOf(payload: unknown): unknown {
+  const recipient = typeof payload === "object" && payload !== null ? Reflect.get(payload, "recipient") : undefined;
+  return typeof recipient === "object" && recipient !== null ? Reflect.get(recipient, "reason") : undefined;
 }
 
 const READS_CHARTER = { "politburo-charter": "reads" } as const;
@@ -398,7 +402,7 @@ describe("the topology moving between the apply's look and its command", () => {
     expect(answer).toMatchObject({ ok: true, value: { unreturned: 0 } });
     expect((await world.log()).slice(-2)).toMatchObject([
       { type: "PositionRetired", stream: { id: third } },
-      { type: "DeliveryReturned", stream: { id: sent }, payload: { reason: "no_session" } },
+      { type: "DeliveryReturned", stream: { id: sent }, payload: { recipient: { reason: "no_session" } } },
     ]);
   });
 
@@ -412,7 +416,7 @@ describe("the topology moving between the apply's look and its command", () => {
     expect(answer).toMatchObject({ ok: true, value: { unreturned: 0 } });
     expect((await world.log()).slice(-2)).toMatchObject([
       { type: "PositionRetired", stream: { id: third } },
-      { type: "DeliveryReturned", stream: { id: sent }, payload: { reason: "no_session" } },
+      { type: "DeliveryReturned", stream: { id: sent }, payload: { recipient: { reason: "no_session" } } },
     ]);
   });
 

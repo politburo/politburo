@@ -1,10 +1,14 @@
 import type { NewEvent } from "../event/event.ts";
-import type { MessageRecipient } from "../message-party/message-party.ts";
+import type { MessageId } from "../message-id/message-id.ts";
+import type { MessageKind } from "../message-kind/message-kind.ts";
+import type { MessageRecipient, MessageSender } from "../message-party/message-party.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import type {
   DeliveryCreatedPayload,
   DeliveryReturnedPayload,
   ProcessingAckedPayload,
   ProcessingOutcome,
+  ReturnReason,
 } from "./delivery.ts";
 
 // The released versions of the Delivery model's events that the code no
@@ -69,8 +73,21 @@ export const RETURN_REASONS_V1: { readonly [Reason in ReturnReasonV1]: Reason } 
   no_session: "no_session",
 };
 
+/** `DeliveryReturned` as version 2 recorded it: a position's mail alone, with the reason beside the recipient. */
+export type DeliveryReturnedV2Payload = {
+  readonly sender: MessageSender;
+  readonly recipient: { readonly kind: "position"; readonly position: PositionId };
+  readonly message: MessageId;
+  readonly kind: MessageKind;
+  readonly reason: ReturnReason;
+};
+
+export type DeliveryReturnedV2 = NewEvent<"DeliveryReturned", 2, DeliveryReturnedV2Payload>;
+
 /** `DeliveryReturned` as version 1 recorded it: the same fields as version 2, with one of three reasons. */
-export type DeliveryReturnedV1Payload = Omit<DeliveryReturnedPayload, "reason"> & { readonly reason: ReturnReasonV1 };
+export type DeliveryReturnedV1Payload = Omit<DeliveryReturnedV2Payload, "reason"> & {
+  readonly reason: ReturnReasonV1;
+};
 
 export type DeliveryReturnedV1 = NewEvent<"DeliveryReturned", 1, DeliveryReturnedV1Payload>;
 
@@ -80,12 +97,28 @@ export type DeliveryReturnedV1 = NewEvent<"DeliveryReturned", 1, DeliveryReturne
  * it was, copied by name, and nothing is invented: a version 1 return never
  * reads as `drain_expired`.
  */
-export function upcastDeliveryReturnedV1(payload: DeliveryReturnedV1Payload): DeliveryReturnedPayload {
+export function upcastDeliveryReturnedV1(payload: DeliveryReturnedV1Payload): DeliveryReturnedV2Payload {
   return {
     sender: payload.sender,
     recipient: payload.recipient,
     message: payload.message,
     kind: payload.kind,
     reason: payload.reason,
+  };
+}
+
+/**
+ * A version 2 return as version 3. Version 2 returned a position's mail
+ * alone, so its recipient is a position's, and its reason, one of a
+ * position's, moves under that recipient as it was. Nothing is invented: a
+ * version 2 return never reads as one session's, and `taken`, which only a
+ * session's return has, has nothing to be read from.
+ */
+export function upcastDeliveryReturnedV2(payload: DeliveryReturnedV2Payload): DeliveryReturnedPayload {
+  return {
+    sender: payload.sender,
+    recipient: { kind: "position", position: payload.recipient.position, reason: payload.reason },
+    message: payload.message,
+    kind: payload.kind,
   };
 }

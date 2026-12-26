@@ -5,8 +5,8 @@ import {
   type DeliveryCreated,
   type DeliveryEvent,
   type DeliveryReturned,
-  RETURN_REASONS,
-  type ReturnReason,
+  GIVEN_RETURN_REASONS,
+  type GivenReturnReason,
 } from "../delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
@@ -121,7 +121,7 @@ export type ReturnEntry = {
   readonly recipient: PositionId;
   readonly sender: MessageSender;
   readonly kind: MessageKind;
-  readonly reason: ReturnReason;
+  readonly reason: GivenReturnReason;
   /** When the control plane returned it. */
   readonly returnedAt: Instant;
 };
@@ -511,7 +511,7 @@ export type SentEntry = {
   readonly recipient: DeliveryRecipient;
   readonly kind: MessageKind;
   readonly reference?: string;
-} & ({ readonly state: InboxState } | { readonly state: "returned"; readonly reason: ReturnReason });
+} & ({ readonly state: InboxState } | { readonly state: "returned"; readonly reason: GivenReturnReason });
 
 /** A page of sent mail, newest first, and whether one more delivery follows it. */
 export type SentPage = { readonly entries: readonly SentEntry[]; readonly more: boolean };
@@ -580,7 +580,7 @@ function senderKey(by: SentBy): string {
   return mailboxKey({ kind: "position", position: by.position });
 }
 
-const returnReasonColumn = z.union([z.null(), z.enum(RETURN_REASONS)]);
+const returnReasonColumn = z.union([z.null(), z.enum(GIVEN_RETURN_REASONS)]);
 
 function parseSentRow(row: StorageRow): SentEntry {
   const { return_reason: reasonColumn, ...inboxColumns } = row;
@@ -779,7 +779,7 @@ async function insertReturn(tx: StorageTransaction, event: StoredEvent & EventBo
     recipient: payload.recipient.position,
     sender: JSON.stringify(payload.sender),
     kind: payload.kind,
-    reason: payload.reason,
+    reason: payload.recipient.reason,
     returned_at: event.occurredAt,
   };
   // Through the reader's parser first, as an inbox row is.
@@ -927,7 +927,7 @@ const returnRow = z.object({
   recipient: storedPositionId,
   sender: jsonText.pipe(storedMessageSender),
   kind: storedMessageKind,
-  reason: z.enum(RETURN_REASONS),
+  reason: z.enum(GIVEN_RETURN_REASONS),
   returned_at: storedInstant,
 });
 

@@ -5,6 +5,7 @@ import {
   type AckReceipt,
   asserter,
   Delivery,
+  type GivenReturnReason,
   type HandOverDelivery,
   type HandOverError,
   type HandoverRoute,
@@ -12,7 +13,6 @@ import {
   type ProcessingAckError,
   type ProcessingOutcome,
   type ReceiptAckError,
-  type ReturnReason,
   sessionOf,
 } from "../delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
@@ -709,7 +709,7 @@ export type ReturnedMessage = {
   readonly reference?: string;
   readonly sentAt: Instant;
   readonly returnedAt: Instant;
-  readonly reason: ReturnReason;
+  readonly reason: GivenReturnReason;
   readonly body: string;
 };
 

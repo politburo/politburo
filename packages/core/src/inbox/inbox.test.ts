@@ -725,15 +725,15 @@ describe("a returned delivery", () => {
       throw new Error(`Expected a position's delivery handed over, got one that is ${state.status}`);
     }
     const { sender, message, kind } = state;
-    const recipient = { kind: "position", position: state.recipient.position } as const;
+    const recipient = { kind: "position", position: state.recipient.position, reason: "hand_over" } as const;
     return {
       type: "DeliveryReturned",
-      v: 2,
+      v: 3,
       stream: { kind: "delivery", id },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(9_000)),
       commandId: command(`return-${id}`),
-      payload: { sender, recipient, message, kind, reason: "hand_over" },
+      payload: { sender, recipient, message, kind },
     };
   }
   const returns = (mailbox: Mailbox) =>
@@ -1033,9 +1033,9 @@ function returnEvent(returned: {
   return {
     ...returned.envelope,
     type: "DeliveryReturned",
-    v: 2,
+    v: 3,
     assertedBy: { kind: "control_plane" },
-    payload: { sender, recipient, message, kind, reason: "owner_ended" },
+    payload: { sender, recipient: { ...recipient, reason: "owner_ended" }, message, kind },
   };
 }
 

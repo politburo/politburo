@@ -19,9 +19,11 @@ import {
 import { command, made } from "../topology/topology-world.ts";
 
 // The stored DeliveryReturned of each released version. Version 1, which
-// gave one of three reasons, was written by that version and is only
-// reopened now, read through its upcaster, which keeps every field (#297).
-// Version 2, which can also give `drain_expired`, is what the code writes.
+// gave one of three reasons, and version 2, which can also give
+// `drain_expired` (#297), were written by those versions and are only
+// reopened now, read through their upcasters, which move the reason under
+// the recipient and keep every other field. Version 3, whose recipient may
+// be one session and carries its own reason (#360), is what the code writes.
 // Each is written as the return decides it: the worker's current
 // session receives the message and acks no receipt, so the mail is
 // uncollected, the worker's drain ends by its hand-over, and the hand-over
@@ -32,7 +34,7 @@ import { command, made } from "../topology/topology-world.ts";
 // scenario had no drain and no hand-over in the log, and its command id was
 // the hand-over's. Written by the decision, the return follows the drain and
 // the hand-over's two events, and its command is one of its own, which the
-// version 2 fixture, written by the decision, records as it is.
+// version 2 and 3 fixtures, written by the decision, record as it is.
 
 const SENT_AT = 1_797_379_200_000;
 const RECEIVED_AT = 1_797_379_260_000;
@@ -128,11 +130,19 @@ async function reopened(fixture: StoredEvent) {
   return { creation, state };
 }
 
+/** What versions 1 and 2 recorded of the scenario: the reason beside the recipient. */
 const PAYLOAD_OF_THE_SCENARIO = {
   sender: { kind: "position", position: LEAD, generation: 1 },
   recipient: { kind: "position", position: WORKER },
   kind: "direct",
   reason: "hand_over",
+};
+
+/** What version 3 records of it, and what a load reads every version as: the reason under the recipient. */
+const PAYLOAD_NOW = {
+  sender: { kind: "position", position: LEAD, generation: 1 },
+  recipient: { kind: "position", position: WORKER, reason: "hand_over" },
+  kind: "direct",
 };
 
 describe("the stored DeliveryReturned v1", () => {
@@ -146,25 +156,20 @@ describe("the stored DeliveryReturned v1", () => {
     expect(fixture.payload).toEqual({ ...PAYLOAD_OF_THE_SCENARIO, message: fixture.payload.message });
   });
 
-  it("is read by a load as version 2 with every field it recorded", async () => {
+  it("is read by a load as version 3, through version 2, with every field it recorded", async () => {
     const fixture = readEventFixture("DeliveryReturned", 1);
     const parsed = Delivery.events.parse({ type: fixture.type, v: fixture.v, payload: fixture.payload });
 
-    expect(parsed).toEqual({ type: "DeliveryReturned", v: 2, payload: fixture.payload });
+    expect(parsed).toEqual({
+      type: "DeliveryReturned",
+      v: 3,
+      payload: { ...PAYLOAD_NOW, message: fixture.payload.message },
+    });
   });
 });
 
 describe("the stored DeliveryReturned v2", () => {
-  // While v2 is the version the code writes. When v3 arrives, this test moves
-  // to the v3 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-
-    expect(written).toMatchObject({ v: 2, commandId: "return-1" });
-    expect(eventFixture(written)).toEqual(written);
-  });
-
-  it("reopens: it appends after its delivery's creation and handover unchanged and loads into the state it records", async () => {
+  it("reopens: it appends after its delivery's creation and handover unchanged and loads, through its upcaster, into the state it records", async () => {
     const fixture = readEventFixture("DeliveryReturned", 2);
 
     const { creation, state } = await reopened(fixture);
@@ -172,5 +177,37 @@ describe("the stored DeliveryReturned v2", () => {
     expect(state).toEqual({ status: "returned", ...creation.payload, reason: "hand_over" });
     expect(fixture.assertedBy).toEqual({ kind: "control_plane" });
     expect(fixture.payload).toEqual({ ...PAYLOAD_OF_THE_SCENARIO, message: fixture.payload.message });
+  });
+
+  it("is read by a load as version 3 with the reason under its recipient", async () => {
+    const fixture = readEventFixture("DeliveryReturned", 2);
+    const parsed = Delivery.events.parse({ type: fixture.type, v: fixture.v, payload: fixture.payload });
+
+    expect(parsed).toEqual({
+      type: "DeliveryReturned",
+      v: 3,
+      payload: { ...PAYLOAD_NOW, message: fixture.payload.message },
+    });
+  });
+});
+
+describe("the stored DeliveryReturned v3", () => {
+  // While v3 is the version the code writes. When v4 arrives, this test moves
+  // to the v4 fixture, and this one is only reopened.
+  it("is what the code writes now, field for field", async () => {
+    const written = await writtenByThisVersion();
+
+    expect(written).toMatchObject({ v: 3, commandId: "return-1" });
+    expect(eventFixture(written)).toEqual(written);
+  });
+
+  it("reopens: it appends after its delivery's creation and handover unchanged and loads into the state it records", async () => {
+    const fixture = readEventFixture("DeliveryReturned", 3);
+
+    const { creation, state } = await reopened(fixture);
+
+    expect(state).toEqual({ status: "returned", ...creation.payload, reason: "hand_over" });
+    expect(fixture.assertedBy).toEqual({ kind: "control_plane" });
+    expect(fixture.payload).toEqual({ ...PAYLOAD_NOW, message: fixture.payload.message });
   });
 });
