@@ -4886,6 +4886,45 @@ describe("a home that keeps several positions, none named", () => {
     expect(started.stdout.length).toBeLessThanOrEqual(HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE);
   });
 
+  it("names each position by its key while the line is at the bound, and by its id alone one past it (#374)", async () => {
+    const { home, lead, worker } = await bothBound();
+    const positions = [lead.position, worker.position];
+    const folder = join(home, "sessions", "acme");
+    const keep = (position: string, key: string): void => {
+      const file = join(folder, `${position}.json`);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), key }));
+    };
+    // The worker's listener runs on this machine, so its key is named once, in the list, and the line can grow by one.
+    const state = z
+      .looseObject({ server: z.string(), generation: z.number() })
+      .parse(JSON.parse(readFileSync(join(folder, `${worker.position}.json`), "utf8")));
+    writeFileSync(
+      join(folder, `${worker.position}.listener.json`),
+      `${JSON.stringify({ format: 1, server: state.server, workspace: "acme", position: worker.position, generation: state.generation, id: "run", until: now + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+    const bound = HOOK_OUTPUT_MAX - HOOK_LINE_RESERVE;
+    /** The line as the hook makes it, each position named by the text given, without the prefix and the newline the bound leaves out. */
+    const lineNaming = (leadName: string, workerName: string): string =>
+      everyLine(positions, false, [lead.position])
+        .replaceAll(nameOf(lead.position), leadName)
+        .replaceAll(nameOf(worker.position), workerName)
+        .slice("politburo: ".length, -1);
+    const leadKey = "payments/lead";
+    const workerKey = `payments/${"w".repeat(bound - lineNaming(`${leadKey} (id ${lead.position})`, `payments/ (id ${worker.position})`).length)}`;
+    const keyed = (key: string): string =>
+      lineNaming(`${leadKey} (id ${lead.position})`, `${key} (id ${worker.position})`);
+    expect(keyed(workerKey).length).toBe(bound);
+    keep(lead.position, leadKey);
+    keep(worker.position, workerKey);
+    expect((await start(home, "session-other", "startup")).stdout).toBe(`politburo: ${keyed(workerKey)}\n`);
+
+    keep(worker.position, `${workerKey}w`);
+    expect(keyed(`${workerKey}w`).length).toBe(bound + 1);
+    expect((await start(home, "session-other", "startup")).stdout).toBe(
+      `politburo: ${lineNaming(lead.position, worker.position)}\n`,
+    );
+  });
+
   it("passes over a state that does not read or is kept for another server, and says so of no state at all", async () => {
     const { home, lead, worker, enrol } = await bothBound();
     const folder = join(home, "sessions", "acme");

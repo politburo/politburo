@@ -58,6 +58,12 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
  * pinned one before comparing; an entry no line of the run matches fails the
  * test. The page's output and its pin move together, in one change, once the
  * next CLI is published, and that change empties this list (#374).
+ *
+ * Nothing here catches a line the source and the page agree on and the pinned
+ * version prints otherwise, since the test runs the source: an entry missing
+ * from this list passes. A change to a line the page shows is checked by hand
+ * against the pinned tag's source, as `git diff cli-v0.16.0..HEAD --
+ * packages/cli/src` shows it.
  */
 const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [
   {
@@ -79,6 +85,12 @@ const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string
     source: /^Politburo: a binding claim for position \S+ \(id (\S+)\) waits/gmu,
     pinned: "Politburo: a binding claim for position $1 waits",
     why: "0.16.0's line for a claim still held names the position by its id alone; the source names it by its key first",
+  },
+  {
+    source:
+      /^(A position is listed once its mail has waited about \d+ minutes and no listener has asked for about \d+\.) Once it has been listed for about .*$/gmu,
+    pinned: "$1",
+    why: "0.16.0's rule for --waiting ends with its first sentence; the second, on how long a position stays listed, came with #394",
   },
 ];
 
