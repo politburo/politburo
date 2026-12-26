@@ -15,7 +15,8 @@ export const FETCH_RETURN_OPTIONS: Options = OPTIONS;
 
 // `politburo fetch-return <delivery>`: fetches a message this session's
 // position sent that came back to it, or with `--as-person` one the person
-// sent, and prints a short header, then the body as it was sent. A return
+// sent, and prints a short header, then the body with its hidden characters
+// escaped, as `read` prints one; `--json` gives the text as it was sent. A return
 // says what the control plane saw of its receipt and why it came back; it
 // says nothing of the work the message asked for. Fetching
 // stores nothing and acks nothing, and a return needs no ack.

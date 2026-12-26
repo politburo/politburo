@@ -16,8 +16,9 @@ const OPTIONS = { ...MAIL_OPTIONS, ack: { type: "boolean" } } as const;
 export const READ_OPTIONS: Options = OPTIONS;
 
 // `politburo read <delivery>`: fetches the message of one delivery in the
-// session's mailbox, or with `--as-person` the person's, and prints a short header, then the body as the sender
-// sent it. Fetching hands the delivery over; it acks nothing, but with `--ack`
+// session's mailbox, or with `--as-person` the person's, and prints a short header, then the body with its hidden
+// characters escaped, as `visibleBody` shows them, and their count on standard
+// error; `--json` gives the text as sent. Fetching hands the delivery over; it acks nothing, but with `--ack`
 // it then acks receipt, once the message is printed: a message whose printing
 // failed is not acked, so the next read prints it again, and one fetched while
 // the position drains is not acked either (25 Dec 2026, #348).
