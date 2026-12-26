@@ -136,8 +136,9 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     // On Linux, port 0, where nothing can listen, since a server that asks for port 0 is given a free port, and a
     // connection to it is refused. A port a server of the test's own gave up can be taken by another test's server
     // before the call (#404); elsewhere a connection to port 0 fails before it is made, with another error, so the
-    // test falls back to such a port.
-    let base = "http://127.0.0.1:0";
+    // test falls back to such a port. The Fetch standard counts port 0 among its bad ports, and an undici that
+    // does too would refuse the call before connecting, with no ECONNREFUSED; Node's up to 8.14.1 does not.
+    let unreachable = "http://127.0.0.1:0";
     let givenUp: number | undefined;
     if (process.platform !== "linux") {
       const closed = createServer().listen(0, "127.0.0.1");
@@ -147,10 +148,10 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
       closed.close();
       await once(closed, "close");
       givenUp = address.port;
-      base = `http://127.0.0.1:${givenUp}`;
+      unreachable = `http://127.0.0.1:${givenUp}`;
     }
     const ran = await smoke({
-      POLITBURO_BASE_URL: base,
+      POLITBURO_BASE_URL: unreachable,
       POLITBURO_WORKSPACE: "smoke",
       POLITBURO_OWNER_TOKEN: OWNER_TOKEN,
     });
@@ -158,6 +159,8 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     expect(ran.out).toMatch(/\nFailed at step 1, ".*": TypeError: fetch failed \(ECONNREFUSED\)\.\n$/);
     // The cause's message names the address, as it would a deployment's host, and is left out.
     expect(ran.out).not.toContain("127.0.0.1");
+    // Nor a port it gave up. Port 0 cannot be searched for in a record that holds times, so on Linux the failure
+    // line pinned above, which ends at the cause's code, is what shows the port is left out.
     if (givenUp !== undefined) expect(ran.out).not.toContain(String(givenUp));
     // Nothing reached the Worker, so the record says nothing of the workspace.
     expect(ran.out).not.toContain("exist");
