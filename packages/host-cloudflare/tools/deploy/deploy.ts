@@ -268,7 +268,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
 
   if (before?.version !== undefined && compareReleaseVersions(io.version, before.version) < 0 && !parsed.older) {
     io.err(
-      `This package is ${io.version}, older than ${before.version}, the version last deployed from ${keptPath}. A release that added a schema step cannot be undone by an earlier one: give --older only to deploy it all the same.`,
+      `This package is ${io.version}, older than ${before.version}, the version last deployed from ${keptPath}. A release that added a schema step, a new version of an event or a Durable Object migration cannot be undone by an earlier one: give --older only to deploy it all the same.`,
     );
     return 1;
   }

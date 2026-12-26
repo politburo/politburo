@@ -42,7 +42,8 @@ describe("the deployment's configuration", () => {
   });
 
   it("keeps each released migration as it was, and the directory's as the next tag (#420)", () => {
-    // A deployment's platform refuses a released tag that changed, so a new class is a new tag after the last.
+    // Wrangler sends only the migrations after the tag a Worker already has and never compares those before it,
+    // so an edit to a released tag is passed over without a word: a new class is a new tag after the last.
     expect(raw("wrangler.jsonc").migrations).toEqual([
       { tag: "v1", new_sqlite_classes: ["WorkspaceObject"] },
       { tag: "v2", new_sqlite_classes: ["DirectoryObject"] },
