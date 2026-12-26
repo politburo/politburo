@@ -31,7 +31,12 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * than its binding's wait to the end of that wait. `tell`: a position's
  * asks lapsed, and a person is to be told, with the other lapses of its
  * topology gathered, once `TELL_GATHER` has passed, as `tellLapsed` does
- * (#14, step 2, change 4); the lapse writes it.
+ * (#14, step 2, change 4); the lapse writes it. `session_returns`: a
+ * later session was bound to a position while mail sent to one of its earlier
+ * sessions was open, and that mail is to go back to its senders, as
+ * `returnReplacedSessionMail` does (#360, part 4); the binding writes it, due at once,
+ * where none is marked, and the run takes it away only once it finds no such
+ * mail left.
  */
 export type DueKind = "returns" | "drain" | "unasked" | "tell" | "session_returns";
 
@@ -120,6 +125,23 @@ export async function markDue(tx: StorageTransaction, due: Due): Promise<void> {
   // The row is read back as the reader reads it before it is written, so no row is stored that a read would refuse.
   dueRow.parse(row);
   await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?)", [row.kind, row.stream_id, row.due_at]);
+}
+
+/**
+ * Marks `due` in the caller's transaction unless a row for the same kind and
+ * stream is marked already, which is kept as it is: for work that any of
+ * several commands can make due, and that one run does whole, so a mark
+ * already there, due sooner or later, finds the same work, as a binding's
+ * `session_returns` mark does (#360, part 4).
+ */
+export async function markDueUnlessMarked(tx: StorageTransaction, due: Due): Promise<void> {
+  const row = rowOf(due);
+  dueRow.parse(row);
+  await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES (?, ?, ?) ON CONFLICT (kind, stream_id) DO NOTHING", [
+    row.kind,
+    row.stream_id,
+    row.due_at,
+  ]);
 }
 
 /**

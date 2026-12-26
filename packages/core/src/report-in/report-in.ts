@@ -1,6 +1,7 @@
 import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { buildCharter, type Charter } from "../charter/charter.ts";
 import { CredentialKey } from "../credential/credential.ts";
+import { markReplacedSessionMail } from "../delivery-return/delivery-return.ts";
 import {
   EnrolmentCode,
   type RedeemEnrolmentCode,
@@ -143,7 +144,10 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
   },
   policies: [bindSession],
   // The mail the binding holds is marked in its own transaction, not only at the contact after it.
-  writeIndexes: (tx, { context, events }) => markBoundMail(tx, { events, now: context.now }),
+  writeIndexes: async (tx, { context, events }) => {
+    await markBoundMail(tx, { events, now: context.now });
+    await markReplacedSessionMail(tx, { events, now: context.now });
+  },
 };
 
 /**

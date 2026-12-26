@@ -666,8 +666,10 @@ describe("the alarm's call over a mark of a kind it does not know", () => {
 // (#360, part 4). This server knows the kind before any server writes it, so a
 // rollback to here reads the row, runs every other mark, and keeps the row,
 // moved a retry on, for the server that knows its work.
-describe("the alarm's call over a session's returns, which this server only moves on", () => {
-  it("runs the drain's mark beside it and moves it a retry on", async () => {
+describe("the alarm's call over a session's returns beside a drain's", () => {
+  // The hand-over's own returns take the last session's mail back, so the
+  // look that follows finds none sent to a session before it (#360, part 4).
+  it("runs the drain's mark beside it, and takes away a session's mark that finds nothing left", async () => {
     const mail = await send("mail");
     await withoutUnaskedMark();
     await handOverCutOff();
@@ -684,10 +686,7 @@ describe("the alarm's call over a session's returns, which this server only move
     await alarm(DUE_AT);
 
     expect(await statusOf(mail)).toBe("returned: hand_over");
-    expect(await dueRows()).toEqual([
-      { kind: "session_returns", stream_id: worker.position, due_at: DUE_AT + DUE_RETRY },
-    ]);
-    expect(world.host.wake.waiting).toBe(DUE_AT + DUE_RETRY);
+    expect(await dueRows()).toEqual([]);
   });
 });
 

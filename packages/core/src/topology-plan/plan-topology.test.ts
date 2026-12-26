@@ -7,6 +7,9 @@ import {
   type PostOptions,
   resultOf,
 } from "../../test-support/http/http-world.ts";
+import { deliveryCreated } from "../../test-support/message/message-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import type { AssertedBy, NewEvent } from "../event/event.ts";
 import {
   type AppliedTopologyAnswer,
   appliedTopologyAnswer,
@@ -16,7 +19,10 @@ import {
   type TopologyPlanAnswer,
   topologyPlanAnswer,
 } from "../http-operations/http-operations.ts";
+import type { JsonObject } from "../json/json.ts";
+import { positionId } from "../position-id/position-id.ts";
 import { POSITION_LIST_PAGE_MAX } from "../position-list/position-list.ts";
+import { instant } from "../time/time.ts";
 
 // Given a topology ada applied, and so owns, with sessions bound and mail
 // open, when a person plans applying a document over it through the
@@ -33,6 +39,47 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 const ADA = { person: "ada-credential" } as const;
+
+/**
+ * Gives a delivery to `position`'s first session, from the same position,
+ * acked as received or as done by that session, as the routes would record
+ * it: no send makes mail to one session yet (#360). The inbox is rebuilt from
+ * the log on the next call, since given events reach no projector.
+ */
+async function giveSessionMail(position: string, id: string, reached: "receipt_acked" | "done"): Promise<void> {
+  const by = { kind: "position", id: position } as const;
+  const given = deliveryCreated(id, { kind: "session", position: made(positionId(position)), generation: 1 });
+  const step = (type: string, v: number, payload: JsonObject, assertedBy: AssertedBy): NewEvent => ({
+    type,
+    v,
+    stream: { kind: "delivery", id },
+    assertedBy,
+    occurredAt: made(instant(6_000)),
+    commandId: command(`${type}-${id}`),
+    payload,
+  });
+  const events: NewEvent[] = [
+    {
+      ...given,
+      payload: { ...given.payload, sender: { kind: "position", position: made(positionId(position)), generation: 1 } },
+    },
+    step("DeliveryHandedOver", 1, { route: "receive", generation: 1 }, { kind: "control_plane" }),
+    step("ReceiptAcked", 1, { generation: 1 }, by),
+  ];
+  if (reached === "done") events.push(step("ProcessingAcked", 2, { generation: 1 }, by));
+  await world.core((core, host) =>
+    host.storage.transaction(async (tx) => {
+      const appended = await core.appendEvents(tx, {
+        stream: { kind: "delivery", id },
+        expectedVersion: 0,
+        recordedAt: made(instant(6_000)),
+        events,
+      });
+      if (!appended.ok) throw new Error(`Given events did not append: ${appended.error.code}`);
+      await tx.exec("DELETE FROM projector_versions WHERE projector = 'inbox'", []);
+    }),
+  );
+}
 const BEA = { person: "bea-credential" } as const;
 
 /** A lead and two workers in one team, `payments`. */
@@ -306,6 +353,9 @@ describe("an owner plans an apply", () => {
       await world.post("ack_receipt", { commandId: "receipt", topology: "build", delivery: collected }, asWorker),
     );
     await toWorker("send-3");
+    // And mail to the worker's session itself, which goes back once received and not done with, but not once done (#360).
+    await giveSessionMail(idOf(answer, "payments/worker-2"), "session-received", "receipt_acked");
+    await giveSessionMail(idOf(answer, "payments/worker-2"), "session-done", "done");
     const shrunk = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
     const terminate = ["payments/worker-2"];
 
@@ -329,14 +379,16 @@ describe("an owner plans an apply", () => {
 
     expect(reading.consequences.positions.find(({ key }) => key === "payments/worker-2")).toMatchObject({
       fate: "removed",
-      outstanding: 3,
-      uncollected: 2,
+      outstanding: 4,
+      uncollected: 3,
     });
     const returned = (await world.log())
       .filter(({ type }) => type === "DeliveryReturned")
       .map(({ stream }) => stream.id);
-    expect(returned).toHaveLength(2);
+    expect(returned).toHaveLength(3);
+    expect(returned).toContain("session-received");
     expect(returned).not.toContain(collected);
+    expect(returned).not.toContain("session-done");
   });
 
   it("names keys, never a position's id", async () => {

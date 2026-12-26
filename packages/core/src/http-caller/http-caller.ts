@@ -1,6 +1,7 @@
 import { markUnasked } from "../ask-lapse/ask-lapse.ts";
 import { claimedSubject } from "../credential/credential.ts";
 import { expireDrain } from "../drain-end/drain-end.ts";
+import { dueAt } from "../due/due.ts";
 import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
@@ -347,6 +348,16 @@ export async function heardFrom(
       : undefined;
   });
   if (due !== undefined) await host.wake.callAt(due);
+  // A report-in's binding marked, in its own transaction, the mail its
+  // earlier sessions left open, due at once (#360, part 4): asked for here,
+  // once the command is stored, as the unread mail's mark is. A retry asks
+  // again for a mark still there, and a run that took it away left none.
+  if (marks === "unread_mail") {
+    const returnsDue = await host.storage.transaction((tx) =>
+      dueAt(tx, { kind: "session_returns", stream: session.position }),
+    );
+    if (returnsDue !== undefined) await host.wake.callAt(returnsDue);
+  }
 }
 
 /** The person the host identified, as a rule resolves one. */

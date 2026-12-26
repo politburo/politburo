@@ -301,66 +301,124 @@ export async function countOpenDeliveries(tx: StorageTransaction, mailbox: Mailb
 
 const countRow = z.strictObject({ open: z.int().min(0) });
 
-// What goes back to its senders when a position ends (#360, part 2): the
-// deliveries no session collected, acking its receipt, handed over or not.
-// A receipt ack keeps the delivery, its sender's to follow up, and one the
-// recipient is done with or that went back already has nothing to give. It
-// is the one rule a return, a plan's count and an apply's count of what it
-// left all read, so the three cannot disagree; a state added to the inbox is
-// a key the compiler asks for here. The decision that returns one,
+/**
+ * The open mail to `position` and to any of its sessions, whichever is
+ * current: what a plan tells an owner the position holds, which every count
+ * of what goes back is within (#360, part 4).
+ */
+export async function countOpenToPosition(tx: StorageTransaction, position: PositionId): Promise<number> {
+  const rows = await tx.query(
+    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}`,
+    [mailboxKey({ kind: "position", position })],
+  );
+  return countRow.parse(rows[0]).open;
+}
+
+// What goes back to its senders when a position or one of its sessions
+// ends (#360): the deliveries the recipient is not done with that went back
+// to nobody yet. A position's mail goes back only where no session collected
+// it, acking its receipt: a receipt keeps it, its sender's to follow up. One
+// session's mail goes back whenever that session ends before it is done with
+// it, a receipt included, which the return records as `taken` (26 Dec 2026,
+// the maintainer's ruling on #360): no later session can see it, so kept it
+// would stay open where nobody could ever close it. It is the one rule a
+// return, a plan's count and an apply's count of what it left all read, so
+// the three cannot disagree; a state added to the inbox is a key the
+// compiler asks for here, under each kind. The decision that returns one,
 // `Delivery.returnToSender`, holds the same rule over the delivery's own
-// states and throws for any other, so a change here changes it too.
-// `done` and `returned` are held false by the type: the reads keep the
-// partial index's own condition beside the list, so a done row could never
-// be read back, and a mailbox's page refuses a returned row, which is its
-// sender's to read as a return.
+// states and throws for any other, so a change here changes it too. `done`
+// and `returned` are held false by the type: the reads keep the partial
+// index's own condition beside the list, so a done row could never be read
+// back, and a mailbox's page refuses a returned row, which is its sender's to
+// read as a return.
 const GOES_BACK: {
-  readonly [State in StoredState]: State extends "done" | "returned" ? false : boolean;
+  readonly [Recipient in "position" | "session"]: {
+    readonly [State in StoredState]: State extends "done" | "returned" ? false : boolean;
+  };
 } = {
-  created: true,
-  handed_over: true,
-  receipt_acked: false,
-  done: false,
-  returned: false,
+  position: { created: true, handed_over: true, receipt_acked: false, done: false, returned: false },
+  session: { created: true, handed_over: true, receipt_acked: true, done: false, returned: false },
 };
 
-// The states are constants of the code written into the text, beside the
-// condition of the partial index `inbox_open`, so the index serves the read.
-// The list names the states that stay, not those that go back, so a row in a
-// state this code does not know, which a later server rolled back from may
-// have written, is read and refused rather than passed over: a return then
-// throws and keeps the mark that it is due for the server that knows the
-// state, as it did when it read every open row, and a count counts it.
-const GOING_BACK = ` AND state <> '${"done" satisfies StoredState}' AND state NOT IN (${Object.entries(GOES_BACK)
-  .filter(([state, back]) => !back && state !== "done")
-  .map(([state]) => `'${state}'`)
-  .join(", ")})`;
+// The states of a kind that stay, written into the text as constants of the
+// code. The list names the states that stay, not those that go back, so a
+// row in a state this code does not know, which a later server rolled back
+// from may have written, is read and refused rather than passed over: a
+// return then throws and keeps the mark that it is due for the server that
+// knows the state, and a count counts it.
+function staying(recipient: keyof typeof GOES_BACK): string {
+  return Object.entries(GOES_BACK[recipient])
+    .filter(([state, back]) => !back && state !== "done")
+    .map(([state]) => `'${state}'`)
+    .join(", ");
+}
+
+// The partial index's own condition first, so `inbox_open` serves the read.
+const OPEN = ` AND state <> '${"done" satisfies StoredState}'`;
+const POSITION_GOING_BACK = `recipient_generation IS NULL AND state NOT IN (${staying("position")})`;
+const SESSION_GOING_BACK = `recipient_generation IS NOT NULL AND state NOT IN (${staying("session")})`;
 
 /**
- * The deliveries in `mailbox` after `after` that go back to their senders
- * when its position ends, in the order of their `DeliveryCreated` sequence
- * numbers, at most `limit`, read and paged as {@link readInbox} reads and
- * pages: the page holds only such deliveries, so a full page may have more
- * after it, and a short one is the last.
+ * Whose end sends mail back: a position's, which retired, and every one of
+ * its sessions' with it, whichever generation each delivery is for, since
+ * none of them holds the position now; or the sessions of a position bound
+ * before `generation`, which a later binding replaced while the position
+ * stays held.
+ */
+export type GoingBack =
+  | { readonly kind: "position_ended"; readonly position: PositionId }
+  | { readonly kind: "sessions_before"; readonly position: PositionId; readonly generation: number };
+
+function goingBackCondition(from: GoingBack): { readonly sql: string; readonly params: readonly SqlValue[] } {
+  switch (from.kind) {
+    case "position_ended":
+      return { sql: `${OPEN} AND ((${POSITION_GOING_BACK}) OR (${SESSION_GOING_BACK}))`, params: [] };
+    case "sessions_before":
+      if (!Number.isSafeInteger(from.generation) || from.generation < 1) {
+        throw new RangeError(`A generation out of range: ${from.generation}`);
+      }
+      return { sql: `${OPEN} AND ${SESSION_GOING_BACK} AND recipient_generation < ?`, params: [from.generation] };
+    default:
+      return unreachable(from);
+  }
+}
+
+/** What a read of the mail going back asks for: whose end, and a page of it as {@link InboxRead} gives one. */
+export type GoingBackRead = { readonly from: GoingBack; readonly after: number; readonly limit: number };
+
+/**
+ * The deliveries that go back to their senders at the end `from` names, in
+ * the order of their `DeliveryCreated` sequence numbers, at most `limit`,
+ * read and paged as {@link readInbox} reads and pages: the page holds only
+ * such deliveries, so a full page may have more after it, and a short one is
+ * the last.
  *
  * Throws as {@link readInbox} does.
  */
-export function readGoingBack(tx: StorageTransaction, read: InboxRead): Promise<InboxPage> {
-  return readPage(tx, { read, where: GOING_BACK });
+export async function readGoingBack(tx: StorageTransaction, read: GoingBackRead): Promise<InboxPage> {
+  const { from, after, limit } = read;
+  checkPage({ after, limit });
+  const condition = goingBackCondition(from);
+  const rows = await tx.query(
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND sequence > ?${condition.sql} ORDER BY sequence LIMIT ?`,
+    [mailboxKey({ kind: "position", position: from.position }), after, ...condition.params, limit],
+  );
+  const entries = rows.map(parseRow);
+  return { entries, next: entries.at(-1)?.cursor ?? after };
 }
 
 /**
- * How many deliveries in `mailbox` go back to their senders when its
- * position ends: the rows {@link readGoingBack} reads, counted without
- * reading them (#326). A row in a state this code does not know is counted,
- * as it is still to go back: the read refuses it, and the return's mark
- * stays for the server that knows the state.
+ * How many deliveries go back to their senders at the end `from` names: the
+ * rows {@link readGoingBack} reads, counted without reading them (#326). A
+ * row in a state this code does not know is counted, as it is still to go
+ * back: the read refuses it, and the return's mark stays for the server that
+ * knows the state.
  */
-export async function countGoingBack(tx: StorageTransaction, mailbox: Mailbox): Promise<number> {
-  const session = sessionCondition(mailbox);
-  const rows = await tx.query(`SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${session.sql}${GOING_BACK}`, [
-    mailboxKey(mailbox),
-    ...session.params,
+export async function countGoingBack(tx: StorageTransaction, from: GoingBack): Promise<number> {
+  const condition = goingBackCondition(from);
+  const rows = await tx.query(`SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${condition.sql}`, [
+    mailboxKey({ kind: "position", position: from.position }),
+    ...condition.params,
   ]);
   return countRow.parse(rows[0]).open;
 }
@@ -621,7 +679,7 @@ async function readPage(
   return { entries, next: entries.at(-1)?.cursor ?? after };
 }
 
-function checkPage({ after, limit }: InboxRead): void {
+function checkPage({ after, limit }: { readonly after: number; readonly limit: number }): void {
   if (!Number.isSafeInteger(after) || after < 0) throw new RangeError(`Inbox cursor out of range: after ${after}`);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > INBOX_PAGE_MAX) {
     throw new RangeError(`Inbox limit out of range: ${limit}, not 1 to ${INBOX_PAGE_MAX}`);
