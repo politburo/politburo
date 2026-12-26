@@ -1,6 +1,6 @@
 # Working in the Cloudflare host (`@politburo/host-cloudflare`)
 
-Rules for changing the Cloudflare host (`@politburo/host-cloudflare`), beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows. They were moved here from the root unchanged, under the root's own section names.
+Rules for changing the Cloudflare host (`@politburo/host-cloudflare`), beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows, under the root's own section names.
 
 ## Coding style
 
