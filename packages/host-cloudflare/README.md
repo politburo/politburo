@@ -59,7 +59,7 @@ Each secret is set with `wrangler secret put`, which reads the value from its in
   pnpm --dir packages/host-cloudflare exec wrangler secret put TELL_WEBHOOK_URL --config ~/politburo-deploy/politburo.jsonc
   ```
 
-  Unset or empty, nobody is told, and the owner's `positions --as-person --waiting` is where such positions show. An address that is not `https://`, or a webhook that does not answer 2xx within ten seconds, refuses the telling; the host logs the refusal on a line of its own, which names only its status or its kind of error and never the address, and the telling is tried again a minute later, holding back no other work due.
+  Unset or empty, nobody is told, and the owner's `positions --as-person --waiting` is where such positions show. An address that is not `https://`, or a webhook that does not answer 2xx within ten seconds, refuses the telling; the host logs the refusal on a line of its own, which names only its status or its kind of error and never the address, and the telling is tried again a minute later. A webhook that does not answer holds the alarm ten seconds for each topology with a telling, so other work due runs late, but runs.
 
 Set `DEPLOYMENT_SECRET` first. Until `OWNER_TOKEN` is set nobody is the owner, so no workspace can be created; once it is, every operation that needs a workspace's credential key would be a fault without the deployment secret. Check that both are set, by name only, with `wrangler secret list --config <file>`. The settings `OWNER_PERSON_ID` and `RECEIVE_HOLD_LIMIT_MS` are not secrets; they are in the deployment's file, under `vars`, and are set by each deploy.
 

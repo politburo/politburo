@@ -70,7 +70,11 @@ export class WebhookTellPeople implements TellPeople {
       const kind = error instanceof Error ? error.name : "unknown";
       throw new WebhookRefused(`The webhook could not be reached (${kind})`);
     }
-    await response.body?.cancel();
+    // The answer's body is not read. Cancelling a body whose stream already
+    // failed rejects with the platform's error, which may name the address
+    // and would refuse a telling the webhook took, so a failed cancel is let
+    // go and the status alone decides.
+    await response.body?.cancel().catch(() => undefined);
     if (response.status < 200 || response.status > 299) {
       throw new WebhookRefused(`The webhook answered ${response.status}`);
     }
@@ -82,7 +86,7 @@ export class WebhookTellPeople implements TellPeople {
  * set, and otherwise the core's silent default, which tells no one. An empty
  * address counts as unset, since `wrangler secret put` stores one when its
  * prompt is answered with nothing, and a webhook with it would refuse every
- * telling and log a fault a minute for as long as a position stays lapsed.
+ * telling and log a refused telling a minute for as long as a position stays lapsed.
  */
 export function tellPeopleFor(held: {
   readonly address: Secret<string> | undefined;

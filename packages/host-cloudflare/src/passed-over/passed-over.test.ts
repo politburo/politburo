@@ -42,7 +42,7 @@ describe("a mark the alarm's run passed over", () => {
     expect(lines.mock.calls).toEqual([
       [
         "Politburo: the webhook did not take a telling, at the alarm's work due of kind tell for builders-1: The webhook answered 503.",
-        "The telling's marks are moved a minute on, and the alarm's next run tells again the positions still to be told then; other work due is not held back.",
+        "The telling's marks are moved a minute on, and the alarm's next run tells again the positions still to be told then; other work due still runs.",
         "If every telling fails like this, check the TELL_WEBHOOK_URL secret and the service behind it.",
       ],
     ]);

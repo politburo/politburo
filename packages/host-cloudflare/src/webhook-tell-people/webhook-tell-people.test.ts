@@ -125,6 +125,26 @@ describe("the webhook's telling", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("lets a body whose stream failed go, so the status alone decides and the platform's error goes nowhere", async () => {
+    const failed = () =>
+      new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError(`the stream from ${ADDRESS} failed`));
+        },
+      });
+
+    await webhook({ fetch: answering(() => new Response(failed(), { status: 200 })).fetch }).tell(
+      sampleTelling("build"),
+    );
+    const refused = await refusal(
+      webhook({ fetch: answering(() => new Response(failed(), { status: 503 })).fetch }).tell(sampleTelling("build")),
+    );
+
+    expect(refused).toBeInstanceOf(WebhookRefused);
+    expect(refused.message).toBe("The webhook answered 503");
+    expect(refused.cause).toBeUndefined();
+  });
+
   it("refuses when the webhook cannot be reached, with neither the address nor the platform's error", async () => {
     const refused = await refusal(
       webhook({

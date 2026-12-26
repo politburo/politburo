@@ -10,8 +10,9 @@
 // this example does. When wrangler.jsonc gains a migration, every deployment's
 // file gains it too, before the next deploy.
 //
-// The secrets are not here, and never in any file: set OWNER_TOKEN and
-// DEPLOYMENT_SECRET with `wrangler secret put`, as the README shows.
+// The secrets are not here, and never in any file: set OWNER_TOKEN,
+// DEPLOYMENT_SECRET and, to tell a person of unattended mail,
+// TELL_WEBHOOK_URL with `wrangler secret put`, as the README shows.
 {
   // The Worker's name in the account. Wrangler takes the account from the
   // credential it is run with; give "account_id" here when that credential

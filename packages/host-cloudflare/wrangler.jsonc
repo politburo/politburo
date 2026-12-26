@@ -15,6 +15,10 @@
 //                               1000 to 300000. Unset, 50000. Keep it below
 //                               the idle timeout of anything between the
 //                               listener and the Worker.
+//   TELL_WEBHOOK_URL   secret   The https:// address of a chat's incoming
+//                               webhook, to which the alarm posts a telling
+//                               when a position's mail goes unattended.
+//                               Unset or empty, nobody is told.
 // One more value is set by the package, not by the deployment:
 //   HOST_VERSION       setting  The host's version, told to the owner alone.
 //                               A published package's settings will set it
