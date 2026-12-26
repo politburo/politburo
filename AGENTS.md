@@ -4,7 +4,7 @@ Rules for anyone, person or agent, changing Politburo. The reasons behind them a
 
 A package's own traps are in its own `AGENTS.md`: [packages/core/AGENTS.md](packages/core/AGENTS.md), [packages/cli/AGENTS.md](packages/cli/AGENTS.md), [packages/host-cloudflare/AGENTS.md](packages/host-cloudflare/AGENTS.md), and [tools/check/AGENTS.md](tools/check/AGENTS.md) for the checks: `biome.json`, `lint/`, `enola-intent.yaml` and `tools/ripgrep`. Read the one for the package you change before changing it. An agent may load it on its own when it first opens a file there with its file tools, but a read through the shell loads nothing, so do not count on that.
 
-When you learn something non-obvious while working here (a trap, a subtle contract, a check that works), record it in this file, the package's own `AGENTS.md` or the closest doc, as part of the same change. This file stays at 40 KB or less, which `tools/check/agents-size.test.ts` checks: what only one package needs goes in that package's file.
+When you learn something non-obvious while working here (a trap, a subtle contract, a check that works), record it in this file, the package's own `AGENTS.md` or the closest doc, as part of the same change. This file stays at 40 KB or less, and the core's and the CLI's at 50 KB, which `tools/check/agents-size.test.ts` checks: what only one package needs goes in that package's file.
 
 ## Layout
 
@@ -78,7 +78,7 @@ Each event says who asserts it: the control plane, a position, a person or a pro
 - **ripgrep reads standard input when it is given no path and standard input is not a terminal,** which in an agent's shell waits for ever. Give `rg` a path, such as `.`.
 - **Classes are fine outside the domain where they fit,** such as the Durable Object and host adapters.
 - **The repository's `.claude/settings.json` hooks run in every Claude Code session in the checkout,** the one changing them included, and a change to them is picked up while a session runs. With `POLITBURO_URL` unset their first shell test ends them before Node starts. An agent changing this repository never sets it in its own shell, only in a test's own environment; a person who exports it for their own commands sees the report-in text at each start of a session here, which says to carry on when the first prompt carries no invite or code.
-- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as `read` does (`[^\P{Cc}\t\n]` for all but a tab and a newline).
+- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as the CLI's `read` command does (`[^\P{Cc}\t\n]` for all but a tab and a newline).
 
 ## Types and modules
 
@@ -154,7 +154,7 @@ Events are permanent, so these rules matter more than the rest.
 
 ## Code review
 
-Pull requests are reviewed by CodeRabbit, which reads this file, and each folder's own `AGENTS.md` for the files under it, as its review standard.
+Pull requests are reviewed by CodeRabbit, which reads this file, and each folder's own `AGENTS.md` for the files under it, as its review standard: the checks' file reaches it only for files under `tools/check`, not for `biome.json`, `lint/` or `enola-intent.yaml`.
 
 - **Review locally before pushing.** Run `coderabbit review --agent --base main` on the branch, in the background, since a review takes minutes. The pull request review is the gate, and its rate limit is small. The author reviews the whole change before marking it ready for review, and after a later push reads what that push changed; it reviews the whole again only when a push changes the approach, not the wording, and the ready line says which it did. Reading only a push's change is enough only where a second review reads every range: where none is due, the author reviews the final head whole, since nothing else does, as [docs/build-loop.md](docs/build-loop.md) says (24 Dec 2026, the owners' ruling on PR #318).
 - **Two rounds at most.** Fix critical and major findings, then push. Do not chase minor ones that were there before the change. A regression the pull request brings in is fixed before it merges, whatever the round and graded minor or not; the two rounds bound the chase after what was there before, as [docs/build-loop.md](docs/build-loop.md) says. From the third push after the first second review, push only for an important finding, a regression, or a sentence that is untrue; list any other finding on wording in one comment on the pull request, answering its thread with a pointer to that comment, to go with the next change to that file or be let go. The team's lead rules on what is untrue (24 Dec 2026, the owners' ruling on PR #318).

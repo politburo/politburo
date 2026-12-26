@@ -1,9 +1,6 @@
 # Working in the repository's checks, under `tools/`
 
-Rules for changing the repository's checks, under `tools/`, beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows. They were moved here from the root unchanged, under the root's own section names.
-
-## Coding style
-
+Rules for changing the repository's checks, under `tools/`, beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows, under the root's own section names.
 
 ## Tooling
 

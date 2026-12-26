@@ -1,6 +1,6 @@
 # Working in the CLI (`@politburo/cli`)
 
-Rules for changing the CLI (`@politburo/cli`), beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows. They were moved here from the root unchanged, under the root's own section names.
+Rules for changing the CLI (`@politburo/cli`), beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows, under the root's own section names.
 
 ## Coding style
 
