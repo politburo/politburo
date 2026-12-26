@@ -13,8 +13,9 @@ import {
   readStateAt,
   type SessionState,
   type StateError,
+  unreadableStateWhere,
 } from "../state/state.ts";
-import { visibleLine } from "../visible/visible.ts";
+import { unmatchedNamed, visibleLine } from "../visible/visible.ts";
 
 // What every command a session runs starts with: the server from the flags
 // or the environment, and the state `enrol` kept for one of its positions,
@@ -84,9 +85,11 @@ export async function openSession(
 
 /**
  * A position named with `--position` or `POLITBURO_POSITION`, as a line may
- * repeat it: an id as it is, a key never. Whatever the state found, a key is
- * not repeated, since a value with a slash may be a secret pasted in the
- * wrong place, and only a state that holds the key shows it was not (#374).
+ * repeat it: an id whole only when this home keeps that position, any other
+ * id as `unmatchedNamed` names it (#386), and a key never. Whatever the state
+ * found, a key is not repeated, since a value with a slash may be a secret
+ * pasted in the wrong place, and only a state that holds the key shows it
+ * was not (#374).
  */
 export type PositionNamed = { readonly kind: "id"; readonly id: string } | { readonly kind: "key" };
 
@@ -117,17 +120,20 @@ export async function joinedElsewhere(given: {
   const { home, server, joined, position } = given;
   if (joined === undefined || (joined.server === server.base && joined.workspace === server.workspace))
     return undefined;
+  const kept = await joinedHomeKept({ home, joined });
+  // An id is named whole only when it is a position this home keeps, which the line lists anyway (#386).
   const of =
     position === undefined
       ? ""
       : position.kind === "key"
         ? "a position with that key of "
-        : `position ${visibleLine(position.id)} of `;
+        : kept?.positions.includes(position.id) === true
+          ? `position ${visibleLine(position.id)} of `
+          : `the position given (${unmatchedNamed(position.id)}) of `;
   // A position named is among what to unset, or a stale one in the environment would still find no session.
   const names =
     position === undefined ? `${ENV.url}, ${ENV.workspace}` : `${ENV.url}, ${ENV.workspace}, ${ENV.position}`;
   const named = `No session is kept here for ${of}workspace ${server.workspace} at ${server.base}, which ${names} or a flag names`;
-  const kept = await joinedHomeKept({ home, joined });
   if (kept === undefined) {
     return `${named}; this home joined workspace ${visibleLine(joined.workspace)} at ${visibleLine(joined.server)}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.`;
   }
@@ -174,7 +180,15 @@ export async function joinedHomeKept(given: {
   readonly home: string;
   readonly joined: Joined;
   readonly reader?: KeptReader;
-}): Promise<{ readonly line: string; readonly kept: number; readonly joinedSessions: number } | undefined> {
+}): Promise<
+  | {
+      readonly line: string;
+      readonly kept: number;
+      readonly joinedSessions: number;
+      readonly positions: readonly string[];
+    }
+  | undefined
+> {
   const { home, joined, reader = KEPT_READER } = given;
   const listed = await reader.list(home, joined.workspace);
   if (!listed.ok && listed.error.code === "state_absent") return undefined;
@@ -189,7 +203,7 @@ export async function joinedHomeKept(given: {
     found = await keptAmong({ home, joined, reader }, again);
     if (found.kept.length === 0) return undefined;
   }
-  const { kept, joinedSessions, names } = found;
+  const { kept, joinedSessions, names, positions } = found;
   const one = kept.length === 1;
   const sessions = one ? "the session kept here" : "the sessions kept here";
   return {
@@ -197,6 +211,7 @@ export async function joinedHomeKept(given: {
     // Unset, a command counts every name listed, read or not, so the hint counts them too.
     kept: Math.max(names, kept.length),
     joinedSessions,
+    positions,
   };
 }
 
@@ -210,21 +225,28 @@ export async function joinedHomeKept(given: {
 async function keptAmong(
   at: { readonly home: string; readonly joined: Joined; readonly reader: KeptReader },
   listed: Awaited<ReturnType<KeptReader["list"]>>,
-): Promise<{ readonly kept: readonly string[]; readonly joinedSessions: number; readonly names: number }> {
+): Promise<{
+  readonly kept: readonly string[];
+  readonly joinedSessions: number;
+  readonly names: number;
+  readonly positions: readonly string[];
+}> {
   const { home, joined, reader } = at;
-  if (!listed.ok) return { kept: ["a state folder that cannot be listed"], joinedSessions: 0, names: 0 };
+  if (!listed.ok) return { kept: ["a state folder that cannot be listed"], joinedSessions: 0, names: 0, positions: [] };
   const kept: string[] = [];
+  const positions: string[] = [];
   let joinedSessions = 0;
   for (const position of listed.value) {
     const read = await reader.read(home, { workspace: joined.workspace, position });
     if (!read.ok && read.error.code === "state_absent") continue;
+    positions.push(position);
     if (!read.ok) kept.push(`position ${position}, whose state cannot be read`);
     else {
       kept.push(`position ${position} at ${visibleLine(read.value.server)}`);
       if (read.value.server === joined.server) joinedSessions += 1;
     }
   }
-  return { kept, joinedSessions, names: listed.value.length };
+  return { kept, joinedSessions, names: listed.value.length, positions };
 }
 
 /**
@@ -260,8 +282,11 @@ export async function sessionServer(
 }
 
 /**
- * What to do about state that cannot be used. A file's path names only the
- * home, the workspace and a position, none of them secret. Each command is
+ * What to do about state that cannot be used. A file's path names the home,
+ * the workspace and a position, and is printed only for a position the
+ * folder lists; a position given that it does not list may be a secret
+ * pasted in the wrong place, and is named as `unmatchedNamed` names it
+ * (#386). Each command is
  * named in `cli`, the form the CLI was run, as the line is written: a path
  * may hold the word politburo, so the line is never rewritten once one is in
  * it (#373).
@@ -281,7 +306,7 @@ export function stateMessage(error: StateError, given: { readonly server: Server
     case "state_key_ambiguous":
       return `Several sessions kept here in workspace ${server.workspace} have the key ${visibleLine(error.key)} (${error.positions.join(", ")}), as a retired position's state kept beside its successor's may: name this session's own by its id with --position.`;
     case "state_unreadable":
-      return `The session's state in ${error.file} cannot be read: ${reportInAgainAs(cli)}.`;
+      return `The session's state ${unreadableStateWhere(error)} cannot be read: ${reportInAgainAs(cli)}.`;
     default:
       return unreachable(error);
   }

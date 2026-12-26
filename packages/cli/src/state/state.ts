@@ -16,6 +16,7 @@ import {
 import { z } from "zod";
 import { ENV, type WorkspaceId, workspaceId } from "../configuration/configuration.ts";
 import { isPositionKey } from "../position-key/position-key.ts";
+import { unmatchedNamed } from "../visible/visible.ts";
 
 // A session's state: what it learnt at report-in and needs for every later
 // command. One file per workspace and position, readable by its user alone,
@@ -95,7 +96,15 @@ export type StateError =
   /** A key named that several states kept in the workspace hold, which their ids tell apart. */
   | { readonly code: "state_key_ambiguous"; readonly key: string; readonly positions: readonly string[] }
   /** A file or folder that is not JSON, not state, or cannot be read at all, such as one its user may not read. */
-  | { readonly code: "state_unreadable"; readonly file: string };
+  | { readonly code: "state_unreadable"; readonly file: string }
+  /**
+   * A position given by its id whose state cannot be read, and which the
+   * workspace's folder does not list: no file of that name is there, or the
+   * folder cannot be listed. `unlisted` is the value as given, which may be
+   * a secret pasted in the wrong place (#386), so a line names it only as
+   * `unmatchedNamed` does, never whole.
+   */
+  | { readonly code: "state_unreadable"; readonly folder: string; readonly unlisted: string };
 
 /** Reads a value as state, for a value made from an answer before it is written as much as for a file read back. */
 export function parseState(value: unknown): Result<SessionState, { readonly code: "state_invalid" }> {
@@ -196,7 +205,7 @@ export async function readState(file: string): Promise<Result<SessionState, Stat
   try {
     text = await readFile(file, "utf8");
   } catch (error) {
-    return err({ code: isAbsent(error) ? "state_absent" : "state_unreadable", file });
+    return isAbsent(error) ? err({ code: "state_absent", file }) : err({ code: "state_unreadable", file });
   }
   let value: unknown;
   try {
@@ -223,7 +232,12 @@ export async function findState(given: {
     if (isPositionKey(position)) return findStateByKey({ home, workspace, key: position });
     // A name that is not an id could reach outside the folder.
     if (!positionId(position).ok) return err({ code: "state_position_invalid" });
-    return readStateAt(home, { workspace, position });
+    const read = await readStateAt(home, { workspace, position });
+    if (read.ok || read.error.code !== "state_unreadable") return read;
+    // The file's path holds the id given: it is named whole only when the folder lists it.
+    const listed = await keptPositions(home, workspace);
+    if (listed.ok && listed.value.includes(position)) return read;
+    return err({ code: "state_unreadable", folder: workspaceFolder(home, workspace), unlisted: position });
   }
   const listed = await keptPositions(home, workspace);
   if (!listed.ok) return listed;
@@ -304,7 +318,9 @@ export async function keptPositions(
   try {
     names = await readdir(folder);
   } catch (error) {
-    return err({ code: isAbsent(error) ? "state_absent" : "state_unreadable", file: folder });
+    return isAbsent(error)
+      ? err({ code: "state_absent", file: folder })
+      : err({ code: "state_unreadable", file: folder });
   }
   return ok(
     names
@@ -442,4 +458,16 @@ async function keepChange(given: {
 /** A file system error's code, such as `EACCES`, never its message, which holds the path. */
 export function errorCode(error: unknown): string {
   return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "an error";
+}
+
+/**
+ * Where a state that cannot be read was looked for: its file, whose name a
+ * home that lists it shows anyway, or, for a position given that the folder
+ * does not list, the folder and the value named as `unmatchedNamed` names it
+ * (#386).
+ */
+export function unreadableStateWhere(error: Extract<StateError, { readonly code: "state_unreadable" }>): string {
+  return "file" in error
+    ? `in ${error.file}`
+    : `of the position given (${unmatchedNamed(error.unlisted)}) in ${error.folder}`;
 }

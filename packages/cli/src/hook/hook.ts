@@ -54,6 +54,7 @@ import {
   namedPosition,
   readStateAt,
   type SessionState,
+  unreadableStateWhere,
 } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 import {
@@ -312,7 +313,7 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
         return {
           kind: "none",
           server: server.value,
-          unreadable: `The session's state in ${found.error.file} cannot be read: report in again.`,
+          unreadable: `The session's state ${unreadableStateWhere(found.error)} cannot be read: report in again.`,
         };
       case "state_ambiguous": {
         const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");

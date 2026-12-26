@@ -1312,7 +1312,7 @@ describe("join", () => {
 
     expect([ran.exit, ran.stderr]).toEqual([
       EXIT.usage,
-      `politburo: No session is kept here for position mistyped of workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, "https://politburo.example.org")}\n`,
+      `politburo: No session is kept here for the position given (mistyped, 8 characters long) of workspace acme at https://politburo.example.org, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, "https://politburo.example.org")}\n`,
     ]);
     expect(server.seen.length).toBe(calls);
   });
@@ -1331,10 +1331,200 @@ describe("join", () => {
     expect(server.seen.length).toBe(calls);
     const unset = await cli(["inbox"]);
 
-    const advice = `No session is kept here for position stale of workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.`;
+    const advice = `No session is kept here for the position given (stale, 5 characters long) of workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.`;
     expect([ran.exit, ran.stderr]).toEqual([EXIT.usage, `politburo: ${advice}\n`]);
     expect(status.stdout + status.stderr).toContain(advice);
     expect(unset.exit).toBe(EXIT.ok);
+  });
+
+  // Issue #386: a token of 64 hex digits has an id's shape, so a value pasted into the wrong place reads as a
+  // position's id. Matching no state kept here, it is named by its first eight characters and its length, never whole.
+  it("names a position given that matches no state kept by its first eight characters and its length, so no token pasted there is printed back", async () => {
+    const { world, positionOf, invite, roleInvite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    const state = stateOf(lead);
+    const issued = await world.post(
+      "issue_enrolment_code",
+      { commandId: commandId("issue"), topology: "build", position: positionOf("payments/worker") },
+      ADA,
+    );
+    const code = issuedEnrolmentCodeAnswer.parse(resultOf(issued)).code;
+    tokens.add(code);
+    const mailbox = state.mailboxToken;
+    if (typeof mailbox !== "object" || mailbox === null || !("text" in mailbox) || typeof mailbox.text !== "string")
+      throw new Error("No mailbox token kept");
+    const whole: Readonly<Record<string, string>> = {
+      "enrolment code": code,
+      "session token": String(state.sessionToken),
+      "mailbox token": mailbox.text,
+      invite: await invite("payments/worker"),
+      "role invite": await roleInvite("payments", "worker", 1),
+      "owner token": "q8Xv2LmZ0pR7tNcW/fY3hJ9kD1sB6uE4aG5iO0yTzQw=",
+    };
+    // A credential's authentication code alone is 64 hex digits, which an id may be.
+    const pasted = Object.entries(whole).flatMap(([kind, text]) => {
+      const mac = text.slice(text.lastIndexOf(".") + 1);
+      return mac === text ? [[kind, text] as const] : [[kind, text] as const, [`${kind}'s code`, mac] as const];
+    });
+    const other = { POLITBURO_WORKSPACE: "other" };
+    const calls = server.seen.length;
+    // Each command is given the value by --position, and again by POLITBURO_POSITION, where the id goes too.
+    const runs = pasted.flatMap(([kind, value]) =>
+      [
+        { named: ["--position", value], env: other },
+        { named: [], env: { ...other, POLITBURO_POSITION: value } },
+      ].flatMap(({ named, env }) =>
+        [
+          ["inbox"],
+          ["status"],
+          ["positions"],
+          ["charter"],
+          ["fetch-charter"],
+          ["heartbeat"],
+          ["hand-over"],
+          ["listen", "--once"],
+          ["send", "--to", "payments/worker", "--kind", "inform", "--body", "Hello."],
+          ["read", "delivery-1"],
+          ["ack", "delivery-1"],
+          ["ack", "delivery-1", "--done"],
+          ["sent"],
+          ["fetch-return", "delivery-1"],
+        ].map((command) => ({ kind, value, argv: [...command, ...named], env })),
+      ),
+    );
+    for (const { kind, value, argv, env } of runs) {
+      const ran = await cli(argv, { env });
+      for (let at = 0; at + 16 <= value.length; at += 1) {
+        expect(ran.stdout + ran.stderr, `${kind} given to ${argv.join(" ")}`).not.toContain(value.slice(at, at + 16));
+      }
+    }
+    expect(server.seen.length).toBe(calls);
+    // Given as the id a command acts on, the value reaches the session kept here, which calls the server or refuses
+    // the value before calling: either way nothing printed names it. The server keeps a refused ack with the delivery
+    // it named, so the acks are answered at the boundary, and this file's search of the tables stays a search for
+    // what the CLI let through.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/v1/ack_receipt") || seen.path.endsWith("/v1/ack_processing")
+        ? { kind: "answer", status: 409, body: JSON.stringify({ error: { code: "delivery_unknown" } }) }
+        : undefined,
+    );
+    const acted = pasted.flatMap(([kind, value]) =>
+      [
+        ["send", "--to", value, "--kind", "inform", "--body", "Hello."],
+        ["read", value],
+        ["ack", value],
+        ["ack", value, "--done"],
+      ].map((argv) => ({ kind, value, argv })),
+    );
+    for (const { kind, value, argv } of acted) {
+      const ran = await cli(argv);
+      expect(ran.exit, `${kind} given to ${argv[0]}`).not.toBe(EXIT.ok);
+      for (let at = 0; at + 16 <= value.length; at += 1) {
+        expect(ran.stdout + ran.stderr, `${kind} given to ${argv.join(" ")}`).not.toContain(value.slice(at, at + 16));
+      }
+    }
+    // Each command reached the id it was given: a request carried the authentication code alone, for each route.
+    const mac = whole["session token"]?.split(".").at(-1) ?? "";
+    const carried = server.seen.slice(calls).filter((seen) => seen.body.includes(mac));
+    expect(new Set(carried.map((seen) => seen.path.split("/").at(-1)))).toEqual(
+      new Set(["send", "fetch", "ack_receipt", "ack_processing"]),
+    );
+
+    expect(mac).toMatch(/^[0-9a-f]{64}$/);
+    const ran = await cli(["inbox", "--position", mac], { env: other });
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: No session is kept here for the position given (${mac.slice(0, 8)}…, 64 characters long) of workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.\n`,
+    ]);
+  });
+
+  it("names a position given whole when it is one this home keeps, which the line lists anyway", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+
+    const ran = await cli(["inbox", "--position", lead], { env: { POLITBURO_WORKSPACE: "other" } });
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: No session is kept here for position ${lead} of workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.\n`,
+    ]);
+  });
+
+  it("names a position given of nine characters by its first eight, cut, and its length", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+
+    const ran = await cli(["inbox", "--position", "mistypedX"], { env: { POLITBURO_WORKSPACE: "other" } });
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: No session is kept here for the position given (mistyped…, 9 characters long) of workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names. ${keptHere(lead, server.url)} Or unset them to act as the session kept for where this home joined.\n`,
+    ]);
+  });
+
+  it("names a position given by its start and length once the home keeps no session of where it joined, even one it kept", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    rmSync(join(home, "sessions", "acme", `${lead}.json`));
+
+    const ran = await cli(["inbox", "--position", lead], { env: { POLITBURO_WORKSPACE: "other" } });
+
+    // The ids the loopback server gives are short, so this one is named whole within its brackets.
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.usage,
+      `politburo: No session is kept here for the position given (${lead}, ${lead.length} characters long) of workspace other at ${server.url}, which POLITBURO_URL, POLITBURO_WORKSPACE, POLITBURO_POSITION or a flag names; this home joined workspace acme at ${server.url}, and no session of it is kept here now. Join with an invite or enrol with a code for the one they name, or unset them and join that workspace again with its invite.\n`,
+    ]);
+  });
+
+  it("names a position given whole when this home keeps it, though its state cannot be read", async () => {
+    const { positionOf, invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const lead = positionOf("payments/lead");
+    writeFileSync(join(home, "sessions", "acme", `${lead}.json`), "not json");
+
+    const ran = await cli(["inbox", "--position", lead], { env: { POLITBURO_WORKSPACE: "other" } });
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).toContain(`No session is kept here for position ${lead} of workspace other at ${server.url}`);
+    expect(ran.stderr).toContain(`position ${lead}, whose state cannot be read`);
+  });
+
+  // Issue #386: the state's file is named after the position given, so a folder that cannot be read names neither
+  // the file nor the value whole, in every session command and in the session-start hook.
+  it("names a position given by its start and length when the workspace's folder cannot be read, never in a path", async () => {
+    const { invite } = await workspaceWithTopology();
+    await cli(["join", await invite("payments/lead")]);
+    const folder = join(home, "sessions", "acme");
+    rmSync(folder, { recursive: true });
+    writeFileSync(folder, "a file where the workspace's folder should be");
+    const pasted = "4f0c2a9e7b1d36c5e8a04f92b7d1c6e3a5f08b2d9c4e71a6f3b0d8c25e9a7f14";
+    const again = `run ${CLI} join again with the invite this session joined with, or ${CLI} enrol again with the code it enrolled with, whichever way it reported in`;
+    const line = `politburo: The session's state of the position given (${pasted.slice(0, 8)}…, 64 characters long) in ${folder} cannot be read: ${again}.\n`;
+
+    const runs = [
+      { argv: ["inbox", "--position", pasted], env: {} },
+      { argv: ["inbox"], env: { POLITBURO_POSITION: pasted } },
+      { argv: ["status", "--position", pasted], env: {} },
+      { argv: ["status", "--json", "--position", pasted], env: {} },
+      { argv: ["charter", "--position", pasted], env: {} },
+      { argv: ["hook", "session-start"], env: { POLITBURO_POSITION: pasted } },
+    ];
+    for (const { argv, env } of runs) {
+      const ran = await cli(argv, { env, started: [] });
+      for (let at = 0; at + 16 <= pasted.length; at += 1) {
+        expect(ran.stdout + ran.stderr, argv.join(" ")).not.toContain(pasted.slice(at, at + 16));
+      }
+    }
+    const inbox = await cli(["inbox", "--position", pasted]);
+    expect([inbox.exit, inbox.stderr]).toEqual([EXIT.usage, line]);
+    const started = await cli(["hook", "session-start"], { env: { POLITBURO_POSITION: pasted }, started: [] });
+    expect(started.stdout).toContain(
+      `politburo: The session's state of the position given (${pasted.slice(0, 8)}…, 64 characters long) in ${folder} cannot be read: report in again.\n`,
+    );
   });
 
   // CodeRabbit on PR #300: names that are listed and never read, such as links to nothing, keep nothing, so a home

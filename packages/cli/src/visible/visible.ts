@@ -41,3 +41,19 @@ export function visibleJson(value: unknown, indent?: number): string {
     (character) => `\\u00${character.charCodeAt(0).toString(16)}`,
   );
 }
+
+/** How much of a value that matches nothing a line shows: under the 16 characters a search for a secret looks for. */
+export const UNMATCHED_SHOWN = 8;
+
+/**
+ * A value given where an id goes that matches nothing this home keeps, as a
+ * line may name it: its first characters and its length, never whole, since
+ * a token of 64 hex digits has an id's shape and may be pasted in the wrong
+ * place (#386). A value that matches a state kept is named as it is.
+ */
+export function unmatchedNamed(value: string): string {
+  const characters = [...value];
+  const shown = characters.slice(0, UNMATCHED_SHOWN).join("");
+  const cut = characters.length > UNMATCHED_SHOWN ? "…" : "";
+  return `${visibleLine(shown)}${cut}, ${characters.length} characters long`;
+}
