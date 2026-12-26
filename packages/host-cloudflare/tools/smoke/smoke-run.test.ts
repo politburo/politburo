@@ -1,5 +1,8 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { instant, runDue, type Telling } from "@politburo/core";
 import { describe, expect, it } from "vitest";
+import { ObjectWake } from "../../src/object-wake/object-wake.ts";
 import { runSmoke, type SmokeFetch } from "./smoke-run.ts";
 
 // The smoke run's steps in the Workers runtime, against a real Durable Object:
@@ -211,15 +214,21 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
   it("passes every step, and its record holds no code, token or secret", async () => {
     const { outcome, out, answers } = await smoke("smoke-run");
 
-    expect(out).toContain("All 18 steps passed.");
+    expect(out).toContain("All 20 steps passed.");
     expect(outcome).toBe("passed");
     const record = rows(out);
-    expect(record).toHaveLength(18);
+    expect(record).toHaveLength(20);
     expect(record.filter((line) => !line.includes("| pass |"))).toEqual([]);
     expect(record[5]).toMatch(/\| 200, held \d+ ms \|$/);
     expect(record[7]).toMatch(/\| 200, answered after \d+ ms \|$/);
     expect(record[14]).toContain("| disconnected |");
     expect(record[16]).toContain("| 409 delivery_not_handed_over |");
+    expect(record.slice(-2).map((line) => line.split(" | ")[1])).toEqual([
+      "The worker acks the second message's receipt",
+      "The worker acks the second message's processing",
+    ]);
+    expect(out).toContain("The worker acked both messages as done, so the run leaves no mail unread");
+    expect(out).not.toContain("may, a while from now, tell a person");
     expect(out).toMatch(/The workspace "smoke-run" now exists on this deployment and holds this run's test data/);
     expect(out).not.toContain(ORIGIN);
 
@@ -235,7 +244,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     await smoke("smoke-again", { pauseMs: QUICK_PAUSE_MS });
     const { outcome, out } = await smoke("smoke-again", { pauseMs: QUICK_PAUSE_MS });
 
-    expect(out).toContain("All 18 steps passed.");
+    expect(out).toContain("All 20 steps passed.");
     expect(outcome).toBe("passed");
   }, 30_000);
 
@@ -280,7 +289,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     expect(whole.outcome).toBe("passed");
     // The disconnected receive has no answer, so the run sends one request more than it keeps answers.
     const requests = whole.answers.length + 1;
-    expect(requests).toBe(18);
+    expect(requests).toBe(20);
 
     const runs = await Promise.all(
       Array.from({ length: requests }, (_, index) =>
@@ -291,8 +300,51 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
       expect([index, ran.outcome]).toEqual([index, "failed"]);
       expect(ran.out).toMatch(/\nFailed at step \d+, ".+": .+\./);
       expect(rows(ran.out).at(-1)).toContain("| FAIL |");
+      // From the first send until its receipt is acked, and from the second send until its own, mail may be left unread.
+      const left = (index >= 6 && index <= 9) || (index >= 15 && index <= 18);
+      expect([index, ran.out.includes("may, a while from now, tell a person")]).toEqual([index, left]);
     }
   }, 60_000);
+
+  it("leaves no mail unread, so the due work after it records no lapse and tells no one", async () => {
+    const { outcome } = await smoke("smoke-acks", { pauseMs: QUICK_PAUSE_MS });
+    expect(outcome).toBe("passed");
+
+    const stub = env.WORKSPACE.getByName("smoke-acks");
+    const after = await runInDurableObject(stub, async (instance, state) => {
+      const open = await instance.storage.transaction((tx) =>
+        tx.query("SELECT delivery_id, state FROM inbox WHERE state <> 'done'", []),
+      );
+      const marks = await instance.storage.transaction((tx) => tx.query("SELECT kind FROM due ORDER BY kind", []));
+      // A day on, every mark the run left is past its time, as the alarm would meet it.
+      const later = instant(Date.now() + 86_400_000);
+      if (!later.ok) throw new Error("The clock gave no instant");
+      const told: Telling[] = [];
+      const passed: unknown[] = [];
+      await runDue(
+        {
+          storage: instance.storage,
+          wake: new ObjectWake(state.storage),
+          notify: instance.holds,
+          tellPeople: { tell: async (telling) => void told.push(telling) },
+        },
+        { context: { now: later.value, newId: () => crypto.randomUUID() }, passedOver: (mark) => passed.push(mark) },
+      );
+      const left = await instance.storage.transaction((tx) => tx.query("SELECT kind FROM due", []));
+      const lapses = await instance.storage.transaction((tx) =>
+        tx.query("SELECT sequence FROM events WHERE type = 'PositionAskLapsed'", []),
+      );
+      return { open, marks, told, passed, left, lapses };
+    });
+
+    expect(after.open).toEqual([]);
+    // The proof is not empty: the run's sends left their marks for the alarm, which find nothing unread.
+    expect(after.marks.length).toBeGreaterThan(0);
+    expect(after.left).toEqual([]);
+    expect(after.lapses).toEqual([]);
+    expect(after.told).toEqual([]);
+    expect(after.passed).toEqual([]);
+  }, 30_000);
 
   it.each(REWRITES.map((rewrite, id) => ({ ...rewrite, id })))(
     "fails at step $step for $name",

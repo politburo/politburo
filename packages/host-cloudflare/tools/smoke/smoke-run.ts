@@ -91,6 +91,11 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   let count = 0;
   let passed = 0;
   let reached = false;
+  // Whether mail the lead sent may still wait unread: a deployment that tells a person of mail nobody
+  // asked for tells of it a while after the run, so the record says so when the run stops with it left.
+  // It is set before each send, since a send whose answer was lost may still have been stored, and
+  // cleared by the receipt ack, after which the mail is no longer unread for the worker's session.
+  let mailLeft = false;
   // The first listener's receive is still waiting if a step fails before its answer is read: ended then, so nothing is left open.
   const listening = new AbortController();
 
@@ -277,6 +282,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     const first = `Smoke run ${run}: the first message.`;
     // The receive may be answered before the send's own answer arrives, but never before the send goes.
     const sendingAt = now();
+    mailLeft = true;
     const sent = await step("The lead sends to the worker while the worker's listener waits", async () => {
       const answer = await send({ from: lead.token, key: "send", body: first });
       check(answer.deliveries.length === 1, `expected one delivery, got ${answer.deliveries.length}`);
@@ -311,20 +317,33 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       );
     });
 
-    for (const [operation, name, extra] of [
-      ["ack_receipt", "receipt", {}],
-      // As `ack --done` sends it: `finished`, which a server from before #296
-      // requires, so the run reaches such a server as the CLI does.
-      ["ack_processing", "processing", { outcome: "finished" }],
-    ] as const) {
-      await step(`The worker acks the message's ${name}`, async () => {
-        const answer = await post(bearer(worker.token), {
-          operation,
-          body: { commandId: `${run}-${operation}`, topology, delivery: sent.delivery, ...extra },
+    // The worker acks a message's receipt and then its processing, which leaves it unread no more.
+    const ackBoth = async ({
+      delivery,
+      which,
+      key,
+    }: {
+      readonly delivery: string;
+      readonly which: string;
+      readonly key: string;
+    }) => {
+      for (const [operation, name, extra] of [
+        ["ack_receipt", "receipt", {}],
+        // As `ack --done` sends it: `finished`, which a server from before #296
+        // requires, so the run reaches such a server as the CLI does.
+        ["ack_processing", "processing", { outcome: "finished" }],
+      ] as const) {
+        await step(`The worker acks the ${which} message's ${name}`, async () => {
+          const answer = await post(bearer(worker.token), {
+            operation,
+            body: { commandId: `${run}-${operation}${key}`, topology, delivery, ...extra },
+          });
+          check(answer.status === 200, `expected 200, got ${describe(answer)}`);
         });
-        check(answer.status === 200, `expected 200, got ${describe(answer)}`);
-      });
-    }
+        if (operation === "ack_receipt") mailLeft = false;
+      }
+    };
+    await ackBoth({ delivery: sent.delivery, which: "first", key: "" });
 
     const leadAgain = await reportIn({ code: await issue(leadPosition, asLeadAgain), as: asLeadAgain, generation: 2 });
 
@@ -356,6 +375,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       await pause();
     });
 
+    mailLeft = true;
     const second = await step("The lead sends a second message after the disconnect", async () => {
       const answer = await send({
         from: leadAgain.token,
@@ -389,6 +409,9 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
         `expected the one notice of the second send, got ${got.notices.length} notices`,
       );
     });
+
+    // Last, once the disconnect's checks have passed: an ack before them would change what they read.
+    await ackBoth({ delivery: second, which: "second", key: "-second" });
   } catch (error) {
     listening.abort();
     if (!(error instanceof RunStopped)) throw error;
@@ -398,12 +421,22 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
 
   print("");
   print(`All ${count} steps passed.`);
+  print("");
+  print(
+    "The worker acked both messages as done, so the run leaves no mail unread for a deployment to tell a person of.",
+  );
   footer();
   return "passed";
 
   // The owner's first request creates the workspace, whatever its answer, so
   // once a step has passed it exists, and once the Worker answered it may.
   function footer(): void {
+    if (mailLeft) {
+      print("");
+      print(
+        `The run stopped with mail its worker had not acked as done, so a deployment with a webhook for telling people may, a while from now, tell a person that a position of the topology ${topology} has mail nobody asked for: that telling comes from this run.`,
+      );
+    }
     if (passed > 0) {
       print("");
       print(

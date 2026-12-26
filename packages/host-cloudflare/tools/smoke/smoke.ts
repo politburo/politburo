@@ -17,7 +17,10 @@
 // first step, which is a fault if the object has no name), and that a held
 // receive whose client goes away records no handover (a send after the
 // disconnect leaves its delivery not handed over, and a receive from the same
-// cursor then returns it once).
+// cursor then returns it once). Last, once those checks have passed, the
+// worker acks both messages as done, so the run leaves no mail unread for a
+// deployment with a webhook to tell a person of (#402); a run that stops part
+// way says in its record that such a telling may follow from what it left.
 //
 // It prints a record to paste into a pull request: each step, its result, how
 // long it took, and each answer's status and error code. It never prints a
