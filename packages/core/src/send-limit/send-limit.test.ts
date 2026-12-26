@@ -583,8 +583,9 @@ describe("a loop played out", () => {
   // index keeps a minute's sends at its last millisecond, so a server's hour
   // holds a 121st and refuses at the 361st where this list of exact times
   // would pass.
-  // It plays 25 hours, past a day, so the pair's day and the sender's day are
-  // both reached by the counts; the thousands of hops take a timeout of their own.
+  // It plays 25 hours, past a day: each sender sends about 2,618 in the day,
+  // past the pair's 2,500, which does not refuse a one-way directive, and
+  // under the sender's 4,000. The thousands of hops take a timeout of their own.
   it("of a ring of directives with a hop every eleven seconds passes every bound for a day, under 120 an hour from each", {
     timeout: 30_000,
   }, () => {
