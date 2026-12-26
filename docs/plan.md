@@ -104,7 +104,7 @@ flowchart TB
 
 ## Decisions taken
 
-The decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [design](design.md#decisions). The one part of the toolchain decision left open was settled by an experiment in the scaffold.
+The decisions this plan first left open were taken on 11 Dec 2026 and are recorded in the [decisions](decisions.md). The one part of the toolchain decision left open was settled by an experiment in the scaffold.
 
 - **The MCP surface is not in the minimum version** ([#20](https://github.com/politburo/politburo/issues/20)). It was to be the first package after it, ahead of wake; on 19 Dec 2026 bootstrap ([#138](https://github.com/politburo/politburo/issues/138)) took that place, and the MCP surface was deferred beside sign-in and the web view (14).
 - **A person is identified by one owner token** in the minimum version ([#21](https://github.com/politburo/politburo/issues/21)).
