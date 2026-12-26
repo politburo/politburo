@@ -3,7 +3,7 @@ import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enro
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import { type Caller, isPersonId } from "../identity/identity.ts";
+import { type Caller, isPersonId, type RecordedPerson } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
@@ -29,7 +29,7 @@ export type EnrolmentCodeIssuedPayload = {
   readonly position: PositionId;
   /** The first instant at which the code is no longer accepted. */
   readonly expiresAt: Instant;
-  readonly issuedBy: Issuer;
+  readonly issuedBy: RecordedPerson;
 };
 
 /** Asserted by the person who issued the code: issuing is their act, which the control plane records. */

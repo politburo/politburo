@@ -3,7 +3,7 @@ import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import { type GrantSet, grantSet, storedGrantSet } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import type { Caller } from "../identity/identity.ts";
+import type { Caller, RecordedPerson } from "../identity/identity.ts";
 import type { EventBody } from "../model/model.ts";
 import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
@@ -80,7 +80,7 @@ export type TopologyAppliedPayload = {
    * none.
    */
   readonly terminated: readonly PositionKey[];
-  readonly appliedBy: Applier;
+  readonly appliedBy: RecordedPerson;
   /**
    * The last instant the drains this apply begins may run: the apply's time
    * plus the limit its owner gave (25 Dec 2026, #297). One instant for the
@@ -297,15 +297,39 @@ export type TopologyState =
 
 export type TopologyError =
   | TopologyInvalid
-  /** The topology exists, and the person applying it is not one of its owners. */
+  /**
+   * The topology exists, and the person applying it is not one of its
+   * owners; or it was never applied, and the host says the person may not
+   * start it (#420, 26 Dec 2026), which reads the same, so the refusal does
+   * not say whether the topology exists.
+   */
   | { readonly code: "topology_not_owner" }
+  /**
+   * The person may make workspaces on the deployment and holds no role in
+   * this topology, which they may not start: told that the name is taken
+   * whether it exists or not, since such a person could learn that much by
+   * making a workspace (#420, 26 Dec 2026).
+   */
+  | { readonly code: "topology_name_taken" }
+  /**
+   * The person is not an owner of the topology, whether it was applied or
+   * not, and the host cannot tell now whether they may start it, as when
+   * what it asks is down: a refusal that passes, which the apply's operation
+   * gives before the command and stores nothing for, and a retry's
+   * judgement gives back (#420, 26 Dec 2026). The decision never returns
+   * it: one it meets is an owner's unbound since the look, refused as
+   * `topology_version_moved`.
+   */
+  | { readonly code: "topology_start_unknown" }
   /** The base the command names is not the topology's current version, which this carries. */
   | { readonly code: "topology_version_conflict"; readonly current: number }
   /**
    * The topology moved while the operation read it before the command, so the
    * apply was not judged as it now stands: another apply came between, so
    * the keys the command names as removed or added back are another
-   * version's. Its own code, since a conflict would carry as current the base
+   * version's, or the caller the read admitted as an owner while the host
+   * could not judge their start was unbound before the command (#420, 26 Dec
+   * 2026). Its own code, since a conflict would carry as current the base
    * the command sent (#247, 23 Dec 2026). A refusal stored before #259 may
    * also have been given to a command whose read had not judged the mail of
    * a key removed, which no apply refuses since.
@@ -437,6 +461,8 @@ export const issueCode: z.ZodType<IssueCode> = z.strictObject({ code: topologyIs
 export const topologyError: z.ZodType<TopologyError> = z.union([
   storedTopologyInvalid,
   z.strictObject({ code: z.literal("topology_not_owner") }),
+  z.strictObject({ code: z.literal("topology_name_taken") }),
+  z.strictObject({ code: z.literal("topology_start_unknown") }),
   z.strictObject({ code: z.literal("topology_version_conflict"), current: z.int().min(0) }),
   z.strictObject({ code: z.literal("topology_version_moved") }),
   z.strictObject({
@@ -593,9 +619,9 @@ export class Topology {
    * Apply a version of this topology. Once the topology exists only one of
    * its owners, whom `bindings` (its role bindings) name, may apply it; that
    * is judged first, so a person who is not an owner learns nothing of its
-   * version or of what is wrong with their document. A first apply is open to
-   * any person the host identified, since it creates the topology and binds
-   * its first owner.
+   * version or of what is wrong with their document. A first apply, which
+   * creates the topology and binds its first owner, is open to a person the
+   * host says may start it or gives no standing, as `admits` says.
    */
   apply(command: ApplyTopology, judgement: ApplyJudgement): Decision {
     const { context } = judgement;
@@ -682,6 +708,48 @@ export class Topology {
   }
 
   /**
+   * Whether `applier` may apply this topology, judged alike for a command
+   * and for a retry of one (#420, 26 Dec 2026), so a stored answer is given
+   * back only where a new command would get past this check, and a stored
+   * first apply's refusal reads as a new command's would. Once applied, only
+   * an owner may. Never applied, a person the host gave no standing may, as
+   * before the host could say; one it says may start it may; and one it
+   * says may not is refused as a person who is not an owner of a topology
+   * that exists, so nobody learns whether it exists. Wherever a person who
+   * may make workspaces is refused, they are told that the name is taken,
+   * which they could learn by making one. A person the host cannot judge now
+   * waits unless they own the topology, whether it exists or not, since a
+   * wait for a name never applied beside a refusal for one that was would
+   * tell them which it is.
+   */
+  admits(
+    bindings: RoleBindings,
+    applier: Applier,
+  ): Result<
+    void,
+    Extract<TopologyError, { code: "topology_not_owner" | "topology_name_taken" | "topology_start_unknown" }>
+  > {
+    const refused = () =>
+      err(
+        applier.standing?.makesWorkspaces === "yes"
+          ? ({ code: "topology_name_taken" } as const)
+          : ({ code: "topology_not_owner" } as const),
+      );
+    const starts = applier.standing?.startsTopology ?? "yes";
+    if (this.version > 0 && bindings.holds(applier.id, "owner")) return ok(undefined);
+    if (starts === "unknown") return err({ code: "topology_start_unknown" });
+    if (this.version > 0) return refused();
+    switch (starts) {
+      case "yes":
+        return ok(undefined);
+      case "no":
+        return refused();
+      default:
+        return unreachable(starts);
+    }
+  }
+
+  /**
    * The key and position id of each key of the current version that the
    * document of `command` removes, in the version's order of keys, for the
    * command to name in `removing`: none when the topology was never applied
@@ -753,7 +821,17 @@ export class Topology {
   ): Result<Judged, TopologyError> {
     const { bindings } = judgement;
     const current = this.version;
-    if (current > 0 && !bindings.holds(command.appliedBy.id, "owner")) return err({ code: "topology_not_owner" });
+    const admitted = this.admits(bindings, command.appliedBy);
+    if (!admitted.ok) {
+      // The operation's look refuses an unknown start before the command, so
+      // one met here was an owner's at the look, who was unbound before the
+      // command: the look admitted a caller the topology no longer admits.
+      // That is the topology moving under the look, and is refused as such,
+      // stored, as an owner bound between is judged afresh; storing the wait
+      // instead would give it back to every retry of the command for good.
+      if (admitted.error.code === "topology_start_unknown") return err({ code: "topology_version_moved" });
+      return admitted;
+    }
     if (command.baseVersion !== current) return err({ code: "topology_version_conflict", current });
     const document = normaliseTopology(command.document);
     if (!document.ok) return document;

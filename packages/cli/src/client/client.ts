@@ -61,7 +61,17 @@ export type CallResult<T> =
       readonly fields: Readonly<Record<string, unknown>>;
     }
   | { readonly kind: "stop"; readonly code: string }
-  | { readonly kind: "fault"; readonly status: number; readonly reason: string }
+  | {
+      readonly kind: "fault";
+      readonly status: number;
+      readonly reason: string;
+      /**
+       * Set when the server said it stored nothing, so a re-run of any command is safe, `apply --fresh` included.
+       * {@link callRetrying} keeps it only when every try was so answered: a try before whose answer was lost
+       * may have been handled.
+       */
+      readonly storedNothing?: true;
+    }
   | { readonly kind: "network"; readonly reason: string };
 
 /** How long a call may take before it ends as `network`, unless the call says otherwise. */
@@ -92,6 +102,12 @@ const answered = z.object({ result: z.unknown() });
 // refusal, so the tables of refusals do not hold it.
 const HOST_UNAVAILABLE = "host_unavailable";
 const HOST_UNAVAILABLE_SENTENCE = "which the server gives while it restarts; asking again shortly is expected to work";
+// The core's 503 for an apply by anyone but an owner of the topology, whether it was applied or not, while the host
+// cannot judge who may start one (#420): it stores nothing, so the same command asked again goes through once the
+// host can tell, and a new one is no second apply.
+const TOPOLOGY_START_UNKNOWN = "topology_start_unknown";
+const TOPOLOGY_START_UNKNOWN_SENTENCE =
+  "which the server gives while it cannot tell whether you may start a topology; this answer stored nothing, and asking again shortly is expected to work";
 
 /** POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, and reads its answer. */
 export async function call<T>(request: {
@@ -168,7 +184,12 @@ export async function call<T>(request: {
     return { kind: "fault", status, reason: `the server answered ${status} with no error this command reads` };
   }
   const { code, stop, ...fields } = refused.data.error;
-  if (status >= 500) return { kind: "fault", status, reason: faultReason(status, code) };
+  if (status >= 500) {
+    const reason = faultReason(status, code);
+    return code === TOPOLOGY_START_UNKNOWN
+      ? { kind: "fault", status, reason, storedNothing: true }
+      : { kind: "fault", status, reason };
+  }
   if (stop === true) return { kind: "stop", code };
   return { kind: "refused", status, code, fields };
 }
@@ -194,9 +215,14 @@ function milliseconds(value: string | null): number | undefined {
 }
 
 // A server's failure in words: its status and code, and for the host's
-// `host_unavailable`, that it is passing.
+// `host_unavailable` and the core's `topology_start_unknown`, that it is passing.
 function faultReason(status: number, code: string): string {
-  const passing = code === HOST_UNAVAILABLE ? `, ${HOST_UNAVAILABLE_SENTENCE}` : "";
+  const passing =
+    code === HOST_UNAVAILABLE
+      ? `, ${HOST_UNAVAILABLE_SENTENCE}`
+      : code === TOPOLOGY_START_UNKNOWN
+        ? `, ${TOPOLOGY_START_UNKNOWN_SENTENCE}`
+        : "";
   return `the server answered ${status} ${code}${passing}`;
 }
 
@@ -230,12 +256,22 @@ export async function callRetrying<T>(
   wait: (milliseconds: number) => Promise<void>,
 ): Promise<CallResult<T>> {
   let result = await call(request);
+  // Whether every try so far was answered that nothing was stored. One that
+  // was not, such as an answer lost on the way, may have been handled.
+  let storedNothing = storedNothingIn(result);
   for (const milliseconds of RETRY_WAITS) {
     if (!retryable(result)) return result;
     await wait(milliseconds);
     result = await call(request);
+    storedNothing = storedNothing && storedNothingIn(result);
   }
-  return result;
+  return result.kind === "fault" && result.storedNothing === true && !storedNothing
+    ? { kind: "fault", status: result.status, reason: result.reason }
+    : result;
+}
+
+function storedNothingIn(result: CallResult<unknown>): boolean {
+  return result.kind === "fault" && result.storedNothing === true;
 }
 
 function retryable(result: CallResult<unknown>): boolean {

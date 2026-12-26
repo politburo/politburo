@@ -328,6 +328,43 @@ describe("apply", () => {
     );
   });
 
+  it("calls a re-run safe after --fresh met the wait for who may start a topology, since the server stored nothing", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    interceptions.push((seen) =>
+      seen.path.endsWith("/apply_topology")
+        ? { kind: "answer", status: 503, body: JSON.stringify({ error: { code: "topology_start_unknown" } }) }
+        : undefined,
+    );
+
+    const waited = await cli(["apply", path, "--fresh"]);
+
+    expect(waited.exit).toBe(EXIT.fault);
+    expect(waited.stderr).toContain(
+      "this answer stored nothing, and asking again shortly is expected to work. Running the command again is safe.",
+    );
+    expect(waited.stderr).not.toContain("may have been applied");
+  });
+
+  it("does not call a re-run safe when a --fresh try before the wait was applied and its answer lost", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    let tries = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/apply_topology")) return undefined;
+      tries += 1;
+      return tries === 1
+        ? { kind: "lose" }
+        : { kind: "answer", status: 503, body: JSON.stringify({ error: { code: "topology_start_unknown" } }) };
+    });
+
+    const waited = await cli(["apply", path, "--fresh"]);
+
+    const applies = (await server.world("acme").log()).filter((event) => event.type === "TopologyApplied");
+    expect(applies).toHaveLength(1);
+    expect(waited.exit).toBe(EXIT.fault);
+    expect(waited.stderr).not.toContain("Running the command again is safe.");
+    expect(waited.stderr).toContain("The apply may have been applied");
+  });
+
   it("names politburo plan in the form the CLI runs in, in a lost --fresh run's line and in the conflict after", async () => {
     const path = file("team.yaml", YAML_TEAM);
     const npx = "npx -y @politburo/cli@1.2.3";
@@ -1067,6 +1104,32 @@ describe("apply", () => {
     expect(fresh.stdout).toMatch(/^Applied topology build at version 2\.\n/);
     expect(bodyOf(callsTo("apply_topology").at(-1)).commandId).toBe(fresh.made[0]);
     expect(fresh.made).toHaveLength(1);
+  });
+
+  it("tells a person who may not start a topology why, in words true whether the name was ever used or not", async () => {
+    // Bea may make workspaces and may not start a topology in this one: she
+    // is answered topology_name_taken for a name never used as for one taken,
+    // so the sentence may say neither.
+    await applied();
+    server.world("acme").host.identity.standing(BEA_TOKEN, { startsTopology: "no", makesWorkspaces: "yes" });
+    const asBea = { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } };
+
+    const taken = await cli(["apply", file("team.yaml", YAML_TEAM), "--base-version", "1"], asBea);
+    const neverUsed = await cli(
+      ["apply", file("other.yaml", YAML_TEAM.replace("topology: build", "topology: other"))],
+      asBea,
+    );
+
+    const sentence = REFUSAL_SENTENCES.topology_name_taken;
+    expect([taken.exit, taken.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: topology_name_taken\n${sentence}\n`,
+    ]);
+    expect([neverUsed.exit, neverUsed.stderr]).toEqual([taken.exit, taken.stderr]);
+    expect(sentence).toContain(
+      "either it is taken and you are not one of its owners, or you may not start a topology in this workspace",
+    );
+    expect(sentence).not.toMatch(/is already in this workspace/);
   });
 
   it("shows the control characters in what the server answers instead of passing them to the terminal", async () => {

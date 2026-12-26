@@ -1,8 +1,9 @@
 import type { NewEvent } from "../event/event.ts";
 import type { GrantSet } from "../grant-set/grant-set.ts";
+import type { RecordedPerson } from "../identity/identity.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey } from "../topology-document/topology-names.ts";
-import type { Applier, PositionIdEntry, TopologyAppliedPayload } from "./topology.ts";
+import type { PositionIdEntry, TopologyAppliedPayload } from "./topology.ts";
 
 // The released versions of the Topology model's events that the code no
 // longer writes, and a pure function from each to the next. The model's
@@ -22,7 +23,7 @@ export type TopologyAppliedV1Payload = {
   readonly document: NormalisedTopology;
   readonly grants: GrantSet;
   readonly positions: readonly PositionIdEntry[];
-  readonly appliedBy: Applier;
+  readonly appliedBy: RecordedPerson;
 };
 
 export type TopologyAppliedV1 = NewEvent<"TopologyApplied", 1, TopologyAppliedV1Payload>;
@@ -35,7 +36,7 @@ export type TopologyAppliedV2Payload = {
   readonly positions: readonly PositionIdEntry[];
   readonly added: readonly PositionKey[];
   readonly kept: readonly PositionKey[];
-  readonly appliedBy: Applier;
+  readonly appliedBy: RecordedPerson;
 };
 
 export type TopologyAppliedV2 = NewEvent<"TopologyApplied", 2, TopologyAppliedV2Payload>;
@@ -52,7 +53,7 @@ export type TopologyAppliedV3Payload = {
   readonly added: readonly PositionKey[];
   readonly kept: readonly PositionKey[];
   readonly retired: readonly PositionIdEntry[];
-  readonly appliedBy: Applier;
+  readonly appliedBy: RecordedPerson;
 };
 
 export type TopologyAppliedV3 = NewEvent<"TopologyApplied", 3, TopologyAppliedV3Payload>;
@@ -70,7 +71,7 @@ export type TopologyAppliedV4Payload = {
   readonly kept: readonly PositionKey[];
   readonly retired: readonly PositionIdEntry[];
   readonly terminated: readonly PositionKey[];
-  readonly appliedBy: Applier;
+  readonly appliedBy: RecordedPerson;
 };
 
 export type TopologyAppliedV4 = NewEvent<"TopologyApplied", 4, TopologyAppliedV4Payload>;

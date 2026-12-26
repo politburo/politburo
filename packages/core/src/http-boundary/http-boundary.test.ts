@@ -457,6 +457,21 @@ describe("refusals", () => {
     });
   });
 
+  it("answers who may not start a topology as the host says of them: 403 refused, 503 while it cannot tell", async () => {
+    world.host.identity.standing("bea-credential", { startsTopology: "no", makesWorkspaces: "yes" });
+    world.host.identity.standing("ada-credential", { startsTopology: "unknown", makesWorkspaces: "no" });
+
+    expect(refusal(await apply(BEA, { commandId: "bea" }))).toEqual({
+      status: 403,
+      error: { code: "topology_name_taken" },
+    });
+    expect(refusal(await apply(ADA, { commandId: "ada" }))).toEqual({
+      status: 503,
+      error: { code: "topology_start_unknown" },
+    });
+    expect(await world.outcomeIds()).toHaveLength(1);
+  });
+
   // A lead at the root team and a builder below it, so each kind of change can be made alone.
   const base = { payments: { lead: { role: "lead" }, teams: { api: { builder: { role: "worker" } } } } };
   const api = { builder: { role: "worker" } };
@@ -607,6 +622,8 @@ describe("refusals", () => {
       | "mailbox_token_invalid"
       | "topology_invalid"
       | "topology_not_owner"
+      | "topology_name_taken"
+      | "topology_start_unknown"
       | "topology_version_conflict"
       | "topology_version_moved"
       | "topology_reapply_not_supported"

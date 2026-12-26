@@ -1,4 +1,4 @@
-import type { Caller, Identity } from "../src/identity/identity.ts";
+import type { Caller, Identity, PersonStanding } from "../src/identity/identity.ts";
 
 const PERSON = /^Person (\S+)$/;
 
@@ -19,6 +19,17 @@ export class FakeIdentity implements Identity {
     this.#people.set(credential, { kind: "person", id: personId });
   }
 
+  /**
+   * From now on, the person `credential` stands for comes with `standing`,
+   * as a host that holds the deployment's people says of them; until a test
+   * gives one, they come with none, as before any host could say.
+   */
+  standing(credential: string, standing: PersonStanding): void {
+    const caller = this.#people.get(credential);
+    if (caller?.kind !== "person") throw new Error("A standing is given to a credential signed in");
+    this.#people.set(credential, { kind: "person", id: caller.id, standing: { ...standing } });
+  }
+
   /** From now on, `credential` is not accepted. */
   signOut(credential: string): void {
     this.#people.delete(credential);
@@ -27,7 +38,12 @@ export class FakeIdentity implements Identity {
   identify(request: Request): Promise<Caller> {
     const credential = PERSON.exec(request.headers.get("authorization") ?? "")?.[1];
     const caller = credential === undefined ? undefined : this.#people.get(credential);
-    return Promise.resolve(caller ?? { kind: "none" });
+    // A copy each time, so nothing the core is given is the object kept here.
+    if (caller?.kind !== "person") return Promise.resolve({ kind: "none" });
+    const { id, standing } = caller;
+    return Promise.resolve(
+      standing === undefined ? { kind: "person", id } : { kind: "person", id, standing: { ...standing } },
+    );
   }
 }
 

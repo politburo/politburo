@@ -131,7 +131,7 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ ...timed, error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason, ...printed } : { code: "network", reason: failure.reason, ...printed } })}\n`
-          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${inCommandForm(RERUN[rerun], io.cli)}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
+          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${inCommandForm(RERUN[failure.kind === "fault" && failure.storedNothing === true ? "safe" : rerun], io.cli)}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
       );
       return EXIT.fault;
     default:

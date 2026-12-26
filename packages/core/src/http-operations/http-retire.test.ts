@@ -8,6 +8,7 @@ import {
 } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import type { CallContext } from "../handler/call-context.ts";
+import type { PersonStanding } from "../identity/identity.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import {
@@ -274,13 +275,17 @@ describe("the topology moving between the apply's look and its command", () => {
       readonly baseVersion: number;
       readonly document: object;
       readonly by?: string;
+      readonly standing?: PersonStanding;
     },
   ) => ({
     commandId: command(apply.commandId),
     topology: made(core.topologyName("build")),
     baseVersion: apply.baseVersion,
     document: apply.document,
-    appliedBy: { kind: "person", id: apply.by ?? "ada" } as const,
+    appliedBy:
+      apply.standing === undefined
+        ? ({ kind: "person", id: apply.by ?? "ada" } as const)
+        : ({ kind: "person", id: apply.by ?? "ada", standing: apply.standing } as const),
   });
 
   /** Applies `document` at `baseVersion` between the look and the command, refusing nothing. */
@@ -312,13 +317,44 @@ describe("the topology moving between the apply's look and its command", () => {
       if (!binding.ok) throw new Error(`The binding between refused: ${binding.error.code}`);
     };
 
+  /** Runs `role` on the role bindings, as `by`, for `person`, refusing nothing: a bind or an unbind. */
+  const roleChanged =
+    (role: {
+      readonly change: "bind" | "unbind";
+      readonly person: string;
+      readonly by: string;
+      readonly id: string;
+    }): Between =>
+    async (core, host, context) => {
+      const topology = made(core.topologyName("build"));
+      const by = { kind: "person", id: role.by } as const;
+      const changed =
+        role.change === "bind"
+          ? await core.handle(host.storage, {
+              handler: core.bindRole,
+              command: { commandId: command(role.id), topology, person: role.person, role: "owner", boundBy: by },
+              context,
+            })
+          : await core.handle(host.storage, {
+              handler: core.unbindRole,
+              command: { commandId: command(role.id), topology, person: role.person, role: "owner", unboundBy: by },
+              context,
+            });
+      if (!changed.ok) throw new Error(`The ${role.change} refused: ${changed.error.code}`);
+    };
+
   /**
    * Applies `raced` through a storage that runs `between` (by default an
    * apply at base 1 of four builders) before the operation's second
    * transaction, the command's: the first is the look.
    */
   async function race(
-    raced: { readonly baseVersion: number; readonly document: object; readonly by?: string },
+    raced: {
+      readonly baseVersion: number;
+      readonly document: object;
+      readonly by?: string;
+      readonly standing?: PersonStanding;
+    },
     between: Between = applied(1, builders(4)),
   ) {
     return world.core(async (core, host) => {
@@ -376,6 +412,49 @@ describe("the topology moving between the apply's look and its command", () => {
       REAPPLIED_AT,
     );
     expect(again).toEqual(answer);
+  });
+
+  it("refuses as topology_version_moved, stored, an owner the host cannot judge who was unbound between the look and the command", async () => {
+    // The look admits Ada as an owner whatever the host says of her start;
+    // Bob unbinds her before the command, which then meets a caller the
+    // topology no longer admits, and whose start the host cannot judge.
+    await running();
+    await world.core(
+      (core, host) =>
+        roleChanged({ change: "bind", person: "bob", by: "ada", id: "bind-bob" })(core, host, {
+          now: made(instant(REAPPLIED_AT)),
+          newId: () => "unused",
+        }),
+      REAPPLIED_AT,
+    );
+    const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no" } as const;
+
+    const { answer, transactions } = await race(
+      { baseVersion: 1, document: builders(2), standing: UNKNOWN },
+      roleChanged({ change: "unbind", person: "ada", by: "bob", id: "unbind-ada" }),
+    );
+
+    expect(transactions).toBe(2);
+    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
+    const again = await world.core(
+      (core, host) =>
+        core.applyTopology(host, {
+          command: applying(core, { commandId: "raced", baseVersion: 1, document: builders(2), standing: UNKNOWN }),
+          context: { now: made(instant(REAPPLIED_AT)), newId: () => "unused" },
+        }),
+      REAPPLIED_AT,
+    );
+    // A retry is judged on who may apply before its stored answer is given:
+    // Ada is no owner now, so she waits as anyone else would.
+    expect(again).toEqual({ ok: false, error: { code: "topology_start_unknown" } });
+    const outcome = await world.core(
+      (_core, host) =>
+        host.storage.transaction(async (tx) =>
+          tx.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [command("raced")]),
+        ),
+      REAPPLIED_AT,
+    );
+    expect(JSON.stringify(outcome)).toContain("topology_version_moved");
   });
 
   it("refuses as a conflict, naming the version between, a base current at the look and not by the command", async () => {

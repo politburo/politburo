@@ -205,6 +205,18 @@ describe("the client", () => {
     });
   });
 
+  it("gives a fault for the core's 503 topology_start_unknown, with a sentence that says it stored nothing and is passing", async () => {
+    intercept = () => answerWith(503, JSON.stringify({ error: { code: "topology_start_unknown" } }));
+
+    expect(await apply("c-1")).toEqual({
+      kind: "fault",
+      status: 503,
+      reason:
+        "the server answered 503 topology_start_unknown, which the server gives while it cannot tell whether you may start a topology; this answer stored nothing, and asking again shortly is expected to work",
+      storedNothing: true,
+    });
+  });
+
   it("gives a fault for an answer the schemas do not read", async () => {
     const cases: readonly [Interception, string][] = [
       [
@@ -471,6 +483,23 @@ describe("retrying", () => {
     expect(waits).toEqual(RETRY_WAITS);
     expect(server.seen).toHaveLength(3);
     expect(new Set(server.seen.map((seen) => seen.body)).size).toBe(1);
+  });
+
+  it("keeps the fault's word that nothing was stored only when every try was so answered", async () => {
+    const startUnknown = () => answerWith(503, JSON.stringify({ error: { code: "topology_start_unknown" } }));
+    intercept = () => startUnknown();
+    const every = await retried([]);
+    let tries = 0;
+    intercept = () => {
+      tries += 1;
+      return tries === 1 ? { kind: "drop" } : startUnknown();
+    };
+    const afterLost = await retried([]);
+
+    expect(every).toMatchObject({ kind: "fault", status: 503, storedNothing: true });
+    expect(afterLost).toMatchObject({ kind: "fault", status: 503 });
+    expect(Object.hasOwn(afterLost, "storedNothing")).toBe(false);
+    expect(tries).toBe(3);
   });
 
   it("calls again after the host's 503 host_unavailable, as after any fault of 500 or more", async () => {

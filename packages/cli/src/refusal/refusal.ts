@@ -49,7 +49,17 @@ type RefusalOf<Name extends OperationName> = {
 }[Name];
 
 /** Every code the CLI's commands can be answered with, the boundary's own before any route included. */
-export type RefusalCode = RefusalOf<SessionOperation | PersonOperation>["code"] | BoundaryRefusal["code"];
+export type RefusalCode = Exclude<
+  RefusalOf<SessionOperation | PersonOperation>["code"] | BoundaryRefusal["code"],
+  PassingRefusalCode
+>;
+
+/**
+ * A code the boundary answers 503, as a refusal that passes: the client reads
+ * every answer of 500 or more as a fault and asks again (`client/client.ts`),
+ * which words it as passing, so no table here holds a sentence for it.
+ */
+type PassingRefusalCode = "topology_start_unknown";
 
 /**
  * How a session reports in again, given the command that joins and the one
@@ -173,11 +183,13 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_invalid:
     "The topology file has faults, each listed with its code and path: put them right and run the command again, which for apply is a new command once the file changes. Listed with codes and no paths, this is a stored answer to an earlier run under the same command id that sent another file: run politburo plan on the file to see its faults now.",
   topology_not_owner:
-    "Only an owner of the topology may apply it once it exists: ask an owner to bind you with politburo bind-role, then run politburo apply again with --fresh.",
+    "You may not apply this topology: once it exists only one of its owners may, and in a workspace where you may not start a topology, as one another person made, a name never used is refused the same way. Ask an owner of the topology, if there is one, to bind you with politburo bind-role, then run politburo apply again with --fresh, or use a workspace where you may start one.",
+  topology_name_taken:
+    "You may not apply a topology of this name in this workspace: either it is taken and you are not one of its owners, or you may not start a topology in this workspace. Use a workspace of your own, or ask an owner of the topology, if there is one, to bind you with politburo bind-role, then run politburo apply again with --fresh.",
   topology_version_conflict:
     "The topology is at another version than --base-version names, shown as current: pass the version shown as --base-version. Shown as current 0, the topology had not been applied when that answer was made, and a first apply needs no plan: pass --base-version 0. If you ran this same command before, with the same file, --base-version and --plan-hash if you gave one, and gave no --fresh this time, this is that first run's answer and the version may have moved: run politburo plan on the file to see the version now, which stores nothing, and pass that one; plan refuses a topology never applied, whose version now is 0, and a caller who is not one of its owners. apply --fresh tries the apply again on purpose, and passes this check if the version now is the one --base-version names; after an apply --fresh whose answer was lost, this conflict can mean that run applied the file, so run politburo plan and apply with the version shown only if it lists a change. If you sent --plan-hash, check that this command calls the server and workspace you planned in, then run politburo plan again and, if it lists a change, apply with the base version and the hash it prints.",
   topology_version_moved:
-    "The topology moved while the server was reading it for this one: another apply came, or a refusal the reading met, such as of a caller not yet an owner or a base not yet current, was gone by the time the apply ran, so this apply was not judged as the topology now stands. The answer is stored under this command, so run politburo plan on the file to see what it would change now and, if it lists a change you want, run politburo apply again with --fresh.",
+    "The topology moved while the server was reading it for this one: another apply came, a refusal the reading met, such as of a caller not yet an owner or a base not yet current, was gone by the time the apply ran, or an owner's role the reading found was gone by then, so this apply was not judged as the topology now stands. The answer is stored under this command, so run politburo plan on the file to see what it would change now and, if it lists a change you want, run politburo apply again with --fresh.",
   topology_reapply_not_supported:
     "Applying a topology again may add positions, remove any position and change the teams, memberships and roles, but may not yet change a position's role: the change shown as detail is not built yet. A key removed that no session holds retires at once and the mail no session collected goes back to its senders; one a session holds is left to drain, its session handing its mail over, unless it is named with --terminate or covered by --terminate-removed, when its session is cut off and the mail it has not collected goes back. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends, when its session runs politburo hand-over or an owner runs politburo end-drain; once it ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. Shown as a removal, with heldBy session or mail or with none, as a change to the teams, memberships or roles, or with no detail, the refusal was stored before an apply could take that change: apply again with --fresh.",
   topology_terminate_not_removed:

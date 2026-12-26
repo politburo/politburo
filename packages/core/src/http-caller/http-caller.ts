@@ -5,7 +5,7 @@ import { dueAt } from "../due/due.ts";
 import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
-import { type Caller, isPersonId } from "../identity/identity.ts";
+import { type Caller, isPersonId, type PersonStanding } from "../identity/identity.ts";
 import { type Contact, recordContact } from "../last-heard/last-heard.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { checkListenerToken, type MailboxTokenInvalid, mailboxTokenSubject } from "../mailbox-token/mailbox-token.ts";
@@ -378,11 +378,28 @@ async function personOf(request: Request, host: Host): Promise<Result<PersonCall
     case "person":
       // The identity contract promises such an id; one that breaks it is a fault in the host.
       if (!isPersonId(caller.id)) throw new Error("The host's identity named a person by an id that is not one");
-      return ok({ kind: "person", id: caller.id });
+      return ok(copiedPerson(caller));
     default:
       return unreachable(caller);
   }
 }
+
+// Copied field by field, the standing too (#420), so nothing else the host's
+// object carries reaches an operation. A standing whose values the contract
+// does not name is a fault in the host, as an id that is not one is.
+function copiedPerson(caller: PersonCaller): PersonCaller {
+  const { id, standing } = caller;
+  if (standing === undefined) return { kind: "person", id };
+  const { startsTopology, makesWorkspaces } = standing;
+  if (!Object.hasOwn(STARTS, startsTopology) || !Object.hasOwn(MAKES, makesWorkspaces)) {
+    throw new Error("The host's identity gave a person a standing the contract does not name");
+  }
+  return { kind: "person", id, standing: { startsTopology, makesWorkspaces } };
+}
+
+// Records over each union, so the compiler asks for a value the contract adds.
+const STARTS: Readonly<Record<PersonStanding["startsTopology"], true>> = { yes: true, no: true, unknown: true };
+const MAKES: Readonly<Record<PersonStanding["makesWorkspaces"], true>> = { yes: true, no: true };
 
 /**
  * Whom a command id belongs to: the caller who sent it, or, for report-in,

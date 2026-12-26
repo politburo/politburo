@@ -41,7 +41,7 @@ export type BoundaryRefusal =
 export type RefusalCode = BoundaryRefusal["code"] | OperationRefusal["code"];
 
 /** The statuses a refusal is answered with. */
-export type RefusalStatus = 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422;
+export type RefusalStatus = 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422 | 503;
 
 /**
  * How one refusal is answered: its status, and whether it tells a session
@@ -57,7 +57,8 @@ export type RefusalAnswer = { readonly status: RefusalStatus; readonly stop?: tr
  * that does not check, 403 a caller that may not, 404 what the caller cannot
  * see, 405 a method the route does not take, 409 a state that refuses the
  * change, 413 too large, 415 a body not declared JSON, 422 content the core
- * refuses. A code missing here fails to compile.
+ * refuses, 503 a refusal that passes, which the host cannot judge now. A code
+ * missing here fails to compile.
  */
 export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   route_unknown: { status: 404 },
@@ -75,6 +76,8 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   mailbox_token_invalid: { status: 401 },
   topology_invalid: { status: 422 },
   topology_not_owner: { status: 403 },
+  topology_name_taken: { status: 403 },
+  topology_start_unknown: { status: 503 },
   topology_version_conflict: { status: 409 },
   topology_version_moved: { status: 409 },
   topology_reapply_not_supported: { status: 409 },

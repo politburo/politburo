@@ -118,6 +118,30 @@ describe("a route that takes a person", () => {
 
     await expect(ask({ rule: "PERSON", authorization: "Person broken-credential" })).rejects.toThrow(/not one/);
   });
+
+  it("passes on the standing the identity gave, field by field", async () => {
+    world.host.identity.signIn("ada-credential", "ada");
+    world.host.identity.standing("ada-credential", { startsTopology: "unknown", makesWorkspaces: "yes" });
+
+    expect((await ask({ rule: "PERSON", authorization: "Person ada-credential" })).body).toEqual({
+      result: {
+        caller: { kind: "person", id: "ada", standing: { startsTopology: "unknown", makesWorkspaces: "yes" } },
+      },
+    });
+  });
+
+  it.each([
+    ["a start the contract does not name", { startsTopology: "maybe", makesWorkspaces: "no" }],
+    ["a making the contract does not name", { startsTopology: "yes", makesWorkspaces: "unknown" }],
+  ])("treats a standing with %s as a fault in the host", async (_name, standing) => {
+    world.host.identity.signIn("broken-credential", "ada");
+    // The contract's type refuses these values, so they come through JSON as a host's answer would.
+    world.host.identity.standing("broken-credential", JSON.parse(JSON.stringify(standing)));
+
+    await expect(ask({ rule: "PERSON", authorization: "Person broken-credential" })).rejects.toThrow(
+      /standing the contract does not name/,
+    );
+  });
 });
 
 describe("a route that takes a session", () => {
