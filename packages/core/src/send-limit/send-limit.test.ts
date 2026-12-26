@@ -289,6 +289,16 @@ describe("deliveries per sender", () => {
     });
   });
 
+  it("counts a send to several once for each against the sender's day too", () => {
+    const two = [toPosition(worker, {}), toPosition(other, {})];
+    const day = (count: number): Counted[] => [{ at: t(NOW - 5 * HOUR), count }];
+    expect(judged({ recipients: two, deliveries: day(998) }).ok).toBe(true);
+    expect(judged({ recipients: two, deliveries: day(999) })).toEqual({
+      ok: false,
+      error: { code: "send_limit_reached", limit: "sender_per_day", bound: 1_000, nextAt: NOW - 5 * HOUR + DAY },
+    });
+  });
+
   it("is not judged with a send that by itself is more than a bound allows", () => {
     const limits = { ...SEND_LIMITS, senderPerHour: 1 };
     expect(() => judged({ recipients: [toPosition(worker, {}), toPosition(other, {})], limits })).toThrow(RangeError);
@@ -296,6 +306,15 @@ describe("deliveries per sender", () => {
 
   it("is not judged with no recipient", () => {
     expect(() => judged({ recipients: [] })).toThrow(RangeError);
+  });
+
+  it("is not judged with one recipient named twice, which would pass that pair's bounds while the sender's counted both", () => {
+    const nearly = toPosition(worker, { notTaken: 49 });
+    expect(judged({ recipients: [nearly, toPosition(other, { notTaken: 49 })] }).ok).toBe(true);
+    expect(() => judged({ recipients: [nearly, nearly] })).toThrow(RangeError);
+    expect(() => judged({ recipients: [nearly, toPosition(worker, {})] })).toThrow(RangeError);
+    expect(judged({ recipients: [toPosition(worker, {}), toOwners([])] }).ok).toBe(true);
+    expect(() => judged({ recipients: [toOwners([]), toOwners([])] })).toThrow(RangeError);
   });
 
   it("is judged with a count of one send, and not with a count of none, a part of one, or fewer than none not taken", () => {

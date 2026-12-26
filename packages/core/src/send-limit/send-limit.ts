@@ -92,7 +92,8 @@ export type LimitedAddressee =
  * A send refused at a bound. A rate's refusal gives the time this send
  * could next pass by the counts it was judged on. At the pair's day,
  * `directivePasses` says that the same send as a directive would pass, which
- * is so when the sender directs the recipient one way.
+ * is so when the sender directs the recipient one way and no other bound is
+ * reached.
  */
 export type SendLimitReached =
   | {
@@ -123,6 +124,12 @@ export type SendLimitReached =
       readonly nextAt: Instant;
     };
 
+/** A rate reached: every refusal but mail not taken, each with its time. */
+type RateReached = Exclude<SendLimitReached, { readonly limit: "mail_not_taken" }>;
+
+/** What a send reaches, mail not taken apart, since no time frees it. */
+type Reached = { readonly notTaken: readonly SendLimitReached[]; readonly rates: readonly RateReached[] };
+
 /**
  * Whether a session's send passes every bound. Mail not taken is reported
  * before any rate, since no time frees it. Of the rates reached, the one
@@ -133,25 +140,35 @@ export type SendLimitReached =
  * Throws when a send's own deliveries are more than a bound allows, which no
  * time would free: a send has one addressee today, and a send to several
  * must bound how many it addresses before it is judged. Throws too for a
- * send with no recipient, and for counts the index could never hold: a
- * count of no sends, or of a part of one, would let a send past a bound.
+ * send with no recipient, for one that names a recipient twice, which would
+ * pass that pair's bounds while the sender's counted both, and for counts
+ * the index could never hold: a count of no sends, or of a part of one,
+ * would let a send past a bound.
  */
 export function judgeSend(send: SendToJudge): Result<undefined, SendLimitReached> {
   if (send.recipients.length === 0) throw new RangeError("A send to judge has no recipient");
+  const addressed = new Set<string>();
+  for (const recipient of send.recipients) {
+    const key = recipient.kind === "position" ? `position:${recipient.position}` : `person_role:${recipient.role}`;
+    if (addressed.has(key)) throw new RangeError("A send to judge names one recipient twice");
+    addressed.add(key);
+  }
   for (const counted of countsOf(send)) {
     if (!Number.isInteger(counted.count) || counted.count < 1) {
       throw new RangeError(`A count of ${String(counted.count)} sends is not one the index holds`);
     }
   }
-  const reached = limitsReached(send);
-  const first = reached[0];
+  const { notTaken, rates } = limitsReached(send);
+  const told = notTaken[0];
+  if (told !== undefined) return err(told);
+  const first = rates[0];
   if (first === undefined) return ok(undefined);
-  const notTaken = reached.find((limit) => limit.limit === "mail_not_taken");
-  if (notTaken !== undefined) return err(notTaken);
-  const latest = reached.reduce((kept, limit) => (nextAtOf(limit) > nextAtOf(kept) ? limit : kept), first);
+  const latest = rates.reduce((kept, limit) => (limit.nextAt > kept.nextAt ? limit : kept), first);
   // A directive refused here is not exempt, so it would be refused as a
-  // directive too: only an inform can learn that a directive passes.
-  if (latest.limit === "pair_per_day" && limitsReached({ ...send, kind: "direct" }).length === 0) {
+  // directive too: only an inform can learn that a directive passes. Mail not
+  // taken does not depend on the kind, and none was reached, so only the
+  // rates are asked again.
+  if (latest.limit === "pair_per_day" && limitsReached({ ...send, kind: "direct" }).rates.length === 0) {
     return err({ ...latest, directivePasses: true });
   }
   return err(latest);
@@ -177,8 +194,9 @@ function countsOf(send: SendToJudge): readonly Counted[] {
   return counts;
 }
 
-function limitsReached(send: SendToJudge): readonly SendLimitReached[] {
-  const reached: SendLimitReached[] = [];
+function limitsReached(send: SendToJudge): Reached {
+  const notTaken: SendLimitReached[] = [];
+  const reached: RateReached[] = [];
   const { limits, at } = send;
   let positions = 0;
   for (const recipient of send.recipients) {
@@ -187,7 +205,7 @@ function limitsReached(send: SendToJudge): readonly SendLimitReached[] {
       case "position": {
         positions += 1;
         if (recipient.notTaken + 1 > limits.mailNotTaken) {
-          reached.push({
+          notTaken.push({
             code: "send_limit_reached",
             limit: "mail_not_taken",
             bound: limits.mailNotTaken,
@@ -247,7 +265,7 @@ function limitsReached(send: SendToJudge): readonly SendLimitReached[] {
       reached.push({ code: "send_limit_reached", limit: "sender_per_day", bound: limits.senderPerDay, nextAt: day });
     }
   }
-  return reached;
+  return { notTaken, rates: reached };
 }
 
 // A directive to a position the sender directs one way still counts towards
@@ -299,10 +317,6 @@ function addresseeOf(recipient: RecipientCounts): LimitedAddressee {
     default:
       return unreachable(recipient);
   }
-}
-
-function nextAtOf(limit: SendLimitReached): number {
-  return limit.limit === "mail_not_taken" ? Number.NEGATIVE_INFINITY : limit.nextAt;
 }
 
 function fixed<T>(made: Result<T, { readonly code: string }>): T {
