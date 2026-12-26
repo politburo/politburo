@@ -502,13 +502,13 @@ describe("send", () => {
 });
 
 describe("send --session (#360)", () => {
-  it("sends to one session of a position, by id or by key, and the recipient's read names it with a to: line", async () => {
+  it("sends to one session of a position by its id, and the recipient's read names it with a to: line", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
 
-    const byId = await sent(lead, ["--to", worker.position, "--session", "1", "--body", "For you alone."]);
-    const byKey = await sent(lead, ["--to", "payments/worker", "--session", "1", "--body", "And this."]);
+    const first = await sent(lead, ["--to", worker.position, "--session", "1", "--body", "For you alone."]);
+    const second = await sent(lead, ["--to", worker.position, "--session", "1", "--body", "And this."]);
 
     expect(callsTo("send").map((call) => bodyOf(call).to)).toEqual([
       { kind: "session", position: worker.position, generation: 1 },
@@ -528,7 +528,7 @@ describe("send --session (#360)", () => {
       to: { kind: "session", generation: 1 },
       body: "And this.",
     });
-    expect([byId, byKey].every((message) => message !== "")).toBe(true);
+    expect([first, second].every((message) => message !== "")).toBe(true);
   });
 
   it("prints no to: line for mail sent to the position", async () => {
@@ -586,7 +586,7 @@ describe("send --session (#360)", () => {
     ]);
   });
 
-  it("is a usage error, calling nothing, for a generation given wrongly or with --to-owners", async () => {
+  it("is a usage error, calling nothing, for a generation given wrongly, with a key or with --to-owners", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
@@ -599,6 +599,7 @@ describe("send --session (#360)", () => {
       [["--to", worker.position, "--session", "1.5"], "--session takes a session's generation"],
       [["--to", worker.position, "--session", "9007199254740992"], "--session takes a session's generation"],
       [["--to", "payments/worker", "--session", "two"], "--session takes a session's generation"],
+      [["--to", "payments/worker", "--session", "1"], "--session goes with the position's id in --to, not its key"],
     ];
 
     for (const [argv, message] of cases) {
@@ -607,6 +608,70 @@ describe("send --session (#360)", () => {
       expect(ran.stderr).toContain(message);
     }
     expect(server.seen.length).toBe(before);
+  });
+
+  it("takes no key, since a key removed and added back names a new position whose first session is generation 1 again", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const old = await enrol("payments/worker");
+    const without = { ...TEAM, teams: { payments: { lead: { role: "lead" } } } };
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: nextId("apply"), topology: "build", baseVersion: 1, document: without },
+        ADA,
+      ),
+    );
+    expect((await old.as(["hand-over"])).exit).toBe(EXIT.ok);
+    const again = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: nextId("apply"), topology: "build", baseVersion: 2, document: TEAM },
+          ADA,
+        ),
+      ),
+    );
+    const added = again.positions.find((position) => position.key === "payments/worker")?.id ?? "";
+    expect(added).not.toBe(old.position);
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: nextId("issue"), topology: "build", position: added },
+          ADA,
+        ),
+      ),
+    );
+    secrets.add(issued.code);
+    printedIds.add(added);
+    const home = join(root, "worker-added");
+    const enrolled = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: issued.code } });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    expect(stateIn(join(home, "sessions", "acme", `${added}.json`)).generation).toBe(1);
+    const before = callsTo("send").length;
+
+    const byOldId = await lead.as(["send", "--to", old.position, "--session", "1", "--body", "To the one who asked."]);
+    const byKey = await lead.as([
+      "send",
+      "--to",
+      "payments/worker",
+      "--session",
+      "1",
+      "--body",
+      "To the one who asked.",
+    ]);
+
+    expect([byOldId.exit, byOldId.stdout]).toEqual([EXIT.refused, ""]);
+    expect(byOldId.stderr).toContain("message_recipient_retired");
+    expect([byKey.exit, byKey.stdout, byKey.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: --session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id read prints beside a sender, or positions beside a position.\n",
+    ]);
+    expect(callsTo("send").length).toBe(before + 1);
+    const inbox = await cli(home, ["inbox"]);
+    expect(inbox.stdout).toBe("");
   });
 
   it("takes the largest safe generation, which the server then refuses as no current session", async () => {

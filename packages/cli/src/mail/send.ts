@@ -92,10 +92,7 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
     if (looked.kind === "refused") return failKey(io, { json, code: looked.code, message: looked.message });
     const id = looked.ids.get(to.value.key);
     if (id === undefined) throw new Error("a lookup that found its keys gave no id for one");
-    recipient =
-      to.value.generation === undefined
-        ? { kind: "position", position: id }
-        : { kind: "session", position: id, generation: to.value.generation };
+    recipient = { kind: "position", position: id };
   } else {
     recipient = to.value;
   }
@@ -140,9 +137,7 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
   });
 }
 
-type Addressee =
-  | SendRequest["to"]
-  | { readonly kind: "key"; readonly key: string; readonly generation: number | undefined };
+type Addressee = SendRequest["to"] | { readonly kind: "key"; readonly key: string };
 
 function addressee(values: {
   readonly to?: string | undefined;
@@ -162,8 +157,11 @@ function addressee(values: {
   if (!generation.ok) return generation;
   const given = values.to ?? "";
   if (isPositionKey(given)) {
+    // A generation counts the sessions of one position id, and a key an apply removed and added back names a new id
+    // whose first session is generation 1 again, so a key with a generation could reach a session that never asked.
+    if (generation.value !== undefined) return usage(SESSION_NEEDS_AN_ID);
     return given.length <= POSITION_KEY_MAX_LENGTH
-      ? ok({ kind: "key", key: given, generation: generation.value })
+      ? ok({ kind: "key", key: given })
       : usage(`--to takes a position key of at most ${POSITION_KEY_MAX_LENGTH} characters.`);
   }
   const position = positionId(given);
@@ -178,6 +176,9 @@ function addressee(values: {
       : { kind: "session", position: position.value, generation: generation.value },
   );
 }
+
+const SESSION_NEEDS_AN_ID =
+  "--session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id read prints beside a sender, or positions beside a position.";
 
 // A session's generation, which read names beside a sender and positions beside each position it lists.
 function generationOf(given: string | undefined): Result<number | undefined, UsageError> {
