@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { firstOwnerBound } from "../../test-support/topology/topology-world.ts";
 import { commandId } from "../event/event.ts";
 import { recordOutcome } from "../handler/command-outcome.ts";
 import { storedCommandId } from "../http-caller/http-caller.ts";
@@ -35,7 +36,8 @@ describe("a retry of an apply stored at TopologyApplied version 4", () => {
     // command's outcome naming it. A real first apply's outcome also covers
     // the events its policies wrote, the positions created and the owner
     // bound; they are left out, since a first apply retires nothing, so none
-    // of them changes the answer. The request does not send
+    // of them changes the answer. The owner's binding is given apart, after
+    // the outcome, since a retry asks again whether ada is an owner (#408). The request does not send
     // `politburo-charter: reads`, so the answer shows no `terminated` or
     // `unreturned`, as for a CLI up to 0.5.0.
     await world.core(async (loaded, host) =>
@@ -54,10 +56,21 @@ describe("a retry of an apply stored at TopologyApplied version 4", () => {
           outcome: { kind: "events", first: 1, last: 1 },
           recordedAt,
         });
+        const owner = firstOwnerBound("ada", fixture.stream.id);
+        const bound = await loaded.appendEvents(tx, {
+          stream: owner.stream,
+          expectedVersion: 0,
+          recordedAt,
+          events: [owner],
+        });
+        if (!bound.ok) throw new Error(bound.error.code);
       }),
     );
     const before = await world.log();
-    expect(before.map(({ type, v }) => [type, v])).toEqual([["TopologyApplied", 4]]);
+    expect(before.map(({ type, v }) => [type, v])).toEqual([
+      ["TopologyApplied", 4],
+      ["RoleBound", 1],
+    ]);
 
     const answer = await world.post(
       "apply_topology",

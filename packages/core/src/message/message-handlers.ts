@@ -1,9 +1,10 @@
 import { earliestUnasked, markUnasked } from "../ask-lapse/ask-lapse.ts";
+import { grantKindFor } from "../authority/authority.ts";
 import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
-import { type Handler, handle } from "../handler/handler.ts";
+import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { storeMessageBody } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
@@ -73,6 +74,19 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     for (const id of Message.positionsNamed(command)) positions.set(id, (await models.load(Position, id)).model);
     const { model: message } = await models.load(Message, command.message);
     return message.send(command, { topology, positions, ...(bindings === undefined ? {} : { bindings }) }, context);
+  },
+  // A session's retry is judged by its token; a person's by whether they still hold a role, as the decision judges first.
+  async judgeRetry(models, command, earlier) {
+    const { sender } = command;
+    if (sender.kind !== "person") return ok(undefined);
+    const storedIn = (event: StoredEvent) => {
+      const stored = parseEvent(Message, event);
+      return stored.type === "MessageStored" && stored.payload.stamp.topology === command.topology;
+    };
+    sameCommandRetried({ handler: "SendMessage", command }, earlier, storedIn);
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    if (bindings.rolesOf(sender.person).length > 0) return ok(undefined);
+    return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind), sender });
   },
   policies: [createDeliveries],
   storeContent: (tx, command, context) =>

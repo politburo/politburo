@@ -3,12 +3,12 @@ import { type Due, drainDueAt, markDue, returnsDueAt } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
-import { type Handler, handle } from "../handler/handler.ts";
+import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
-import { ok, type Result } from "../result/result.ts";
+import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
@@ -55,6 +55,16 @@ const applyTopologyHandler: Handler<ApplyTopology, TopologyError> = {
       addingBack,
       ...(currentHash === undefined ? {} : { currentHash }),
     });
+  },
+  // A topology never applied has no owner, so anyone may apply it first, as the decision judges.
+  async judgeRetry(models, command, earlier) {
+    const applied = (event: StoredEvent) =>
+      event.stream.kind === Topology.streamKind && event.stream.id === command.topology;
+    sameCommandRetried({ handler: "ApplyTopology", command }, earlier, applied);
+    const { model: topology } = await models.load(Topology, command.topology);
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    if (topology.version === 0 || bindings.holds(command.appliedBy.id, "owner")) return ok(undefined);
+    return err({ code: "topology_not_owner" });
   },
   policies: [createPositions, bindFirstOwner, applyPositionVersions, retirePositions],
   // A drain given a limit is marked due at its expiry in the apply's own

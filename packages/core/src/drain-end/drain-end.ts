@@ -139,6 +139,11 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
     writes: [Position.stream(command.position)],
   }),
   writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
+  async judgeRetry(models, command) {
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    if (bindings.holds(command.endedBy.id, "owner")) return ok(undefined);
+    return err({ code: "drain_end_not_owner", position: command.position, endedBy: command.endedBy.id });
+  },
   async decide(models, command, context) {
     const judged = { position: command.position, endedBy: command.endedBy.id };
     const { model: bindings } = await models.load(RoleBindings, command.topology);

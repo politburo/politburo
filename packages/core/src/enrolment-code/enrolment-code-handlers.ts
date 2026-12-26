@@ -1,7 +1,8 @@
 import { CredentialKey } from "../credential/credential.ts";
 import { type EnrolmentCodeId, enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
+import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
-import { type Handler, handle } from "../handler/handler.ts";
+import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -50,16 +51,33 @@ const issueEnrolmentCodeHandler: Handler<IssueEnrolmentCodeAs, IssueRefusal> = {
     const { model: code } = await models.load(EnrolmentCode, command.code);
     return code.issue(command, { position, bindings }, context);
   },
+  async judgeRetry(models, command, earlier) {
+    const issued = (event: StoredEvent) => parseEvent(EnrolmentCode, event).type === "EnrolmentCodeIssued";
+    sameCommandRetried({ handler: "IssueEnrolmentCode", command }, earlier, issued);
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    const issuer = command.issuedBy.id;
+    // A code issued for a position of another topology than the retry names is judged by `issueEnrolmentCode` once
+    // the stored outcome is read, since only that position's stream says its topology, and this handler reads only
+    // the streams the retry names. A refusal is replayed as it was stored, a position of another topology's
+    // `position_unknown` included, since it gives nothing the retry's own judgement would not.
+    return bindings.holds(issuer, "owner") ? ok(undefined) : err({ code: "enrolment_code_not_owner", issuer });
+  },
 };
 
 /**
  * Issues an enrolment code and returns it with its text. A retry of the same
  * command id by the same issuer returns the same code and text, or the same
- * refusal, whatever else the retry carries, and appends nothing. A retry by
- * another issuer throws: command ids are not secret, and the stored outcome,
- * a code's text or a refusal, belongs to the person it was judged for, so a
- * person who is not an owner never gets an owner's code by reusing their
- * command id.
+ * refusal, whatever else the retry carries, and appends nothing, while the
+ * issuer still owns the topology. A retry by one who does not own it is
+ * refused as `enrolment_code_not_owner`, as a new command of theirs would be,
+ * whoever first sent it (#408), and a retry by another owner throws: command
+ * ids are not secret, and the stored outcome, a code's text or a refusal,
+ * belongs to the person it was judged for, so no one gets another's code by
+ * reusing their command id. A retry naming another position or topology is
+ * given the first code while the issuer also owns the topology of the code's
+ * own position, as a new command there would give them one, and refused as
+ * `enrolment_code_not_owner` when they no longer do; `issue-code` prints no
+ * code for another position.
  *
  * Every call takes a new id from the call context for the code, and a retry
  * leaves it unused: which id the code has is known only once `handle` has
@@ -98,11 +116,36 @@ export async function issueEnrolmentCode(
   if (event.payload.issuedBy.id !== call.command.issuedBy.id) {
     throw issuedForAnother(call.command, event.payload.issuedBy.id);
   }
+  // A command id given again for another position or topology is the caller's, and `issue-code` prints no code for
+  // a position it did not ask for. The issuer owns the topology the retry names, which `judgeRetry` checked; the code
+  // goes back only while they own its own position's topology too, as a new command of theirs there would be given
+  // one, and one who lost the first topology is refused as a new command of theirs there would be (#408). The same
+  // position named under another topology is such a retry too, so the read is made whatever position the retry names;
+  // a first call's position is of the topology named, which the decision checked, and costs this one read.
+  if (!(await ownsTopologyOf(host, event, call.command))) {
+    return err({ code: "enrolment_code_not_owner" });
+  }
   // The id is the stored stream's, which a retry reads back, not the one made above.
   const id = enrolmentCodeId(event.stream.id);
   if (!id.ok) throw new Error(`EnrolmentCodeIssued is stored in a stream whose id does not parse: ${id.error.code}`);
   const text: Secret<string> = await key.sign("enrolment_code", id.value);
   return ok({ id: id.value, position: event.payload.position, expiresAt: event.payload.expiresAt, text });
+}
+
+/** Whether the issuer owns the topology of the position the stored code was issued for. */
+async function ownsTopologyOf(
+  host: EnrolmentHost,
+  issued: { readonly payload: { readonly position: string } },
+  command: IssueEnrolmentCode,
+): Promise<boolean> {
+  return host.storage.transaction(async (tx) => {
+    const { model: position } = await load(tx, Position, issued.payload.position);
+    if (position.state.status === "absent")
+      throw new Error("EnrolmentCodeIssued is stored for a position never created");
+    if (position.state.topology === command.topology) return true;
+    const { model: bindings } = await load(tx, RoleBindings, position.state.topology);
+    return bindings.holds(command.issuedBy.id, "owner");
+  });
 }
 
 /** A retry under a command id whose stored outcome was judged for another issuer: a bug in the caller, or an attempt to reuse an owner's command. */
