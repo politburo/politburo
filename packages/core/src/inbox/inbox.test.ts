@@ -19,18 +19,21 @@ import type { DeliveryEvent } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { SendMessage } from "../message/message.ts";
-import type { DeliveryRecipient, MessageRecipient } from "../message-party/message-party.ts";
+import type { DeliveryRecipient } from "../message-party/message-party.ts";
 import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
 import type { RoleBound } from "../role-bindings/role-bindings.ts";
 import type { SqlValue, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, instant } from "../time/time.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 import {
   countGoingBack,
+  countOpenDeliveries,
   type InboxEntry,
   type InboxPage,
   type InboxState,
+  lastCursor,
   type Mailbox,
   type OpenDirective,
   type ReturnEntry,
@@ -401,6 +404,120 @@ describe("a mailbox's open mail", () => {
   });
 });
 
+describe("a session's own mail (#360)", () => {
+  const FIRST = { kind: "session", position: WORKER, generation: 1 } as const;
+  const SECOND = { kind: "session", position: WORKER, generation: 2 } as const;
+  const POSITION = { kind: "position", position: WORKER } as const;
+  const inTx = <T>(read: (tx: StorageTransaction) => Promise<T>) => world.inTransaction((_core, tx) => read(tx));
+
+  /** Mail to the worker's position, to its first session and to its second, in that order of creation. */
+  async function givenMail(...mail: readonly (readonly [string, DeliveryRecipient])[]): Promise<void> {
+    await world.given(...mail.map(([id, recipient]) => deliveryCreated(id, recipient)));
+    await rebuildOnNextOpen();
+  }
+
+  it("is read by that session with its position's mail, by no other session, and not by a read for the position alone", async () => {
+    await givenMail(["p1", POSITION], ["s1", FIRST], ["s2", SECOND], ["p2", POSITION]);
+
+    for (const read of [world.inbox, world.open]) {
+      expect(ids(await read(WORKERS_FIRST))).toEqual(["p1", "s1", "p2"]);
+      expect(ids(await read(WORKERS_SECOND))).toEqual(["p1", "s2", "p2"]);
+      expect(ids(await read(WORKERS))).toEqual(["p1", "p2"]);
+    }
+    expect((await world.inbox(WORKERS_FIRST)).entries[1]?.recipient).toEqual(FIRST);
+  });
+
+  it("pages over what the session reads, passing over another session's mail between and after", async () => {
+    await givenMail(
+      ["s2a", SECOND],
+      ["p1", POSITION],
+      ["s2b", SECOND],
+      ["s1", FIRST],
+      ["s2c", SECOND],
+      ["p2", POSITION],
+      ["s2d", SECOND],
+    );
+
+    const first = await world.open(WORKERS_FIRST, { limit: 2 });
+    expect(ids(first)).toEqual(["p1", "s1"]);
+    expect(first.next).toBe(await cursorOf("s1"));
+    const second = await world.open(WORKERS_FIRST, { after: first.next, limit: 2 });
+    expect(ids(second)).toEqual(["p2"]);
+    expect(second.next).toBe(await cursorOf("p2"));
+    expect(await world.open(WORKERS_FIRST, { after: second.next, limit: 2 })).toEqual({
+      entries: [],
+      next: second.next,
+    });
+  });
+
+  it("moves the last cursor and the count of open mail of that session alone", async () => {
+    await givenMail(["p1", POSITION], ["s1", FIRST], ["s2", SECOND]);
+
+    const read = (mailbox: Mailbox) =>
+      inTx(async (tx) => [await lastCursor(tx, mailbox), await countOpenDeliveries(tx, mailbox)]);
+    expect(await read(WORKERS)).toEqual([await cursorOf("p1"), 1]);
+    expect(await read(WORKERS_FIRST)).toEqual([await cursorOf("s1"), 2]);
+    expect(await read(WORKERS_SECOND)).toEqual([await cursorOf("s2"), 2]);
+  });
+
+  it("counts as the unread mail of that session alone, and of no read without a session", async () => {
+    await givenMail(["s1", FIRST], ["s2", SECOND], ["s2b", SECOND]);
+
+    expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: 1 }))).toMatchObject({ count: 1 });
+    expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: 2 }))).toMatchObject({ count: 2 });
+    expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: undefined }))).toEqual({ kind: "none" });
+  });
+
+  it("is not what goes back when the position ends, which part 4 of #360 returns apart", async () => {
+    await givenMail(["s1", FIRST], ["p1", POSITION], ["s2", SECOND]);
+
+    expect(ids(await inTx((tx) => readGoingBack(tx, { mailbox: WORKERS, after: 0, limit: 100 })))).toEqual(["p1"]);
+    expect(await inTx((tx) => countGoingBack(tx, WORKERS))).toBe(1);
+  });
+
+  it("is among the directives a plan reads for the position, whichever session it is for", async () => {
+    await givenMail(["s1", FIRST], ["p1", POSITION], ["s2", SECOND]);
+
+    expect((await inTx((tx) => readOpenDirectives(tx, WORKER))).map((each) => each.delivery)).toEqual([
+      "s1",
+      "p1",
+      "s2",
+    ]);
+  });
+
+  it("is read through the partial index of deliveries not yet processed", async () => {
+    await givenMail(["s1", FIRST]);
+    const plan = await world.inTransaction(async (core, tx) => {
+      const ran: { sql: string; params: readonly SqlValue[] }[] = [];
+      const watched: StorageTransaction = {
+        exec: (sql, params) => tx.exec(sql, params),
+        query: (sql, params) => {
+          ran.push({ sql, params });
+          return tx.query(sql, params);
+        },
+      };
+      await core.readOpenDeliveries(watched, { mailbox: WORKERS_FIRST, after: 0, limit: 100 });
+      const [statement, ...rest] = ran;
+      if (statement === undefined || rest.length > 0) throw new Error("Expected one statement");
+      return tx.query(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
+    });
+    expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining("USING INDEX inbox_open")]);
+  });
+
+  // Each row is read by a mailbox whose read reaches it, the generation it was given included.
+  it.each([
+    ["another session's generation on a session's row", "s1", 2, WORKERS_SECOND],
+    ["a generation on a position's row", "p1", 1, WORKERS_FIRST],
+    ["no generation on a session's row", "s1", null, WORKERS],
+  ] as const)("refuses a row with %s", async (_what, delivery, generation, reader) => {
+    await givenMail(["p1", POSITION], ["s1", FIRST]);
+    await world.inbox(WORKERS);
+    await world.exec("UPDATE inbox SET recipient_generation = ? WHERE delivery_id = ?", [generation, delivery]);
+
+    await expect(world.inbox(reader)).rejects.toThrow(/names another session than its recipient's/);
+  });
+});
+
 describe("a mailbox's mail that goes back when its position ends", () => {
   const goingBack = (mailbox: Mailbox, page: { after?: number; limit?: number } = {}) =>
     world.inTransaction((_core, tx) =>
@@ -739,14 +856,30 @@ describe("a position's mailbox and a person's", () => {
   });
 });
 
-/** The mailboxes the property's deliveries go to: a position and a person share the id `position-1`. */
-const RECIPIENTS: readonly MessageRecipient[] = [
+/**
+ * The mailboxes the property's deliveries go to: a position and a person
+ * share the id `position-1`, and the worker's mailbox also holds mail for its
+ * sessions of generation 1 and 2 alone, which each of those reads with the
+ * position's (#360).
+ */
+const RECIPIENTS: readonly DeliveryRecipient[] = [
   { kind: "position", position: LEAD },
   { kind: "position", position: WORKER },
   { kind: "person", person: LEAD, role: "owner" },
   { kind: "person", person: "ada", role: "owner" },
+  { kind: "session", position: WORKER, generation: 1 },
+  { kind: "session", position: WORKER, generation: 2 },
 ];
-const MAILBOXES: readonly Mailbox[] = [LEADS, WORKERS, { kind: "person", person: LEAD }, ADAS];
+const WORKERS_FIRST: Mailbox = { kind: "position", position: WORKER, session: 1 };
+const WORKERS_SECOND: Mailbox = { kind: "position", position: WORKER, session: 2 };
+const MAILBOXES: readonly Mailbox[] = [
+  LEADS,
+  WORKERS,
+  { kind: "person", person: LEAD },
+  ADAS,
+  WORKERS_FIRST,
+  WORKERS_SECOND,
+];
 
 /**
  * How far one delivery went: up to two handovers, then a receipt when it was
@@ -816,10 +949,14 @@ const deliveries = fc
     return [...created, ...later];
   });
 
-/** The events after `id`'s creation that its lifecycle drew, as `recipient` would record them. */
+/**
+ * The events after `id`'s creation that its lifecycle drew, as `recipient`
+ * would record them. Mail for one session is acked by that session alone, and
+ * is never returned, which part 4 of #360 brings.
+ */
 function laterEvents(
   id: string,
-  recipient: MessageRecipient,
+  recipient: DeliveryRecipient,
   steps: {
     readonly handovers: number;
     readonly receipt: boolean;
@@ -831,13 +968,14 @@ function laterEvents(
   },
 ): readonly DeliveryEvent[] {
   const { kind } = recipient;
-  const position = kind === "position";
-  const session = position ? { generation: 1 } : {};
+  const position = kind !== "person";
+  const forSession = kind === "session" ? recipient.generation : undefined;
+  const session = position ? { generation: forSession ?? 1 } : {};
   // A person's receipt records no generation, and a person's session is never replaced.
-  const receiptSession = position ? { generation: steps.receiptGeneration } : {};
-  const lastSession = position && steps.replaced ? { generation: 2 } : receiptSession;
-  const asserter =
-    kind === "position" ? ({ kind: "position", id: LEAD } as const) : ({ kind: "person", id: "ada" } as const);
+  const receiptSession = position ? { generation: forSession ?? steps.receiptGeneration } : {};
+  const replaced = kind === "position" && steps.replaced;
+  const lastSession = replaced ? { generation: 2 } : receiptSession;
+  const asserter = position ? ({ kind: "position", id: LEAD } as const) : ({ kind: "person", id: "ada" } as const);
   const envelope = (step: string) => ({
     stream: { kind: "delivery", id },
     occurredAt: made(instant(6_000)),
@@ -855,7 +993,7 @@ function laterEvents(
     ...(steps.receipt
       ? [{ ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: asserter, payload: receiptSession } as const]
       : []),
-    ...(position && steps.replaced
+    ...(replaced
       ? [
           {
             ...envelope("receipt-again"),
@@ -979,7 +1117,7 @@ function expectedReturns(events: readonly StoredEvent[]): readonly ReturnPage[] 
         const recipient = recipientOf(
           events.find((each) => each.type === "DeliveryCreated" && each.stream.id === event.stream.id) ?? fail(),
         );
-        if (recipient.kind !== "position") throw new Error("A person's delivery returned");
+        if (recipient.kind !== "position") throw new Error("A person's or a session's delivery returned");
         const { sender, message, kind } = deliveryCreated(event.stream.id, recipient).payload;
         if (
           !sameMailbox(mailbox, { kind: "position", position: sender.kind === "position" ? sender.position : fail() })
@@ -1020,7 +1158,14 @@ function expectedUnread(
   const unread = events.filter(
     (event) =>
       event.type === "DeliveryCreated" &&
-      sameMailbox({ kind: "position", position: read.position }, recipientOf(event)) &&
+      sameMailbox(
+        {
+          kind: "position",
+          position: read.position,
+          ...(read.generation === undefined ? {} : { session: read.generation }),
+        },
+        recipientOf(event),
+      ) &&
       !processed.has(event.stream.id) &&
       !returned.has(event.stream.id) &&
       !(receiptOf.has(event.stream.id) && receiptOf.get(event.stream.id) === read.generation),
@@ -1043,16 +1188,32 @@ function openOf(page: InboxPage): InboxPage {
   return { entries, next: entries.at(-1)?.cursor ?? 0 };
 }
 
-function recipientOf(event: StoredEvent): MessageRecipient {
+function recipientOf(event: StoredEvent): DeliveryRecipient {
   const recipient = RECIPIENTS.find((each) => JSON.stringify(each) === JSON.stringify(event.payload.recipient));
   if (recipient === undefined) throw new Error("An event to a recipient the property does not make");
   return recipient;
 }
 
+/**
+ * Whether a read of `mailbox` gives mail for `recipient`: a position's read by
+ * a session gives the position's mail and that session's own, and read by no
+ * session, the position's alone.
+ */
 function sameMailbox(mailbox: Mailbox, recipient: DeliveryRecipient): boolean {
-  return mailbox.kind === "position"
-    ? recipient.kind !== "person" && recipient.position === mailbox.position
-    : recipient.kind === "person" && recipient.person === mailbox.person;
+  switch (recipient.kind) {
+    case "position":
+      return mailbox.kind === "position" && recipient.position === mailbox.position;
+    case "session":
+      return (
+        mailbox.kind === "position" &&
+        recipient.position === mailbox.position &&
+        recipient.generation === mailbox.session
+      );
+    case "person":
+      return mailbox.kind === "person" && recipient.person === mailbox.person;
+    default:
+      return unreachable(recipient);
+  }
 }
 
 describe("the inbox's projector", () => {
@@ -1107,10 +1268,13 @@ describe("the inbox's projector", () => {
                 .filter((event) => event.type === "DeliveryCreated")
                 .map((event) => [event.stream.id, event.sequence]),
             );
+            // A session's read gives its position's mail too, so each delivery is taken once.
             const sentBy = [
-              ...inbox
-                .flatMap((page) => page.entries)
-                .map(({ delivery, sender, state }) => ({ delivery, sender, state })),
+              ...new Map(
+                inbox
+                  .flatMap((page) => page.entries)
+                  .map(({ delivery, sender, state }) => [delivery, { delivery, sender, state }] as const),
+              ).values(),
               ...expectedReturns(events).flatMap((page) =>
                 page.entries.map(({ delivery, sender }) => ({ delivery, sender, state: "returned" })),
               ),
@@ -1135,9 +1299,19 @@ describe("the inbox's projector", () => {
                 [undefined, 1, 2].map((generation) => expectedUnread(events, { position, generation })),
               ),
             );
+            // A plan reads every session's directives with the position's, so the worker's
+            // are those its two sessions' reads give, each delivery once, in cursor order.
+            const pageOf = (mailbox: Mailbox) => inbox[MAILBOXES.indexOf(mailbox)] ?? fail();
+            const workers = [
+              ...new Map(
+                [WORKERS_FIRST, WORKERS_SECOND]
+                  .flatMap((mailbox) => pageOf(mailbox).entries)
+                  .map((entry) => [entry.delivery, entry]),
+              ).values(),
+            ].toSorted((a, b) => a.cursor - b.cursor);
             expect(first.directives).toEqual(
-              [LEADS, WORKERS].map((mailbox) =>
-                openOf(inbox[MAILBOXES.indexOf(mailbox)] ?? fail()).entries.map((entry) => ({
+              [pageOf(LEADS), { entries: workers, next: workers.at(-1)?.cursor ?? 0 }].map((page) =>
+                openOf(page).entries.map((entry) => ({
                   delivery: entry.delivery,
                   message: entry.message,
                   sender: entry.sender,
@@ -1282,7 +1456,7 @@ describe("rebuilding the inbox", () => {
     expect(rest).toEqual(before.slice(1));
     expect(
       await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 6, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "inbox", version: 7, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.
@@ -1353,7 +1527,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 6, rebuilt_at: GIVEN_AT },
+      { projector: "inbox", version: 7, rebuilt_at: GIVEN_AT },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
   });
@@ -1363,7 +1537,7 @@ describe("a projector's version", () => {
     await exec("DELETE FROM inbox");
     await exec("DELETE FROM tally");
 
-    await world.openProjections((core) => [{ ...core.inboxProjector, version: 7 }, tally(core)], T2);
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 8 }, tally(core)], T2);
 
     expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
       { delivery_id: "a-2" },
@@ -1371,7 +1545,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 7, rebuilt_at: T2 },
+      { projector: "inbox", version: 8, rebuilt_at: T2 },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
 
@@ -1381,7 +1555,7 @@ describe("a projector's version", () => {
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 6, rebuilt_at: T3 }]);
+    ).toEqual([{ projector: "inbox", version: 7, rebuilt_at: T3 }]);
   });
 
   it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
@@ -1516,6 +1690,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_generation", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_asked_at", []);
+        // Step 21's column, the recipient session's.
+        await tx.exec("ALTER TABLE inbox DROP COLUMN recipient_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
@@ -1525,7 +1701,7 @@ describe("the directives a plan reads", () => {
       { delivery_id: "a-2", state: "receipt_acked", receipt_generation: 1 },
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 6 },
+      { projector: "inbox", version: 7 },
     ]);
   });
 
@@ -1550,6 +1726,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_generation", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_asked_at", []);
+        // Step 21's column, the recipient session's.
+        await tx.exec("ALTER TABLE inbox DROP COLUMN recipient_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 15", []);
         await tx.exec("UPDATE projector_versions SET version = 4 WHERE projector = 'inbox'", []);
       }),
@@ -1594,6 +1772,8 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE inbox DROP COLUMN sender_generation", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_generation", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_asked_at", []);
+        // Step 21's column, the recipient session's.
+        await tx.exec("ALTER TABLE inbox DROP COLUMN recipient_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),
@@ -1603,7 +1783,7 @@ describe("the directives a plan reads", () => {
       ["a-2", "direct"],
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 6 },
+      { projector: "inbox", version: 7 },
     ]);
   });
 });

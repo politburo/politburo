@@ -4,6 +4,7 @@ import {
   bound,
   created,
   delivery,
+  deliveryCreated,
   ELSEWHERE,
   LEAD,
   type MessageWorld,
@@ -205,6 +206,25 @@ describe("receiving", () => {
       { route: "receive", generation: 1 },
       { route: "receive", generation: 2 },
     ]);
+  });
+
+  it("returns a session its position's mail and its own, never an earlier or later session's (#360)", async () => {
+    await world.given(
+      deliveryCreated("to-the-position", { kind: "position", position: WORKER }),
+      deliveryCreated("to-the-first", { kind: "session", position: WORKER, generation: 1 }),
+      deliveryCreated("to-the-second", { kind: "session", position: WORKER, generation: 2 }),
+    );
+    // Given events reach no projector, so the inbox is rebuilt from the log on the next call.
+    await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
+
+    const first = received(await world.receive(receiving(THE_WORKER), sendingAt(6_000, "first")));
+    await world.given(bound(WORKER, 2));
+    const second = received(
+      await world.receive(receiving({ ...THE_WORKER, generation: 2 }), sendingAt(7_000, "second")),
+    );
+
+    expect(deliveries(first)).toEqual(["to-the-position", "to-the-first"]);
+    expect(deliveries(second)).toEqual(["to-the-position", "to-the-second"]);
   });
 
   it("moves the inbox's row to handed over at the first handover, where later ones leave it", async () => {

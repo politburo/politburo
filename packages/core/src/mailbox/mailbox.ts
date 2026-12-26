@@ -953,8 +953,9 @@ async function readCaller(
 
 function mailboxOf(caller: MailboxCaller): Mailbox {
   switch (caller.kind) {
+    // A session reads its position's mail and its own (#360).
     case "position":
-      return { kind: "position", position: caller.position };
+      return { kind: "position", position: caller.position, session: caller.generation };
     case "person":
       return { kind: "person", person: caller.person };
     default:

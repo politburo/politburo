@@ -555,6 +555,8 @@ describe("rebuilding the position list", () => {
         // Step 20's columns.
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_generation", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN lapse_asked_at", []);
+        // Step 21's column, the recipient session's.
+        await tx.exec("ALTER TABLE inbox DROP COLUMN recipient_generation", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
