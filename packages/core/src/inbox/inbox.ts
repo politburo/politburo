@@ -110,9 +110,9 @@ export type InboxPage = { readonly entries: readonly InboxEntry[]; readonly next
 
 /**
  * One delivery returned to its sender, as the sender's mailbox will list it:
- * a position's whose drain ended with the delivery uncollected, or one
- * session's that a later binding or the drain's end found not done, never a
- * person's.
+ * a position's that retired with the delivery uncollected, by a drain's end
+ * or an apply that found no session bound, or one session's that a later
+ * binding or the position's retiring found not done, never a person's.
  */
 export type ReturnEntry = {
   /** The log sequence number of the delivery's `DeliveryReturned`. */

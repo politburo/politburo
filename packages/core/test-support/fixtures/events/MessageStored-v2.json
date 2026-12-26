@@ -1,0 +1,51 @@
+{
+  "type": "MessageStored",
+  "v": 2,
+  "stream": {
+    "kind": "message",
+    "id": "id-1"
+  },
+  "streamVersion": 1,
+  "sequence": 6,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379200000,
+  "recordedAt": 1797379200000,
+  "commandId": "send",
+  "payload": {
+    "sender": {
+      "kind": "position",
+      "position": "position-1",
+      "generation": 1
+    },
+    "to": {
+      "kind": "session",
+      "position": "position-2",
+      "generation": 1
+    },
+    "kind": "direct",
+    "stamp": {
+      "actedAs": "position",
+      "topology": "build",
+      "topologyVersion": 1,
+      "membership": {
+        "role": "lead",
+        "team": "payments"
+      },
+      "grantKind": "direct"
+    },
+    "bodyBytes": 51,
+    "reference": "https://example.com/pulls/7",
+    "deliveries": [
+      {
+        "delivery": "id-2",
+        "recipient": {
+          "kind": "session",
+          "position": "position-2",
+          "generation": 1
+        }
+      }
+    ]
+  }
+}

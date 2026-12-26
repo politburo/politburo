@@ -19,9 +19,16 @@ export type MessageSender =
   | { readonly kind: "position"; readonly position: PositionId; readonly generation: number }
   | { readonly kind: "person"; readonly person: string };
 
-/** Whom a send is addressed to: one position, or the holders of a person role in the topology the send names. */
+/**
+ * Whom a send is addressed to: one position, whichever session holds it when
+ * the mail is handed over; one session of a position, named by the generation
+ * of its binding, which must hold the position when the message is sent and
+ * whose mail no later session is given (#360); or the holders of a person
+ * role in the topology the send names.
+ */
 export type Addressee =
   | { readonly kind: "position"; readonly position: PositionId }
+  | { readonly kind: "session"; readonly position: PositionId; readonly generation: number }
   | { readonly kind: "person_role"; readonly role: PersonRole };
 
 /**
@@ -60,6 +67,7 @@ export const storedMessageSender: z.ZodType<MessageSender> = z.discriminatedUnio
 
 export const storedAddressee: z.ZodType<Addressee> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
+  z.strictObject({ kind: z.literal("session"), position: storedPositionId, generation: z.int().min(1) }),
   z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
 ]);
 

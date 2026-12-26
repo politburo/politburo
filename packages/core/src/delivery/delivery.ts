@@ -41,7 +41,8 @@ import {
 // and the event repeats what the recipient's mailbox shows of the message, so
 // the inbox reads delivery streams alone and the delivery never reads the
 // message's stream. Handing over and the acks are recorded here as they come,
-// and so is a return, which ends a delivery whose position drained.
+// and so is a return, which ends a delivery whose position retired, or one
+// sent to a session that a later session replaced.
 
 export type DeliveryCreatedPayload = {
   readonly message: MessageId;
@@ -365,7 +366,8 @@ export type DeliveryState =
   | ({ readonly status: "processing_acked" } & DeliveryCreatedPayload)
   | ({
       readonly status: "returned";
-      readonly reason: GivenReturnReason;
+      /** The recipient as the return named it, with its reason and, for one session's mail, whether that session had taken it. */
+      readonly returned: ReturnedRecipient;
     } & DeliveryCreatedPayload);
 
 /** The delivery's stream is already open. Only a policy creates deliveries, with new ids, so this is a bug where it is seen. */
@@ -434,9 +436,9 @@ export type ReturnDelivery = Command & {
 };
 
 /**
- * The delivery was returned already: a second finish of the same drain's
- * returns, run while the first was still running, met it between its read
- * and its command.
+ * The delivery was returned already: a second run of the same returns, a
+ * drain's end, an apply's or a later binding's, started while the first was
+ * still running, met it between its read and its command.
  */
 export type ReturnError = { readonly code: "delivery_already_returned" };
 
@@ -796,7 +798,7 @@ export class Delivery {
         if (!sameReturned(payload.recipient, expected)) {
           throw new Error(`DeliveryReturned names its recipient otherwise than the delivery's state, ${where(event)}`);
         }
-        return new Delivery({ status: "returned", ...createdOf(state), reason: payload.recipient.reason });
+        return new Delivery({ status: "returned", ...createdOf(state), returned: payload.recipient });
       }
       default:
         return unreachable(event);
@@ -913,7 +915,7 @@ function createdOf(state: CreatedState): DeliveryCreatedPayload {
       return created;
     }
     case "returned": {
-      const { status: _status, reason: _reason, ...created } = state;
+      const { status: _status, returned: _returned, ...created } = state;
       return created;
     }
     default:

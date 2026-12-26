@@ -143,6 +143,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
   message_recipient_retired:
     "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run politburo positions to find whom to send to now.",
+  message_recipient_session_not_current:
+    "The session the message named no longer holds that position, or never did, and nothing was sent: to reach whoever holds it now, send to the position.",
   position_draining:
     "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `politburo positions`, inform the positions `politburo positions` lists for it, with `politburo send --to <position> --kind inform`, and the owners, whom it never lists, with `politburo send --to-owners`, who stay open when `politburo positions` lists no one, and run `politburo hand-over` once it has handed over, which retires the position. Only the positions that may direct a draining position, and the owners, may send to it. Nothing was done, and no message was sent.",
   send_not_authorised:
@@ -272,6 +274,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   message_recipient_retired:
     "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run politburo positions --as-person to find the positions the topology holds now.",
+  message_recipient_session_not_current: REFUSAL_SENTENCES.message_recipient_session_not_current,
   position_draining:
     "That position is draining, since an apply no longer holds it, and only an owner or a position that may direct it may send to it: an owner's send to it goes through, so this is the server's fault: report it as a bug.",
   message_body_empty: REFUSAL_SENTENCES.message_body_empty,

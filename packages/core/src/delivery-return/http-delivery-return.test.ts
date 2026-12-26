@@ -15,6 +15,7 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
+import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
 import { INBOX_PAGE_MAX } from "../inbox/inbox.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
@@ -96,7 +97,7 @@ async function stateOf(delivery: string): Promise<DeliveryState> {
 async function returned(mail: Mail): Promise<Readonly<Record<keyof Mail, string>>> {
   const reasonOf = async (delivery: string): Promise<string> => {
     const state = await stateOf(delivery);
-    return state.status === "returned" ? `returned: ${state.reason}` : state.status;
+    return state.status === "returned" ? `returned: ${state.returned.reason}` : state.status;
   };
   return {
     untouched: await reasonOf(mail.untouched),
@@ -846,6 +847,19 @@ describe("a return fetched by its sender", () => {
       reason: "owner_ended",
       body: "body of from-lead",
     });
+  });
+
+  it("gives no session's generation for a position's mail, to a request that reads mail sent to one session", async () => {
+    const { fromLead } = await returnedMail();
+    const reads = { ...asSession(lead), headers: { [SESSIONS_HEADER]: SESSIONS_READS } };
+
+    const answer = fetchedReturnAnswer.parse(
+      resultOf(await world.post("fetch_return", { topology: "build", delivery: fromLead }, reads)),
+    );
+
+    expect(answer).toMatchObject({ delivery: fromLead, reason: "owner_ended" });
+    expect(Object.hasOwn(answer, "generation")).toBe(false);
+    expect(Object.hasOwn(answer, "taken")).toBe(false);
   });
 
   it("gives a person who sent it the return, with no reference when the send had none", async () => {

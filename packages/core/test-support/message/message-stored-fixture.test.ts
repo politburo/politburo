@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StoredEvent } from "../../src/event/event.ts";
 import { messageId } from "../../src/message-id/message-id.ts";
-import { instant } from "../../src/time/time.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
-import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
+import { command, made } from "../topology/topology-world.ts";
 import {
   BUILD,
   bound,
@@ -16,10 +15,13 @@ import {
   WORKER,
 } from "./message-world.ts";
 
-// The stored MessageStored v1, written by version 1 and reopened by every
-// later one. It is written as the code writes it: by SendMessage, from a lead
-// to the owners of its topology, two people, with a reference, so it records
-// a person role addressed and a delivery for each holder.
+// The stored MessageStored of each released version. Version 1 was written
+// by that version, from a lead to the owners of its topology, two people,
+// with a reference, so it records a person role addressed and a delivery for
+// each holder; it is only reopened now, read through its upcaster. Version 2
+// is what the code writes: a lead's directive to one session of a worker's
+// position (#360 part 5), with a reference, so it records a session
+// addressed and the one delivery to it.
 
 const SENT_AT = 1_797_379_200_000;
 
@@ -30,31 +32,16 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 async function writtenByThisVersion(): Promise<StoredEvent> {
-  await world.given(
-    teamApplied(),
-    created(LEAD, "lead"),
-    created(WORKER, "worker"),
-    firstOwnerBound("ada"),
-    {
-      type: "RoleBound",
-      v: 1,
-      stream: { kind: "role-bindings", id: "build" },
-      assertedBy: { kind: "person", id: "ada" },
-      occurredAt: made(instant(700)),
-      commandId: command("bind-grace"),
-      payload: { person: "grace", role: "owner", boundBy: { kind: "person", id: "ada" } },
-    },
-    bound(LEAD, 1),
-  );
+  await world.given(teamApplied(), created(LEAD, "lead"), created(WORKER, "worker"), bound(LEAD, 1), bound(WORKER, 1));
   const sent = await world.send(
     {
       commandId: command("send"),
       topology: BUILD,
       sender: { kind: "position", position: LEAD, generation: 1 },
-      to: { kind: "person_role", role: "owner" },
-      kind: "inform",
-      body: "The release is blocked on a decision only an owner can take.",
-      reference: "https://example.com/issues/42",
+      to: { kind: "session", position: WORKER, generation: 1 },
+      kind: "direct",
+      body: "Finish the review you started before you hand over.",
+      reference: "https://example.com/pulls/7",
     },
     sendingAt(SENT_AT),
   );
@@ -65,15 +52,7 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored MessageStored v1", () => {
-  // While v1 is the version the code writes. When v2 arrives, this test moves
-  // to the v2 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-
-    expect(eventFixture(written)).toEqual(written);
-  });
-
-  it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
+  it("reopens: it appends to a fresh log unchanged and loads, through its upcaster, into the state it records", async () => {
     const fixture = readEventFixture("MessageStored", 1);
     const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
 
@@ -82,6 +61,7 @@ describe("the stored MessageStored v1", () => {
     // Alone in a fresh log it is the first event; written after its topology's, it was the seventh.
     expect(await world.log()).toEqual([{ ...fixture, sequence: 1 }]);
     const { state } = (await world.loadMessage(made(messageId(fixture.stream.id)))).model;
+    // Version 2 changed nothing a version 1 message records, so its state is the payload as it stands.
     expect(state).toEqual({ status: "stored", ...fixture.payload });
     expect(state).toMatchObject({
       to: { kind: "person_role", role: "owner" },
@@ -90,6 +70,56 @@ describe("the stored MessageStored v1", () => {
         { delivery: "id-3", recipient: { kind: "person", person: "grace", role: "owner" } },
       ],
       reference: "https://example.com/issues/42",
+    });
+  });
+
+  it("refuses a session addressed under version 1, which had none", async () => {
+    const fixture = readEventFixture("MessageStored", 1);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+    const to = { kind: "session", position: "position-1", generation: 1 };
+
+    await world.record([{ ...event, payload: { ...event.payload, to } }], recordedAt);
+
+    await expect(world.loadMessage(made(messageId(fixture.stream.id)))).rejects.toThrow(
+      /Event MessageStored v1 in message\/.+ does not parse:\n.+Expected 'position' \| 'person_role'\n.+at payload\.to\.kind$/,
+    );
+  });
+
+  it("refuses a session reached under version 1, which had none", async () => {
+    const fixture = readEventFixture("MessageStored", 1);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+    const deliveries = [{ delivery: "id-2", recipient: { kind: "session", position: "position-1", generation: 1 } }];
+
+    await world.record([{ ...event, payload: { ...event.payload, deliveries } }], recordedAt);
+
+    await expect(world.loadMessage(made(messageId(fixture.stream.id)))).rejects.toThrow(
+      /Event MessageStored v1 in message\/.+ does not parse:\n.+Expected 'position' \| 'person'\n.+at payload\.deliveries\[0\]\.recipient\.kind$/,
+    );
+  });
+});
+
+describe("the stored MessageStored v2", () => {
+  // While v2 is the version the code writes. When v3 arrives, this test moves
+  // to the v3 fixture, and this one is only reopened.
+  it("is what the code writes now, field for field", async () => {
+    const written = await writtenByThisVersion();
+
+    expect(written.v).toBe(2);
+    expect(eventFixture(written)).toEqual(written);
+  });
+
+  it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
+    const fixture = readEventFixture("MessageStored", 2);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+
+    await world.record([event], recordedAt);
+
+    expect(await world.log()).toEqual([{ ...fixture, sequence: 1 }]);
+    const { state } = (await world.loadMessage(made(messageId(fixture.stream.id)))).model;
+    expect(state).toEqual({ status: "stored", ...fixture.payload });
+    expect(state).toMatchObject({
+      to: { kind: "session", position: "position-2", generation: 1 },
+      deliveries: [{ delivery: "id-2", recipient: { kind: "session", position: "position-2", generation: 1 } }],
     });
   });
 });

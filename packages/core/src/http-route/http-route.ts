@@ -130,9 +130,10 @@ export const NAMES_READS = "reads";
  * return is to give the session it was sent to, and whether that session
  * had acked receipt, only to such a request: a CLI that does not read them
  * would print that no session of the position had a message that the
- * session it was sent to acked. No server reads it yet: the CLI sends it
- * before any server can give such mail, so a CLI released first reads it
- * once a server does, and a server before then passes it over.
+ * session it was sent to acked. A fetch of a message sent to one session
+ * says so only to such a request too, under a key a CLI up to 0.5.0 would
+ * refuse. The CLI sent it before any server could give such mail, so a CLI
+ * released first reads it once a server does (26 Dec 2026, #360 part 5).
  */
 export const SESSIONS_HEADER = "politburo-sessions";
 
@@ -188,6 +189,8 @@ export type RouteCall<C, I> = {
   readonly readsReturns: boolean;
   /** Whether the request says, by {@link NAMES_HEADER}, that its client reads the names of the parties to its mail. */
   readonly readsNames: boolean;
+  /** Whether the request says, by {@link SESSIONS_HEADER}, that its client reads mail sent to one session. */
+  readonly readsSessions: boolean;
   /** The calling session's link, from `SESSION_LINK_HEADER`; absent when the request carries none that checks. */
   readonly sessionLink?: SessionLink;
 };
@@ -225,6 +228,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
       const readsReturns = request.headers.get(RETURNS_HEADER) === RETURNS_READS;
       const readsNames = request.headers.get(NAMES_HEADER) === NAMES_READS;
+      const readsSessions = request.headers.get(SESSIONS_HEADER) === SESSIONS_READS;
       const link = sessionLinkOf(request);
       const call = {
         operation,
@@ -234,6 +238,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
         readsCharter,
         readsReturns,
         readsNames,
+        readsSessions,
         ...(link === undefined ? {} : { sessionLink: link }),
       };
       const done = await definition.run(host, call);

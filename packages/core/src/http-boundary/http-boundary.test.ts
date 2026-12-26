@@ -643,6 +643,7 @@ describe("refusals", () => {
       | "message_sender_earlier_session"
       | "message_recipient_unknown"
       | "message_recipient_retired"
+      | "message_recipient_session_not_current"
       | "position_draining"
       | "send_not_authorised"
       | "message_body_empty"
