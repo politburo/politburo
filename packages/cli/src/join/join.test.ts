@@ -1384,6 +1384,12 @@ describe("join", () => {
           ["heartbeat"],
           ["hand-over"],
           ["listen", "--once"],
+          ["send", "--to", "payments/worker", "--kind", "inform", "--body", "Hello."],
+          ["read", "delivery-1"],
+          ["ack", "delivery-1"],
+          ["ack", "delivery-1", "--done"],
+          ["sent"],
+          ["fetch-return", "delivery-1"],
         ].map((command) => ({ kind, value, argv: [...command, ...named], env })),
       ),
     );
