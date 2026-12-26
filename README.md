@@ -48,7 +48,7 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 | [enola-intent.yaml](enola-intent.yaml) | Architecture rules checked by enola |
 | [docs/design.md](docs/design.md) | The design document |
 | [docs/session-kit.md](docs/session-kit.md) | The session kit: the Claude Code hooks that make a session report in, arm its listener and stay present, and what a deployment sets for a cloud session |
-| [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
+| [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository, with each package's own in an `AGENTS.md` in its folder. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 | [LICENSE](LICENSE) | Apache License 2.0 |
 
 ## Joining from any repository
