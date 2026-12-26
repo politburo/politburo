@@ -410,6 +410,25 @@ describe("marking a position's unread mail to be judged", () => {
     expect(await lapses()).toEqual([worker.position]);
   });
 
+  // The contact a report-in records after its binding judges the mark afresh too, so only a call cut off before it
+  // shows that the binding's own transaction does: an earlier session's later mark would otherwise stand.
+  it("moves a mark an earlier session's asks moved on back to a new binding's wait, at a report-in cut off after its binding", async () => {
+    await send("mail", worker.position);
+    const askedLate = MAIL_DUE - 60_000;
+    await ask(worker, askedLate);
+    await alarm(MAIL_DUE);
+    const movedOn = askedLate + LISTENER_WINDOW + 1 + TELL_AFTER;
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: movedOn }]);
+    const boundAt = MAIL_DUE + 60_000;
+    const code = await enrolmentCode(worker.position, boundAt);
+
+    await expect(reportInCutAfterBinding(code, boundAt)).rejects.toThrow("cut off");
+
+    expect(await bindings(worker.position)).toHaveLength(2);
+    expect(boundAt + TELL_AFTER).toBeLessThan(movedOn);
+    expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: boundAt + TELL_AFTER }]);
+  });
+
   it("keeps a mark due before a new binding's wait would end at its report-in", async () => {
     await send("mail", worker.position);
     // Bound after the mail passed the gap, so the moment worked out afresh is later than the mark kept.
