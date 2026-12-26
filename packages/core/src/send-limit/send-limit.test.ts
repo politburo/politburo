@@ -149,18 +149,31 @@ describe("deliveries per sender per minute", () => {
     expect(refused.ok || refused.error.limit).toBe("sender_per_minute");
   });
 
-  it("is named before mail not taken and every rate, with the latest of the rates' times", () => {
+  it("is named before mail not taken and every rate, with the latest of the sender's own rates' times", () => {
     const refused = judged({
       recipients: [toPosition(worker, { notTaken: 50, sent: sends(120, 10 * MINUTE) })],
-      deliveries: [{ at: t(NOW - 20 * MINUTE), count: 270 }, ...inMinute(30)],
+      deliveries: [{ at: t(NOW - 50 * MINUTE), count: 270 }, ...inMinute(30)],
       at: halfway,
     });
+    // The pair's hour frees at NOW - 10 minutes + an hour, later than the sender's hour at NOW - 50 minutes + an hour.
     expect(refused.ok || refused.error).toEqual({
       code: "send_limit_reached",
       limit: "sender_per_minute",
       bound: 30,
-      nextAt: NOW - 10 * MINUTE + HOUR,
+      nextAt: NOW - 50 * MINUTE + HOUR,
     });
+  });
+
+  it("gives no pair's time, so one recipient's day keeps the sender from no other position", () => {
+    const pairFull = toPosition(worker, { sent: sends(SEND_LIMITS.pairPerDay, 30 * MINUTE) });
+    const refused = judged({ recipients: [pairFull], deliveries: inMinute(30), at: halfway });
+    expect(refused.ok || refused.error).toEqual({
+      code: "send_limit_reached",
+      limit: "sender_per_minute",
+      bound: 30,
+      nextAt: NOW + MINUTE,
+    });
+    expect(judged({ recipients: [toPosition(other, {})], deliveries: inMinute(30), at: NOW + MINUTE }).ok).toBe(true);
   });
 
   it("is not judged with a send that by itself is more than the minute allows", () => {
@@ -726,7 +739,12 @@ describe("the judge against a plain list of every send", () => {
           const { nextAt } = result.error;
           const before = judgedAt(nextAt - 1, step.message);
           expect(before.ok).toBe(false);
-          // The minute's bound named over mail not taken gives the rates' time, which no time frees mail not taken from.
+          // The minute's bound gives the sender's own rates' time: a pair's rate, or mail not taken, may still hold the send then.
+          if (result.error.limit === "sender_per_minute") {
+            const left = modelReaches({ kept, send: { ...send, at: nextAt }, limits, directing });
+            expect(left.filter((limit) => limit.startsWith("sender_"))).toEqual([]);
+            continue;
+          }
           if (reaches.includes("mail_not_taken")) continue;
           // Mail not taken was told above, so a rate alone holds the send, and nothing it counts holds it at its time.
           expect(judgedAt(nextAt, step.message).ok).toBe(true);
