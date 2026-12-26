@@ -142,7 +142,7 @@ describe("one run over HTTP", () => {
       "SessionBound",
       "MessageStored",
       "DeliveryCreated",
-      "DeliveryHandedOver",
+      // The receive hands the directive over; the fetch after it, by the same session, adds no fact (#417).
       "DeliveryHandedOver",
       "ReceiptAcked",
       "ProcessingAcked",

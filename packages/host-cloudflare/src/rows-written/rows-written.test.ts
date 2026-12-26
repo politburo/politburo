@@ -228,6 +228,7 @@ describe("the rows a call writes", () => {
     const delivery = received.notices[0]?.delivery;
     expect(delivery).toBe(sent.deliveries[0]);
     await measure("a fetch", () => post(asWorker, "fetch", { topology: "build", delivery }));
+    await measure("a receive again from the cursor before the notice", () => post(listener, "receive", listen));
     await measure("an ack of receipt", () =>
       post(asWorker, "ack_receipt", { topology: "build", delivery, commandId: "receipt" }),
     );
@@ -293,7 +294,10 @@ describe("the rows a call writes", () => {
       // `send_not_taken`, each a table without a rowid, so one row each with no index beside it.
       "a send to one position": 18,
       "a receive that hands over a notice": 6,
-      "a fetch": 4,
+      // The receive gave the session the delivery, so neither the fetch nor the receive again adds a fact,
+      // and neither records a handover (#417); before, each wrote the handover's four rows.
+      "a fetch": 0,
+      "a receive again from the cursor before the notice": 0,
       // One of them takes the delivery's place out of `send_not_taken` (#381, part 2).
       "an ack of receipt": 7,
       "an ack of processing": 5,

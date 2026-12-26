@@ -811,12 +811,17 @@ describe("a return", () => {
         (event) => event.type === "DeliveryHandedOver" && event.stream.id === notice.delivery,
       ).length;
     const before = await handovers();
+    const from = server.seen.length;
 
     const ran = await enrol(lead);
 
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toContain(`${INBOX_PAGE_MAX + 1} messages this session's position sent have come back; `);
     expect(await handovers()).toBe(before);
+    // Since #417 a receive records no handover of mail acked as done either, so
+    // the routes called are what show enrol read the returns without receiving.
+    expect(server.seen.slice(from).map((each) => each.path)).not.toContain("/w/acme/v1/receive");
+    expect(server.seen.slice(from).map((each) => each.path)).toContain("/w/acme/v1/list_returns");
   });
 
   it("past report-in's first page are read by enrol once the new session's state is kept, and when the read fails a report-in again is named", {

@@ -180,7 +180,8 @@ const reportInHandler: Handler<RedeemEnrolmentCode, RedeemRefusal> = {
  * fetched another since, at a later version. If the
  * position was bound again in between, that token no longer works. The
  * mailbox token is computed from the retry's time, and the mail is what is
- * open at the retry, handed over again with new ids: a handover is
+ * open at the retry, handed over with new ids only where the first call did not
+ * give it (#417): a handover is
  * not a replayed command, and what is open may have moved. A retry with another code throws: the
  * stored outcome, a refusal or a binding, belongs to the code first presented,
  * and is never given to a caller who presents a different one.

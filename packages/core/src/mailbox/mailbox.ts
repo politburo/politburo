@@ -66,7 +66,9 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // with its message and the body. Both answer at once: waiting for mail is the
 // host's, which asks again when the notice for the mailbox comes. Neither is
 // replayed from a stored outcome: every call takes new command ids from its
-// context, so giving out a message twice hands it over twice. A return is
+// context, so a message given twice would be handed over twice, but a
+// handover is recorded only when it adds a fact (#417): `addingFact` asks
+// each delivery first, and one already given to the caller runs no command. A return is
 // something else: it goes to the sender's mailbox, and fetching one hands
 // nothing over, so it is a read that takes no command id and stores nothing.
 // An ack is a command the caller names, so a retry returns what the first
@@ -459,7 +461,7 @@ export async function ackProcessing(
  * call context, in a transaction of its own, so no command writes several
  * delivery streams. A receive that returns nothing appends nothing and stores
  * no outcome. An old cursor returns the same deliveries in the same order,
- * and hands each over again.
+ * and hands over only those the caller was not given before (#417).
  *
  * A receive that gives returns reads them in the same transaction, and gives
  * the deliveries and the returns after the cursor in cursor order, a page of
@@ -492,7 +494,9 @@ export async function receiveMail(
     const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
     if (!judged.ok) return judged;
-    return ok(await readReceivePage(tx, { mailbox: mailboxOf(caller), after, returns }));
+    const read = await readReceivePage(tx, { mailbox: mailboxOf(caller), after, returns });
+    const deliveries = read.items.flatMap((item) => (item.kind === "delivery" ? [item.delivery] : []));
+    return ok({ ...read, adding: await addingFact(models, { ...request, deliveries }) });
   });
   if (!page.ok) return page;
   // One after another: each handover is a command, and a later one must not start before an earlier commits.
@@ -503,6 +507,13 @@ export async function receiveMail(
     const { kind, ...notice } = item;
     if (kind === "return") {
       given.push(notice);
+      next = notice.cursor;
+      continue;
+    }
+    // Given again with nothing recorded: the page's read judged the caller,
+    // and a handover would tell no one anything (#417).
+    if (!page.value.adding.has(notice.delivery)) {
+      notices.push(notice);
       next = notice.cursor;
       continue;
     }
@@ -600,10 +611,13 @@ export async function handOverWaiting(
   const { request, context } = call;
   const mailbox = mailboxOf(request.caller);
   const read = await host.storage.transaction(async (tx) => {
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id) };
     const page = await readOpenDeliveries(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
     const beyond = await readOpenDeliveries(tx, { mailbox, after: page.next, limit: 1 });
+    const deliveries = page.entries.map(({ delivery }) => delivery);
     return {
       page,
+      adding: await addingFact(models, { ...request, deliveries }),
       more: beyond.entries.length > 0,
       last: await lastCursor(tx, mailbox),
       returned: await waitingReturns(tx, { mailbox, returns: call.returns }),
@@ -613,6 +627,10 @@ export async function handOverWaiting(
     read.returned === undefined ? mail : { ...mail, ...read.returned };
   const notices: MailNotice[] = [];
   for (const { delivery, message, cursor } of read.page.entries) {
+    if (!read.adding.has(delivery)) {
+      notices.push({ delivery, message, cursor });
+      continue;
+    }
     const handed = await handOver(host, { request, delivery, route: "report_in", context });
     if (!handed.ok) {
       // The inbox listed the delivery in this caller's mailbox, so only the caller can be refused.
@@ -653,7 +671,8 @@ async function waitingReturns(
  * mailbox are refused alike, as `delivery_unknown`, with nothing appended.
  *
  * The handover is a command with an id taken from the call context, so a
- * second fetch of the same delivery hands it over again. The message is read
+ * fetch that adds a fact hands the delivery over; a second fetch by the same
+ * session records nothing (#417), judged by the read that asks. The message is read
  * after the handover commits, in a transaction of its own: a delivery's
  * message and a body never change once stored.
  */
@@ -667,8 +686,13 @@ export async function fetchMessage(
   },
 ): Promise<Result<FetchedMessage, HandOverError>> {
   const { request, context, names = "passed_over", sessions = "passed_over" } = call;
-  const handed = await handOver(host, { request, delivery: request.delivery, route: "fetch", context });
-  if (!handed.ok) return handed;
+  const adding = await host.storage.transaction((tx) =>
+    addingFact({ load: (model, id) => load(tx, model, id) }, { ...request, deliveries: [request.delivery] }),
+  );
+  if (adding.has(request.delivery)) {
+    const handed = await handOver(host, { request, delivery: request.delivery, route: "fetch", context });
+    if (!handed.ok) return handed;
+  }
   return ok(
     await host.storage.transaction(async (tx) => {
       const { state } = (await load(tx, Delivery, request.delivery)).model;
@@ -957,6 +981,36 @@ async function named(
   if (state.status === "absent") throw new Error(`Position ${position} was sent mail and is absent`);
   naming.keys.set(position, state.key);
   return { ...entry, recipientKey: state.key };
+}
+
+/**
+ * Of `deliveries`, those a handover to the caller would record, as each
+ * delivery decides (26 Dec 2026, #417), read in the caller's transaction. A
+ * delivery whose handover the decision refuses is among them, so its handover
+ * is run and refused as it was before: what a caller is given and refused
+ * does not change, only what is written. A handover passed over is judged at
+ * this read, so a session replaced after it is refused at its next call, as a
+ * receive answered just before the replacement would leave it. A handover
+ * this read found adding a fact that another call records first decides
+ * again under `handle` and appends nothing, storing an outcome with no events.
+ */
+async function addingFact(
+  models: ModelLoader,
+  read: {
+    readonly caller: MailboxCaller;
+    readonly topology: TopologyName;
+    readonly deliveries: readonly DeliveryId[];
+  },
+): Promise<ReadonlySet<DeliveryId>> {
+  const { caller, topology } = read;
+  const reading = await readCaller(models, { caller, topology });
+  const adding = new Set<DeliveryId>();
+  for (const id of read.deliveries) {
+    const { model: delivery } = await models.load(Delivery, id);
+    const adds = delivery.handOverAddsFact({ caller, topology }, reading);
+    if (!adds.ok || adds.value) adding.add(id);
+  }
+  return adding;
 }
 
 /** One handover, by a command of its own whose id the call context gives. */

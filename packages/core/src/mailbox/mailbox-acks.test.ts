@@ -204,7 +204,7 @@ describe("acking receipt", () => {
     expect(await world.log()).toEqual(log);
   });
 
-  it("leaves the inbox's row acked when the delivery is handed over again", async () => {
+  it("leaves the inbox's row acked, and records no handover, when the session given it receives it again", async () => {
     await fetched(THE_WORKER);
     await world.ackReceipt(receipt(), sendingAt(7_000));
 
@@ -213,7 +213,7 @@ describe("acking receipt", () => {
       sendingAt(8_000, "receive"),
     );
 
-    expect((await world.log()).filter((event) => event.type === "DeliveryHandedOver")).toHaveLength(2);
+    expect((await world.log()).filter((event) => event.type === "DeliveryHandedOver")).toHaveLength(1);
     expect(await stateOf(THE_WORKER)).toEqual(["receipt_acked"]);
   });
 });
@@ -504,16 +504,17 @@ describe("acking processing", () => {
     expect(await acks()).toHaveLength(2);
   });
 
-  it("leaves the inbox's row processed when the delivery is handed over again", async () => {
+  it("leaves the inbox's row processed, and appends nothing, when the processed delivery is received again", async () => {
     await world.ackReceipt(receipt(), sendingAt(7_000));
     await world.ackProcessing(processing(), sendingAt(8_000));
+    const log = await world.log();
 
     await world.receive(
       { topology: BUILD, caller: THE_WORKER, after: 0, returns: "passed_over" },
       sendingAt(9_000, "receive"),
     );
 
-    expect((await world.log()).at(-1)?.type).toBe("DeliveryHandedOver");
+    expect(await world.log()).toEqual(log);
     expect(await stateOf(THE_WORKER)).toEqual(["done"]);
   });
 
@@ -611,5 +612,109 @@ describe("a person's processing ack", () => {
       payload: {},
     });
     expect(await stateOf(ADA)).toEqual(["done"]);
+  });
+});
+
+describe("a handover recorded only when it adds a fact (#417)", () => {
+  const NEXT: MailboxCaller = { ...THE_WORKER, generation: 2 };
+
+  function receiving(caller: MailboxCaller) {
+    return { topology: BUILD, caller, after: 0, returns: "passed_over" } as const;
+  }
+
+  /** The handovers in the log, as which session was given which delivery. */
+  async function given(): Promise<readonly unknown[]> {
+    return (await world.log())
+      .filter((event) => event.type === "DeliveryHandedOver")
+      .map(({ stream, payload }) => [stream.id, payload]);
+  }
+
+  beforeEach(async () => {
+    await sent();
+  });
+
+  it("writes no event and stores no outcome for a session paging twice through mail it is done with, and answers it the same", async () => {
+    await fetched(THE_WORKER);
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    await world.ackProcessing(processing(), sendingAt(8_000));
+    const log = await world.log();
+    const outcomes = await world.outcomes();
+
+    const first = await world.receive(receiving(THE_WORKER), sendingAt(9_000, "first"));
+    const second = await world.receive(receiving(THE_WORKER), sendingAt(10_000, "second"));
+
+    expect(first).toEqual(second);
+    expect(first).toMatchObject({ ok: true, value: { notices: [{ delivery: "id-2" }] } });
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomes()).toEqual(outcomes);
+  });
+
+  it("records the handover to a later session once, when the earlier session acked receipt first", async () => {
+    await fetched(THE_WORKER);
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    await world.given(bound(WORKER, 2));
+
+    await world.receive(receiving(NEXT), sendingAt(8_000, "receive"));
+    await world.receive(receiving(NEXT), sendingAt(9_000, "again"));
+
+    expect(await given()).toEqual([
+      ["id-2", { route: "fetch", generation: 1 }],
+      ["id-2", { route: "receive", generation: 2 }],
+    ]);
+    expect(await world.ackReceipt(receipt({ commandId: command("later"), caller: NEXT }), sendingAt(10_000))).toEqual({
+      ok: true,
+      value: undefined,
+    });
+  });
+
+  it("records the handover to a later session once, when the later session came before any receipt", async () => {
+    await fetched(THE_WORKER);
+    await world.given(bound(WORKER, 2));
+
+    await world.receive(receiving(NEXT), sendingAt(7_000, "receive"));
+    await world.receive(receiving(NEXT), sendingAt(8_000, "again"));
+
+    expect(await given()).toEqual([
+      ["id-2", { route: "fetch", generation: 1 }],
+      ["id-2", { route: "receive", generation: 2 }],
+    ]);
+    expect(await world.ackReceipt(receipt(), sendingAt(9_000))).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+    expect(await world.ackReceipt(receipt({ commandId: command("later"), caller: NEXT }), sendingAt(10_000))).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect((await acks()).map((each) => each.payload)).toEqual([{ generation: 2 }]);
+  });
+
+  it("still refuses a replaced session that receives or fetches mail it was given, appending nothing", async () => {
+    await fetched(THE_WORKER);
+    await world.ackReceipt(receipt(), sendingAt(7_000));
+    await world.given(bound(WORKER, 2));
+    const log = await world.log();
+
+    expect(await world.receive(receiving(THE_WORKER), sendingAt(8_000, "receive"))).toEqual({
+      ok: false,
+      error: { code: "mailbox_session_not_current" },
+    });
+    expect(
+      await world.fetch(
+        { topology: BUILD, caller: THE_WORKER, delivery: delivery("id-2") },
+        sendingAt(9_000, "fetch-again"),
+      ),
+    ).toEqual({ ok: false, error: { code: "mailbox_session_not_current" } });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("records a person's handover once, however often they receive it", async () => {
+    const owners = await world.send(send({ ...TO_OWNERS, commandId: command("owners") }), sendingAt(5_500, "owners"));
+    if (!owners.ok) throw new Error(`The send was refused: ${owners.error.code}`);
+
+    await world.receive(receiving(ADA), sendingAt(7_000, "receive"));
+    await world.receive(receiving(ADA), sendingAt(8_000, "again"));
+
+    expect(await given()).toEqual([["owners-2", { route: "receive" }]]);
   });
 });
