@@ -1,4 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -472,7 +482,7 @@ describe("a run that fails midway", () => {
     expect(err.join("\n")).toContain("The Worker is deployed. DEPLOYMENT_SECRET is not set.");
   });
 
-  it("keeps the owner token file it was given once it exists, and reads the token from it on a later run", async () => {
+  it("keeps the owner token file it was given, though setting the token failed, and sets that token on a plain later run", async () => {
     const at = folders();
     const file = join(at.home, "..", "elsewhere-token");
     mkdirSync(join(at.home, ".."), { recursive: true });
@@ -489,21 +499,10 @@ describe("a run that fails midway", () => {
               : { code: 0, out: "" },
     });
     expect(first.code).toBe(1);
-    // The file did not exist before this run, so what was given may have been a token pasted in its place.
-    expect(first.kept).not.toHaveProperty("ownerTokenFile");
+    // Kept once the Worker is deployed, before the token is set, so a plain run that finishes the job sets
+    // the token the person kept from this file, not a second one.
+    expect(first.kept).toMatchObject({ ownerTokenFile: file });
     const token = readFileSync(file, "utf8").trim();
-    const given = await run({
-      args: ["deploy", "--name", "my-team", "--owner-token-file", file],
-      at,
-      answer: (args) =>
-        args[1] === "list"
-          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"}]' }
-          : args[0] === "deploy"
-            ? DEPLOYED
-            : { code: 0, out: "" },
-    });
-    expect(given.code, given.err.join("\n")).toBe(0);
-    expect(given.kept).toMatchObject({ ownerTokenFile: file });
     const again = await run({
       args: ["deploy", "--name", "my-team"],
       at,
@@ -567,34 +566,66 @@ describe("a run that fails midway", () => {
     expect(result.code).toBe(1);
     expect(result.calls).toEqual([]);
     expect(result.kept).toBeUndefined();
-    const given = join(parent, "token");
-    expect(result.err.join("\n")).toContain(
-      `The folder of the file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters) is not a folder, so the owner token could not be kept in it.`,
-    );
+    expect(result.err.join("\n")).toContain(`${parent} is not a folder, so the owner token could not be kept in it.`);
   });
 
-  it("names an owner token pasted as the token file's path by its start and length, and keeps no path for it", async () => {
+  it("keeps a new token file given in place of the one kept, once the deploy has worked", async () => {
+    const at = folders();
+    const before = join(at.home, "..", "token-before");
+    const after = join(at.home, "..", "token-after");
+    mkdirSync(join(at.home, ".."), { recursive: true });
+    const first = await run({ args: ["deploy", "--name", "my-team", "--owner-token-file", before], at });
+    expect(first.code, first.err.join("\n")).toBe(0);
+    expect(first.kept).toMatchObject({ ownerTokenFile: before });
+    // OWNER_TOKEN removed in the account to replace it, and a new file given for the new token.
+    const moved = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", after],
+      at,
+      answer: (args) =>
+        args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : { code: 0, out: "" },
+    });
+    expect(moved.code, moved.err.join("\n")).toBe(0);
+    expect(moved.calls.at(-1)?.input).toBe(readFileSync(after, "utf8").trim());
+    expect(moved.kept).toMatchObject({ ownerTokenFile: after });
+    expect(moved.out.join("\n")).toContain(`the owner token in ${after}`);
+  });
+
+  it("refuses an owner token pasted as the token file's path, before anything, naming it by its start and length", async () => {
     const at = folders();
     const token = "pbo_0123456789abcdef0123456789abcdef0123456789abcdef";
     const folder = join(at.home, "..", "pasted");
     mkdirSync(folder, { recursive: true });
     const given = join(folder, token);
-    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", given] });
+    // Run again as the person might, and as a dry run: each is refused alike, so no file is ever named after it.
+    for (const extra of [[], [], ["--dry-run"]]) {
+      const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", given, ...extra] });
+      expect(result.code).toBe(1);
+      expect(result.calls).toEqual([]);
+      expect(result.kept).toBeUndefined();
+      expect(result.err).toEqual([
+        `The file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters) does not exist, and its name reads as an owner token, not a path. Give the path of the file to keep the token in, with a name shorter than 32 characters.`,
+      ]);
+      const written = [...result.out, ...result.err].join("\n");
+      for (let start = 0; start + 16 <= token.length; start += 1)
+        expect(written).not.toContain(token.slice(start, start + 16));
+    }
+    expect(readdirSync(folder)).toEqual([]);
+    expect(existsSync(join(at.home, "my-team"))).toBe(false);
+  });
+
+  it("takes a file of a token's length that already exists as the file it names", async () => {
+    const at = folders();
+    const folder = join(at.home, "..", "long-name");
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, "a".repeat(40));
+    writeFileSync(file, `${"t".repeat(43)}\n`);
+    const result = await run({ at, args: ["deploy", "--name", "my-team", "--owner-token-file", file] });
     expect(result.code, result.err.join("\n")).toBe(0);
-    expect(result.out.join("\n")).toContain(
-      `the owner token in the file given with --owner-token-file (starting ${given.slice(0, 8)}, ${given.length} characters)`,
-    );
-    expect(result.out.join("\n")).toContain("The settings do not keep the file given with --owner-token-file");
-    expect(result.kept).not.toHaveProperty("ownerTokenFile");
-    const written = [
-      ...result.out,
-      ...result.err,
-      ...result.calls.flatMap((call) => call.args),
-      readFileSync(join(at.home, "my-team", "deployment.json"), "utf8"),
-    ].join("\n");
-    expect(written).toContain(given.slice(0, 8));
-    for (let start = 0; start + 16 <= token.length; start += 1)
-      expect(written).not.toContain(token.slice(start, start + 16));
+    expect(result.kept).toMatchObject({ ownerTokenFile: file });
   });
 
   it("refuses, before calling Wrangler, an owner token file that holds no token", async () => {

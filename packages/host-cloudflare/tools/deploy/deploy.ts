@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { isReleaseVersion } from "../../src/release-version/release-version.ts";
 import { compareReleaseVersions } from "./release-order.ts";
@@ -202,14 +202,16 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
   }
   const ownerTokenFile = parsed.ownerTokenFile === undefined ? before?.ownerTokenFile : resolve(parsed.ownerTokenFile);
   const tokenPath = ownerTokenFile ?? join(folder, "owner-token");
-  // A file given that does not exist yet is named by its start and length, and not kept in the settings: what
-  // was given may be the owner token itself, pasted where the path goes, which its path would print and keep.
-  // Given again once it exists, it is named and kept as any file that exists is.
-  const tokenFileNew = parsed.ownerTokenFile !== undefined && !existsSync(tokenPath);
-  const tokenNamed =
-    parsed.ownerTokenFile !== undefined && tokenFileNew
-      ? givenFileNamed("--owner-token-file", parsed.ownerTokenFile)
-      : tokenPath;
+  // The owner token itself, pasted where the path goes, would be the name of a file made to hold a new token,
+  // and every later line and the settings would print and keep it. So a file given that does not exist, and
+  // whose last part reads as an owner token, is refused before anything is done, and named by its start and
+  // length alone; no file is then ever named after a token, and a new file is named and kept as any other.
+  if (parsed.ownerTokenFile !== undefined && !existsSync(tokenPath) && OWNER_TOKEN.test(basename(tokenPath))) {
+    io.err(
+      `${sentence(givenFileNamed("--owner-token-file", parsed.ownerTokenFile))} does not exist, and its name reads as an owner token, not a path. Give the path of the file to keep the token in, with a name shorter than 32 characters.`,
+    );
+    return 1;
+  }
   const domain = parsed.domain ?? before?.domain;
   const holdLimitMs = parsed.holdLimitMs ?? before?.holdLimitMs;
   // The address is kept only once a deploy to it has worked: a later run sends the owner token there, and a
@@ -242,10 +244,10 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     : dirname(tokenPath) === folder
       ? undefined
       : !existsSync(dirname(tokenPath))
-        ? `${sentence(tokenNamed)} is in no folder that exists, so the owner token could not be kept there.`
+        ? `${tokenPath} is in no folder that exists, so the owner token could not be kept there.`
         : statSync(dirname(tokenPath)).isDirectory()
           ? undefined
-          : `${tokenFileNew ? `The folder of ${tokenNamed}` : dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`;
+          : `${dirname(tokenPath)} is not a folder, so the owner token could not be kept in it.`;
   if (tokenRefusal !== undefined) {
     io.err(tokenRefusal);
     return 1;
@@ -312,7 +314,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     const fail = (what: string, detail: string): number => {
       io.err(what);
       if (!shown && detail !== "") io.err(detail);
-      io.err(leftBehind({ progress, keptPath, tokenPath, tokenNamed }));
+      io.err(leftBehind({ progress, keptPath, tokenPath }));
       return 1;
     };
 
@@ -340,7 +342,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
           ...kept,
           ...(at === undefined ? {} : { address: at }),
           version: io.version,
-          ...(ownerTokenFile === undefined || tokenFileNew ? {} : { ownerTokenFile }),
+          ...(ownerTokenFile === undefined ? {} : { ownerTokenFile }),
         },
       });
 
@@ -366,7 +368,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
         progress = { ...progress, ownerToken: true };
       } else if (!existsSync(tokenPath)) {
         io.out(
-          `OWNER_TOKEN was already set, and ${tokenNamed} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
+          `OWNER_TOKEN was already set, and ${tokenPath} holds no copy of it: keep the token where you kept it, or give --owner-token-file the file that holds it.`,
         );
       }
       if (webhook !== undefined) {
@@ -383,11 +385,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       // The token's file is named only when it holds the token: a token set before and kept elsewhere is not in it.
       const tokenKept = existsSync(tokenPath);
       io.out(`Deployed @politburo/host-cloudflare ${io.version} as ${name}${at === undefined ? "." : `, at ${at}.`}`);
-      io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenNamed}` : ""}.`);
-      if (tokenKept && tokenFileNew)
-        io.out(
-          "The settings do not keep the file given with --owner-token-file, since it did not exist before this run: give it again on a later run, and from then on they keep it.",
-        );
+      io.out(`Its settings are kept in ${keptPath}${tokenKept ? `, and the owner token in ${tokenPath}` : ""}.`);
       io.out(
         `Next, apply a topology with @politburo/cli, with POLITBURO_URL=${at ?? "<the Worker's address>"} and POLITBURO_OWNER_TOKEN holding ${tokenKept ? "the token in that file" : "the owner token"}.`,
       );
@@ -400,7 +398,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       );
       return 0;
     } catch (error) {
-      io.err(leftBehind({ progress, keptPath, tokenPath, tokenNamed }));
+      io.err(leftBehind({ progress, keptPath, tokenPath }));
       throw error;
     }
   } finally {
@@ -852,13 +850,10 @@ function leftBehind({
   progress,
   keptPath,
   tokenPath,
-  tokenNamed,
 }: {
   readonly progress: Progress;
   readonly keptPath: string;
   readonly tokenPath: string;
-  /** The token's file as a line names it. */
-  readonly tokenNamed: string;
 }): string {
   const is = (held: boolean) => (held ? "is" : "is not");
   return [
@@ -869,7 +864,7 @@ function leftBehind({
       deployed: "The Worker is deployed.",
     }[progress.worker],
     `DEPLOYMENT_SECRET ${is(progress.deploymentSecret)} set.`,
-    `OWNER_TOKEN ${is(progress.ownerToken)} set${existsSync(tokenPath) ? `, and its token is kept in ${tokenNamed}` : ""}.`,
+    `OWNER_TOKEN ${is(progress.ownerToken)} set${existsSync(tokenPath) ? `, and its token is kept in ${tokenPath}` : ""}.`,
     ...{
       not_given: [],
       unset: ["TELL_WEBHOOK_URL is not set."],
