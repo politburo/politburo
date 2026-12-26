@@ -454,7 +454,6 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   // The owner's first request creates the workspace, whatever its answer, so
   // once a step has passed it exists, and once the Worker answered it may.
   function footer(): void {
-    if (directoryMissing) tellOwner(DIRECTORY_MISSING_NOTE);
     if (mailLeft) {
       print("");
       print(
@@ -472,6 +471,8 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
         `The workspace "${workspace}" may now exist on this deployment, if the Worker took the request as the owner's.`,
       );
     }
+    // After the record's last line, so a person selecting the record on a terminal, where both streams show, leaves it out.
+    if (directoryMissing) tellOwner(DIRECTORY_MISSING_NOTE);
   }
 }
 

@@ -212,6 +212,8 @@ type Ran = {
   readonly outcome: string;
   readonly out: string;
   readonly told: readonly string[];
+  /** Both streams in the order they were written, as a terminal shows them. */
+  readonly shown: readonly string[];
   readonly answers: readonly string[];
 };
 
@@ -227,6 +229,7 @@ async function smoke(
   const answers: string[] = [];
   const lines: string[] = [];
   const told: string[] = [];
+  const shown: string[] = [];
   const clock = options.clock ?? setClock(0);
   const outcome = await runSmoke({
     fetch: clock.fetch(through(answers, options.change, options.deployment ?? "configured")),
@@ -234,11 +237,17 @@ async function smoke(
     baseUrl: `${ORIGIN}/`,
     workspace,
     ownerToken: OWNER_TOKEN,
-    print: (line) => lines.push(line),
-    tellOwner: (line) => told.push(line),
+    print: (line) => {
+      lines.push(line);
+      shown.push(line);
+    },
+    tellOwner: (line) => {
+      told.push(line);
+      shown.push(line);
+    },
     ...(options.pauseMs === undefined ? {} : { pauseMs: options.pauseMs }),
   });
-  return { outcome, out: lines.join("\n"), told, answers };
+  return { outcome, out: lines.join("\n"), told, shown, answers };
 }
 
 function rows(out: string): readonly string[] {
@@ -327,7 +336,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
   }, 30_000);
 
   it("passes every step on a deployment with no directory, and tells its owner apart from the record what to add", async () => {
-    const { outcome, out, told } = await smoke("smoke-no-directory", {
+    const { outcome, out, told, shown } = await smoke("smoke-no-directory", {
       pauseMs: QUICK_PAUSE_MS,
       deployment: "no_directory",
     });
@@ -335,6 +344,8 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     expect(outcome).toBe("passed");
     expect(out).toContain("All 20 steps passed.");
     expect(told).toEqual([DIRECTORY_MISSING_NOTE]);
+    // After the record's last line, so a person selecting the record on a terminal leaves it out.
+    expect(shown.at(-1)).toBe(DIRECTORY_MISSING_NOTE);
     // The record is pasted into a public pull request, and the header is the owner's alone.
     expect(out).not.toContain("DIRECTORY");
     expect(DIRECTORY_MISSING_NOTE).toContain('{ "name": "DIRECTORY", "class_name": "DirectoryObject" }');
@@ -349,7 +360,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
   }, 30_000);
 
   it("says the directory is missing when a run stops early, since nothing else shows it", async () => {
-    const { outcome, out, told } = await smoke("smoke-no-directory-stops", {
+    const { outcome, out, told, shown } = await smoke("smoke-no-directory-stops", {
       pauseMs: QUICK_PAUSE_MS,
       deployment: "no_directory",
       change: { kind: "fault", index: 1 },
@@ -357,6 +368,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
 
     expect(outcome).toBe("failed");
     expect(told).toEqual([DIRECTORY_MISSING_NOTE]);
+    expect(shown.at(-1)).toBe(DIRECTORY_MISSING_NOTE);
     expect(out).not.toContain("DIRECTORY");
   }, 30_000);
 

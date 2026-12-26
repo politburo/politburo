@@ -55,7 +55,7 @@ function print(line: string): void {
 
 // What the Worker told the owner alone goes to standard error, so the record on standard output can be pasted as it is.
 function tellOwner(line: string): void {
-  process.stderr.write(`${line}\n`);
+  process.stderr.write(`\nFor you alone, not part of the record: ${line}\n`);
 }
 
 function settings(): { readonly baseUrl: string; readonly workspace: string; readonly ownerToken: string } | string {

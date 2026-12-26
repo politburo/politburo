@@ -43,7 +43,8 @@
   // One Durable Object class per workspace, and one more for the whole
   // deployment's directory of its people (#420), each backed by its
   // built-in SQLite. A released migration is never edited: a new class is a
-  // new tag, which every deployment's own file gains before its next deploy.
+  // new tag, which every deployment's own file gains before its next deploy,
+  // with the binding that comes with it.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] },
     { "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] }
