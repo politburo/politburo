@@ -574,10 +574,14 @@ describe("a loop played out", () => {
   });
 
   // One recipient each holds a sender under the pair's 120 an hour, 2,880 a
-  // day, which the sender's day of 4,000 never reaches.
-  it("of a ring of directives with a hop every ten seconds passes every bound, at 120 an hour from each", () => {
+  // day, which the sender's day of 4,000 never reaches. A hop every eleven
+  // seconds, not ten: at ten each sender sends exactly 120 an hour, and the
+  // index keeps a minute's sends at its last millisecond, so a server's hour
+  // holds a 121st and refuses at the 361st where this list of exact times
+  // would pass.
+  it("of a ring of directives with a hop every eleven seconds passes every bound, under 120 an hour from each", () => {
     expect(
-      playRing([lead, worker, other], { every: 10_000, until: 3 * HOUR, kind: "direct", directing: "directs_one_way" }),
+      playRing([lead, worker, other], { every: 11_000, until: 3 * HOUR, kind: "direct", directing: "directs_one_way" }),
     ).toEqual({
       message: "none refused",
     });
@@ -745,7 +749,6 @@ describe("the judge against a plain list of every send", () => {
             expect(left.filter((limit) => limit.startsWith("sender_"))).toEqual([]);
             continue;
           }
-          if (reaches.includes("mail_not_taken")) continue;
           // Mail not taken was told above, so a rate alone holds the send, and nothing it counts holds it at its time.
           expect(judgedAt(nextAt, step.message).ok).toBe(true);
           expect(modelReaches({ kept, send: { ...send, at: nextAt }, limits, directing })).toEqual([]);

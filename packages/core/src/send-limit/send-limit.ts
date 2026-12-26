@@ -352,7 +352,7 @@ function minuteReached(rate: {
 
 // A directive to a position the sender directs one way still counts towards
 // the pair's day, through the recipient's own counts, but is never refused
-// for it: otherwise a worker that had sent its 300 would stop its lead
+// for it: otherwise a worker that had sent its 2,500 would stop its lead
 // directing it for the rest of the day.
 function exemptFromPairDay(kind: MessageKind, recipient: RecipientCounts): boolean {
   return kind === "direct" && recipient.kind === "position" && recipient.directing === "directs_one_way";

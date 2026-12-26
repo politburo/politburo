@@ -27,8 +27,6 @@ export const SEND_COUNTS_VERSION = 1;
 /** The index's name in `index_versions`. */
 const NAME = "send_counts";
 
-/** The length of the stretch one row of `send_counts` counts. */
-
 /** A key the index keeps: an id of the log, or a person role's name. */
 const key = z
   .string()
