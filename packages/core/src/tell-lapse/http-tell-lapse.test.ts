@@ -686,7 +686,7 @@ describe("telling a person of a lapse", () => {
     expect(await tellRows()).toEqual([{ stream_id: first.position, due_at: TELL_DUE }]);
   });
 
-  it("holds back no other work due in the same run when the host cannot take a telling", async () => {
+  it("still runs other work due in the same run when the host cannot take a telling", async () => {
     await send(first);
     await alarm(MAIL_DUE);
     // A mark of returns due just after the telling's, for a position with nothing to return, which its run takes away.
@@ -876,6 +876,26 @@ describe("the telling's line", () => {
         "its mail at https://sessions.example/a%3E%7C%3Cb%3E%5Bx%5D%28y%29%60%22%7Bz%7D%5E?q=1&r=%41#f.",
     );
     expect(decodeURI(linkShown(link.value))).toBe(decodeURI(link.value));
+  });
+
+  it("shows a session's link with every @ after its host percent-encoded, so it mentions no one", () => {
+    const link = sessionLink("https://sessions.example/@everyone/@here?to=@channel#@room");
+    if (!link.ok) throw new Error(`The link does not check: ${link.error.code}`);
+
+    expect(linkShown(link.value)).toBe("https://sessions.example/%40everyone/%40here?to=%40channel#%40room");
+    expect(decodeURIComponent(linkShown(link.value))).toBe(link.value);
+  });
+
+  it.each([
+    ["https://@everyone/", "https://everyone/"],
+    ["https://@here", "https://here"],
+    ["https://:@channel/x", "https://channel/x"],
+  ])("leaves out the empty user part of %s, so its host mentions no one", (written, shown) => {
+    const link = sessionLink(written);
+    if (!link.ok) throw new Error(`The link does not check: ${link.error.code}`);
+
+    expect(linkShown(link.value)).toBe(shown);
+    expect(new URL(linkShown(link.value)).host).toBe(new URL(link.value).host);
   });
 
   it("keeps an IPv6 host's brackets as they are, and encodes those after it", () => {

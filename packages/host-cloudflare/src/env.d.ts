@@ -18,6 +18,8 @@ declare global {
       readonly DEPLOYMENT_SECRET?: string;
       /** Setting. The host's limit on a held receive, in milliseconds, from 1000 to 300000. Absent: 50000. */
       readonly RECEIVE_HOLD_LIMIT_MS?: string;
+      /** Secret. The https address of the webhook a person is told through, which takes a POST of `{"text": "..."}`. Absent: nobody is told. */
+      readonly TELL_WEBHOOK_URL?: string;
       /** Setting. The host's version, which a published package's settings will name (#375), told to the owner alone. Absent: told to nobody. */
       readonly HOST_VERSION?: string;
     }

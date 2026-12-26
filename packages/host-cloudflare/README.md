@@ -34,7 +34,7 @@ This is `wrangler deploy src/index.ts --config <file>`: the script names the Wor
 
 A deployment goes forward only: once a release that adds a schema step or a new version of an event has run, an earlier release cannot open what it wrote, so fix a fault after a deploy by deploying a fix, never by deploying an earlier release again. The design's [rule for deploying](../../docs/design.md#deploying-the-cloudflare-host) says why, and its Decisions table dates it (24 Dec 2026, the owners' ruling on #259).
 
-### 3. Set the two secrets
+### 3. Set the secrets
 
 Each secret is set with `wrangler secret put`, which reads the value from its input, so the value never appears in a command line, a shell history or a file in the repository. Wrangler trims the newline that `openssl` ends its output with. Setting a secret takes effect at once, as a new version of the deployed Worker.
 
@@ -52,6 +52,14 @@ Each secret is set with `wrangler secret put`, which reads the value from its in
   (umask 077; openssl rand -hex 32 > ~/politburo-deploy/owner-token)
   pnpm --dir packages/host-cloudflare exec wrangler secret put OWNER_TOKEN --config ~/politburo-deploy/politburo.jsonc < ~/politburo-deploy/owner-token
   ```
+
+- **`TELL_WEBHOOK_URL`**, optional: the `https://` address of a chat webhook through which a person is told of positions whose mail nobody has asked for. Each telling is a `POST` of JSON with one key, `{"text": "Politburo workspace <id>: <line>"}` (or `{"text": "Politburo: <line>"}` where the platform runs the alarm without giving the workspace's name), which incoming webhooks of the common chat services take as a message. The address is a credential, since anyone holding it can post to the channel, so set it as a secret, typing or pasting it when Wrangler asks:
+
+  ```sh
+  pnpm --dir packages/host-cloudflare exec wrangler secret put TELL_WEBHOOK_URL --config ~/politburo-deploy/politburo.jsonc
+  ```
+
+  Unset or empty, nobody is told, and the owner's `positions --as-person --waiting` is where such positions show. An address that is not `https://`, or a webhook that does not answer 2xx within ten seconds, refuses the telling; the host logs the refusal on a line of its own, which names only its status or its kind of error and never the address, and the telling is tried again a minute later. A webhook that does not answer holds the alarm ten seconds for each topology with a telling, so other work due runs late, but runs.
 
 Set `DEPLOYMENT_SECRET` first. Until `OWNER_TOKEN` is set nobody is the owner, so no workspace can be created; once it is, every operation that needs a workspace's credential key would be a fault without the deployment secret. Check that both are set, by name only, with `wrangler secret list --config <file>`. The settings `OWNER_PERSON_ID` and `RECEIVE_HOLD_LIMIT_MS` are not secrets; they are in the deployment's file, under `vars`, and are set by each deploy.
 
