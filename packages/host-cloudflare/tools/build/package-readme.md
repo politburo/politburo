@@ -66,6 +66,12 @@ A change takes effect within about five minutes, not at once, since a workspace 
 npx wrangler@4.173.1 secret delete TELL_WEBHOOK_URL --name my-team
 ```
 
+To see whether it is set, by name only, list the Worker's secrets the same way:
+
+```sh
+npx wrangler@4.173.1 secret list --name my-team
+```
+
 If the address leaked, replace it at the chat service as well: until the change takes effect, the Worker may still post to it.
 
 ## When a run stops partway
