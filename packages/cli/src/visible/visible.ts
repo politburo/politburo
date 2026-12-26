@@ -55,7 +55,9 @@ export function visibleBodyCounted(text: string): { readonly text: string; reado
  * escaped some of it (#425): a body is shown escaped wherever it goes, a
  * terminal, a pipe or a file, since an agent's output is a pipe and the person
  * watching it cannot see what it reads, so a script that needs the text as it
- * was sent is told the way to it.
+ * was sent is told the way to it. The command is named as its caller runs it,
+ * `--as-person` included for a person, since without it the command acts as a
+ * session.
  */
 export function escapedBodyNote(command: string, count: number): string {
   const characters = count === 1 ? "1 character that does" : `${count} characters that do`;

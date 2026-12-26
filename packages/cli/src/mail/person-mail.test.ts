@@ -546,7 +546,7 @@ describe("read --as-person", () => {
 
     expect(piped.stdout.endsWith("Look\\x1b[2J here.")).toBe(true);
     expect(piped.stderr).toBe(
-      "\npolitburo: the body holds 1 character that does not show as sent, printed as escapes; read --json gives the text exactly.\n",
+      "\npolitburo: the body holds 1 character that does not show as sent, printed as escapes; read --as-person --json gives the text exactly.\n",
     );
     expect(json.stdout).toContain("Look\\u001b[2J here.");
     expect(json.stderr).toBe("");

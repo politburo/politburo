@@ -50,7 +50,10 @@ export async function read(io: PrintingIo, args: readonly string[]): Promise<Exi
   const printed = await printAnswer(io, { text: described.text, json });
   if (printed !== EXIT.ok) return printed;
   // Said once, after the message, so a later line here starts on a line of its own.
-  if (described.escaped > 0) io.stderr(`${parted(described.text)}${escapedBodyNote("read", described.escaped)}\n`);
+  if (described.escaped > 0)
+    io.stderr(
+      `${parted(described.text)}${escapedBodyNote(mailbox.value.caller === "person" ? "read --as-person" : "read", described.escaped)}\n`,
+    );
   // What starts standard error's next line on a line of its own, where the two streams are shown together.
   const apart = described.escaped > 0 ? "" : parted(described.text);
   if (options.value.values.ack !== true) return EXIT.ok;

@@ -1044,6 +1044,23 @@ describe("read", () => {
     );
   });
 
+  it("starts no blank line between the escapes' line and a later line on standard error", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position], { stdin: "Hidden\u200b, and no newline" });
+    const [delivery = ""] = await inboxOf(worker);
+    expect((await worker.as(["ack", delivery])).exit).toBe(EXIT.ok);
+    expect((await worker.as(["ack", delivery, "--done"])).exit).toBe(EXIT.ok);
+
+    const ran = await worker.as(["read", delivery, "--ack"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([
+      EXIT.ok,
+      "\npolitburo: the body holds 1 character that does not show as sent, printed as escapes; read --json gives the text exactly.\npolitburo: this message was already acked as done.\n",
+    ]);
+  });
+
   it("gives the body exactly with --json, and says nothing of escapes", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");

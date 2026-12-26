@@ -82,7 +82,12 @@ export async function fetchReturn(io: PrintingIo, args: readonly string[]): Prom
   const printed = await printAnswer(io, { text: described.text, json });
   if (printed === EXIT.ok && described.escaped > 0) {
     const apart = described.text.endsWith("\n") ? "" : "\n";
-    io.stderr(`${apart}${escapedBodyNote("fetch-return", described.escaped)}\n`);
+    io.stderr(
+      `${apart}${escapedBodyNote(
+        mailbox.value.caller === "person" ? "fetch-return --as-person" : "fetch-return",
+        described.escaped,
+      )}\n`,
+    );
   }
   return printed;
 }
