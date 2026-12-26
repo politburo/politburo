@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Caller, type Identity, isPersonId } from "../src/identity/identity.ts";
+import { type Caller, type Identity, isPersonId, type PersonStanding } from "../src/identity/identity.ts";
 import { parsePlainJsonObject } from "../src/json/plain-json.ts";
 
 /**
@@ -10,8 +10,15 @@ import { parsePlainJsonObject } from "../src/json/plain-json.ts";
  */
 export type IdentityUnderTest = {
   readonly identity: Identity;
-  /** A request signed in as `personId`. */
-  readonly signedIn: { readonly request: () => Request; readonly personId: string };
+  /**
+   * A request signed in as `personId`, and the standing the host gives that
+   * person, if it gives one.
+   */
+  readonly signedIn: {
+    readonly request: () => Request;
+    readonly personId: string;
+    readonly standing?: PersonStanding;
+  };
   /** A request carrying a credential the host does not accept. */
   readonly refused: () => Request;
 };
@@ -24,7 +31,11 @@ export function describeIdentityContract(name: string, open: () => IdentityUnder
 
       const caller = await identity.identify(signedIn.request());
 
-      expect(caller).toEqual({ kind: "person", id: signedIn.personId } satisfies Caller);
+      const { personId: id, standing } = signedIn;
+      expect(caller).toEqual(
+        (standing === undefined ? { kind: "person", id } : { kind: "person", id, standing }) satisfies Caller,
+      );
+      expect(caller.kind === "person" && Object.hasOwn(caller, "standing")).toBe(standing !== undefined);
     });
 
     it("gives none for a request with no credential", async () => {
@@ -62,13 +73,18 @@ export function describeIdentityContract(name: string, open: () => IdentityUnder
     });
 
     // Exactly the documented shape, so no field can carry the credential.
-    it("gives a caller that is plain JSON with no field beyond its kind and id", async () => {
+    it("gives a caller that is plain JSON with no field beyond its kind, id and standing", async () => {
       const { identity, signedIn } = open();
 
       const caller = await identity.identify(signedIn.request());
 
       expect(parsePlainJsonObject(caller)).toEqual({ ok: true, value: caller });
-      expect(Object.keys(caller).sort()).toEqual(["id", "kind"]);
+      expect(Object.keys(caller).sort()).toEqual(
+        signedIn.standing === undefined ? ["id", "kind"] : ["id", "kind", "standing"],
+      );
+      if (caller.kind === "person" && caller.standing !== undefined) {
+        expect(Object.keys(caller.standing).sort()).toEqual(["makesWorkspaces", "startsTopology"]);
+      }
     });
   });
 }

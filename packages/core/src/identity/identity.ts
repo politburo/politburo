@@ -6,7 +6,33 @@
  * core issues and checks itself, so it never appears here. Another kind of
  * caller would be another variant of this union.
  */
-export type Caller = { readonly kind: "person"; readonly id: string } | { readonly kind: "none" };
+export type Caller =
+  | { readonly kind: "person"; readonly id: string; readonly standing?: PersonStanding }
+  | { readonly kind: "none" };
+
+/**
+ * What a host says of a person beyond who they are (#420, 26 Dec 2026): the
+ * facts the core needs to judge who may start a topology, which only the host
+ * can know, as it holds the deployment's people and who made each workspace.
+ * A host that says nothing gives no standing, and the person may start a
+ * topology, as before people other than the deployment's owner existed.
+ */
+export type PersonStanding = {
+  /**
+   * Whether the person may start a topology in the workspace the request is
+   * for: in an open workspace only its maker may, or the deployment's owner
+   * once its maker was removed. `unknown` when the host cannot tell now, as
+   * when what it asks is down: a first apply then waits, and every other
+   * call goes through.
+   */
+  readonly startsTopology: "yes" | "no" | "unknown";
+  /**
+   * Whether the person may make workspaces on the deployment. Such a person
+   * is told that a topology's name is taken where another is not told
+   * whether it exists, since they could learn that by making a workspace.
+   */
+  readonly makesWorkspaces: "yes" | "no";
+};
 
 /** The longest person id a host may give, in UTF-16 code units: room for an email address or an OpenID Connect subject. */
 export const PERSON_ID_MAX_LENGTH = 256;

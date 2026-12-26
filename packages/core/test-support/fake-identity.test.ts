@@ -14,7 +14,43 @@ describeIdentityContract("fake identity", () => {
   };
 });
 
+// The same contract for a person the host gives a standing, as a host that
+// holds the deployment's people does.
+describeIdentityContract("fake identity with a standing", () => {
+  const identity = new FakeIdentity();
+  const standing = { startsTopology: "unknown", makesWorkspaces: "yes" } as const;
+  identity.signIn(OWNER_TOKEN, "owner");
+  identity.standing(OWNER_TOKEN, standing);
+  return {
+    identity,
+    signedIn: { request: () => requestWith(OWNER_TOKEN), personId: "owner", standing },
+    refused: () => requestWith("not-the-owner-token"),
+  };
+});
+
 describe("fake identity", () => {
+  it("gives a person no standing until a test gives one, and the one given once it does", async () => {
+    const identity = new FakeIdentity();
+    identity.signIn(OWNER_TOKEN, "owner");
+    const before = await identity.identify(requestWith(OWNER_TOKEN));
+
+    identity.standing(OWNER_TOKEN, { startsTopology: "no", makesWorkspaces: "no" });
+
+    expect([before, await identity.identify(requestWith(OWNER_TOKEN))]).toEqual([
+      { kind: "person", id: "owner" },
+      { kind: "person", id: "owner", standing: { startsTopology: "no", makesWorkspaces: "no" } },
+    ]);
+    expect(Object.hasOwn(before, "standing")).toBe(false);
+  });
+
+  it("gives no standing to a credential not signed in", () => {
+    const identity = new FakeIdentity();
+
+    expect(() => identity.standing(OWNER_TOKEN, { startsTopology: "yes", makesWorkspaces: "no" })).toThrow(
+      "A standing is given to a credential signed in",
+    );
+  });
+
   it("gives none for a credential once it is signed out", async () => {
     const identity = new FakeIdentity();
     identity.signIn(OWNER_TOKEN, "owner");

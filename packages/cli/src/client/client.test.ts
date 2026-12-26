@@ -205,6 +205,17 @@ describe("the client", () => {
     });
   });
 
+  it("gives a fault for the core's 503 topology_start_unknown, with a sentence that says it stored nothing and is passing", async () => {
+    intercept = () => answerWith(503, JSON.stringify({ error: { code: "topology_start_unknown" } }));
+
+    expect(await apply("c-1")).toEqual({
+      kind: "fault",
+      status: 503,
+      reason:
+        "the server answered 503 topology_start_unknown, which the server gives while it cannot tell whether you may start a topology; it stored nothing, and asking again shortly is expected to work",
+    });
+  });
+
   it("gives a fault for an answer the schemas do not read", async () => {
     const cases: readonly [Interception, string][] = [
       [

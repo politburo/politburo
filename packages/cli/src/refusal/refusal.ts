@@ -49,7 +49,17 @@ type RefusalOf<Name extends OperationName> = {
 }[Name];
 
 /** Every code the CLI's commands can be answered with, the boundary's own before any route included. */
-export type RefusalCode = RefusalOf<SessionOperation | PersonOperation>["code"] | BoundaryRefusal["code"];
+export type RefusalCode = Exclude<
+  RefusalOf<SessionOperation | PersonOperation>["code"] | BoundaryRefusal["code"],
+  PassingRefusalCode
+>;
+
+/**
+ * A code the boundary answers 503, as a refusal that passes: the client reads
+ * every answer of 500 or more as a fault and asks again (`client/client.ts`),
+ * which words it as passing, so no table here holds a sentence for it.
+ */
+type PassingRefusalCode = "topology_start_unknown";
 
 /**
  * How a session reports in again, given the command that joins and the one
@@ -174,6 +184,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The topology file has faults, each listed with its code and path: put them right and run the command again, which for apply is a new command once the file changes. Listed with codes and no paths, this is a stored answer to an earlier run under the same command id that sent another file: run politburo plan on the file to see its faults now.",
   topology_not_owner:
     "Only an owner of the topology may apply it once it exists: ask an owner to bind you with politburo bind-role, then run politburo apply again with --fresh.",
+  topology_name_taken:
+    "A topology of this name is already in this workspace, and you are not one of its owners: choose another name for yours, or ask one of its owners to bind you with politburo bind-role, then run politburo apply again with --fresh.",
   topology_version_conflict:
     "The topology is at another version than --base-version names, shown as current: pass the version shown as --base-version. Shown as current 0, the topology had not been applied when that answer was made, and a first apply needs no plan: pass --base-version 0. If you ran this same command before, with the same file, --base-version and --plan-hash if you gave one, and gave no --fresh this time, this is that first run's answer and the version may have moved: run politburo plan on the file to see the version now, which stores nothing, and pass that one; plan refuses a topology never applied, whose version now is 0, and a caller who is not one of its owners. apply --fresh tries the apply again on purpose, and passes this check if the version now is the one --base-version names; after an apply --fresh whose answer was lost, this conflict can mean that run applied the file, so run politburo plan and apply with the version shown only if it lists a change. If you sent --plan-hash, check that this command calls the server and workspace you planned in, then run politburo plan again and, if it lists a change, apply with the base version and the hash it prints.",
   topology_version_moved:

@@ -16,6 +16,7 @@ import type { CommandId, StoredEvent } from "../event/event.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
+import type { PersonStanding } from "../identity/identity.ts";
 import { Position, type PositionEvent } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { err } from "../result/result.ts";
@@ -346,6 +347,187 @@ describe("who may apply a topology", () => {
     const result = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
 
     expect(result).toEqual(err({ code: "topology_not_owner" }));
+  });
+});
+
+// The host's word on who may start a topology (#420, 26 Dec 2026).
+describe("who may start a topology", () => {
+  const BO = (standing: PersonStanding): Applier => ({ kind: "person", id: "bo", standing });
+  const MAY_NOT = { startsTopology: "no", makesWorkspaces: "no" } as const;
+  const MAKER_WHO_MAY_NOT = { startsTopology: "no", makesWorkspaces: "yes" } as const;
+  const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no" } as const;
+
+  it("is a person the host says may start it, who becomes its first owner", async () => {
+    const result = await world.when(
+      apply({ appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "no" }) }),
+      at(5_000),
+    );
+
+    expect(result.ok).toBe(true);
+    expect((await world.loadRoleBindings(BUILD)).model.holds("bo", "owner")).toBe(true);
+  });
+
+  it("is never a person the host says may not: topology_not_owner, appending nothing", async () => {
+    const result = await world.when(apply({ appliedBy: BO(MAY_NOT) }), noNewIds(5_000));
+
+    expect(result).toEqual(err({ code: "topology_not_owner" }));
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("answers a person who may not start it as one who is not an owner of a topology that exists", async () => {
+    const first = await world.when(apply({ commandId: command("first"), appliedBy: BO(MAY_NOT) }), noNewIds(5_000));
+    await world.given(applied(), firstOwnerBound("ada"));
+
+    const after = await world.when(
+      apply({ commandId: command("after"), appliedBy: BO(MAY_NOT), baseVersion: 1 }),
+      noNewIds(6_000),
+    );
+
+    expect(after).toEqual(first);
+  });
+
+  it("is judged before the base and the document, so a refused start says nothing of either", async () => {
+    for (const [index, overrides] of [{ baseVersion: 3 }, { document: {} }].entries()) {
+      const result = await world.when(
+        apply({ commandId: command(`refused-${index}`), appliedBy: BO(MAY_NOT), ...overrides }),
+        noNewIds(5_000),
+      );
+
+      expect(result).toEqual(err({ code: "topology_not_owner" }));
+    }
+  });
+
+  it("tells a person who may make workspaces that the name is taken, whether the topology exists or not", async () => {
+    const before = await world.when(
+      apply({ commandId: command("before"), appliedBy: BO(MAKER_WHO_MAY_NOT) }),
+      noNewIds(5_000),
+    );
+    await world.given(applied(), firstOwnerBound("ada"));
+    const after = await world.when(
+      apply({
+        commandId: command("after"),
+        appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "yes" }),
+        baseVersion: 1,
+      }),
+      noNewIds(6_000),
+    );
+
+    expect([before, after]).toEqual([err({ code: "topology_name_taken" }), err({ code: "topology_name_taken" })]);
+  });
+
+  it("lets an owner who may make workspaces apply again, the name being theirs", async () => {
+    await world.when(apply(), at(3_000));
+
+    const result = await world.when(
+      apply({
+        commandId: command("again"),
+        appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "yes" } },
+        baseVersion: 1,
+      }),
+      noNewIds(5_000),
+    );
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("waits while the host cannot tell, storing nothing, so the same command goes through once it can", async () => {
+    const waiting = await world.when(apply({ appliedBy: BO(UNKNOWN) }), noNewIds(5_000));
+    expect(waiting).toEqual(err({ code: "topology_start_unknown" }));
+    expect(await world.log()).toEqual([]);
+
+    const result = await world.when(
+      apply({ appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "no" }) }),
+      at(6_000),
+    );
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("lets an owner apply while the host cannot tell, and keeps anyone else waiting whether the topology exists or not", async () => {
+    await world.when(apply(), at(3_000));
+    const logBefore = await world.log();
+
+    const other = await world.when(
+      apply({ commandId: command("other"), appliedBy: BO(UNKNOWN), baseVersion: 1 }),
+      noNewIds(5_000),
+    );
+    const otherNeverApplied = await world.when(
+      apply({
+        commandId: command("other-new"),
+        topology: made(topologyName("elsewhere")),
+        document: { ...DOCUMENT, topology: "elsewhere" },
+        appliedBy: BO(UNKNOWN),
+      }),
+      noNewIds(5_500),
+    );
+    expect(await world.log()).toEqual(logBefore);
+    const owner = await world.when(
+      apply({ commandId: command("owner"), appliedBy: { ...ADA, standing: UNKNOWN }, baseVersion: 1 }),
+      noNewIds(6_000),
+    );
+
+    expect(other).toEqual(err({ code: "topology_start_unknown" }));
+    expect(otherNeverApplied).toEqual(other);
+    expect(owner.ok).toBe(true);
+  });
+
+  it("records only the applier's kind and id, never the standing the host gave", async () => {
+    const result = await world.when(
+      apply({ appliedBy: { ...ADA, standing: { startsTopology: "yes", makesWorkspaces: "yes" } } }),
+      at(5_000),
+    );
+
+    const [event] = result.ok ? result.value : [];
+    expect(event?.payload).toMatchObject({ appliedBy: { kind: "person", id: "ada" } });
+    expect(JSON.stringify(await world.log())).not.toContain("makesWorkspaces");
+  });
+});
+
+describe("a retried apply, judged as a new command would be on who may apply", () => {
+  it("returns a refused start again while the topology is not applied, even once the person may start it", async () => {
+    const first = await world.when(
+      apply({ appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "no" } } }),
+      noNewIds(5_000),
+    );
+
+    const again = await world.when(apply(), noNewIds(6_000));
+
+    expect(first).toEqual(err({ code: "topology_not_owner" }));
+    expect(again).toEqual(first);
+  });
+
+  it("waits, and does not return the stored answer, while the host cannot tell whether a first apply may start", async () => {
+    const first = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
+
+    const again = await world.when(
+      apply({ baseVersion: 1, appliedBy: { ...ADA, standing: { startsTopology: "unknown", makesWorkspaces: "no" } } }),
+      noNewIds(6_000),
+    );
+
+    expect(first).toEqual(err({ code: "topology_version_conflict", current: 0 }));
+    expect(again).toEqual(err({ code: "topology_start_unknown" }));
+  });
+
+  it("tells a person who may make workspaces and may not start it that the name is taken, not what was stored", async () => {
+    await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
+
+    const again = await world.when(
+      apply({ baseVersion: 1, appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "yes" } } }),
+      noNewIds(6_000),
+    );
+
+    expect(again).toEqual(err({ code: "topology_name_taken" }));
+  });
+
+  it("returns the first apply to its applier, who owns it now, whatever the host says of their start", async () => {
+    const first = await world.when(apply(), at(5_000));
+
+    const again = await world.when(
+      apply({ appliedBy: { ...ADA, standing: { startsTopology: "unknown", makesWorkspaces: "no" } } }),
+      noNewIds(6_000),
+    );
+
+    expect(again).toEqual(first);
   });
 });
 

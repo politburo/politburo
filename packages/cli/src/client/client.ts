@@ -92,6 +92,11 @@ const answered = z.object({ result: z.unknown() });
 // refusal, so the tables of refusals do not hold it.
 const HOST_UNAVAILABLE = "host_unavailable";
 const HOST_UNAVAILABLE_SENTENCE = "which the server gives while it restarts; asking again shortly is expected to work";
+// The core's 503 for a first apply the host cannot judge now (#420): it stores nothing, so the same command asked
+// again goes through once the host can tell.
+const TOPOLOGY_START_UNKNOWN = "topology_start_unknown";
+const TOPOLOGY_START_UNKNOWN_SENTENCE =
+  "which the server gives while it cannot tell whether you may start a topology; it stored nothing, and asking again shortly is expected to work";
 
 /** POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, and reads its answer. */
 export async function call<T>(request: {
@@ -194,9 +199,14 @@ function milliseconds(value: string | null): number | undefined {
 }
 
 // A server's failure in words: its status and code, and for the host's
-// `host_unavailable`, that it is passing.
+// `host_unavailable` and the core's `topology_start_unknown`, that it is passing.
 function faultReason(status: number, code: string): string {
-  const passing = code === HOST_UNAVAILABLE ? `, ${HOST_UNAVAILABLE_SENTENCE}` : "";
+  const passing =
+    code === HOST_UNAVAILABLE
+      ? `, ${HOST_UNAVAILABLE_SENTENCE}`
+      : code === TOPOLOGY_START_UNKNOWN
+        ? `, ${TOPOLOGY_START_UNKNOWN_SENTENCE}`
+        : "";
   return `the server answered ${status} ${code}${passing}`;
 }
 

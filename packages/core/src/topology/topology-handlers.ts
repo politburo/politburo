@@ -60,15 +60,15 @@ const applyTopologyHandler: Handler<ApplyTopology, StoredApplyRefusal> = {
     });
     return decided.ok ? decided : err(await keptOf(decided.error));
   },
-  // A topology never applied has no owner, so anyone may apply it first, as the decision judges.
+  // Judged by the decision's own rule for who may apply, so a retry is given
+  // back only where a new command would pass it.
   async judgeRetry(models, command, earlier) {
     const applied = (event: StoredEvent) =>
       event.stream.kind === Topology.streamKind && event.stream.id === command.topology;
     sameCommandRetried({ handler: "ApplyTopology", command }, earlier, applied);
     const { model: topology } = await models.load(Topology, command.topology);
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (topology.version === 0 || bindings.holds(command.appliedBy.id, "owner")) return ok(undefined);
-    return err({ code: "topology_not_owner" });
+    return topology.admits(bindings, command.appliedBy);
   },
   policies: [createPositions, bindFirstOwner, applyPositionVersions, retirePositions],
   // A drain given a limit is marked due at its expiry in the apply's own
@@ -161,15 +161,16 @@ export async function applyTopology(
   const { drainLimit } = call.command;
   if (drainLimit !== undefined) await host.wake.callAt(drainDueAt(addDuration(call.context.now, drainLimit)));
   const looked = await storage.transaction((tx) => look(tx, call.command));
+  if (!looked.ok) return looked;
   // Before the command, as a drain's end asks, so an apply cut off between its
   // commit and the ask after it has still asked. Only a key removed can
   // retire, so an apply that removes none asks nothing; one refused, or that
   // only drains, costs an alarm that finds no mark of its returns.
   const returnsDue = returnsDueAt(call.context.now);
-  if (looked.removing.length > 0) await host.wake.callAt(returnsDue);
+  if (looked.value.removing.length > 0) await host.wake.callAt(returnsDue);
   const handled = await handle(storage, {
     handler: applyTopologyHandler,
-    command: { ...call.command, ...looked },
+    command: { ...call.command, ...looked.value },
     context: call.context,
   });
   if (!handled.ok) return err(await answerOf(handled.error, call.command));
@@ -198,17 +199,29 @@ export async function applyTopology(
   return ok({ events: handled.value, unreturned });
 }
 
-/** The ids the command removes and adds back, as the topology read now names them. */
+/**
+ * The ids the command removes and adds back, as the topology read now names
+ * them; or the refusal of a first apply whose start the host cannot judge
+ * now, which stores nothing, so the same command id goes through once the
+ * host can (#420). It judges the applier by the decision's own rule, first
+ * as the decision does, and gives only that refusal, leaving the others to
+ * the decision.
+ */
 async function look(
   tx: StorageTransaction,
   command: Omit<ApplyTopology, "removing" | "addingBack">,
-): Promise<Pick<ApplyTopology, "removing" | "addingBack">> {
-  if ((await readOutcome(tx, command.commandId)) !== undefined) return { removing: [], addingBack: [] };
+): Promise<
+  Result<Pick<ApplyTopology, "removing" | "addingBack">, Extract<ApplyRefusal, { code: "topology_start_unknown" }>>
+> {
+  if ((await readOutcome(tx, command.commandId)) !== undefined) return ok({ removing: [], addingBack: [] });
   const { model: topology } = await load(tx, Topology, command.topology);
-  return {
+  const { model: bindings } = await load(tx, RoleBindings, command.topology);
+  const admitted = topology.admits(bindings, command.appliedBy);
+  if (!admitted.ok && admitted.error.code === "topology_start_unknown") return err(admitted.error);
+  return ok({
     removing: topology.removedBy(command).map(({ id }) => id),
     addingBack: topology.addedBackBy(command).map(({ id }) => id),
-  };
+  });
 }
 
 /** Each position an apply's outcome retired, in its order: those its policy retired or terminated. */
