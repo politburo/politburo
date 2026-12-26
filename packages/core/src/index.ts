@@ -47,6 +47,7 @@ export {
   type ReceiptAcked,
   type ReceiptAckedPayload,
   type ReturnReason,
+  type SessionReturnReason,
 } from "./delivery/delivery.ts";
 export { type DeliveryId, deliveryId } from "./delivery-id/delivery-id.ts";
 export {

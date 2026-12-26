@@ -13,8 +13,11 @@ import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
 
 // `politburo send`: sends a message from the session, or with `--as-person`
-// from a person with the owner token, to a position or to the topology's
-// owners. The body comes from exactly one of an option, a
+// from a person with the owner token, to a position, to one session of a
+// position (with `--session`, #360), or to the topology's owners. Mail for
+// one session goes back to its sender if that session ends before it is
+// acked as done, receipt acked or not, so a reply reaches the session that
+// asked and no later one. The body comes from exactly one of an option, a
 // file or standard input, so a long or awkward body need not pass through a
 // shell's quoting, and it is sent exactly as given: nothing is trimmed and
 // nothing is re-encoded. A person whose token comes on standard input gives
@@ -24,6 +27,7 @@ const OPTIONS = {
   ...MAIL_OPTIONS,
   to: { type: "string" },
   "to-owners": { type: "boolean" },
+  session: { type: "string" },
   kind: { type: "string" },
   body: { type: "string" },
   "body-file": { type: "string" },
@@ -32,6 +36,15 @@ const OPTIONS = {
 
 /** The options the command parses, which its help is made from. */
 export const SEND_OPTIONS: Options = OPTIONS;
+
+/**
+ * What a send to one session is told when the server did not take a value
+ * in it. A server from before #360's part 5 takes no session as a
+ * recipient, and its strict schema refuses one as it refuses any value it
+ * does not know, so the sentence names that case first.
+ */
+export const SEND_SESSION_REQUEST_INVALID =
+  "The server did not take a value in the call, at the path shown: where that path is in to, it may run a version of Politburo from before sends to one session, so send to the position without --session; otherwise check the ids and options given.";
 
 export async function send(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
@@ -104,7 +117,12 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
     io.sleep,
   );
   if (result.kind !== "ok") {
-    return failMailCall(io, mailbox.value, { json, failure: result, rerun: "may_repeat" });
+    return failMailCall(io, mailbox.value, {
+      json,
+      failure: result,
+      rerun: "may_repeat",
+      ...(recipient.kind === "session" ? { sentences: { request_invalid: SEND_SESSION_REQUEST_INVALID } } : {}),
+    });
   }
   // Each run is a new command id, so a run again is a second message: the line says not to.
   // The id is the server's text, so it is shown with its control characters escaped (#293).
@@ -119,25 +137,70 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
   });
 }
 
+type Addressee = SendRequest["to"] | { readonly kind: "key"; readonly key: string };
+
 function addressee(values: {
   readonly to?: string | undefined;
   readonly "to-owners"?: boolean | undefined;
-}): Result<SendRequest["to"] | { readonly kind: "key"; readonly key: string }, UsageError> {
+  readonly session?: string | undefined;
+  readonly "as-person"?: boolean | undefined;
+}): Result<Addressee, UsageError> {
   const owners = values["to-owners"] === true;
   if ((values.to === undefined) === !owners) {
     return usage("Name the recipient once: --to <position> or --to-owners.");
   }
+  // A session is one session of a position, so it goes with --to alone.
+  if (owners && values.session !== undefined) {
+    return usage("--session names a session of the position --to names, so it does not go with --to-owners.");
+  }
   if (owners) return ok({ kind: "person_role", role: "owner" });
   const given = values.to ?? "";
+  // A generation counts the sessions of one position id, and a key an apply removed and added back names a new id
+  // whose first session is generation 1 again, so a key with a generation could reach a session that never asked.
+  // Told before the generation is read, since no generation goes with a key, whatever it is.
+  if (isPositionKey(given) && values.session !== undefined) {
+    return usage(sessionNeedsAnId(values["as-person"] === true ? "person" : "session"));
+  }
+  const generation = generationOf(values.session);
+  if (!generation.ok) return generation;
   if (isPositionKey(given)) {
     return given.length <= POSITION_KEY_MAX_LENGTH
       ? ok({ kind: "key", key: given })
       : usage(`--to takes a position key of at most ${POSITION_KEY_MAX_LENGTH} characters.`);
   }
   const position = positionId(given);
-  return position.ok
-    ? ok({ kind: "position", position: position.value })
-    : usage("--to takes a position key, such as app/workers-1, or its id: 1 to 64 ASCII letters, digits, '_' and '-'.");
+  if (!position.ok) {
+    return usage(
+      "--to takes a position key, such as app/workers-1, or its id: 1 to 64 ASCII letters, digits, '_' and '-'.",
+    );
+  }
+  return ok(
+    generation.value === undefined
+      ? { kind: "position", position: position.value }
+      : { kind: "session", position: position.value, generation: generation.value },
+  );
+}
+
+/**
+ * The id and the generation are safe together only when both come from one
+ * line: a generation held from an old message beside the id `positions` gives
+ * now could name a new position's session, if its key was removed and added
+ * back. A person lists positions with `positions --as-person`.
+ */
+function sessionNeedsAnId(caller: "session" | "person"): string {
+  const positions = caller === "person" ? "positions --as-person" : "positions";
+  return `--session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id and the generation from the same line: read's from: line for a reply, or a line of ${positions}.`;
+}
+
+// A session's generation, which read names beside a sender and positions beside each position it lists.
+function generationOf(given: string | undefined): Result<number | undefined, UsageError> {
+  if (given === undefined) return ok(undefined);
+  const generation = /^[1-9][0-9]*$/.test(given) ? Number(given) : Number.NaN;
+  return Number.isSafeInteger(generation)
+    ? ok(generation)
+    : usage(
+        "--session takes a session's generation, a whole number from 1, which read gives beside a sender and positions beside a position.",
+      );
 }
 
 /** The body from `--body`, `--body-file` or standard input, whichever was given, as UTF-8 text exactly. */

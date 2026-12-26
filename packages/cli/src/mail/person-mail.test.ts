@@ -263,6 +263,19 @@ describe("send --as-person", () => {
     printedIds.add(stored?.stream.id ?? "");
   });
 
+  it("sends to one session of a position with --session, as a session's send does (#360)", async () => {
+    const { world, worker, enrol } = await workspace();
+    await enrol();
+
+    const ran = await asAda(["send", "--to", worker, "--session", "1", "--body", "For this session alone."]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(bodyOf(callsTo("send")[0]).to).toEqual({ kind: "session", position: worker, generation: 1 });
+    const [stored] = (await world.log()).filter((event) => event.type === "MessageStored");
+    expect(stored?.payload).toMatchObject({ sender: { kind: "person", person: "ada" } });
+    printedIds.add(stored?.stream.id ?? "");
+  });
+
   it("takes the topology from --topology over POLITBURO_TOPOLOGY", async () => {
     const { worker } = await workspace();
 
@@ -311,6 +324,18 @@ describe("send --as-person", () => {
     expect([ran.exit, ran.stdout, ran.stdinRead, server.seen.length - before]).toEqual([EXIT.usage, "", false, 0]);
     expect(ran.stderr).toBe(
       "politburo: Standard input carries the owner token when POLITBURO_OWNER_TOKEN is unset: give the body by --body or --body-file.\n",
+    );
+  });
+
+  it("is a usage error, calling nothing, for --session beside a key, and names positions --as-person", async () => {
+    await workspace();
+    const before = server.seen.length;
+
+    const ran = await asAda(["send", "--to", "payments/worker", "--session", "1", "--body", "x"]);
+
+    expect([ran.exit, ran.stdout, server.seen.length - before]).toEqual([EXIT.usage, "", 0]);
+    expect(ran.stderr).toBe(
+      "politburo: --session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id and the generation from the same line: read's from: line for a reply, or a line of positions --as-person.\n",
     );
   });
 

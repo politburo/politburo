@@ -24,6 +24,7 @@ import { POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { INBOX_RECEIVES_MAX } from "./inbox.ts";
+import { SEND_SESSION_REQUEST_INVALID } from "./send.ts";
 
 // `politburo send`, `inbox`, `read` and `ack` run in-process against the
 // core over real HTTP on the loopback, with the fake host behind it. Each
@@ -497,6 +498,197 @@ describe("send", () => {
     expect(ran.stderr).toBe(
       `politburo: refused: message_sender_earlier_session\n${REFUSAL_SENTENCES.message_sender_earlier_session}\n`,
     );
+  });
+});
+
+describe("send --session (#360)", () => {
+  it("sends to one session of a position by its id, and the recipient's read names it with a to: line", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const first = await sent(lead, ["--to", worker.position, "--session", "1", "--body", "For you alone."]);
+    const second = await sent(lead, ["--to", worker.position, "--session", "1", "--body", "And this."]);
+
+    expect(callsTo("send").map((call) => bodyOf(call).to)).toEqual([
+      { kind: "session", position: worker.position, generation: 1 },
+      { kind: "session", position: worker.position, generation: 1 },
+    ]);
+    const deliveries = await inboxOf(worker);
+    expect(deliveries).toHaveLength(2);
+    const read = await worker.as(["read", deliveries[0] ?? ""]);
+    expect([read.exit, read.stderr]).toEqual([EXIT.ok, ""]);
+    expect(read.stdout).toBe(
+      `kind: direct\nfrom: payments/lead (position ${lead.position}, generation 1)\n` +
+        "to: the session of generation 1 alone; it goes back to its sender if that session ends before it is acked as done\n" +
+        "\nFor you alone.",
+    );
+    const json = await worker.as(["read", deliveries[1] ?? "", "--json"]);
+    expect(fetchedAnswer.parse(JSON.parse(json.stdout))).toMatchObject({
+      to: { kind: "session", generation: 1 },
+      body: "And this.",
+    });
+    expect([first, second].every((message) => message !== "")).toBe(true);
+  });
+
+  it("prints no to: line for mail sent to the position", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    await sent(lead, ["--to", worker.position, "--body", "For whoever holds it."]);
+
+    const [delivery] = await inboxOf(worker);
+    const read = await worker.as(["read", delivery ?? ""]);
+
+    expect(read.stdout).not.toContain("\nto: ");
+  });
+
+  it("is refused, with its sentence, for a session that no longer holds the position, and sends nothing", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    await enrol("payments/worker");
+    const later = await enrol("payments/worker", "worker-again");
+
+    const ran = await lead.as(["send", "--to", later.position, "--session", "1", "--body", "Too late."]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: refused: message_recipient_session_not_current\n${REFUSAL_SENTENCES.message_recipient_session_not_current}\n`,
+    );
+    expect(await inboxOf(later)).toEqual([]);
+  });
+
+  it("says a server that did not take the call may be from before sends to one session, and says so only with --session", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    // A server from before part 5 refuses the session member as its strict schema refuses any key it does not know.
+    interceptions.push((seen) =>
+      seen.path === "/w/acme/v1/send"
+        ? {
+            kind: "answer",
+            status: 400,
+            body: JSON.stringify({ error: { code: "request_invalid", path: ["to", "kind"] } }),
+          }
+        : undefined,
+    );
+
+    const toSession = await lead.as(["send", "--to", worker.position, "--session", "1", "--body", "x"]);
+    const toPosition = await lead.as(["send", "--to", worker.position, "--body", "x"]);
+
+    expect([toSession.exit, toSession.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: request_invalid {"path":["to","kind"]}\n${SEND_SESSION_REQUEST_INVALID}\n`,
+    ]);
+    expect([toPosition.exit, toPosition.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: request_invalid {"path":["to","kind"]}\n${REFUSAL_SENTENCES.request_invalid}\n`,
+    ]);
+  });
+
+  it("is a usage error, calling nothing, for a generation given wrongly, with a key or with --to-owners", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+    const cases: readonly (readonly [readonly string[], string])[] = [
+      [["--to-owners", "--session", "1"], "--session names a session of the position --to names"],
+      [["--to", worker.position, "--session", "0"], "--session takes a session's generation"],
+      [["--to", worker.position, "--session", "01"], "--session takes a session's generation"],
+      [["--to", worker.position, "--session", "+1"], "--session takes a session's generation"],
+      [["--to", worker.position, "--session", "1.5"], "--session takes a session's generation"],
+      [["--to", worker.position, "--session", "9007199254740992"], "--session takes a session's generation"],
+      [["--to", "payments/worker", "--session", "1"], "--session goes with the position's id in --to, not its key"],
+      // A key is told of first, since no generation goes with one, whatever it is.
+      [["--to", "payments/worker", "--session", "0"], "--session goes with the position's id in --to, not its key"],
+      [["--to", "payments/worker", "--session", "two"], "--session goes with the position's id in --to, not its key"],
+    ];
+
+    for (const [argv, message] of cases) {
+      const ran = await lead.as(["send", ...argv, "--body", "x"]);
+      expect([ran.exit, ran.stdout, ran.stdinRead]).toEqual([EXIT.usage, "", false]);
+      expect(ran.stderr).toContain(message);
+    }
+    expect(server.seen.length).toBe(before);
+  });
+
+  it("takes no key, since a key removed and added back names a new position whose first session is generation 1 again", async () => {
+    const { world, enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const old = await enrol("payments/worker");
+    const without = { ...TEAM, teams: { payments: { lead: { role: "lead" } } } };
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: nextId("apply"), topology: "build", baseVersion: 1, document: without },
+        ADA,
+      ),
+    );
+    expect((await old.as(["hand-over"])).exit).toBe(EXIT.ok);
+    const again = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: nextId("apply"), topology: "build", baseVersion: 2, document: TEAM },
+          ADA,
+        ),
+      ),
+    );
+    const added = again.positions.find((position) => position.key === "payments/worker")?.id ?? "";
+    expect(added).not.toBe(old.position);
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: nextId("issue"), topology: "build", position: added },
+          ADA,
+        ),
+      ),
+    );
+    secrets.add(issued.code);
+    printedIds.add(added);
+    const home = join(root, "worker-added");
+    const enrolled = await cli(home, ["enrol"], { env: { POLITBURO_ENROLMENT_CODE: issued.code } });
+    expect(enrolled.exit).toBe(EXIT.ok);
+    expect(stateIn(join(home, "sessions", "acme", `${added}.json`)).generation).toBe(1);
+    const before = callsTo("send").length;
+
+    const byOldId = await lead.as(["send", "--to", old.position, "--session", "1", "--body", "To the one who asked."]);
+    const byKey = await lead.as([
+      "send",
+      "--to",
+      "payments/worker",
+      "--session",
+      "1",
+      "--body",
+      "To the one who asked.",
+    ]);
+
+    expect([byOldId.exit, byOldId.stdout]).toEqual([EXIT.refused, ""]);
+    expect(byOldId.stderr).toContain("message_recipient_retired");
+    expect([byKey.exit, byKey.stdout, byKey.stderr]).toEqual([
+      EXIT.usage,
+      "",
+      "politburo: --session goes with the position's id in --to, not its key: a key removed and added back names a new position, whose first session is generation 1 again. Give the id and the generation from the same line: read's from: line for a reply, or a line of positions.\n",
+    ]);
+    expect(callsTo("send").length).toBe(before + 1);
+    const inbox = await cli(home, ["inbox"]);
+    expect(inbox.stdout).toBe("");
+  });
+
+  it("takes the largest safe generation, which the server then refuses as no current session", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+
+    const ran = await lead.as(["send", "--to", worker.position, "--session", "9007199254740991", "--body", "x"]);
+
+    expect(ran.stderr).toContain("message_recipient_session_not_current");
+    expect(bodyOf(callsTo("send")[0]).to).toEqual({
+      kind: "session",
+      position: worker.position,
+      generation: 9007199254740991,
+    });
   });
 });
 

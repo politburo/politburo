@@ -81,6 +81,11 @@ const SESSION_SECTIONS: readonly Section[] = [
     text: `  send      Send a message from the session, and print its id.
               --to <position> | --to-owners   The recipient: a position's key,
                                               such as app/workers-1, or its id.
+              --session <generation>          With --to and a position's id, never
+                                              its key: only the session of that
+                                              generation, as read names a sender's;
+                                              it comes back if that session ends
+                                              before it is acked as done.
               --kind direct|inform            Default: direct, or inform with --to-owners.
               --body <text> | --body-file <path>
                                               The body; standard input if neither.
@@ -110,12 +115,17 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["read"],
     text: `  read <delivery>
-            Print a message: kind, sender, reference, then the body. The
+            Print a message: kind, sender, to for mail sent to one session,
+            reference, then the body. The
             sender is named by its position's key, where the server gives it.
             A character of the body that would not show as sent is printed
             as an escape, on a terminal, a pipe or a file alike, and one
             line on standard error says how many; --json gives the text
             exactly.
+            Mail sent to one session alone has a "to:" line naming its
+            generation: it goes back to its sender if that session ends
+            before it is acked as done, so ack it as done once dealt with
+            or passed on.
   --ack     Then ack receipt, once the message is printed; a message that
             could not be printed is not acked, and one acked as done
             already is said to be so on standard error, but for --json.
@@ -149,6 +159,9 @@ const SESSION_SECTIONS: readonly Section[] = [
               --not-acked         Only those whose receipt no session
                                   acked and which did not come back.
               --before <cursor>   List those before it.
+            Mail sent to one session, with send --session, can still come
+            back once its receipt is acked, until that session acks it as
+            done, so --not-acked is no sign it is in hand.
 `,
   },
   {
@@ -244,7 +257,11 @@ const SESSION_SECTIONS: readonly Section[] = [
             receipt of goes back to its sender at the hand-over, or
             when that time passes; mail an earlier session acked does
             not, even if this one never did: deal with it, or tell
-            whoever directs you it is unfinished. Keep the listener
+            whoever directs you it is unfinished. Mail sent to this
+            session alone, which read shows with a "to:" line, goes
+            back at the hand-over, or when that time passes, unless
+            acked as done, receipt acked or not: ack it as done once
+            you have dealt with it or passed it on. Keep the listener
             armed until you run hand-over, and never again after; a
             later "draining:" line asks nothing more. A session that
             holds several positions gives each of these commands the
@@ -518,6 +535,8 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  send, read, fetch-return, ack --as-person
             Act on the person's own mailbox instead of a session's.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
+            A person's send takes --session too, beside a position's
+            id, with the generation positions --as-person gives for it.
             With the token on standard input, send's body comes from --body
             or --body-file.
 `,

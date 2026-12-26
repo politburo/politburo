@@ -467,6 +467,69 @@ describe("sent", () => {
     });
   });
 
+  it("names the session mail was sent to, and gives a session's reasons without a word of its receipt (#360)", async () => {
+    const { lead } = await enrolled();
+    const rows: readonly (readonly [string, string | undefined, string | undefined])[] = [
+      ["created", undefined, "payments/worker"],
+      ["returned", "session_replaced", "payments/worker"],
+      ["returned", "hand_over", "payments/worker"],
+      ["returned", "owner_ended", undefined],
+      ["returned", "drain_expired", "payments/worker"],
+      ["returned", "a_later_reason", "payments/worker"],
+    ];
+    intercept = (path) =>
+      path === "/w/acme/v1/list_sent"
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                sent: rows.map(([state, reason, key], index) => ({
+                  delivery: `d-${index}`,
+                  message: `m-${index}`,
+                  cursor: index + 1,
+                  kind: "direct",
+                  recipient: {
+                    kind: "position",
+                    position: "p-1",
+                    ...(key === undefined ? {} : { key }),
+                    generation: index + 1,
+                  },
+                  state,
+                  ...(reason === undefined ? {} : { reason }),
+                })),
+                more: false,
+              },
+            }),
+          }
+        : undefined;
+
+    const ran = await cli(lead.home, ["sent"]);
+
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: [
+        "d-0 m-0 to payments/worker, the session of generation 1 · not yet handed over",
+        "d-1 m-1 to payments/worker, the session of generation 2 · returned: a later session took its position before the session it was sent to was done with it",
+        "d-2 m-2 to payments/worker, the session of generation 3 · returned: its position handed over before the session it was sent to was done with it",
+        "d-3 m-3 to position p-1, the session of generation 4 · returned: an owner ended its position's drain before the session it was sent to was done with it",
+        "d-4 m-4 to payments/worker, the session of generation 5 · returned: its position's drain ran out of time before the session it was sent to was done with it",
+        "d-5 m-5 to payments/worker, the session of generation 6 · returned: a_later_reason",
+        "",
+      ].join("\n"),
+      stderr: "",
+    });
+  });
+
+  it("names the session a send --session went to, as the server lists it", async () => {
+    const { lead, worker } = await enrolled();
+    await send(lead, ["--to", worker.position, "--session", "1", "--body", "Only for you."]);
+
+    const ran = await cli(lead.home, ["sent"]);
+
+    expect(ran.stdout).toMatch(/ to payments\/worker, the session of generation 1 · not yet handed over\n$/);
+  });
+
   it("asks for the recipient's name, and names a position by its id when the server gives no key", async () => {
     const { lead, worker } = await enrolled();
     await send(lead, ["--to", worker.position, "--body", "Take the bug."]);

@@ -6,6 +6,7 @@ import {
   ok,
   type Result,
   type ReturnReason,
+  type SessionReturnReason,
   unreachable,
 } from "@politburo/core";
 import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
@@ -154,8 +155,11 @@ function line(delivery: Sent): string {
 // charter names people, in the plural.
 function recipient(to: Sent["recipient"]): string {
   switch (to.kind) {
-    case "position":
-      return to.key ?? `position ${to.position}`;
+    case "position": {
+      const position = to.key ?? `position ${to.position}`;
+      // Mail sent to one session of the position (#360), whose generation the server gives with no header.
+      return to.generation === undefined ? position : `${position}, the session of generation ${to.generation}`;
+    }
     case "person":
       return `the ${to.role}s`;
     default:
@@ -177,7 +181,7 @@ const SENT_STATES: { readonly [State in InboxState | "returned"]: string } = {
   returned: "returned",
 };
 
-/** Why a delivery came back: how its position's drain ended, or that it had no session, its receipt not acked. */
+/** Why a delivery to a position came back: how its position's drain ended, or that it had no session, its receipt not acked. */
 const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
   hand_over: "its position handed over with its receipt not acked",
   owner_ended: "an owner ended its position's drain with its receipt not acked",
@@ -185,9 +189,26 @@ const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
   drain_expired: "its position's drain ran out of time with its receipt not acked",
 };
 
+/**
+ * Why a delivery to one session came back (#360): that session ended before
+ * it was done with the message. Such mail goes back whether or not its
+ * receipt was acked, and the list does not say which, so the words make no
+ * claim about the receipt; `fetch-return` says it. Typed over the session's
+ * own reasons, so a reason the core adds for such mail asks for words here,
+ * as one added for a position's asks above.
+ */
+const SENT_SESSION_RETURN_REASONS: { readonly [Reason in SessionReturnReason]: string } = {
+  session_replaced: "a later session took its position before the session it was sent to was done with it",
+  hand_over: "its position handed over before the session it was sent to was done with it",
+  owner_ended: "an owner ended its position's drain before the session it was sent to was done with it",
+  drain_expired: "its position's drain ran out of time before the session it was sent to was done with it",
+};
+
 function state(delivery: Sent): string {
   const words = wordsFor(SENT_STATES, delivery.state);
-  return delivery.reason === undefined ? words : `${words}: ${wordsFor(SENT_RETURN_REASONS, delivery.reason)}`;
+  if (delivery.reason === undefined) return words;
+  const toSession = delivery.recipient.kind === "position" && delivery.recipient.generation !== undefined;
+  return `${words}: ${wordsFor(toSession ? SENT_SESSION_RETURN_REASONS : SENT_RETURN_REASONS, delivery.reason)}`;
 }
 
 // Read through `Object.hasOwn`, since the code is the server's and a plain index reaches the prototype.
