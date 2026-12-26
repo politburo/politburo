@@ -689,7 +689,8 @@ export class Delivery {
         }
         const { payload } = event;
         if (state.recipient.kind !== "position") {
-          throw new Error(`DeliveryReturned of a delivery in a person's mailbox, ${where(event)}`);
+          const mailbox = state.recipient.kind === "person" ? "a person's mailbox" : "one session's mailbox";
+          throw new Error(`DeliveryReturned of a delivery in ${mailbox}, ${where(event)}`);
         }
         if (
           !senderAsRecorded(payload.sender, state.sender) ||
@@ -793,6 +794,9 @@ function checkSessionKind(event: StoredEvent<ReceiptAcked | ProcessingAcked>, re
       break;
     case "session":
       if (generation === recipient.generation) return;
+      if (generation !== undefined) {
+        throw new Error(`${event.type} by another session than its delivery's recipient, ${where(event)}`);
+      }
       break;
     case "person":
       if (generation === undefined) return;

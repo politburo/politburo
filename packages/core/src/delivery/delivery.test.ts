@@ -768,18 +768,20 @@ describe("a delivery for one session of a position", () => {
   });
 
   it.each([
-    ["another session's generation", workerReceipt(1)],
-    ["no generation", ADA_RECEIPT],
-  ])("throws, in the fold, on a receipt with %s", (_name, receipt) => {
+    ["another session's generation", workerReceipt(1), "by another session than"],
+    ["no generation", ADA_RECEIPT, "by a session of another kind than"],
+  ])("throws, in the fold, on a receipt with %s", (_name, receipt, says) => {
     expect(() => deliveryOf(createdEvent(toWorkerSession()), handedOverIn(2), receipt)).toThrow(
-      "ReceiptAcked by a session of another kind than its delivery's recipient, in delivery/delivery-1 at stream version 3",
+      `ReceiptAcked ${says} its delivery's recipient, in delivery/delivery-1 at stream version 3`,
     );
   });
 
   it("throws, in the fold, on a processing ack from another session than its own", () => {
     expect(() =>
       deliveryOf(createdEvent(toWorkerSession(1)), handedOverIn(1), workerReceipt(1), workerProcessed(2)),
-    ).toThrow("ProcessingAcked by a session of another kind than its delivery's recipient");
+    ).toThrow(
+      "ProcessingAcked by another session than its delivery's recipient, in delivery/delivery-1 at stream version 4",
+    );
   });
 });
 
@@ -1031,6 +1033,12 @@ describe("the delivery's fold over returns", () => {
   it("throws on a return of a delivery in a person's mailbox", () => {
     expect(() => deliveryOf(createdEvent(), returned("owner_ended"))).toThrow(
       "DeliveryReturned of a delivery in a person's mailbox, in delivery/delivery-1 at stream version 2",
+    );
+  });
+
+  it("throws on a return of a delivery in one session's mailbox", () => {
+    expect(() => deliveryOf(createdEvent(toWorkerSession()), returned("owner_ended"))).toThrow(
+      "DeliveryReturned of a delivery in one session's mailbox, in delivery/delivery-1 at stream version 2",
     );
   });
 

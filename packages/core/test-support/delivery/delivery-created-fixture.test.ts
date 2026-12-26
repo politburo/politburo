@@ -114,6 +114,8 @@ describe("the stored DeliveryCreated v2", () => {
 
     await world.record([{ ...event, payload: { ...event.payload, recipient } }], recordedAt);
 
-    await expect(world.loadDelivery(made(deliveryId(fixture.stream.id)))).rejects.toThrow();
+    await expect(world.loadDelivery(made(deliveryId(fixture.stream.id)))).rejects.toThrow(
+      /Event DeliveryCreated v1 in delivery\/.+ does not parse:\n.+Expected 'position' \| 'person'\n.+at payload\.recipient\.kind$/,
+    );
   });
 });
