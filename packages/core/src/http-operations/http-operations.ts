@@ -999,7 +999,8 @@ export const fetchReturnRequest: z.ZodType<FetchReturnRequest> = fetchRequest;
  *
  * `generation` and `taken` are for a message sent to one session of the
  * recipient's position (#360): the session's generation, and whether it had
- * acked receipt before the message came back, given together. No server gives them yet; one
+ * acked receipt before the message came back, given together, and an
+ * answer with one alone does not read. No server gives them yet; one
  * that does gives them only to a request carrying `politburo-sessions: reads`,
  * and the CLI reads them from before then, so it is released first.
  */
@@ -1029,6 +1030,11 @@ export const fetchedReturnAnswer: z.ZodType<FetchedReturnAnswer> = answerObject(
   reason: z.string(),
   taken: z.boolean().exactOptional(),
   body: z.string(),
+}).refine((returned) => (returned.generation === undefined) === (returned.taken === undefined), {
+  // One without the other would print a line about the session with no word
+  // of its receipt, or of its receipt with no word of which session it was.
+  message: "generation and taken are given together or not at all",
+  path: ["taken"],
 });
 
 const fetchReturnRoute: Route<CallerRefusal | HandOverError> = route({

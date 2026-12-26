@@ -249,7 +249,7 @@ describe("read --ack while the position drains (#348)", () => {
   // its sender at the hand-over, and only the session can tell which it will
   // deal with.
   const NOT_ACKED =
-    "politburo: this position is being removed, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not. Ack receipt with ack <delivery> only of mail this session will deal with.\n";
+    "politburo: this position is being removed, so read --ack acked nothing. Mail whose receipt no session has acked goes back to its sender at the hand-over; mail acked before does not, unless it was sent to this session alone and is not acked as done. Ack receipt with ack <delivery> only of mail this session will deal with.\n";
 
   for (const json of [false, true]) {
     it(`prints the message, acks no receipt, and the message goes back at the hand-over${json ? ", with --json" : ""}`, async () => {
@@ -581,7 +581,7 @@ describe("a return", () => {
     );
   });
 
-  it("refuses an answer that names a generation no session holds (#360)", async () => {
+  it("prints a return to the session of generation 1, the first a position has (#360)", async () => {
     const { lead, worker } = await returnedToLead();
     const [returned] = await returnsOf(lead);
     if (returned === undefined) throw new Error("Nothing came back");
@@ -589,7 +589,7 @@ describe("a return", () => {
       delivery: returned.delivery,
       message: returned.message,
       recipient: worker.position,
-      generation: 0,
+      generation: 1,
       kind: "direct",
       sentAt: NOW,
       returnedAt: NOW,
@@ -600,9 +600,43 @@ describe("a return", () => {
 
     const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
 
-    expect(ran.exit).not.toBe(EXIT.ok);
-    expect(ran.stdout).toBe("");
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(`to: position ${worker.position}, the session of generation 1\n`);
   });
+
+  // A generation no session holds, and either key of a session's return
+  // without the other, would print a line that is untrue of the message.
+  for (const [name, part] of [
+    ["names a generation no session holds", { generation: 0, taken: true }],
+    ["names a session's generation with no word of its receipt", { generation: 4 }],
+    ["says a session had acked receipt without naming the session", { taken: true }],
+    ["says a session had not acked receipt without naming the session", { taken: false }],
+  ] as const) {
+    it(`refuses an answer that ${name}, as one this command does not read (#360)`, async () => {
+      const { lead, worker } = await returnedToLead();
+      const [returned] = await returnsOf(lead);
+      if (returned === undefined) throw new Error("Nothing came back");
+      proxy.answerOnce("fetch_return", {
+        delivery: returned.delivery,
+        message: returned.message,
+        recipient: worker.position,
+        kind: "direct",
+        sentAt: NOW,
+        returnedAt: NOW,
+        reason: "session_replaced",
+        body: "x",
+        ...part,
+      });
+
+      const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.fault,
+        "",
+        "politburo: the server failed: the server's answer is not one this command reads. Running the command again is safe.\n",
+      ]);
+    });
+  }
 
   it("sends that it reads mail to one session, which today's server passes over (#360)", async () => {
     const { lead } = await returnedToLead();
@@ -691,6 +725,11 @@ describe("a return", () => {
 
     expect([enrolled_.exit, enrolled_.stderr]).toEqual([EXIT.ok, ""]);
     expect(enrolled_.stdout).toContain(`${count} messages this session's position sent have come back; `);
+    // Why each came back is fetch-return's to say, since mail to one session may come back once acked (#360).
+    expect(enrolled_.stdout).toContain(
+      "Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again",
+    );
+    expect(enrolled_.stdout).not.toContain("said it had");
     expect(enrolled_.stdout).not.toContain("and more after them");
     for (const returned of returns) {
       expect(enrolled_.stdout).toContain(`returned: ${returned.delivery} ${returned.message} ${returned.cursor}: `);
