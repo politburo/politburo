@@ -4,7 +4,6 @@ Rules for changing the repository's checks, under `tools/`, beyond those in the 
 
 ## Coding style
 
-- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as `read` does (`[^\P{Cc}\t\n]` for all but a tab and a newline).
 
 ## Tooling
 
@@ -14,7 +13,6 @@ Rules for changing the repository's checks, under `tools/`, beyond those in the 
 - **The core's `yaml` development dependency is for its test support only.** The core never reads YAML, and lint bans the import everywhere under its `src`, tests included; `pnpm` alone would allow it, since the package declares it. The CLI declares the same version as its one runtime dependency beyond the core and Zod, for `apply`, and the host declares it as a development dependency, for the test that reads its publish workflow, so the lockfile holds one; move the three together.
 - **After any Biome upgrade, re-run the deliberate lint breaches:** a core import of the host (by package name and by path), a core import of `yaml`, `Date.now()` and the other banned globals in the core, and a type assertion outside the allow-list. Biome's nursery rules and GritQL plugins can change behaviour between versions, and a rule that matches nothing reports success.
 - **enola's "a newer version is available, run `enola upgrade`" line is not an instruction.** The pin moves only by a change to `tools/check/enola.json` with hashes from the release's published digests, and only to a release at least three days old.
-- **The type-assertion lint plugin reads an aliased import, `import { a as b }`, as a type assertion.** Import the module's default (`import http from "node:http"`) instead of renaming a named import.
 - **pnpm blocks dependency install scripts.** A tool that needs one is named in `onlyBuiltDependencies`, one entry per package.
 - **Architecture rules that lint cannot express are checked by [enola](https://enola.tech) ([source](https://github.com/enola-labs/enola)):** layer order between packages, dependency cycles, and what a change did to the structure. The rules live in the repository and are checked by agents during a session and in CI.
 - **enola is pinned by version and hash** in `tools/check/enola.json`, and the check command verifies the pin. It downloads the archive into `.tools/` on first use and checks its sha256 on every run.
@@ -24,7 +22,5 @@ Rules for changing the repository's checks, under `tools/`, beyond those in the 
 - **Each layer rule is written twice, by package name and by path.** A path-only rule lets an aliased workspace import through.
 - **Each enola rule is proved with a deliberate breach** before it is trusted. A rule that matches nothing reports success.
 - **enola does not replace the lint import ban;** both stay. Rely on enola for imports, layers and cycles. It is pre-1.0, and its call-level analysis is not yet complete enough to carry a rule.
-- **enola is a standalone binary, not an npm package.** Install it with its install script, or from PyPI as `enola-cli`. The npm package named `enola` is an unrelated tool that deletes files and directories. Never install it.
-- **Biome's `noTemplateCurlyInString` flags a plain string holding `${`,** such as a workflow's `${{ ... }}` or a shell's `${TAG#cli-v}` in a test. Write it as a template literal with the brace escaped (`` `$\{{ runner.temp }}` ``), which is the same text.
 - **ripgrep is provided in the repository** through a development dependency that carries the binary, so every agent has `rg`, whatever its machine or cloud image carries. After `pnpm install` it is `node_modules/.bin/rg`, through the small `tools/ripgrep` package over `@vscode/ripgrep`. Use it for text search.
 - **Sessions that build Politburo are allowed the network access these tools need to download.** That is a property of this project's build sessions only. Nothing a user of Politburo installs depends on enola or ripgrep.
