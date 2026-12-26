@@ -62,6 +62,7 @@ The dry run needs no account. When it worked, it ends:
 Your Worker has access to the following bindings:
 Binding                                          Resource                  
 env.WORKSPACE (WorkspaceObject)                  Durable Object            
+env.DIRECTORY (DirectoryObject)                  Durable Object            
 env.OWNER_PERSON_ID ("owner")                    Environment Variable      
 env.RECEIVE_HOLD_LIMIT_MS ("50000")              Environment Variable      
 

@@ -1,3 +1,4 @@
+import type { DirectoryObject } from "./directory-object/directory-object.ts";
 import type { WorkspaceObject } from "./workspace-object/workspace-object.ts";
 
 // The bindings the Worker is given: those wrangler.jsonc declares, and
@@ -10,6 +11,8 @@ declare global {
   namespace Cloudflare {
     interface Env {
       readonly WORKSPACE: DurableObjectNamespace<WorkspaceObject>;
+      /** The deployment's directory of its people (#420). Absent where a deployment's own configuration lacks the class: the Worker works as it did before there was one, and tells the owner it is missing. */
+      readonly DIRECTORY?: DurableObjectNamespace<DirectoryObject>;
       /** Secret. The owner's credential, presented as `Authorization: Owner <token>`; 32 bytes or more. Absent: nobody is the owner. */
       readonly OWNER_TOKEN?: string;
       /** Setting. The person id the owner token identifies, in every workspace. */

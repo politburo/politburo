@@ -1,3 +1,4 @@
+import { directoryMissingFor, withDirectoryMissing } from "../directory-told/directory-told.ts";
 import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answer.ts";
 import { hostVersionFor, withHostVersion } from "../host-version/host-version.ts";
 import { callObject } from "../object-call/object-call.ts";
@@ -28,18 +29,22 @@ const PATH = /^\/w\/(?<workspace>[^/]+)(?<core>\/v1\/.*)$/;
  * An answer to the owner says which version of the host gave it, when the
  * deployment names one (`hostVersionFor`). That is judged before the object
  * is called, so a fault met there is logged and answered 500, as the object
- * answers one, with nothing stored.
+ * answers one, with nothing stored. So is whether the owner is told the
+ * deployment has no directory (`directoryMissingFor`): the Worker works
+ * without the binding, and a request goes on as it did before there was one.
  */
 export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Response> } = {
   async fetch(request, env) {
     let version: string | undefined;
+    let directoryMissing: boolean;
     try {
       version = await hostVersionFor({ request, env });
+      directoryMissing = await directoryMissingFor({ request, env });
     } catch (error) {
       logFault("the Worker", error);
       return faultResponse();
     }
-    return withHostVersion(await route(request, env), version);
+    return withDirectoryMissing(withHostVersion(await route(request, env), version), directoryMissing);
   },
 };
 

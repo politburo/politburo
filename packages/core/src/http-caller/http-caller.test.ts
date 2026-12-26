@@ -133,6 +133,9 @@ describe("a route that takes a person", () => {
   it.each([
     ["a start the contract does not name", { startsTopology: "maybe", makesWorkspaces: "no" }],
     ["a making the contract does not name", { startsTopology: "yes", makesWorkspaces: "unknown" }],
+    // `Object.hasOwn` reads a key as text, so a list of one named value would pass a lookup alone.
+    ["a start given as a list", { startsTopology: ["yes"], makesWorkspaces: "no" }],
+    ["a making given as a list", { startsTopology: "yes", makesWorkspaces: ["yes"] }],
   ])("treats a standing with %s as a fault in the host", async (_name, standing) => {
     world.host.identity.signIn("broken-credential", "ada");
     // The contract's type refuses these values, so they come through JSON as a host's answer would.

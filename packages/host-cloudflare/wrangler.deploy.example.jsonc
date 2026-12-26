@@ -8,7 +8,8 @@
 // no `main` and may sit anywhere. Everything below the line marked "kept equal"
 // must stay equal to wrangler.jsonc, which the tests use; a test checks that
 // this example does. When wrangler.jsonc gains a migration, every deployment's
-// file gains it too, before the next deploy.
+// file gains it too, with the binding that comes with it, before the next
+// deploy.
 //
 // The secrets are not here, and never in any file: set OWNER_TOKEN,
 // DEPLOYMENT_SECRET and, to tell a person of unattended mail,
@@ -45,7 +46,13 @@
   // Kept equal to wrangler.jsonc.
   "compatibility_date": "2026-12-01",
   "durable_objects": {
-    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
+    "bindings": [
+      { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+      { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] }
+  ]
 }

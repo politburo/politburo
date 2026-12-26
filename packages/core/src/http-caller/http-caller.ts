@@ -391,10 +391,16 @@ function copiedPerson(caller: PersonCaller): PersonCaller {
   const { id, standing } = caller;
   if (standing === undefined) return { kind: "person", id };
   const { startsTopology, makesWorkspaces } = standing;
-  if (!Object.hasOwn(STARTS, startsTopology) || !Object.hasOwn(MAKES, makesWorkspaces)) {
+  if (!named(STARTS, startsTopology) || !named(MAKES, makesWorkspaces)) {
     throw new Error("The host's identity gave a person a standing the contract does not name");
   }
   return { kind: "person", id, standing: { startsTopology, makesWorkspaces } };
+}
+
+// A value the record names. The type test comes first, since `Object.hasOwn`
+// reads its key as text and would find `["yes"]` as `"yes"`.
+function named(record: Readonly<Record<string, true>>, value: unknown): boolean {
+  return typeof value === "string" && Object.hasOwn(record, value);
 }
 
 // Records over each union, so the compiler asks for a value the contract adds.

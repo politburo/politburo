@@ -41,6 +41,15 @@ describe("the deployment's configuration", () => {
     expect(Object.hasOwn(example, "main")).toBe(false);
   });
 
+  it("keeps each released migration as it was, and the directory's as the next tag (#420)", () => {
+    // Wrangler sends only the migrations after the tag a Worker already has and never compares those before it,
+    // so an edit to a released tag is passed over without a word: a new class is a new tag after the last.
+    expect(raw("wrangler.jsonc").migrations).toEqual([
+      { tag: "v1", new_sqlite_classes: ["WorkspaceObject"] },
+      { tag: "v2", new_sqlite_classes: ["DirectoryObject"] },
+    ]);
+  });
+
   it("names only example.org, and holds no account and no secret", () => {
     const example = raw("wrangler.deploy.example.jsonc");
 
@@ -79,6 +88,7 @@ describe("the deployment's configuration", () => {
     expect(printed).toContain("--dry-run: exiting now.");
     expect(code).toBe(0);
     expect(printed).toMatch(/env\.WORKSPACE \(WorkspaceObject\)\s+Durable Object/);
+    expect(printed).toMatch(/env\.DIRECTORY \(DirectoryObject\)\s+Durable Object/);
     expect(printed).toMatch(/env\.OWNER_PERSON_ID \("owner"\)\s+Environment Variable/);
     expect(existsSync(join(out, "index.js"))).toBe(true);
   }, 60_000);

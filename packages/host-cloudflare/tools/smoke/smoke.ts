@@ -25,6 +25,8 @@
 // It prints a record to paste into a pull request: each step, its result, how
 // long it took, and each answer's status and error code. It never prints a
 // token, a code, the owner token or the base URL, which names a deployment.
+// What the Worker tells the owner alone, such as a missing directory, goes to
+// standard error and not into the record.
 // It stops at the first step that fails, says which, and exits 1; it exits 2
 // without a request when a setting is missing or malformed. Each run uses a
 // new topology and new command ids, so it can run again in the same
@@ -49,6 +51,11 @@ const NAMES = ["POLITBURO_BASE_URL", "POLITBURO_WORKSPACE", "POLITBURO_OWNER_TOK
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
+}
+
+// What the Worker told the owner alone goes to standard error, so the record on standard output can be pasted as it is.
+function tellOwner(line: string): void {
+  process.stderr.write(`\nFor you alone, not part of the record: ${line}\n`);
 }
 
 function settings(): { readonly baseUrl: string; readonly workspace: string; readonly ownerToken: string } | string {
@@ -94,5 +101,5 @@ if (typeof given === "string") {
   print(`Smoke run not started: ${given}`);
   process.exitCode = 2;
 } else {
-  process.exitCode = (await runSmoke({ ...given, fetch, print })) === "passed" ? 0 : 1;
+  process.exitCode = (await runSmoke({ ...given, fetch, print, tellOwner })) === "passed" ? 0 : 1;
 }

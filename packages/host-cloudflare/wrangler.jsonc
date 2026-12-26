@@ -35,8 +35,18 @@
   // held receive whose listener has gone. Keep the date at or after it.
   "compatibility_date": "2026-12-01",
   "durable_objects": {
-    "bindings": [{ "name": "WORKSPACE", "class_name": "WorkspaceObject" }]
+    "bindings": [
+      { "name": "WORKSPACE", "class_name": "WorkspaceObject" },
+      { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+    ]
   },
-  // One Durable Object class per workspace, backed by its built-in SQLite.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] }]
+  // One Durable Object class per workspace, and one more for the whole
+  // deployment's directory of its people (#420), each backed by its
+  // built-in SQLite. A released migration is never edited: a new class is a
+  // new tag, which every deployment's own file gains before its next deploy,
+  // with the binding that comes with it.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["WorkspaceObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] }
+  ]
 }

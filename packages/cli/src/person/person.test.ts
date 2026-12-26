@@ -344,6 +344,28 @@ describe("apply", () => {
     expect(waited.stderr).not.toContain("may have been applied");
   });
 
+  it("does not call a re-run safe when a --fresh try between two waits was applied and its answer lost", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    let tries = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/apply_topology")) return undefined;
+      tries += 1;
+      return tries === 2
+        ? { kind: "lose" }
+        : { kind: "answer", status: 503, body: JSON.stringify({ error: { code: "topology_start_unknown" } }) };
+    });
+
+    const waited = await cli(["apply", path, "--fresh"]);
+
+    const applies = (await server.world("acme").log()).filter((event) => event.type === "TopologyApplied");
+    expect(applies).toHaveLength(1);
+    expect(tries).toBe(3);
+    expect(waited.exit).toBe(EXIT.fault);
+    expect(waited.stderr).not.toContain("Running the command again is safe.");
+    expect(waited.stderr).not.toContain("stored nothing");
+    expect(waited.stderr).toContain("The apply may have been applied");
+  });
+
   it("does not call a re-run safe when a --fresh try before the wait was applied and its answer lost", async () => {
     const path = file("team.yaml", YAML_TEAM);
     let tries = 0;

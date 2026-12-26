@@ -1,5 +1,4 @@
-import { Secret } from "@politburo/core";
-import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
+import { isOwnerRequest } from "../owner-identity/owner-identity.ts";
 import { isReleaseVersion } from "../release-version/release-version.ts";
 
 /** The response header that tells the owner which version of the host answered (#375). */
@@ -33,17 +32,10 @@ export async function hostVersionFor(given: {
   readonly request: Request;
   readonly env: Cloudflare.Env;
 }): Promise<string | undefined> {
-  const { request, env } = given;
-  const version = env.HOST_VERSION;
+  const version = given.env.HOST_VERSION;
   if (version === undefined) return undefined;
-  const identity = new OwnerIdentity({
-    token: env.OWNER_TOKEN === undefined ? undefined : new Secret(env.OWNER_TOKEN),
-    personId: env.OWNER_PERSON_ID,
-  });
   // A set-up that identifies nobody tells nobody; the object meets the same fault where it asks (see above).
-  if (!identity.setUp().ok) return undefined;
-  const caller = await identity.identify(request);
-  if (caller.kind !== "person") return undefined;
+  if (!(await isOwnerRequest(given))) return undefined;
   if (!isReleaseVersion(version))
     throw new Error("HOST_VERSION is not a release's version: the owner cannot be told it");
   return version;

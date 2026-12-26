@@ -2,8 +2,10 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { instant, runDue, type Telling } from "@politburo/core";
 import { describe, expect, it } from "vitest";
+import { DIRECTORY_HEADER, DIRECTORY_MISSING } from "../../src/directory-told/directory-told.ts";
 import { ObjectWake } from "../../src/object-wake/object-wake.ts";
-import { runSmoke, type SmokeFetch } from "./smoke-run.ts";
+import { worker } from "../../src/worker/worker.ts";
+import { DIRECTORY_HEADER_READ, DIRECTORY_MISSING_NOTE, runSmoke, type SmokeFetch } from "./smoke-run.ts";
 
 // The smoke run's steps in the Workers runtime, against a real Durable Object:
 // its `fetch` is the Worker's own default export, so a request and its
@@ -98,8 +100,50 @@ function setClock(roundTrip: number): SetClock {
   };
 }
 
+/**
+ * Which deployment the run meets: the test configuration's, or one whose own
+ * configuration lacks the directory's class (#420), which is the Worker given
+ * an `env` with no `DIRECTORY` binding.
+ */
+type Deployment = "configured" | "no_directory";
+
+const { DIRECTORY: _directory, ...withoutDirectory } = env;
+
+function fetchFrom(deployment: Deployment, request: Request): Promise<Response> {
+  switch (deployment) {
+    case "configured":
+      return exports.default.fetch(request);
+    case "no_directory":
+      return calledDirectly(request);
+    default:
+      return unreachableDeployment(deployment);
+  }
+}
+
+/**
+ * The Worker called as a function, as `exports.default.fetch` calls it but
+ * with an `env` of the test's own. A client's fetch ends at its abort, while
+ * a call to the function would wait for the Worker's answer, which the
+ * Worker gives once the object's call is cut off: the call ends at the abort
+ * here too, so the disconnect is the client's going away, as over the
+ * platform's own fetch.
+ */
+function calledDirectly(request: Request): Promise<Response> {
+  const signal = request.signal;
+  return new Promise((resolve, reject) => {
+    const away = (): void => reject(new DOMException("The client went away", "AbortError"));
+    if (signal.aborted) return away();
+    signal.addEventListener("abort", away, { once: true });
+    worker.fetch(request, withoutDirectory).then(resolve, reject);
+  });
+}
+
+function unreachableDeployment(deployment: never): never {
+  throw new Error(`No such deployment: ${String(deployment)}`);
+}
+
 /** The run's `fetch`: the Worker's default export, keeping each answer's text, with one answer changed if asked. */
-function through(answers: string[], change: Change | undefined): SmokeFetch {
+function through(answers: string[], change: Change | undefined, deployment: Deployment): SmokeFetch {
   let count = 0;
   const hold = { open: false };
   return async (url, init) => {
@@ -113,7 +157,7 @@ function through(answers: string[], change: Change | undefined): SmokeFetch {
     }
     if (change?.kind === "no_disconnect" && change.index === index) return withoutDisconnect(url, init, hold);
     const sent = change?.kind === "unheld" && change.index === index ? unheld(init) : init;
-    const response = await exports.default.fetch(new Request(url, sent));
+    const response = await fetchFrom(deployment, new Request(url, sent));
     const text = await response.text();
     answers.push(text);
     if (change?.kind === "rewrite" && change.index === index) {
@@ -164,25 +208,46 @@ function slices(secret: string): readonly string[] {
   return [secret, secret.slice(0, 12), secret.slice(-12)];
 }
 
-type Ran = { readonly outcome: string; readonly out: string; readonly answers: readonly string[] };
+type Ran = {
+  readonly outcome: string;
+  readonly out: string;
+  readonly told: readonly string[];
+  /** Both streams in the order they were written, as a terminal shows them. */
+  readonly shown: readonly string[];
+  readonly answers: readonly string[];
+};
 
 async function smoke(
   workspace: string,
-  options: { readonly change?: Change; readonly pauseMs?: number; readonly clock?: SetClock } = {},
+  options: {
+    readonly change?: Change;
+    readonly pauseMs?: number;
+    readonly clock?: SetClock;
+    readonly deployment?: Deployment;
+  } = {},
 ): Promise<Ran> {
   const answers: string[] = [];
   const lines: string[] = [];
+  const told: string[] = [];
+  const shown: string[] = [];
   const clock = options.clock ?? setClock(0);
   const outcome = await runSmoke({
-    fetch: clock.fetch(through(answers, options.change)),
+    fetch: clock.fetch(through(answers, options.change, options.deployment ?? "configured")),
     now: clock.now,
     baseUrl: `${ORIGIN}/`,
     workspace,
     ownerToken: OWNER_TOKEN,
-    print: (line) => lines.push(line),
+    print: (line) => {
+      lines.push(line);
+      shown.push(line);
+    },
+    tellOwner: (line) => {
+      told.push(line);
+      shown.push(line);
+    },
     ...(options.pauseMs === undefined ? {} : { pauseMs: options.pauseMs }),
   });
-  return { outcome, out: lines.join("\n"), answers };
+  return { outcome, out: lines.join("\n"), told, shown, answers };
 }
 
 function rows(out: string): readonly string[] {
@@ -269,6 +334,48 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
       for (const part of slices(secret)) expect(out).not.toContain(part);
     }
   }, 30_000);
+
+  it("passes every step on a deployment with no directory, and tells its owner apart from the record what to add", async () => {
+    const { outcome, out, told, shown } = await smoke("smoke-no-directory", {
+      pauseMs: QUICK_PAUSE_MS,
+      deployment: "no_directory",
+    });
+
+    expect(outcome).toBe("passed");
+    expect(out).toContain("All 20 steps passed.");
+    expect(told).toEqual([DIRECTORY_MISSING_NOTE]);
+    // After the record's last line, so a person selecting the record on a terminal leaves it out.
+    expect(shown.at(-1)).toBe(DIRECTORY_MISSING_NOTE);
+    // The record is pasted into a public pull request, and the header is the owner's alone.
+    expect(out).not.toContain("DIRECTORY");
+    expect(DIRECTORY_MISSING_NOTE).toContain('{ "name": "DIRECTORY", "class_name": "DirectoryObject" }');
+    expect(DIRECTORY_MISSING_NOTE).toContain('{ "tag": "v2", "new_sqlite_classes": ["DirectoryObject"] }');
+  }, 30_000);
+
+  it("says nothing of the directory on a deployment that has it", async () => {
+    const { out, told } = await smoke("smoke-directory-held", { pauseMs: QUICK_PAUSE_MS });
+
+    expect(told).toEqual([]);
+    expect(out).not.toContain("DIRECTORY");
+  }, 30_000);
+
+  it("says the directory is missing when a run stops early, since nothing else shows it", async () => {
+    const { outcome, out, told, shown } = await smoke("smoke-no-directory-stops", {
+      pauseMs: QUICK_PAUSE_MS,
+      deployment: "no_directory",
+      change: { kind: "fault", index: 1 },
+    });
+
+    expect(outcome).toBe("failed");
+    expect(told).toEqual([DIRECTORY_MISSING_NOTE]);
+    expect(shown.at(-1)).toBe(DIRECTORY_MISSING_NOTE);
+    expect(out).not.toContain("DIRECTORY");
+  }, 30_000);
+
+  it("reads the header the Worker names", () => {
+    // The run keeps its own copy, since it runs in Node as well, where the Worker's source is not loaded.
+    expect([DIRECTORY_HEADER_READ, "missing"]).toEqual([DIRECTORY_HEADER, DIRECTORY_MISSING]);
+  });
 
   it("runs again in the same workspace, under a new topology and new command ids", async () => {
     await smoke("smoke-again", { pauseMs: QUICK_PAUSE_MS });
