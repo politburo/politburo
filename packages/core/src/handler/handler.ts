@@ -64,6 +64,33 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
     tx: StorageTransaction,
     written: { readonly command: C; readonly context: CallContext; readonly events: readonly StoredEvent[] },
   ): Promise<void>;
+  /**
+   * Judges again, on a retry, the role a person's command needs, which may
+   * have been taken away since the command was first handled (#408). `handle`
+   * calls it with the retried command before giving back a stored outcome,
+   * loading only the streams the command declares, and gives back its refusal
+   * instead, stored nowhere, so the outcome waits for a retry by one who holds
+   * the role again. It refuses as the decision refuses a new command of one
+   * who lacks the role. A first call never runs it, since the decision judges
+   * the same. Every handler a person's route runs has one, as the test over
+   * the person's routes in `http-operations` asks; a session's retries are
+   * judged by its token, so a session's command passes.
+   *
+   * It is given the events the first command appended, none for a refusal,
+   * and throws when they are of another topology than the retry names, since
+   * the role it judges is the retry's: a command id reused for another
+   * command is a bug in the caller, as the operations' own checks of a
+   * retry's issuer say. An enrolment code's or a role invite's handler cannot
+   * read the topology the first was issued in from the streams the retry
+   * names, so its operation judges that once the stored outcome is read,
+   * giving the first back while the person owns that topology too, and
+   * refusing as a new command there would be once they do not. A handler needs no such check where no such retry
+   * can be given back more than a new command: the drain's end keeps the
+   * topology in its command id's scope, so a retry naming another is a new
+   * command, and an ack's delivery names no topology, so a person's ack
+   * naming another is judged there as a new ack would be.
+   */
+  judgeRetry?(models: ModelLoader, command: C, earlier: readonly StoredEvent[]): Promise<Result<void, E>>;
 }
 
 /**
@@ -277,11 +304,19 @@ async function replay<C extends Command, E extends DomainError & JsonObject>(
     );
   }
   const { outcome } = earlier;
+  const events =
+    outcome.kind === "events"
+      ? await readLog(tx, { after: outcome.first - 1, limit: outcome.last - outcome.first + 1 })
+      : [];
+  if (handler.judgeRetry !== undefined) {
+    const access = new StreamAccess(tx, handler.name, handler.streams(command));
+    const judged = await handler.judgeRetry(access, command, events);
+    if (!judged.ok) return err(parseError(handler, judged.error, "returned"));
+  }
   switch (outcome.kind) {
     case "events":
-      return ok(await readLog(tx, { after: outcome.first - 1, limit: outcome.last - outcome.first + 1 }));
     case "no_events":
-      return ok([]);
+      return ok(events);
     case "error":
       return err(parseError(handler, outcome.error, "stored"));
     default:
@@ -305,6 +340,24 @@ function parseError<C extends Command, E extends DomainError & JsonObject>(
     throw new Error(`The ${which} error of ${handler.name} does not parse:\n${z.prettifyError(parsed.error)}`);
   }
   return parsed.data;
+}
+
+/**
+ * Throws when a retry is not the command whose events it is given, `first`
+ * being whether the first of them is what the retry would make: of the
+ * topology the retry names, where the event says it, since the role a
+ * retry's judgement asks for is the one the retry names. No events, as for a
+ * refusal, pass, since a refusal gives no one anything the first did not.
+ */
+export function sameCommandRetried(
+  retry: { readonly handler: string; readonly command: Command },
+  events: readonly StoredEvent[],
+  first: (event: StoredEvent) => boolean,
+): void {
+  const [event] = events;
+  if (event !== undefined && !first(event)) {
+    throw new Error(`Command id ${retry.command.commandId} was handled by ${retry.handler} for another command`);
+  }
 }
 
 // The events of one command are consecutive in the log: see CommandOutcome.

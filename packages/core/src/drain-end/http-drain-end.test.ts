@@ -284,6 +284,10 @@ describe("an owner's end of a drain", () => {
   it("under a command id handled for another person, throws, whether the first was refused or not", async () => {
     await endDrainDirect(worker.position, "bea", "end-refused");
     await endDrainDirect(worker.position, "ada", "end-done");
+    // Both owners at the retries, so neither is refused as one who is not (#408) before the check of who it was for.
+    expect(
+      await world.post("bind_role", { commandId: "bind", topology: "build", person: "bea", role: "owner" }, ADA),
+    ).toMatchObject({ status: 200 });
 
     await expect(endDrainDirect(worker.position, "ada", "end-refused")).rejects.toThrow();
     await expect(endDrainDirect(worker.position, "bea", "end-done")).rejects.toThrow();

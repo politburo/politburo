@@ -302,6 +302,13 @@ const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
     const decided = delivery.ackReceipt(command, reading, context);
     return decided.ok ? decided : err({ ...decided.error, caller: command.caller, delivery: command.delivery });
   },
+  // A session's retry is judged by its token; a person's by whether they still hold a role in the topology.
+  async judgeRetry(models, command) {
+    if (command.caller.kind !== "person") return ok(undefined);
+    const reading = await readCaller(models, { caller: command.caller, topology: command.topology });
+    const judged = judgeCaller({ caller: command.caller, topology: command.topology, reading });
+    return judged.ok ? judged : err({ ...judged.error, caller: command.caller, delivery: command.delivery });
+  },
 };
 
 /** Thin, as acking receipt is. */
@@ -318,6 +325,12 @@ const ackProcessingHandler: Handler<AckProcessing, ProcessingAckRefusal> = {
     const decided = delivery.ackProcessing(command, reading, context);
     if (decided.ok) return decided;
     return err({ ...decided.error, caller: command.caller, delivery: command.delivery });
+  },
+  async judgeRetry(models, command) {
+    if (command.caller.kind !== "person") return ok(undefined);
+    const reading = await readCaller(models, { caller: command.caller, topology: command.topology });
+    const judged = judgeCaller({ caller: command.caller, topology: command.topology, reading });
+    return judged.ok ? judged : err({ ...judged.error, caller: command.caller, delivery: command.delivery });
   },
 };
 

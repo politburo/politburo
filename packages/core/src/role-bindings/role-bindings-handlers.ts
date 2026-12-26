@@ -1,4 +1,6 @@
-import type { Handler } from "../handler/handler.ts";
+import { type Handler, sameCommandRetried } from "../handler/handler.ts";
+import { parseEvent } from "../model/model.ts";
+import { err, ok } from "../result/result.ts";
 import {
   type BindRole,
   RoleBindings,
@@ -22,6 +24,11 @@ export const bindRole: Handler<BindRole, RoleBindingsError> = {
     const { model } = await models.load(RoleBindings, command.topology);
     return model.bind(command, context);
   },
+  async judgeRetry(models, command, earlier) {
+    sameCommandRetried({ handler: "BindRole", command }, earlier, (event) => event.stream.id === command.topology);
+    const { model } = await models.load(RoleBindings, command.topology);
+    return model.holds(command.boundBy.id, "owner") ? ok(undefined) : err({ code: "role_binding_not_owner" });
+  },
 };
 
 export const unbindRole: Handler<UnbindRole, RoleBindingsError> = {
@@ -34,5 +41,21 @@ export const unbindRole: Handler<UnbindRole, RoleBindingsError> = {
   async decide(models, command, context) {
     const { model } = await models.load(RoleBindings, command.topology);
     return model.unbind(command, context);
+  },
+  async judgeRetry(models, command, earlier) {
+    sameCommandRetried({ handler: "UnbindRole", command }, earlier, (event) => event.stream.id === command.topology);
+    // An owner may unbind their own role while another owner remains, and the command retried is then what took it
+    // away: they held it when it was judged, and the stored answer is theirs.
+    const ownRoleTaken = earlier.some((event) => {
+      const unbound = parseEvent(RoleBindings, event);
+      return (
+        unbound.type === "RoleUnbound" &&
+        unbound.payload.person === command.unboundBy.id &&
+        unbound.payload.role === "owner"
+      );
+    });
+    if (ownRoleTaken) return ok(undefined);
+    const { model } = await models.load(RoleBindings, command.topology);
+    return model.holds(command.unboundBy.id, "owner") ? ok(undefined) : err({ code: "role_binding_not_owner" });
   },
 };

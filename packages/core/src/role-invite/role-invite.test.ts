@@ -226,6 +226,15 @@ describe("issuing an invite", () => {
     expect(await world.log()).toHaveLength(length);
   });
 
+  it("refuses a retry by another issuer who does not own the topology, as a new command of theirs", async () => {
+    await issued();
+    const length = (await world.log()).length;
+
+    const again = await world.issue(issue({ issuedBy: { kind: "person", id: "bea" } }), counting(5_000, "bea"));
+    expect(again.ok ? undefined : again.error.code).toBe("role_invite_not_owner");
+    expect(await world.log()).toHaveLength(length);
+  });
+
   it("throws on a retry by another issuer, for an invite or a refusal alike", async () => {
     await issued();
     await world.given(firstOwnerBound("bea"));
