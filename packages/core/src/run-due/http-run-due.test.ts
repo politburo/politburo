@@ -662,10 +662,10 @@ describe("the alarm's call over a mark of a kind it does not know", () => {
   });
 });
 
-// A binding marks `session_returns` once mail can be sent to one session
-// (#360, part 4). This server knows the kind before any server writes it, so a
-// rollback to here reads the row, runs every other mark, and keeps the row,
-// moved a retry on, for the server that knows its work.
+// A binding over an earlier session's open mail marks `session_returns`
+// (#360, part 4), and the alarm runs that mark's work beside every other's:
+// it returns the earlier sessions' mail and takes the mark away once a look
+// finds none left.
 describe("the alarm's call over a session's returns beside a drain's", () => {
   // The hand-over's own returns take the last session's mail back, so the
   // look that follows finds none sent to a session before it (#360, part 4).

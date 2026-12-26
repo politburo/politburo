@@ -183,7 +183,8 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
       case "ProcessingAcked":
         await updateState(tx, { delivery: event.stream.id, to: "done" });
         return;
-      // From created or handed over, the only states the delivery returns from.
+      // From created, handed over or, for a session's mail, receipt acked: the
+      // states the delivery returns from.
       case "DeliveryReturned":
         await updateState(tx, { delivery: event.stream.id, to: "returned" });
         await insertReturn(tx, event);
@@ -211,8 +212,8 @@ export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<Inbo
 
 // A returned delivery is the sender's to hear of, not the recipient's to
 // read: every read of a mailbox passes over it. Only a retired position's
-// mail is returned, and no session of one is let read, so this changes no
-// answer a caller can get; an owner's count of unread mail names the states
+// mail, and mail to a session a later binding replaced, is returned, and
+// neither session is let read, so this changes no answer a caller can get; an owner's count of unread mail names the states
 // it counts, which leave it out too.
 const NOT_RETURNED = ` AND state <> '${"returned" satisfies StoredState}'`;
 

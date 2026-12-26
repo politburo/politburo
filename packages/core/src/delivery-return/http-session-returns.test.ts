@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { giveDrain } from "../../test-support/http/draining-session.ts";
 import { type Core, type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { deliveryCreated, sendingAt } from "../../test-support/message/message-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
-import { DUE_RETRY } from "../due/due.ts";
+import { DUE_RETRY, returnsDueAt } from "../due/due.ts";
 import type { AssertedBy, NewEvent } from "../event/event.ts";
 import type { Host } from "../host/host.ts";
 import {
@@ -286,5 +287,83 @@ describe("a binding over mail open to an earlier session", () => {
 
     expect(await statusOf("second")).toBe("returned: session_replaced, taken false");
     expect(await sessionReturnsMarks()).toEqual([]);
+  });
+});
+
+// Given mail of a replaced session and of the session that replaced it, both
+// with receipt acked, when that last session hands over and the binding's
+// run comes before the hand-over's returns, after them, or between the
+// hand-over cut off before its returns and the returns' own run, then each
+// delivery goes back once with the reason its own session ended by: the
+// replaced session's as `session_replaced`, which a retirement after it does
+// not change, and the last session's as `hand_over` (#360, part 4).
+describe("an earlier session's mail once its position retires", () => {
+  beforeEach(async () => {
+    await giveMail("first", { generation: 1, reached: "receipt_acked" });
+    await reportIn(worker, 2);
+    await giveMail("second", { generation: 2, reached: "receipt_acked" });
+    await giveDrain(world, { lead, worker, generation: 2 });
+  });
+
+  /** The second session's hand-over, through `storage` when given, as the route runs it. */
+  function handOver(storage?: (core: Core, host: Host) => Storage): Promise<unknown> {
+    return world.core((core, host, context) =>
+      core.handOver(storage === undefined ? host : { ...host, storage: storage(core, host) }, {
+        command: { commandId: command("hand-over"), position: made(positionId(worker)), generation: 2 },
+        context,
+      }),
+    );
+  }
+
+  const EACH_AS_ENDED = { first: "returned: session_replaced, taken true", second: "returned: hand_over, taken true" };
+
+  async function reasons(): Promise<Record<string, string>> {
+    return { first: await statusOf("first"), second: await statusOf("second") };
+  }
+
+  it("gives each its own session's ending when the hand-over returns both before the binding's run", async () => {
+    await handOver();
+
+    expect(await reasons()).toEqual(EACH_AS_ENDED);
+    await alarm(returnsDueAt(made(instant(NOW))));
+    expect(await reasons()).toEqual(EACH_AS_ENDED);
+    expect(await sessionReturnsMarks()).toEqual([]);
+  });
+
+  it("gives each its own session's ending when the binding's run comes before the hand-over", async () => {
+    await alarm(NOW);
+    expect(await statusOf("first")).toBe(EACH_AS_ENDED.first);
+    expect(await statusOf("second")).toBe("receipt_acked");
+
+    await handOver();
+
+    expect(await reasons()).toEqual(EACH_AS_ENDED);
+    expect(await sessionReturnsMarks()).toEqual([]);
+  });
+
+  it("returns the replaced session's mail at the binding's run after the position retired, before the hand-over's returns run", async () => {
+    let transactions = 0;
+    // Cut off as a restart would cut it, once the hand-over's command is
+    // stored and before the read its returns begin with.
+    const cutOff = (_core: Core, host: Host): Storage => ({
+      transaction: async (work) => {
+        transactions += 1;
+        if (transactions === 2) throw new Error("cut off");
+        return host.storage.transaction(work);
+      },
+    });
+    await expect(handOver(cutOff)).rejects.toThrow("cut off");
+    expect(await statusOf("first")).toBe("receipt_acked");
+
+    // Due at once, before the hand-over's returns, which are due a retry on.
+    await alarm(NOW);
+
+    expect(await statusOf("first")).toBe(EACH_AS_ENDED.first);
+    expect(await statusOf("second")).toBe("receipt_acked");
+    expect(await sessionReturnsMarks()).toEqual([]);
+
+    await alarm(returnsDueAt(made(instant(NOW))));
+
+    expect(await reasons()).toEqual(EACH_AS_ENDED);
   });
 });

@@ -676,9 +676,11 @@ export class Delivery {
     if (state.status === "absent" || !isRecipient(command.caller, state.recipient)) {
       return err({ code: "delivery_unknown" });
     }
-    // Only a retired position's mail is returned, and the caller was judged
-    // first: a session of a retired position is refused, and a person's mail
-    // is never returned.
+    // Only a retired position's mail, and mail to a session a later binding
+    // replaced, is returned, and the caller was judged first: a session of a
+    // retired position and a replaced session are refused, a later session is
+    // not the recipient of an earlier one's mail, and a person's mail is never
+    // returned.
     if (state.status === "returned")
       throw new Error(`Delivery of ${state.message} was returned, but its recipient was let call`);
     return ok(state);

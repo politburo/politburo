@@ -278,7 +278,10 @@ function lastBound(position: Position): number | undefined {
  * so a first binding, and every binding of a position no session's mail has
  * reached, costs no alarm. Report-in and a role invite's policy bind, and
  * each calls it from its handler's `writeIndexes`; the report-in route asks
- * wake for the mark once the command is stored.
+ * wake for the mark once the command is stored. A role invite's binding
+ * finds nothing today, since an invite binds only a position no session has
+ * held, so no mail of an earlier session is there; the call is kept for the
+ * day an invite binds a position again, and no test can reach it until then.
  */
 export async function markReplacedSessionMail(
   tx: StorageTransaction,

@@ -184,6 +184,7 @@ const redeemRoleInviteHandler: Handler<RedeemRoleInvite, RedeemRoleInviteRefusal
   // The mail the binding holds is marked in its own transaction, not only at the contact after it.
   writeIndexes: async (tx, { context, events }) => {
     await markBoundMail(tx, { events, now: context.now });
+    // Finds nothing today: an invite binds only a position no session has held.
     await markReplacedSessionMail(tx, { events, now: context.now });
   },
 };
