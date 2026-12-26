@@ -109,6 +109,12 @@ import type { MigrationStep } from "../storage/migrations.ts";
  * so the open that runs it rebuilds the inbox and fills both for every
  * delivery already made; a person's send has no generation and is left out
  * of the index (#348). See `inbox`.
+ *
+ * Step 20 adds to each `position_list` row the lapse recorded for its current
+ * binding, the generation and the ask kept, which stands until the position
+ * asks, a new session binds it or it retires; the position list's version 5
+ * rebuilds it, so the owner's list keeps the mark after the lapse's mail is
+ * read (#14, step 2, change 4). See `position-list`.
  */
 export const SCHEMA_STEPS: readonly MigrationStep[] = [
   {
@@ -378,6 +384,19 @@ END`,
       "ALTER TABLE inbox ADD COLUMN sender_mailbox TEXT",
       "ALTER TABLE inbox ADD COLUMN sender_generation INTEGER",
       "CREATE INDEX inbox_by_sender ON inbox (sender_mailbox, sender_generation, sequence) WHERE sender_generation IS NOT NULL",
+    ],
+  },
+  {
+    step: 20,
+    name: "position_list_lapse",
+    statements: [
+      // The lapse recorded for each position's current binding: its
+      // generation, and the ask kept it recorded, NULL when the binding had
+      // never asked; both NULL while none is recorded, and for every row
+      // written before the step. The position list's version 5 rebuilds the
+      // table on the open that runs this step (#14, step 2, change 4).
+      "ALTER TABLE position_list ADD COLUMN lapse_generation INTEGER",
+      "ALTER TABLE position_list ADD COLUMN lapse_asked_at INTEGER",
     ],
   },
 ];

@@ -28,9 +28,12 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * `lapseUnasked` does (#14, step 2); a send writes it, and so do an ask
  * that finds mail waiting and a report-in whose binding holds mail, each only
  * where none is marked, but for a report-in, which moves a mark due later
- * than its binding's wait to the end of that wait.
+ * than its binding's wait to the end of that wait. `tell`: a position's
+ * asks lapsed, and a person is to be told, with the other lapses of its
+ * topology gathered, once `TELL_GATHER` has passed, as `tellLapsed` does
+ * (#14, step 2, change 4); the lapse writes it.
  */
-export type DueKind = "returns" | "drain" | "unasked";
+export type DueKind = "returns" | "drain" | "unasked" | "tell";
 
 /** One piece of work, and the first instant it is due. */
 export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
@@ -73,7 +76,12 @@ function constantDuration(milliseconds: number): Duration {
 }
 
 // Every kind, so the compiler asks for a new one here and the reader takes it.
-const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = { returns: "returns", drain: "drain", unasked: "unasked" };
+const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = {
+  returns: "returns",
+  drain: "drain",
+  unasked: "unasked",
+  tell: "tell",
+};
 
 const dueRow = z
   .strictObject({
@@ -183,6 +191,17 @@ export async function readDue(
     `SELECT kind, stream_id, due_at FROM due WHERE due_at <= ? AND +kind IN (${KNOWN_KIND_PLACES}) ORDER BY due_at, kind, stream_id LIMIT ?`,
     [read.now, ...KNOWN_KINDS, read.limit],
   );
+  return rows.map((row) => dueRow.parse(row));
+}
+
+/**
+ * Every row of `kind`, due or not, earliest first: what a run that gathers
+ * the work of several streams into one, as a telling does, reads.
+ */
+export async function readDueOf(tx: StorageTransaction, kind: DueKind): Promise<readonly Due[]> {
+  const rows = await tx.query("SELECT kind, stream_id, due_at FROM due WHERE kind = ? ORDER BY due_at, stream_id", [
+    kind,
+  ]);
   return rows.map((row) => dueRow.parse(row));
 }
 

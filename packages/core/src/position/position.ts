@@ -18,7 +18,7 @@ import {
   storedTopologyName,
 } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
-import { attendanceOf, TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
+import { attendanceOf, lapseStands, TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { upcastPositionDrainAppliedV1, upcastSessionBoundV1, upcastSessionBoundV2 } from "./position-upcasters.ts";
 
@@ -1056,6 +1056,16 @@ export class Position {
   }
 
   /**
+   * The generation of the session that holds this position, bound or
+   * draining, whose mail a telling reads; or nothing when no session holds it.
+   */
+  heldBy(): number | undefined {
+    return this.state.status === "bound" || this.state.status === "draining"
+      ? this.state.session.generation
+      : undefined;
+  }
+
+  /**
    * Whether the alarm should judge this position's unread mail: a session
    * holds it, bound or draining, and that session's lapse is not recorded
    * without an ask since. Says which generation holds it, for reading the
@@ -1071,6 +1081,30 @@ export class Position {
     const { session } = this.state;
     const { lastAskedAt } = listeningOf({ generation: session.generation, heard: seen.heard, now: seen.now });
     return lapseTold(session, lastAskedAt) ? undefined : { generation: session.generation, boundAt: session.boundAt };
+  }
+
+  /**
+   * Whether a person is still to be told of this position's lapse (#14, step
+   * 2, change 4): a session holds it, bound or draining, its lapse is recorded
+   * for that session's generation, and it has not asked since, as
+   * {@link unaskedWatch} reads the ask kept. Says where the position sits and
+   * which generation lapsed, or nothing: a session bound since, or an ask
+   * since, is one no person needs telling of.
+   */
+  lapseToTell(seen: { readonly heard?: LastHeard; readonly now: Instant }):
+    | {
+        readonly topology: TopologyName;
+        readonly key: PositionKey;
+        readonly team: TeamPath;
+        readonly role: RoleName;
+        readonly generation: number;
+      }
+    | undefined {
+    if (this.state.status !== "bound" && this.state.status !== "draining") return undefined;
+    const { session, topology, key, team, role } = this.state;
+    const { lastAskedAt } = listeningOf({ generation: session.generation, heard: seen.heard, now: seen.now });
+    if (!lapseTold(session, lastAskedAt)) return undefined;
+    return { topology, key, team, role, generation: session.generation };
   }
 
   /**
@@ -1469,22 +1503,13 @@ function readBack<E extends PositionEvent>(event: E, decidedBy: string): E {
   return event;
 }
 
-/**
- * Whether `session`'s lapse is recorded and it has not asked since, its ask
- * kept being `lastAskedAt` as `listeningOf` reads it for its generation: a
- * lapse is recorded once per silence, and the alarm that judges one is not
- * marked again for a session in it (the lead's ruling on #14, 25 Dec 2026).
- */
+// Whether `session`'s lapse stands, as `lapseStands` judges it, its ask kept
+// being `lastAskedAt` as `listeningOf` reads it for its generation.
 function lapseTold(
   session: { readonly askLapsed?: { readonly askedAt?: Instant } },
   lastAskedAt: Instant | undefined,
 ): boolean {
-  return session.askLapsed !== undefined && !askedSince(session.askLapsed.askedAt, lastAskedAt);
-}
-
-/** Whether the ask kept `now` is later than the one `then`, absent for a binding that had never asked. */
-function askedSince(then: Instant | undefined, now: Instant | undefined): boolean {
-  return now !== undefined && (then === undefined || now > then);
+  return lapseStands({ lapse: session.askLapsed, lastAskedAt });
 }
 
 /** Whether `generation` names a session bound before the one of `later`. */

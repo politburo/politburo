@@ -57,6 +57,27 @@ export function attendanceOf(seen: {
   return now < from ? { kind: "attended", from } : { kind: "unattended", since: from };
 }
 
+/**
+ * Whether a binding's recorded lapse still stands: one was recorded for it,
+ * and its listener has not asked since, its ask kept now being `lastAskedAt`
+ * as `listeningOf` reads it for the binding's generation, against the one the
+ * lapse recorded, absent when it had never asked. Nothing else ends a lapse
+ * while its binding holds: reading its mail does not, nor does mail sent
+ * after it, so a lapse is told once and stands until its listener asks again
+ * (the owners' ruling on #14, 25 Dec 2026). A new binding or a retirement ends
+ * it by ending the binding. While it stands, the alarm marks the binding no
+ * more, a telling names it, and the owner's list calls its mail unattended.
+ */
+export function lapseStands(seen: {
+  readonly lapse: { readonly askedAt?: Instant } | undefined;
+  readonly lastAskedAt: Instant | undefined;
+}): boolean {
+  const { lapse, lastAskedAt } = seen;
+  if (lapse === undefined) return false;
+  const askedSince = lastAskedAt !== undefined && (lapse.askedAt === undefined || lastAskedAt > lapse.askedAt);
+  return !askedSince;
+}
+
 function later(a: Instant, b: Instant): Instant {
   return a < b ? b : a;
 }

@@ -90,7 +90,7 @@ politburo issue-code <position id> --json    # the answer as JSON, with the code
 politburo bind-role --person <user id>       # --role owner is the default and the one role so far
 politburo unbind-role --person <user id>
 politburo positions --as-person              # every position: key, team, role, id, generation or unbound, draining or retired, present or not, last heard, unread mail, last ask for mail, listening, a mark on mail no listener reads
-politburo positions --as-person --waiting    # only the positions whose mail waits with nobody listening, each saying what to do; ends 1 on a server that does not report it
+politburo positions --as-person --waiting    # only the positions whose mail waited with nobody listening, and, once listed for about 15 minutes, until a listener asks, a new session takes the position or it retires, read or not, each saying what to do; ends 1 on a server that does not report it
 politburo end-drain --position <position id> # retires a draining position whose session is not there to hand over
 ```
 

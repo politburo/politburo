@@ -486,8 +486,13 @@ const PERSON_SECTIONS: readonly Section[] = [
             session now bound has not acked receipt of, when its
             listener last asked (up to five minutes behind), whether it
             listens, and "mail waiting, no listener" when mail has
-            waited past the window with no listener asking, with what
-            to do: tell a session still present to listen, open one
+            waited past the window with no listener asking (once a
+            position has been listed for about 15 minutes, it stays
+            listed, its mail read or not, until a listener asks, a new
+            session takes the position or the position retires), or "no listener asked
+            since its mail lapsed" when that mail has been read since,
+            with what to
+            do: tell a session still present to listen, open one
             that is gone again, give a position no session holds one
             with an invite, or, for one retired, run end-drain, which
             returns any mail a cut-off end of its drain left. A position
@@ -498,8 +503,10 @@ const PERSON_SECTIONS: readonly Section[] = [
             the session's own word and does not check.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
               --waiting            Only the positions whose mail waits
-                                   with nobody listening; a server that
-                                   does not report it ends with 1.
+                                   with nobody listening, or whose mail
+                                   lapsed with no listener asking
+                                   since; a server that does not
+                                   report it ends with 1.
 `,
   },
   {

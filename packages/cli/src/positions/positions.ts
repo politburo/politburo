@@ -6,6 +6,7 @@ import {
   listedPositionsAnswer,
   type MailWatchAnswer,
   PRESENCE_WINDOW,
+  TELL_AFTER,
   unreachable,
 } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
@@ -167,7 +168,8 @@ function drainEndText(drainEndsBy: number | undefined, now: number): readonly st
 /**
  * What an owner's line says of a position's mail: how much waits unread and
  * since when, when its binding last asked for mail, whether it listens, and,
- * last, the mark an owner should look for, which says what to do: a session
+ * last, the mark an owner should look for, which names mail waiting or, with
+ * none unread, a lapse that stands until an ask, and says what to do: a session
  * still present whose listener is gone is told to listen, and one gone is
  * opened again (#309).
  */
@@ -185,8 +187,14 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
     unread,
     asked,
     listening,
-    ...(mail.unattended ? [`mail waiting, no listener: ${unattendedText(position)}`] : []),
+    ...(mail.unattended ? [`${unattendedMark(mail)}: ${unattendedText(position)}`] : []),
   ];
+}
+
+// The mark stands for a lapse until the position asks, though its mail was read since (the owners' ruling on #14),
+// so with nothing unread it says the lapse, not mail that waits.
+function unattendedMark(mail: MailWatchAnswer): string {
+  return mail.oldestUnreadAt === undefined ? "no listener asked since its mail lapsed" : "mail waiting, no listener";
 }
 
 /**
@@ -205,7 +213,8 @@ function noneWaitingYet(given: {
   const { listed, now, more } = given;
   const gap = Math.round((PRESENCE_WINDOW + CONTACT_GRANULARITY) / 60_000);
   const listening = Math.round(LISTENER_WINDOW / 60_000);
-  const rule = `A position is listed once its mail has waited about ${gap} minutes and no listener has asked for about ${listening}.\n`;
+  const lapse = Math.round(TELL_AFTER / 60_000);
+  const rule = `A position is listed once its mail has waited about ${gap} minutes and no listener has asked for about ${listening}. Once it has been listed for about ${lapse} minutes, it stays listed, its mail read or not, until a listener asks, a new session takes the position or the position retires; mail a new session leaves unread can list it again as the sentence before says.\n`;
   const since = listed.flatMap((position) =>
     position.mail?.oldestUnreadAt === undefined ? [] : [position.mail.oldestUnreadAt],
   );

@@ -12,6 +12,7 @@ import { FakeIdentity } from "./fake-identity.ts";
 import { FakeNotify } from "./fake-notify.ts";
 import { FakeRunner } from "./fake-runner.ts";
 import { FakeSecrets } from "./fake-secrets.ts";
+import { FakeTellPeople } from "./fake-tell-people.ts";
 import { FakeWake } from "./fake-wake.ts";
 
 /** A whole fake host, each part with its fake's own type, so a test can set it up and read what it recorded. */
@@ -19,6 +20,7 @@ export type FakeHost = Host & {
   readonly storage: FakeHostStorage;
   readonly wake: FakeWake;
   readonly notify: FakeNotify;
+  readonly tellPeople: FakeTellPeople;
   readonly identity: FakeIdentity;
   readonly secrets: FakeSecrets;
   readonly runner: FakeRunner;
@@ -29,7 +31,8 @@ export type FakeHostParts = Omit<FakeHost, "storage">;
 
 /**
  * A fake host over `storage`. Each other part is a fresh fake unless one is
- * given: the secrets hold none, nobody is signed in, and the runner refuses
+ * given: the secrets hold none, nobody is signed in, no telling
+ * reaches anyone, and the runner refuses
  * every request, as a host with no runner does.
  */
 export function fakeHost(storage: FakeHostStorage, parts: Partial<FakeHostParts> = {}): FakeHost {
@@ -41,6 +44,7 @@ export function fakeHostParts(): FakeHostParts {
   return {
     wake: new FakeWake(),
     notify: new FakeNotify(),
+    tellPeople: new FakeTellPeople(),
     identity: new FakeIdentity(),
     secrets: new FakeSecrets(),
     runner: new FakeRunner(() => err({ code: "runner_not_available" })),
