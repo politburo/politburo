@@ -17,6 +17,9 @@ export type Command = { readonly commandId: CommandId };
 /** The streams a handler reads and the streams it appends to, for one command. */
 export type DeclaredStreams = { readonly reads: readonly StreamRef[]; readonly writes: readonly StreamRef[] };
 
+/** What a decision may do with a write-side index: read it. */
+export type IndexReader = Pick<StorageTransaction, "query">;
+
 /**
  * How a handler loads a model, only from a stream it declared it reads, and
  * reads a write-side index of the domain in the command's own transaction,
@@ -24,12 +27,9 @@ export type DeclaredStreams = { readonly reads: readonly StreamRef[]; readonly w
  * as two sends at once could both pass a limit on sending if the counts were
  * read before `handle` (#381, part 3). It is given only `query`, so a
  * decision cannot write through it, and a refusal, whose outcome commits in
- * the same transaction, keeps nothing it read; that it reads an index, never
+ * the same transaction, keeps nothing it wrote; that it reads an index, never
  * a query model, which a decision never reads, is a rule for review.
  */
-/** What a decision may do with a write-side index: read it. */
-export type IndexReader = Pick<StorageTransaction, "query">;
-
 export interface ModelLoader {
   load<M, Body extends EventBody>(model: ModelClass<M, Body>, id: string): Promise<Loaded<M>>;
   readIndex<T>(read: (tx: IndexReader) => Promise<T>): Promise<T>;
