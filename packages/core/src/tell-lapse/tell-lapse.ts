@@ -291,17 +291,20 @@ export function tellingText(telling: {
 
 // Characters kept out of a link's path, query and fragment in the line: `<`,
 // `>` and `|` make a Slack link or a mention of another text, `[`, `]`, `(`
-// and `)` a Markdown link, and a backtick, a quote, braces and a caret are
-// not a URL's own there. The rest of a link's visible ASCII is a URL's own
-// character or a percent sign, so the line holds the link a reader opens and
-// no markup that makes a link or a mention. `*`, `_` and `~` pass, and a chat
-// may read them as bold, italic or struck through: they can restyle the line
-// and no more.
-const NOT_SHOWN_PLAIN = /[<>|[\]()`"{}^]/g;
+// and `)` a Markdown link, `@` a mention (`@everyone` and `@here` in Discord,
+// `@channel` and `@all` in Mattermost and Rocket.Chat, `@room` in Matrix),
+// and a backtick, a quote, braces and a caret are not a URL's own there. The
+// rest of a link's visible ASCII is a URL's own character or a percent sign,
+// so the line holds the link a reader opens and no markup that makes a link
+// or a mention. `*`, `_` and `~` pass, and a chat may read them as bold,
+// italic or struck through: they can restyle the line and no more. `#` and
+// `~` may also name a channel (`~town-square` in Mattermost), a reference
+// that tells no one; `#` begins the fragment, which encoding would change.
+const NOT_SHOWN_PLAIN = /[<>|[\]()`"{}^@]/g;
 
 // The scheme and host a session's link begins with, up to its path, query or
 // fragment, which is left as it is: an IPv6 host is in brackets, which must
-// stay. The link holds no user name or password, and the URL parser refuses
+// stay. The link holds no user name or password, so no `@`, and the URL parser refuses
 // `<`, `>`, `|`, `^` and brackets in a host but for an IPv6 address's, so a
 // host carries no link or mention; `(`, `)`, a backtick, a quote and braces
 // may pass there, and can restyle the line and no more.

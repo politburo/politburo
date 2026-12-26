@@ -878,6 +878,14 @@ describe("the telling's line", () => {
     expect(decodeURI(linkShown(link.value))).toBe(decodeURI(link.value));
   });
 
+  it("shows a session's link with every @ after its host percent-encoded, so it mentions no one", () => {
+    const link = sessionLink("https://sessions.example/@everyone/@here?to=@channel#@room");
+    if (!link.ok) throw new Error(`The link does not check: ${link.error.code}`);
+
+    expect(linkShown(link.value)).toBe("https://sessions.example/%40everyone/%40here?to=%40channel#%40room");
+    expect(decodeURIComponent(linkShown(link.value))).toBe(link.value);
+  });
+
   it("keeps an IPv6 host's brackets as they are, and encodes those after it", () => {
     const link = sessionLink("https://[2001:db8::1]:8443/s/[x]");
     if (!link.ok) throw new Error(`The link does not check: ${link.error.code}`);
