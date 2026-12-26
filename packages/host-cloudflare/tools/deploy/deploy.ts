@@ -295,6 +295,15 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       );
       return 1;
     }
+    // A Worker this home deployed before and that the account no longer holds was deleted, or the credential
+    // reaches another account: either way a new one is made, so the person is told, not left to find out. The
+    // kept file is written before the first deploy, so only its version, kept once a deploy worked, says one did.
+    const gone = before?.version !== undefined && secrets.kind === "no_worker";
+    if (gone) {
+      io.out(
+        `A Worker named ${name} was deployed from this home before, as ${keptPath} records, and the account has none of that name now, so a new one is made.`,
+      );
+    }
     const set = secrets.kind === "listed" ? secrets.names : new Set<string>();
 
     // Asked only at the address an earlier deploy from this machine recorded, never at one just given, which may
@@ -340,7 +349,9 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
       passOnWarnings({ io, shown, step: "deploying the Worker", run: deployed });
       progress = { ...progress, worker: "deployed" };
-      const at = intended ?? workersDevAddress(deployed.out);
+      // A Worker made again may be in another account, whose workers.dev address differs from the one kept, so
+      // its address is read from this deploy; a domain given or kept is the Worker's wherever it is.
+      const at = (gone && domain === undefined ? undefined : intended) ?? workersDevAddress(deployed.out);
       writeKept({
         folder,
         path: keptPath,
@@ -760,6 +771,20 @@ function writeConfig({
   return path;
 }
 
+/**
+ * Whether Wrangler's output says the account has no Worker named `name`. The pinned Wrangler answers a secret
+ * list for a Worker the platform lacks with `✘ [ERROR] Worker "<name>" not found.` on a line of its own, coloured
+ * even into a pipe, and with no number in it; the test of the command runs that Wrangler against a local server
+ * to show it. Only that line for this name counts: another Worker's not-found, or any other refusal, such as an
+ * account the credential cannot read, is a failure, since deploying on it would make a Worker no one asked for.
+ */
+function isNoWorker(out: string, name: string): boolean {
+  const said = `✘ [ERROR] Worker "${name}" not found.`;
+  return stripVTControlCharacters(out)
+    .split("\n")
+    .some((line) => line.trim() === said);
+}
+
 type Secrets =
   | { readonly kind: "listed"; readonly names: ReadonlySet<string> }
   | { readonly kind: "no_worker" }
@@ -768,7 +793,8 @@ type Secrets =
 /**
  * The names of the Worker's secrets, which also says whether the Worker
  * exists: the platform answers a list for a Worker it does not have with its
- * error 10007, which Wrangler prints. The list is asked before anything is
+ * error 10007, which Wrangler takes and says in a sentence of its own that
+ * names the Worker, read by `isNoWorker`. The list is asked before anything is
  * kept, so its settings go to a folder of their own, removed after, and the
  * list is read from standard output alone, where a warning Wrangler prints on
  * its error stream cannot come before it.
@@ -794,7 +820,7 @@ async function listSecrets({
     rmSync(scratch, { recursive: true, force: true });
   }
   if (listed.code !== 0)
-    return /\b10007\b/.test(listed.out) ? { kind: "no_worker" } : { kind: "failed", out: listed.out };
+    return isNoWorker(listed.out, kept.name) ? { kind: "no_worker" } : { kind: "failed", out: listed.out };
   let parsed: unknown;
   try {
     parsed = JSON.parse(listed.stdout);

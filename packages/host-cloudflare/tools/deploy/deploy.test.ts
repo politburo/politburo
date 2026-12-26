@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/receive-hold/receive-hold.ts";
 import { workerSettings } from "../build/build.ts";
@@ -50,14 +51,34 @@ type Call = {
 /** Wrangler's answer as a test gives it: its standard output is the whole of `out` unless it says otherwise. */
 type Answer = { readonly code: number; readonly out: string; readonly stdout?: string };
 
+// Wrangler's words below are what the pinned Wrangler (4.173.1) printed, run against a local server answering as
+// the platform does, on 26 Dec 2026; wrangler-answers.test.ts runs it so again and reads its answers with the
+// command. Its warning that a proxy is set, the line naming its log file and the table of the Worker's bindings
+// are left out.
 const NO_WORKER: Answer = {
   code: 1,
-  out: "✘ [ERROR] A request to the Cloudflare API failed. This Worker does not exist on your account. [code: 10007]",
+  out:
+    '\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mWorker "my-team" not found.\u001b[0m\n\n  \n' +
+    "  If this is a new Worker, run `wrangler deploy` first to create it.\n" +
+    "  Otherwise, check that the Worker name is correct and you're logged into the right account.\n",
+  stdout: "\n",
 };
 const DEPLOYED: Answer = {
   code: 0,
-  out: "Uploaded my-team\nDeployed my-team triggers\n  https://my-team.example-account.workers.dev\n",
+  out:
+    "Total Upload: 0.02 KiB / gzip: 0.04 KiB\nWorker Startup Time: 1 ms\n" +
+    "Uploaded my-team (0.02 sec)\nDeployed my-team triggers (0.01 sec)\n" +
+    "  https://my-team.example-account.workers.dev\nCurrent Version ID: undefined\n",
 };
+/** A secret set, as the pinned Wrangler says it; the command reads only its exit code. */
+const SECRET_SET: Answer = {
+  code: 0,
+  out: '🌀 Creating the secret for the Worker "my-team"\n✨ Success! Uploaded secret OWNER_TOKEN\n',
+};
+// The failures elsewhere in this file ("Not logged in.", "fault", "✘ [ERROR] it failed" and the like) are not
+// Wrangler's words and need not be: for a step that fails the command reads only the exit code and prints what
+// Wrangler said as it is. A list of secrets is written as compact JSON, where the pinned Wrangler prints the same
+// array indented with each secret's type (`[{ "name": …, "type": "secret_text" }]`), which the command reads alike.
 
 /** A run of the command: `answer` gives Wrangler's answer to each call, by its first two words. */
 async function run(options: {
@@ -79,7 +100,7 @@ async function run(options: {
     ((args: readonly string[]): Answer => {
       if (args[0] === "secret" && args[1] === "list") return NO_WORKER;
       if (args[0] === "deploy") return DEPLOYED;
-      return { code: 0, out: "✨ Success! Uploaded secret" };
+      return SECRET_SET;
     });
   const code = await deploy({
     args: options.args,
@@ -422,6 +443,101 @@ describe("the deploy command's first run", () => {
     expect(result.code).toBe(1);
     expect(result.err.join("\n")).toContain("Not logged in.");
     expect(existsSync(join(result.at.home, "my-team"))).toBe(false);
+  });
+
+  /** A first run whose secret list fails saying `out`, and whether it went on to deploy. */
+  async function deploysAfter(out: string): Promise<boolean> {
+    const result = await run({
+      args: ["deploy", "--name", "my-team"],
+      answer: (args) =>
+        args[1] === "list" ? { code: 1, out, stdout: "\n" } : args[0] === "deploy" ? DEPLOYED : SECRET_SET,
+    });
+    expect(result.code === 0, result.err.join("\n")).toBe(result.calls.some((call) => call.args[0] === "deploy"));
+    return result.code === 0;
+  }
+
+  it("reads as no Worker only Wrangler's own line naming this Worker, its colours taken out", async () => {
+    expect(await deploysAfter(NO_WORKER.out)).toBe(true);
+    expect(await deploysAfter(stripVTControlCharacters(NO_WORKER.out))).toBe(true);
+    // Another Worker's name, and one this name begins, are another Worker's not-found.
+    expect(await deploysAfter(NO_WORKER.out.replace('"my-team"', '"other-team"'))).toBe(false);
+    expect(await deploysAfter(NO_WORKER.out.replace('"my-team"', '"my-team-2"'))).toBe(false);
+    expect(await deploysAfter(NO_WORKER.out.replace('"my-team"', '"my"'))).toBe(false);
+    // The name inside another sentence, or the line with more on it, is not Wrangler's line.
+    expect(await deploysAfter('✘ [ERROR] Could not tell whether Worker "my-team" not found. was meant.')).toBe(false);
+    expect(await deploysAfter('✘ [ERROR] Worker "my-team" not found. Retrying.')).toBe(false);
+    expect(await deploysAfter('Worker "my-team" not found.')).toBe(false);
+  });
+
+  it("refuses the platform's code 10007 alone, which the pinned Wrangler never prints for a missing Worker", async () => {
+    expect(
+      await deploysAfter(
+        "✘ [ERROR] A request to the Cloudflare API failed. This Worker does not exist on your account. [code: 10007]",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses an account the credential cannot read, as the pinned Wrangler says it", async () => {
+    const said =
+      "✘ [ERROR] A request to the Cloudflare API (/accounts/0123456789abcdef0123456789abcdef/workers/scripts/my-team/secrets) failed.\n\n  Authentication error [code: 10000]\n";
+    expect(await deploysAfter(said)).toBe(false);
+  });
+
+  it("says so when a Worker deployed from this home before is not in the account now, and makes a new one", async () => {
+    const at = folders();
+    const line = "was deployed from this home before";
+    const first = await run({ args: ["deploy", "--name", "my-team"], at });
+    expect(first.code).toBe(0);
+    expect(first.out.join("\n")).not.toContain(line);
+    expect(first.kept.address).toBe("https://my-team.example-account.workers.dev");
+    // Made again in another account, whose workers.dev address is its own.
+    const elsewhere: Answer = { ...DEPLOYED, out: DEPLOYED.out.replace("example-account", "other-account") };
+    const again = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list" ? NO_WORKER : args[0] === "deploy" ? elsewhere : SECRET_SET,
+    });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.kept.address).toBe("https://my-team.other-account.workers.dev");
+    expect(again.out.join("\n")).toContain("at https://my-team.other-account.workers.dev.");
+    expect(again.out.filter((said) => said.includes(line))).toEqual([
+      `A Worker named my-team was deployed from this home before, as ${again.at.home}/my-team/deployment.json records, and the account has none of that name now, so a new one is made.`,
+    ]);
+    // The new Worker is deployed and given both secrets, as on a first run.
+    expect(again.calls.map((call) => call.args.slice(0, 3).join(" "))).toEqual([
+      "secret list --name",
+      `deploy --config ${again.at.home}/my-team/wrangler.json`,
+      "secret put DEPLOYMENT_SECRET",
+      "secret put OWNER_TOKEN",
+    ]);
+    // A Worker the account still holds is not met with the line.
+    const listed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) =>
+        args[0] === "secret" && args[1] === "list"
+          ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' }
+          : args[0] === "deploy"
+            ? DEPLOYED
+            : SECRET_SET,
+    });
+    expect(listed.code, listed.err.join("\n")).toBe(0);
+    expect(listed.out.join("\n")).not.toContain(line);
+  });
+
+  it("does not say a Worker was deployed before when the run before kept its file and failed to deploy", async () => {
+    const at = folders();
+    const failed = await run({
+      args: ["deploy", "--name", "my-team"],
+      at,
+      answer: (args) => (args[0] === "deploy" ? { code: 1, out: "fault" } : NO_WORKER),
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.kept).toBeDefined();
+    const again = await run({ args: ["deploy", "--name", "my-team"], at });
+    expect(again.code, again.err.join("\n")).toBe(0);
+    expect(again.out.join("\n")).not.toContain("was deployed from this home before");
   });
 });
 
@@ -775,7 +891,7 @@ describe("two runs at once", () => {
           second = await run({ at, args: ["deploy", "--name", "my-team"] });
           return NO_WORKER;
         }
-        return args[0] === "deploy" ? DEPLOYED : { code: 0, out: "✨ Success! Uploaded secret" };
+        return args[0] === "deploy" ? DEPLOYED : SECRET_SET;
       },
     });
     expect(first.code).toBe(0);
@@ -1099,7 +1215,10 @@ describe("Wrangler's own output", () => {
 });
 
 describe("Wrangler's warnings from a step that works", () => {
-  const WARNED = "▲ [WARNING] You are about to publish a Workers Service that was last updated via the script API.";
+  // The pinned Wrangler's warning before it deploys over a Worker last changed through the API, as it printed it
+  // against a local server on 26 Dec 2026, without its colours, with its second line in BELONGS.
+  const WARNED = "▲ [WARNING] You are about to upload a Worker that was last updated via the script API.";
+  const BELONGS = "  Edits that have been made via the script API will be overridden by your local code and config.";
 
   it("are printed on standard error, though the run does not show Wrangler, and the run still works", async () => {
     const result = await run({
@@ -1109,7 +1228,7 @@ describe("Wrangler's warnings from a step that works", () => {
           ? { code: 0, out: JSON.stringify([{ name: "DEPLOYMENT_SECRET" }, { name: "OWNER_TOKEN" }]) }
           : args[0] === "deploy"
             ? { code: 0, out: `${WARNED}\n${DEPLOYED.out}` }
-            : { code: 0, out: "✨ Success! Uploaded secret" },
+            : SECRET_SET,
     });
     expect(result.code, result.err.join("\n")).toBe(0);
     expect(result.err[0]).toBe("Wrangler warned while deploying the Worker:");
@@ -1124,7 +1243,7 @@ describe("Wrangler's warnings from a step that works", () => {
           ? NO_WORKER
           : args[0] === "deploy"
             ? { code: 0, out: `${WARNED}\n${DEPLOYED.out}` }
-            : { code: 0, out: "✨ Success! Uploaded secret" },
+            : SECRET_SET,
     });
     expect(shown.code, shown.err.join("\n")).toBe(0);
     expect(shown.err).toEqual([]);
@@ -1144,7 +1263,7 @@ describe("Wrangler's warnings from a step that works", () => {
             }
           : args[0] === "deploy"
             ? DEPLOYED
-            : { code: 0, out: "✨ Success! Uploaded secret" },
+            : SECRET_SET,
     });
     expect(result.code, result.err.join("\n")).toBe(0);
     expect(result.err).toEqual(["Wrangler warned while listing the Worker's secrets:", WARNED]);
@@ -1171,12 +1290,10 @@ describe("Wrangler's warnings from a step that works", () => {
   it("are found in Wrangler's coloured output, and printed without the colour codes, with the lines that belong to them", async () => {
     // Wrangler colours a warning even into a pipe, with codes inside the brackets of [WARNING].
     const coloured =
-      "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1mYou are about to publish a Workers Service that was last updated via the script API.\u001b[0m";
-    expect(
-      await built(`${coloured}\n\n  Edits you have made via the script API will be overridden.\n\nTotal Upload: 1 KiB`),
-    ).toEqual([
+      "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1mYou are about to upload a Worker that was last updated via the script API.\u001b[0m";
+    expect(await built(`${coloured}\n\n${BELONGS}\n\n\nTotal Upload: 0.02 KiB / gzip: 0.04 KiB`)).toEqual([
       "Wrangler warned while building the Worker:",
-      `${WARNED}\n\n  Edits you have made via the script API will be overridden.`,
+      `${WARNED}\n\n${BELONGS}`,
     ]);
   });
 
@@ -1266,7 +1383,7 @@ describe("telling a person in a chat channel", () => {
             }
           : args[0] === "deploy"
             ? DEPLOYED
-            : { code: 0, out: "✨ Success! Uploaded secret" },
+            : SECRET_SET,
     });
     expect(later.code, later.err.join("\n")).toBe(0);
     expect(later.calls.filter((call) => call.args[1] === "put").map((call) => [call.args[2], call.input])).toEqual([
@@ -1397,7 +1514,7 @@ describe("telling a person in a chat channel", () => {
             ? { code: 1, out: "✘ [ERROR] it failed" }
             : args[0] === "deploy"
               ? DEPLOYED
-              : { code: 0, out: "✨ Success! Uploaded secret" },
+              : SECRET_SET,
     });
     expect(result.code).toBe(1);
     const said = result.err.join("\n");
