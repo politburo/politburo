@@ -13,7 +13,7 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
-import { answerOf, keptOf, type StoredApplyRefusal, storedApplyRefusal } from "./apply-refusal.ts";
+import { type ApplyRefusal, answerOf, keptOf, type StoredApplyRefusal, storedApplyRefusal } from "./apply-refusal.ts";
 import { heldKeys, type PlanHash, planHash } from "./plan-hash.ts";
 import { type ApplyTopology, Topology, type TopologyError } from "./topology.ts";
 import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions } from "./topology-policies.ts";
@@ -150,7 +150,7 @@ export async function applyTopology(
     readonly command: Omit<ApplyTopology, "removing" | "addingBack">;
     readonly context: CallContext;
   },
-): Promise<Result<AppliedTopology, TopologyError>> {
+): Promise<Result<AppliedTopology, ApplyRefusal>> {
   const { storage } = host;
   // A limit's drains are due at the call's time plus the limit, so wake is
   // asked before the command, as a drain's end asks for its returns: an apply

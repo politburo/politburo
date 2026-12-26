@@ -1,9 +1,22 @@
 import { z } from "zod";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
-import { normaliseTopology } from "../topology-document/topology-document.ts";
+import { normaliseTopology, type TopologyIssue } from "../topology-document/topology-document.ts";
 import { type ApplyTopology, type IssueCode, issueCode, type TopologyError, topologyError } from "./topology.ts";
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
+
+/**
+ * An apply's refusal as the operation answers it: as its decision gave it,
+ * or, to a retry under the same command id whose document or keys to
+ * terminate no longer give what was kept (#413, 26 Dec 2026), the document's
+ * faults by their codes alone, or the refusal of a key with no key. The
+ * CLI's retry sends the same file and keys under the same id, so it is given
+ * the paths and the key.
+ */
+export type ApplyRefusal =
+  | TopologyError
+  | { readonly code: "topology_invalid"; readonly issues: readonly [IssueCode, ...IssueCode[]] }
+  | { readonly code: "topology_terminate_not_removed" };
 
 /**
  * `topology_invalid` as an apply keeps it since #413 (26 Dec 2026): each
@@ -29,18 +42,20 @@ type KeptTerminate = { readonly code: "topology_terminate_not_removed"; readonly
  */
 export type StoredApplyRefusal = TopologyError | KeptInvalid | KeptTerminate;
 
+const invalidByCodes = z.tuple([issueCode], issueCode);
+
 export const storedApplyRefusal: z.ZodType<StoredApplyRefusal> = z.union([
   topologyError,
   z.strictObject({
     code: z.literal("topology_invalid"),
-    issues: z.tuple([issueCode], issueCode),
+    issues: invalidByCodes,
     issuesDigest: digest,
   }),
   z.strictObject({ code: z.literal("topology_terminate_not_removed"), keyDigest: digest }),
 ]);
 
 // Over the faults as the decision gave them, each with its path.
-function issuesDigestOf(issues: readonly IssueCode[]): Promise<string> {
+function issuesDigestOf(issues: readonly TopologyIssue[]): Promise<string> {
   return sha256Hex(`issues:${JSON.stringify(issues)}`);
 }
 
@@ -53,16 +68,16 @@ export async function keptOf(refusal: TopologyError): Promise<StoredApplyRefusal
   if (refusal.code === "topology_invalid") {
     const [first, ...rest] = refusal.issues;
     // Only the decision's own faults come here, every one with its path.
-    if (!refusal.issues.every((issue) => "path" in issue))
+    const withPaths = refusal.issues.flatMap((issue) => ("path" in issue ? [issue] : []));
+    if (withPaths.length !== refusal.issues.length)
       throw new Error("An apply was refused with faults that have no path");
     return {
       code: refusal.code,
       issues: [{ code: first.code }, ...rest.map(({ code }) => ({ code }))],
-      issuesDigest: await issuesDigestOf(refusal.issues),
+      issuesDigest: await issuesDigestOf(withPaths),
     };
   }
   if (refusal.code === "topology_terminate_not_removed") {
-    if (!("key" in refusal)) throw new Error("An apply was refused for a key to terminate it does not name");
     return { code: refusal.code, keyDigest: await keyDigestOf(refusal.key) };
   }
   return refusal;
@@ -77,7 +92,7 @@ export async function keptOf(refusal: TopologyError): Promise<StoredApplyRefusal
 export async function answerOf(
   stored: StoredApplyRefusal,
   command: Pick<ApplyTopology, "document" | "terminate">,
-): Promise<TopologyError> {
+): Promise<ApplyRefusal> {
   if ("issuesDigest" in stored) {
     const document = normaliseTopology(command.document);
     if (!document.ok && (await issuesDigestOf(document.error.issues)) === stored.issuesDigest) return document.error;
