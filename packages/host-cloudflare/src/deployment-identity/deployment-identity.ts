@@ -194,7 +194,7 @@ export class DeploymentIdentity implements Identity {
     }
     const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
     const startsTopology = route === "apply_topology" && maker === subject.person ? "yes" : "no";
-    const raisesLimits = await this.#raisesLimits(maker, "person");
+    const raisesLimits = await this.#raisesLimits(maker);
     return { kind: "person", id: subject.person, standing: { ...PERSON_STANDING, startsTopology, raisesLimits } };
   }
 
@@ -225,7 +225,8 @@ export class DeploymentIdentity implements Identity {
       if (maker === undefined) return OWNER_STANDING;
       const held = await this.#ask((asked) => asked.person(maker));
       if (held === undefined || held.removed) return OWNER_STANDING;
-      return { ...OWNER_STANDING, startsTopology: "no", raisesLimits: await this.#raisesLimits(maker, "owner") };
+      // A maker held and not removed, so no one may raise the limits here.
+      return { ...OWNER_STANDING, startsTopology: "no", raisesLimits: "no" };
     } catch (error) {
       if (error instanceof DirectoryUnavailable && route !== undefined && BOUNDED_ROUTES.has(route)) {
         return OWNER_UNKNOWN;
@@ -234,17 +235,15 @@ export class DeploymentIdentity implements Identity {
     }
   }
 
-  // Whether a topology in this workspace may raise the limits, for a caller
-  // the directory answers of (#470): yes where it has no maker or one the
-  // directory never held, which is the deployment owner's; for the owner where
-  // its maker was removed, since such a workspace is in her care; and no
-  // where its maker is held, since no person may raise them until the
-  // allowance gives one a yes, or was removed and the caller is anyone else.
-  async #raisesLimits(maker: string | undefined, caller: "owner" | "person"): Promise<"yes" | "no"> {
+  // Whether a person's topology in this workspace may raise the limits
+  // (#470): yes where it has no maker or one the directory never held, which
+  // is the deployment owner's, and no where its maker is held, since no
+  // person may raise them until the allowance gives one a yes, or was
+  // removed, since only the deployment's owner may then. The owner's own
+  // answer comes from #ownerStanding's read of the same rows.
+  async #raisesLimits(maker: string | undefined): Promise<"yes" | "no"> {
     if (maker === undefined) return "yes";
-    const held = await this.#ask((asked) => asked.person(maker));
-    if (held === undefined) return "yes";
-    return held.removed && caller === "owner" ? "yes" : "no";
+    return (await this.#ask((asked) => asked.person(maker))) === undefined ? "yes" : "no";
   }
 
   // Notes the workspace before the core is called, on the noted routes alone
