@@ -6,7 +6,8 @@ reviews:
 # glob in each applyTo, so each path has an entry, and the folder's own is named
 # too, since nothing says a mapping keeps the file's scope (issue #445). An entry
 # takes a whole file, so pnpm-workspace.yaml is mapped whole, though the file
-# rules only on its install scripts.
+# rules only on its install scripts, and so are the manifests, whose Biome and
+# `yaml` versions it rules on.
 knowledge_base:
   code_guidelines:
     filePatterns:
@@ -22,3 +23,7 @@ knowledge_base:
         applyTo: "tools/ripgrep/**"
       - files: "tools/check/AGENTS.md"
         applyTo: "pnpm-workspace.yaml"
+      - files: "tools/check/AGENTS.md"
+        applyTo: "package.json"
+      - files: "tools/check/AGENTS.md"
+        applyTo: "packages/*/package.json"
