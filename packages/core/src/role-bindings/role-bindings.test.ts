@@ -617,7 +617,8 @@ describe("deciding a binding", () => {
 describe("one owner at least, after any sequence of commands", () => {
   // Commands from a few people, each binding or unbinding one of them, or the
   // control plane's takeover of one's binding for another, each decided by
-  // the model, an unbind with those the host said can sign in and folded back in, refused or not. The decisions
+  // the model (an unbind, with the people the host said can sign in) and
+  // folded back in, refused or not. The decisions
   // are compared with what the rules say, from a plain list kept beside the
   // model; the folded state must equal that list, and hold an owner.
   const PEOPLE = ["ada", "bea", "cal", "dee"] as const;

@@ -59,6 +59,8 @@ export const PEOPLE_SENTENCES: Readonly<Record<string, string>> = {
   directory_missing:
     "This deployment has no directory of its people, so no one but its owner can be added yet: the server's message above says what its configuration needs.",
   person_unknown: "The deployment's directory never gave that person id: person list names everyone it did.",
+  person_removed:
+    "The person this command id added was removed since, so no token is given for them: add them again under a new command id.",
 };
 
 /** `person add`, `person list` or `person remove`, by the first argument. */
@@ -376,10 +378,20 @@ async function removePerson(io: PrintingIo, args: readonly string[]): Promise<Ex
       },
     });
   }
-  return printAnswer(io, {
+  const printed = await printAnswer(io, {
     text: json ? `${visibleJson({ removed: removed.value })}\n` : removalText({ answer: removed.value, made: "did" }),
     json,
   });
+  const { unanswered } = removed.value;
+  if (printed !== EXIT.ok || unanswered.length === 0) return printed;
+  // Unfinished: a workspace that did not answer may still hold a topology
+  // no owner who can sign in is left in, so a script must not read it as done.
+  io.stderr(
+    json
+      ? `${visibleJson({ error: { code: "removal_unfinished", unanswered } })}\n`
+      : `politburo: the removal is not finished: ${unanswered.map(visibleLine).join(", ")} did not answer. Run politburo person remove ${person} again to finish there; it moves nothing twice.\n`,
+  );
+  return EXIT.fault;
 }
 
 /**

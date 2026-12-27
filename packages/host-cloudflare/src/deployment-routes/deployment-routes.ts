@@ -119,6 +119,8 @@ export async function serveDeployment(given: {
       const added = await ask((directory) =>
         directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId }),
       );
+      // A retry for a person removed since gives no token: it would read as nobody.
+      if (added.removed) return refusal(409, "person_removed");
       const token = await key.sign({ person: added.id, generation: added.generation });
       // The name is the directory's: a retry under the command id with another name finds the first person, by the first name.
       return answered({ person: added.id, name: added.name, token: token.reveal() } satisfies AddedPersonAnswer);
@@ -170,7 +172,7 @@ export async function serveDeployment(given: {
           person: removed,
           workspaces,
           ...(after === undefined ? {} : { after }),
-          ask: (name) => env.WORKSPACE.getByName(name).takeOver(),
+          ask: (name) => env.WORKSPACE.getByName(name).takeOver(read.data.commandId),
         }),
       );
     }

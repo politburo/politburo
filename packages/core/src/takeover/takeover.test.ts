@@ -23,14 +23,26 @@ async function applied(topology: string): Promise<void> {
   );
 }
 
-async function bind(topology: string, person: string): Promise<void> {
+async function bind(topology: string, person: string, by: { readonly person: string } = ADA): Promise<void> {
   resultOf(
-    await world.post("bind_role", { commandId: `bind-${topology}-${person}`, topology, person, role: "owner" }, ADA),
+    await world.post("bind_role", { commandId: `bind-${topology}-${person}`, topology, person, role: "owner" }, by),
+  );
+}
+
+async function unbind(topology: string, person: string, by: { readonly person: string }): Promise<void> {
+  resultOf(
+    await world.post("unbind_role", { commandId: `unbind-${topology}-${person}`, topology, person, role: "owner" }, by),
   );
 }
 
 const needed = () => world.core((core, host) => core.takeOversNeeded(host, { to: OWNER }));
-const takenOver = () => world.core((core, host, context) => core.takeOver(host, { to: OWNER, context }));
+// Each removal is a run of its own, with its own command id.
+const takenOver = (run = "removal-1") =>
+  world.core(async (core, host, context) => {
+    const id = core.commandId(run);
+    if (!id.ok) throw new Error("A test's run id is a command id");
+    return core.takeOver(host, { to: OWNER, run: id.value, context });
+  });
 const reassigned = async () =>
   (await world.log()).filter((event) => event.type === "RoleReassigned").map((event) => event.payload);
 
@@ -76,6 +88,29 @@ describe("judging the takeovers a workspace needs (#462 part 4)", () => {
     expect(await needed()).toEqual([{ topology: "build", from: "ada", reason: "removed" }]);
   });
 
+  it("asks the host once about a person who owns several topologies", async () => {
+    await applied("build");
+    await applied("ship");
+    world.host.identity.signsIn("ada", "removed");
+    const asked: string[] = [];
+    const judged = await world.core((core, host) => {
+      const identity = {
+        identify: (request: Request) => host.identity.identify(request),
+        canSignIn: (person: string) => {
+          asked.push(person);
+          return host.identity.canSignIn(person);
+        },
+      };
+      return core.takeOversNeeded({ storage: host.storage, identity }, { to: OWNER });
+    });
+
+    expect(judged).toEqual([
+      { topology: "build", from: "ada", reason: "removed" },
+      { topology: "ship", from: "ada", reason: "removed" },
+    ]);
+    expect(asked).toEqual(["ada"]);
+  });
+
   it("throws while the host cannot tell, judging nothing on a guess", async () => {
     await applied("build");
     world.host.identity.signsIn("ada", "unavailable");
@@ -115,14 +150,75 @@ describe("taking over (#462 part 4)", () => {
     expect(await needed()).toEqual([]);
   });
 
-  it("changes nothing when run twice", async () => {
+  it("changes nothing when the same run is sent again", async () => {
     await applied("build");
     world.host.identity.signsIn("ada", "removed");
-    await takenOver();
+    await takenOver("removal-1");
     const log = await world.log();
 
-    expect(await takenOver()).toEqual([]);
+    expect(await takenOver("removal-1")).toEqual([]);
     expect(await world.log()).toEqual(log);
+  });
+
+  it("makes none in a new run once the deployment's owner owns the topology", async () => {
+    await applied("build");
+    world.host.identity.signsIn("ada", "removed");
+    await takenOver("removal-1");
+    const log = await world.log();
+
+    expect(await takenOver("removal-2")).toEqual([]);
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("judges again in a new run a takeover the bindings refused in a race, from the same owner", async () => {
+    await applied("build");
+    await bind("build", "bea");
+    world.host.identity.signsIn("ada", "removed");
+    world.host.identity.signsIn("bea", "removed");
+    world.host.identity.signIn("owner-credential", OWNER);
+    // Between the judging and the command, the deployment's owner is bound,
+    // so the takeover from ada is refused as one they hold already.
+    let raced = false;
+    const racing = await world.core(async (core, host, context) => {
+      const id = core.commandId("removal-1");
+      if (!id.ok) throw new Error("A test's run id is a command id");
+      const identity = {
+        identify: (request: Request) => host.identity.identify(request),
+        canSignIn: async (person: string) => {
+          if (!raced) {
+            raced = true;
+            await bind("build", OWNER);
+          }
+          return host.identity.canSignIn(person);
+        },
+      };
+      return core.takeOver({ storage: host.storage, identity }, { to: OWNER, run: id.value, context });
+    });
+    expect(racing).toEqual([]);
+    // They leave again, while bea can sign in for a moment, so ada is again the first lost owner.
+    world.host.identity.signsIn("bea", "signs_in");
+    await unbind("build", OWNER, { person: "owner-credential" });
+    world.host.identity.signsIn("bea", "removed");
+
+    expect(await takenOver("removal-2")).toEqual([{ topology: "build", from: "ada", reason: "removed" }]);
+    expect(await reassigned()).toEqual([{ role: "owner", from: "ada", to: OWNER, reason: "removed" }]);
+  });
+
+  it("takes over again, from the same owner, in a new run once that owner is bound and lost again", async () => {
+    await applied("build");
+    world.host.identity.signsIn("ada", "removed");
+    world.host.identity.signIn("owner-credential", OWNER);
+    expect(await takenOver("removal-1")).toEqual([{ topology: "build", from: "ada", reason: "removed" }]);
+    // The deployment's owner binds ada again and bea, and leaves; then bea is lost too.
+    await bind("build", "ada", { person: "owner-credential" });
+    await bind("build", "bea", { person: "owner-credential" });
+    await unbind("build", OWNER, { person: "owner-credential" });
+    world.host.identity.signsIn("bea", "removed");
+    const log = await reassigned();
+
+    // A repeated pair, ada in build, reports only what this run appended.
+    expect(await takenOver("removal-2")).toEqual([{ topology: "build", from: "ada", reason: "removed" }]);
+    expect(await reassigned()).toEqual([...log, { role: "owner", from: "ada", to: OWNER, reason: "removed" }]);
   });
 
   it("appends nothing while one owner can sign in", async () => {

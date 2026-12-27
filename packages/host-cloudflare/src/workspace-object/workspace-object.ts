@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   addDuration,
   type CallContext,
+  commandId,
   DUE_RETRY,
   type Host,
   type Identity,
@@ -201,15 +202,23 @@ export class WorkspaceObject extends DurableObject {
    * Makes the deployment's owner an owner of each topology of this workspace
    * in which no owner can still sign in, and answers the takeovers made (#462
    * part 4). A removal calls it in each workspace the directory noted, once
-   * the person is marked removed, so they no longer count. Run again, it
-   * makes none it made before. Throws {@link DirectoryUnavailable} while the
-   * directory cannot answer, having made only the takeovers judged before.
+   * the person is marked removed, so they no longer count, with its own
+   * command id as `run`: sent again under that id, it makes none it made
+   * before, and a new removal judges each topology afresh. Throws
+   * {@link DirectoryUnavailable} while the directory cannot answer, having
+   * made only the takeovers judged before.
    */
-  async takeOver(): Promise<readonly TakeOver[]> {
+  async takeOver(run: string): Promise<readonly TakeOver[]> {
+    const id = commandId(run);
+    if (!id.ok) throw new Error(`A removal's command id did not parse: ${id.error.code}`);
     if (!(await topologyApplied(this.storage))) return [];
     const context = callContext();
     await openWorkspace(this.storage, { at: context.now });
-    return takeOver(this.#hostFor(this.#workspace(), "applied"), { to: this.#deploymentOwner(), context });
+    return takeOver(this.#hostFor(this.#workspace(), "applied"), {
+      to: this.#deploymentOwner(),
+      run: id.value,
+      context,
+    });
   }
 
   // The person a takeover binds: the deployment's owner, whose id is a

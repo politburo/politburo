@@ -653,7 +653,11 @@ describe("person remove", () => {
 
     const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
 
-    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain(
+      `politburo: the removal is not finished: bolt, \\x1b[2Jcrane did not answer. Run politburo person remove ${RAE} again to finish there; it moves nothing twice.`,
+    );
+    expect(ran.stderr).not.toContain("\u001b");
     expect(ran.stdout).toContain("No topology moves: each one they own has another owner who can sign in.");
     expect(ran.stdout).toContain("No topology moved.");
     expect(ran.stdout).toContain("These workspaces did not answer, and may hold more: bolt, \\x1b[2Jcrane.");
@@ -688,7 +692,8 @@ describe("person remove", () => {
 
     const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
 
-    expect(ran.exit).toBe(EXIT.ok);
+    // crane did not answer, so the removal is not finished.
+    expect(ran.exit).toBe(EXIT.fault);
     expect(ran.stdout).toContain(`  workspace bolt, topology ship: from ${RAE}, who is removed`);
     expect(ran.stdout).toContain("These workspaces did not answer, and may hold more: crane.");
     expect(deploymentCalls("preview_removal").map((seen) => JSON.parse(seen.body))).toEqual([
@@ -707,6 +712,17 @@ describe("person remove", () => {
     expect(ran.stderr).toContain("the server named a next page that does not come after the last");
     expect(deploymentCalls("preview_removal")).toHaveLength(3);
     expect(deploymentCalls("remove_person")).toEqual([]);
+  });
+
+  it("ends with a fault and says which workspaces are left in --json where some did not answer", async () => {
+    removals({ moves: { ...MOVES, unanswered: ["bolt"] } });
+
+    const ran = await cli(["person", "remove", RAE, "--json"], { stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain(
+      `${JSON.stringify({ error: { code: "removal_unfinished", unanswered: ["bolt"] } })}\n`,
+    );
   });
 
   it("finishes when run again, moving nothing twice", async () => {

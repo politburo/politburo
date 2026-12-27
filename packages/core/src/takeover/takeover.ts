@@ -1,4 +1,4 @@
-import { commandId } from "../event/event.ts";
+import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
@@ -52,10 +52,21 @@ export async function takeOversNeeded(
     }
     return all;
   });
+  // Each person is asked once in a call, however many topologies they own,
+  // and nothing is kept past it.
+  const asked = new Map<string, PersonSignIn>();
+  const signIn = async (person: string): Promise<PersonSignIn> => {
+    if (person === removing) return "removed";
+    const known = asked.get(person);
+    if (known !== undefined) return known;
+    const answer = await host.identity.canSignIn(person);
+    asked.set(person, answer);
+    return answer;
+  };
   const needed: TakeOver[] = [];
   for (const { topology, owners } of owned) {
     if (owners.includes(to)) continue;
-    const lost = await firstLost(host, { owners, removing });
+    const lost = await firstLost(owners, signIn);
     if (lost !== undefined) needed.push({ topology, ...lost });
   }
   return needed;
@@ -64,12 +75,12 @@ export async function takeOversNeeded(
 // The first owner who cannot sign in, once every owner was asked and none
 // can; none while one can.
 async function firstLost(
-  host: Pick<Host, "identity">,
-  given: { readonly owners: readonly string[]; readonly removing: string | undefined },
+  owners: readonly string[],
+  signIn: (person: string) => Promise<PersonSignIn>,
 ): Promise<{ readonly from: string; readonly reason: ReassignReason } | undefined> {
   let first: { readonly from: string; readonly reason: ReassignReason } | undefined;
-  for (const owner of given.owners) {
-    const answer: PersonSignIn = owner === given.removing ? "removed" : await host.identity.canSignIn(owner);
+  for (const owner of owners) {
+    const answer = await signIn(owner);
     if (answer === "signs_in") return undefined;
     first ??= { from: owner, reason: REASONS[answer] };
   }
@@ -80,21 +91,25 @@ async function firstLost(
  * Makes the deployment's owner, `to`, an owner of each topology of this
  * workspace in which no owner can still sign in, with one RoleReassigned
  * each, and answers the takeovers made. Each command's id is made from the
- * topology and the owner whose binding ends, so a run cut off and run again
- * makes the same commands: one already made returns its stored outcome, and
- * a topology `to` came to own needs none. A takeover the bindings refuse,
- * since they changed between the judging and the command, is left out of
- * the answer; the next run judges again.
+ * run's own command id, `run`, the removal's, the topology and the owner
+ * whose binding ends, so a run cut
+ * off and sent again under the same id makes the same commands: one already
+ * made returns its stored outcome, and a topology `to` came to own needs
+ * none. A new run has a new id, so it judges each topology again and makes
+ * its own commands: a takeover the bindings refused, since they changed
+ * between the judging and the command, is left out of the answer and tried
+ * afresh by the next run, and a topology that needs a takeover again, from
+ * the same owner, gets a second one.
  */
 export async function takeOver(
   host: Pick<Host, "storage" | "identity">,
-  given: { readonly to: string; readonly context: CallContext },
+  given: { readonly to: string; readonly run: CommandId; readonly context: CallContext },
 ): Promise<readonly TakeOver[]> {
-  const { to, context } = given;
+  const { to, run, context } = given;
   const made: TakeOver[] = [];
   for (const needed of await takeOversNeeded(host, { to })) {
     const { topology, from, reason } = needed;
-    const id = commandId(await sha256Hex(`ReassignRole:${topology}:${from}`));
+    const id = commandId(await sha256Hex(`ReassignRole:${run}:${topology}:${from}`));
     if (!id.ok) throw new Error(`A SHA-256 digest in hex did not parse as a command id: ${id.error.code}`);
     const result = await handle(host.storage, {
       handler: reassignRole,

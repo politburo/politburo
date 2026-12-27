@@ -136,6 +136,13 @@ describe("add_person", () => {
     expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Someone Else'")).toEqual([{ n: 0 }]);
   });
 
+  it("sent again with the same command id for a person removed since, refuses and signs no token", async () => {
+    const first = addedOf(await addPerson("Gone", "add-gone"));
+    await sql("UPDATE people SET removed = 1 WHERE id = ?", [first.person]);
+
+    expect(await addPerson("Gone", "add-gone")).toEqual({ status: 409, body: { error: { code: "person_removed" } } });
+  });
+
   it("sent again with the same command id, signs the generation the directory holds now, not the first", async () => {
     const first = addedOf(await addPerson("Gen", "add-gen"));
     await sql("UPDATE people SET generation = 2 WHERE id = ?", [first.person]);
