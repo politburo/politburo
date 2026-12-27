@@ -964,7 +964,7 @@ describe("a limit raised above its default", () => {
     }
   });
 
-  it("names the top level's first, then each team's in the file's order, within a place in the limits' own order", () => {
+  it("names the top level's first, then each team's by its path, within a place in the limits' own order", () => {
     const document: LimitsDocument = {
       limits: { pair_per_hour: 120, mail_not_taken: 51, sender_per_day: "none" },
       teamLimits: [

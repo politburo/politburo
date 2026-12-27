@@ -20,8 +20,9 @@ export interface PeopleDirectory {
  * The routes on which the deployment owner's call waits on the directory,
  * and on which identity notes the workspace before the core is called (#420
  * part 3b): a person comes to hold a role in a topology only through one of
- * them, so a workspace noted before each is one removal can find. Every other
- * route of the owner's, and every session's, never reaches the directory.
+ * them, so a workspace noted before each is one removal can find. Of the
+ * owner's other routes only `plan_topology` reaches the directory, for her
+ * standing on the {@link BOUNDED_ROUTES}, and no session's route does.
  * A takeover is the fourth way to come to hold a role (#462 part 4), and it
  * needs no note: it makes the deployment's owner an owner, whom removal
  * never looks for, and runs only in a workspace removal found noted.
@@ -93,8 +94,9 @@ const NOBODY: Caller = { kind: "none" };
  * the deployment has no directory, as before there was one.
  *
  * Every person comes with a standing. A person token's request reaches the
- * directory, and so does the owner's on the {@link NOTED_ROUTES} alone, so no
- * session and no other call of the owner's waits on it. There the owner may
+ * directory, and so does the owner's on the {@link NOTED_ROUTES} and the
+ * {@link BOUNDED_ROUTES} alone, so no session and no other call of the
+ * owner's waits on it. There the owner may
  * start a topology when the workspace's maker is the owner, whom an absent
  * note or maker means, or a person removed or never held, since the right
  * then passes to the owner (the owners' ruling on PR #409); a person may
@@ -136,6 +138,7 @@ export class DeploymentIdentity implements Identity {
   readonly #directory: (() => PeopleDirectory) | undefined;
   readonly #askingAgain: (first: unknown) => void;
   readonly #noteMissed: (error: unknown) => void;
+  readonly #standingUnknown: (error: unknown) => void;
   readonly #workspace: string;
   readonly #topology: NotedTopology;
 
@@ -154,6 +157,12 @@ export class DeploymentIdentity implements Identity {
     readonly askingAgain: (first: unknown) => void;
     /** Told why an owner's apply goes on without its note, which the next noted call writes. */
     readonly noteMissed: (error: unknown) => void;
+    /**
+     * Told why the owner's plan or apply goes on with an unknown standing, so
+     * a refusal to raise a limit while the directory cannot answer has its
+     * cause in the logs: a plan writes no note to miss (#470).
+     */
+    readonly standingUnknown: (error: unknown) => void;
     /** The workspace whose object asks, by the name the directory notes it under. */
     readonly workspace: string;
     /** Whether the workspace's own storage holds a topology applied, read before the call, which the note carries. */
@@ -165,6 +174,7 @@ export class DeploymentIdentity implements Identity {
     this.#directory = given.directory;
     this.#askingAgain = given.askingAgain;
     this.#noteMissed = given.noteMissed;
+    this.#standingUnknown = given.standingUnknown;
     this.#workspace = given.workspace;
     this.#topology = given.topology;
   }
@@ -229,6 +239,7 @@ export class DeploymentIdentity implements Identity {
       return { ...OWNER_STANDING, startsTopology: "no", raisesLimits: "no" };
     } catch (error) {
       if (error instanceof DirectoryUnavailable && route !== undefined && BOUNDED_ROUTES.has(route)) {
+        this.#standingUnknown(error);
         return OWNER_UNKNOWN;
       }
       throw error;

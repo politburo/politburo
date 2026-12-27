@@ -214,6 +214,9 @@ export async function applyTopology(
  * current and a document that reads and names this topology, so the
  * decision's refusal of any of those comes first; the bound is the last
  * check on the document, before those that need the positions it removes.
+ * The decision judges the bound again, since an apply or a binding between
+ * can make a file this passed over judgeable, and refuses one that raises a
+ * limit as `topology_version_moved`.
  */
 async function look(
   tx: StorageTransaction,

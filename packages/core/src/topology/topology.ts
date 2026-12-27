@@ -9,7 +9,13 @@ import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
-import { type LimitPlace, type LimitStanding, limitStanding, ownSetting } from "../send-limit/send-limit.ts";
+import {
+  type LimitPlace,
+  type LimitStanding,
+  limitRaiseRefusal,
+  limitStanding,
+  ownSetting,
+} from "../send-limit/send-limit.ts";
 import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import {
   compareText,
@@ -867,7 +873,8 @@ export class Topology {
 
   /**
    * Every check an apply makes before it decides its event but one, in
-   * order: the owner, the base, the document, its name, the keys to
+   * order: the owner, the base, the document, its name, the bound on raising
+   * the limits, the keys to
    * terminate, the ids the command names as removed and added back, the
    * plan's hash, then each change of the diff, the keys added back held as
    * `holdsOf` says. When all pass, the normalised document, the keys removed
@@ -897,6 +904,15 @@ export class Topology {
     const document = normaliseTopology(command.document);
     if (!document.ok) return document;
     if (document.value.topology !== command.topology) return err({ code: "topology_name_mismatch" });
+    // The operation's look refuses a document that raises a limit the caller
+    // may not raise, unstored, but judges it only for a caller admitted at a
+    // current base. A document that reaches the decision raising one was
+    // judged against another version or another set of owners: an apply or a
+    // binding came between, so the look was overtaken, and the command is
+    // refused as such, stored, as for ids that moved (#470).
+    if (limitRaiseRefusal(document.value, command.appliedBy.standing?.raisesLimits) !== undefined) {
+      return err({ code: "topology_version_moved" });
+    }
     const before = this.at(current);
     const removed = before === undefined ? [] : removedFrom(before, document.value);
     const terminating = resolveTermination(

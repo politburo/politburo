@@ -18,7 +18,7 @@ export type ApplyRefusal =
   | TopologyError
   | { readonly code: "topology_invalid"; readonly issues: readonly [IssueCode, ...IssueCode[]] }
   | { readonly code: "topology_terminate_not_removed" }
-  /** Judged before the command and stored nowhere (#470), so only a first try is answered it. */
+  /** Judged before the command and stored nowhere (#470), so only a try with no outcome stored is answered it. */
   | LimitRaiseRefusal;
 
 /**

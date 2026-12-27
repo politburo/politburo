@@ -87,6 +87,7 @@ function identityMaking(make: () => PeopleDirectory, told: unknown[]): Deploymen
     directory: make,
     askingAgain: (first) => told.push(first),
     noteMissed: () => undefined,
+    standingUnknown: () => undefined,
     workspace: WORKSPACE,
     topology: "none",
   });
@@ -111,6 +112,7 @@ function identityOf(given: {
     directory: directory === undefined ? undefined : () => directory,
     askingAgain: () => undefined,
     noteMissed: () => undefined,
+    standingUnknown: () => undefined,
     workspace: WORKSPACE,
     topology: "none",
   });
@@ -307,6 +309,7 @@ describe("the deployment's identity", () => {
       directory: () => directoryOf({ [ALICE]: { generation: 1, removed: false } }),
       askingAgain: () => undefined,
       noteMissed: () => undefined,
+      standingUnknown: () => undefined,
       workspace: WORKSPACE,
       topology: "none",
     });
@@ -470,6 +473,27 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
     expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "list_positions"))).toEqual(OWNER);
   });
 
+  it("tells why the owner's plan and apply go on with an unknown standing, and tells nothing for a bind's wait", async () => {
+    const overloaded = stubError("Durable Object is overloaded.", { overloaded: true });
+    const told: Told = { again: [], missed: [], unknown: [] };
+    const identity = identityTelling(() => failingWith(overloaded), told);
+
+    await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).rejects.toBeInstanceOf(
+      DirectoryUnavailable,
+    );
+    expect(told.unknown).toEqual([]);
+
+    for (const route of ["plan_topology", "apply_topology"]) {
+      expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toMatchObject({
+        standing: { raisesLimits: "unknown" },
+      });
+    }
+    expect(told.unknown).toHaveLength(2);
+    expect(told.unknown.every((error) => error instanceof DirectoryUnavailable)).toBe(true);
+    // An overloaded directory is not asked once more, so nothing was told of asking again.
+    expect(told.again).toEqual([]);
+  });
+
   it("keeps the directory's own fault a fault for the owner's apply, not an unknown standing", async () => {
     const fault = new Error("The directory's schema step 2 differs from the step recorded");
 
@@ -569,8 +593,9 @@ function noteFailingWith(answering: PeopleDirectory, error: Error): PeopleDirect
   };
 }
 
-// What identity told the object: each first error it asked again after, and each note an owner's apply went on without.
-type Told = { readonly again: unknown[]; readonly missed: unknown[] };
+// What identity told the object: each first error it asked again after, each note an owner's apply went on without,
+// and each unknown standing an owner's plan or apply went on with.
+type Told = { readonly again: unknown[]; readonly missed: unknown[]; readonly unknown: unknown[] };
 
 function identityTelling(directory: () => PeopleDirectory, told: Told) {
   return new DeploymentIdentity({
@@ -580,6 +605,7 @@ function identityTelling(directory: () => PeopleDirectory, told: Told) {
     directory,
     askingAgain: (first) => told.again.push(first),
     noteMissed: (error) => told.missed.push(error),
+    standingUnknown: (error) => told.unknown.push(error),
     workspace: WORKSPACE,
     topology: "none",
   });
@@ -641,6 +667,7 @@ describe("the note of each workspace, written by identity before the core (#420 
         directory: () => ({ ...answering, noteWorkspace: async (...note) => void notes.push(note) }),
         askingAgain: () => undefined,
         noteMissed: () => undefined,
+        standingUnknown: () => undefined,
         workspace: WORKSPACE,
         topology,
       });
@@ -655,19 +682,19 @@ describe("the note of each workspace, written by identity before the core (#420 
     const answering = directoryOf(people);
     // The owner's standing takes the first stub, the note the second, and the note's second try the third.
     const stubs = stubsInTurn([answering, noteFailingWith(answering, reset), answering]);
-    const told: Told = { again: [], missed: [] };
+    const told: Told = { again: [], missed: [], unknown: [] };
 
     expect(await identityTelling(stubs.make, told).identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).toEqual(
       OWNER,
     );
     expect(answering.noted).toEqual([WORKSPACE]);
     expect(stubs.made).toBe(3);
-    expect(told).toEqual({ again: [reset], missed: [] });
+    expect(told).toEqual({ again: [reset], missed: [], unknown: [] });
   });
 
   it("makes a bind or an unbind, and any call of a person's, wait when the note cannot be written, and lets the owner's apply go on, telling why", async () => {
     const down = stubError("Durable Object reset because its code was updated.", { retryable: true });
-    const told: Told = { again: [], missed: [] };
+    const told: Told = { again: [], missed: [], unknown: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), down), told);
 
     for (const route of ["bind_role", "unbind_role"]) {
@@ -689,12 +716,12 @@ describe("the note of each workspace, written by identity before the core (#420 
 
   it("keeps an error in the note the platform marks neither way a fault, for the owner's apply too", async () => {
     const fault = new Error("The directory's schema step 2 differs from the step recorded");
-    const told: Told = { again: [], missed: [] };
+    const told: Told = { again: [], missed: [], unknown: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), fault), told);
 
     for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
       await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).rejects.toBe(fault);
     }
-    expect(told).toEqual({ again: [], missed: [] });
+    expect(told).toEqual({ again: [], missed: [], unknown: [] });
   });
 });
