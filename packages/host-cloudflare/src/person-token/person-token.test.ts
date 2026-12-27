@@ -1,8 +1,8 @@
-import { Secret } from "@politburo/core";
+import { PERSON_TOKEN_PREFIX, Secret } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import { DEPLOYMENT_SECRET_MIN_BYTES } from "../workspace-secrets/workspace-secrets.ts";
-import { PERSON_TOKEN_KEY_MESSAGE, PERSON_TOKEN_PREFIX, PersonTokenKey } from "./person-token.ts";
+import { PERSON_TOKEN_KEY_MESSAGE, PersonTokenKey } from "./person-token.ts";
 
 const SECRET = new Secret("a-deployment-secret-of-forty-bytes-long!");
 const PERSON = { person: "p-6f1c2b9e-4d1a-4c2e-9b3f-0a1b2c3d4e5f", generation: 3 };

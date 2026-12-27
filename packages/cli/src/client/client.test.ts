@@ -118,7 +118,21 @@ describe("the client", () => {
     expect(server.seen.map((seen) => seen.headers.authorization)).toEqual(["Bearer session-token", undefined]);
   });
 
-  it("sends a session's link in its header with a token or none, never with an owner's, and the body as it was", async () => {
+  it("sends a person token as Person, as a host from #420 takes it", async () => {
+    intercept = () => answerWith(200, JSON.stringify({ result: { text: "t", validUntil: 1 } }));
+
+    await call({
+      server: acme(),
+      operation: "issue_mailbox_token",
+      body: {},
+      credential: { kind: "person", token: new Secret("pbp1.p-cy.1.code") },
+      answer: issuedMailboxTokenAnswer,
+    });
+
+    expect(server.seen.map((seen) => seen.headers.authorization)).toEqual(["Person pbp1.p-cy.1.code"]);
+  });
+
+  it("sends a session's link in its header with a token or none, never with an owner's or a person's, and the body as it was", async () => {
     const checked = sessionLink("https://example.test/code/session_one");
     if (!checked.ok) throw new Error("The link checks");
     const link: SessionLink = checked.value;
@@ -135,10 +149,17 @@ describe("the client", () => {
     await issue({ kind: "bearer", token: new Secret("session-token") }, "linked");
     await issue({ kind: "none" }, "linked");
     await issue({ kind: "owner", token: new Secret("owner-token") }, "linked");
+    await issue({ kind: "person", token: new Secret("pbp1.p-cy.1.code") }, "linked");
     await issue({ kind: "bearer", token: new Secret("session-token") }, "unlinked");
 
-    expect(server.seen.map((seen) => seen.headers[SESSION_LINK_HEADER])).toEqual([link, link, undefined, undefined]);
-    expect(server.seen.map((seen) => seen.body)).toEqual(Array(4).fill(JSON.stringify({ kept: "as it was" })));
+    expect(server.seen.map((seen) => seen.headers[SESSION_LINK_HEADER])).toEqual([
+      link,
+      link,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(server.seen.map((seen) => seen.body)).toEqual(Array(5).fill(JSON.stringify({ kept: "as it was" })));
   });
 
   it("keeps a path in the base and drops nothing else", async () => {

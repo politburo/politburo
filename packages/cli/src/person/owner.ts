@@ -1,13 +1,24 @@
-import { commandId, ok, type Result, Secret, type TopologyName, topologyName } from "@politburo/core";
+import {
+  commandId,
+  ok,
+  PERSON_TOKEN_PREFIX,
+  type Result,
+  Secret,
+  type TopologyName,
+  topologyName,
+} from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, type UsageError, usage } from "../configuration/configuration.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 
 // What every command a person runs starts with: the server from the flags or
-// the environment, and the owner token, which the deployed host takes as
-// `Authorization: Owner <token>`. The token comes from the environment or
-// standard input, never an argument, which other processes can read, and it
-// is printed nowhere.
+// the environment, and the person's token, the deployment owner's or one the
+// deployment gave a person (#420). A token that begins as a person token does
+// is sent as `Authorization: Person <token>`, any other as `Owner <token>`,
+// which is all a host from before person tokens takes. An owner token made as
+// the host's README says is hex, which never begins so. The token comes from
+// the environment or standard input, never an argument, which other processes
+// can read, and it is printed nowhere.
 
 /** The server a person's command calls, and the credential its calls carry. */
 export type Owner = { readonly server: Server; readonly credential: Credential };
@@ -16,8 +27,11 @@ export type Owner = { readonly server: Server; readonly credential: Credential }
 // else would make `fetch` refuse the header, which reads as a network failure.
 const TOKEN = /^[\x21-\x7e]+$/;
 
+/** What a person token begins with: its prefix and the full stop after it. */
+const PERSON_TOKEN_START = `${PERSON_TOKEN_PREFIX}.`;
+
 /**
- * The server, then the owner token from `POLITBURO_OWNER_TOKEN`, else
+ * The server, then the token from `POLITBURO_OWNER_TOKEN`, else
  * standard input, trimmed. Standard input that is a terminal is not read: a
  * person would have to end it by hand, and the token would show as typed.
  */
@@ -37,7 +51,8 @@ export async function openOwner(
   if (!TOKEN.test(token.reveal())) {
     return usage("The owner token holds a space or a character a header cannot carry: check what was given.");
   }
-  return ok({ server: server.value, credential: { kind: "owner", token } });
+  const kind = token.reveal().startsWith(PERSON_TOKEN_START) ? "person" : "owner";
+  return ok({ server: server.value, credential: { kind, token } });
 }
 
 /** The topology a command names, from `--topology`, else `POLITBURO_TOPOLOGY`. */

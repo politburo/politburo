@@ -33,6 +33,7 @@ import {
   YAML_ALIAS_APPEARANCES_MAX,
 } from "./apply.ts";
 import { SAY_IT_YOURSELF, SOURCE_VERSION } from "./issue-code.ts";
+import { PLAN_ROUTE_UNKNOWN } from "./plan.ts";
 
 // A person's commands, `apply`, `plan`, `issue-code`, `bind-role` and `unbind-role`,
 // run in-process against the core over real HTTP on the loopback, with the
@@ -43,6 +44,8 @@ import { SAY_IT_YOURSELF, SOURCE_VERSION } from "./issue-code.ts";
 /** Ada's owner token: as long as a deployed host requires, 32 bytes or more. */
 const ADA_TOKEN = "ada-owner-token-for-tests-only-7f3c9a1e5b";
 const BEA_TOKEN = "bea-owner-token-for-tests-only-2d8e4b6a0c";
+/** Cy's person token, in the form a deployment gives one (#420): it begins `pbp1.`. */
+const CY_TOKEN = "pbp1.p-cy.1.6b1f0e4c2a9d8e7f3c5b1a0d9e8f7c6b5a4d3e2f1c0b9a8d7e6f5c4b3a2d1e0f";
 
 const YAML_TEAM = `# The payments team.
 topology: build
@@ -57,7 +60,7 @@ const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, w
 // output, which is the one secret the CLI prints; every secret given or kept;
 // and ids that are printed, for the search at the end.
 const written: string[] = [];
-const secrets = new Set<string>([ADA_TOKEN, BEA_TOKEN]);
+const secrets = new Set<string>([ADA_TOKEN, BEA_TOKEN, CY_TOKEN]);
 const printedIds = new Set<string>();
 
 let server: LoopbackServer;
@@ -71,6 +74,7 @@ beforeEach(async () => {
   });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   server.world("acme").host.identity.signIn(BEA_TOKEN, "bea");
+  server.world("acme").host.identity.signIn(CY_TOKEN, "cy");
   root = mkdtempSync(join(tmpdir(), "politburo-person-"));
 });
 afterEach(async () => {
@@ -2833,5 +2837,114 @@ teams:
 
     expect([uses.exit, uses.stdout, uses.stderr]).toEqual(refusal);
     expect([topology.exit, topology.stdout, topology.stderr]).toEqual(refusal);
+  });
+});
+
+describe("the token's scheme (#420)", () => {
+  const OTHER = YAML_TEAM.replace("topology: build", "topology: other");
+  /** A host from before person tokens, whose identity reads only `Owner`, and so `Person` as nobody. */
+  const olderHost = (seen: SeenRequest): Interception | undefined =>
+    seen.headers.authorization?.startsWith("Person ") === true
+      ? { kind: "answer", status: 401, body: JSON.stringify({ error: { code: "caller_unidentified" } }) }
+      : undefined;
+
+  it("sends a token that begins as a person token does as Person, from the same variable, and any other as Owner", async () => {
+    const asCy = { env: { POLITBURO_OWNER_TOKEN: CY_TOKEN } };
+
+    const byCy = await cli(["apply", file("other.yaml", OTHER)], asCy);
+    const byAda = await cli(["apply", file("team.yaml", YAML_TEAM)]);
+    const fromStdin = await cli(["plan", file("other.yaml", OTHER)], {
+      env: { POLITBURO_OWNER_TOKEN: "" },
+      stdin: `${CY_TOKEN}\n`,
+    });
+
+    expect([byCy.exit, byAda.exit, fromStdin.exit]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok]);
+    expect(
+      [...callsTo("apply_topology"), ...callsTo("plan_topology")].map((seen) => seen.headers.authorization),
+    ).toEqual([`Person ${CY_TOKEN}`, `Owner ${ADA_TOKEN}`, `Person ${CY_TOKEN}`]);
+  });
+
+  it("sends a token that only begins with the prefix's letters, or holds it later, as Owner", async () => {
+    // An owner token is any text a header carries: only `pbp1.` at its start makes it a person token.
+    const tokens = ["pbp1-owner-token-for-tests-only-0a1b2c3d4e5f", "owner-token-pbp1.-for-tests-only-6a7b8c9d"];
+    for (const token of tokens) server.world("acme").host.identity.signIn(token, "ada");
+
+    for (const token of tokens)
+      await cli(["apply", file("team.yaml", YAML_TEAM)], { env: { POLITBURO_OWNER_TOKEN: token } });
+
+    expect(callsTo("apply_topology").map((seen) => seen.headers.authorization)).toEqual(
+      tokens.map((token) => `Owner ${token}`),
+    );
+  });
+
+  it("is told by a host from before person tokens that it does not know the caller, once, in words that say why", async () => {
+    interceptions.push(olderHost);
+
+    const byCy = await cli(["apply", file("other.yaml", OTHER)], { env: { POLITBURO_OWNER_TOKEN: CY_TOKEN } });
+    const byAda = await cli(["apply", file("team.yaml", YAML_TEAM)]);
+
+    expect([byCy.exit, byCy.stderr]).toEqual([
+      EXIT.refused,
+      `politburo: refused: caller_unidentified\n${REFUSAL_SENTENCES.caller_unidentified}\n`,
+    ]);
+    expect(REFUSAL_SENTENCES.caller_unidentified).toContain("an older one takes only the owner token");
+    expect(callsTo("apply_topology").map((seen) => seen.headers.authorization)).toEqual([
+      `Person ${CY_TOKEN}`,
+      `Owner ${ADA_TOKEN}`,
+    ]);
+    expect([byAda.exit, byAda.stderr]).toEqual([EXIT.ok, ""]);
+  });
+});
+
+describe("plan's route_unknown (#420)", () => {
+  it("says a workspace with no topology applied answers so, and that a first apply needs no plan", async () => {
+    // A host from #420 part 3c on answers every request but the owner's
+    // first apply so where no topology is applied.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 404, body: JSON.stringify({ error: { code: "route_unknown" } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", file("team.yaml", YAML_TEAM)]);
+    const json = await cli(["plan", file("team.yaml", YAML_TEAM), "--json"]);
+
+    expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+      EXIT.refused,
+      "",
+      `politburo: refused: route_unknown\n${PLAN_ROUTE_UNKNOWN}\n`,
+    ]);
+    expect(PLAN_ROUTE_UNKNOWN).not.toBe(REFUSAL_SENTENCES.route_unknown);
+    expect(PLAN_ROUTE_UNKNOWN).toContain("a first apply needs no plan");
+    expect(json.exit).toBe(EXIT.refused);
+  });
+
+  it("names apply in the form the CLI runs in", async () => {
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 404, body: JSON.stringify({ error: { code: "route_unknown" } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["plan", file("team.yaml", YAML_TEAM)], { cli: "npx @politburo/cli" });
+
+    expect(ran.stderr).toContain("run npx @politburo/cli apply on the file");
+  });
+
+  it("keeps an older server's words for --terminate over its own", async () => {
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? {
+            kind: "answer",
+            status: 400,
+            body: JSON.stringify({ error: { code: "request_invalid", path: ["terminate"] } }),
+          }
+        : undefined,
+    );
+    await applied();
+
+    const ran = await cli(["plan", file("team.yaml", YAML_TEAM), "--terminate", "payments/worker"]);
+
+    expect(ran.stderr).toContain("The server is older than this CLI and takes no --terminate");
   });
 });

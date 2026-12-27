@@ -66,18 +66,20 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
     },
     io.sleep,
   );
-  if (result.kind !== "ok")
+  if (result.kind !== "ok") {
+    const older = olderServerSentence({
+      failure: result,
+      terminate: terminate.value,
+      drainLimit: drainLimit.value,
+      what: "nothing was planned",
+    });
     return failCall(io, {
       json,
       failure: result,
       caller: "person",
-      ...olderServerSentence({
-        failure: result,
-        terminate: terminate.value,
-        drainLimit: drainLimit.value,
-        what: "nothing was planned",
-      }),
+      sentences: { route_unknown: PLAN_ROUTE_UNKNOWN, ...older.sentences },
     });
+  }
   return printAnswer(io, {
     text: json
       ? `${visibleJson(result.value)}\n`
@@ -85,6 +87,16 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
     json,
   });
 }
+
+/**
+ * What `route_unknown` means to a plan. A server from #420 part 3c on gives it
+ * to every request but the owner's first apply in a workspace where no
+ * topology is applied, so before a first apply it most likely says only that,
+ * and the sentence for any other command, which says to check the URL, would
+ * mislead.
+ */
+export const PLAN_ROUTE_UNKNOWN =
+  "The server has no such route, which is also its answer in a workspace where no topology is applied yet: a first apply needs no plan, so if this workspace has none, run politburo apply on the file. If a topology is applied there, check that POLITBURO_URL is the server's base URL, without /w/<workspace>, that POLITBURO_WORKSPACE or --workspace names the workspace you mean, that you hold a role there, since a server answers so for a workspace it does not show you, and that the server runs a version of Politburo with this command.";
 
 /** How each change reads, after the key it names when it names one. */
 const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["change"], string>> = {

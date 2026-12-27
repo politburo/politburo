@@ -371,6 +371,7 @@ export {
   type PersonRoleGrant,
   POSITIONS_OVER_PEOPLE,
 } from "./person-grants/person-grants.ts";
+export { PERSON_TOKEN_PREFIX } from "./person-token/person-token.ts";
 export {
   type ApplyPositionVersion,
   type BindSession,
