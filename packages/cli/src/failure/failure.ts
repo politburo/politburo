@@ -123,7 +123,7 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ ...timed, error: { code: failure.code, stop: true, ...printed } })}\n`
-          : `${start}this session must stop (${failure.code}): ${refusalSentence(failure.code) ?? "A later session holds its position."}\n`,
+          : `${start}this session must stop (${failure.code}): ${stopSentence(failure.code, given.sentences)}\n`,
       );
       return EXIT.stop;
     case "fault":
@@ -157,6 +157,14 @@ const RERUN: Readonly<Record<Rerun, string>> = {
   fresh_apply:
     "The apply may have been applied: running apply --fresh again is a new command, refused as a version conflict if the first was applied. Such a conflict can mean the first was applied, or that another apply moved the version: run politburo plan, which says 'No change.' when this file is applied already, and apply again only if it lists a change, since applying the same file at the version shown applies it again. After a first apply, plan is refused as topology_plan_not_owner while the topology is still not applied, since it plans only over an applied one: a first apply needs no plan, so run apply --fresh again.",
 };
+
+// A stop's sentence: the command's own where it has one, as report-in has for
+// a workspace closed, whose code it did not redeem, else the table's, else
+// the stop's oldest meaning.
+function stopSentence(code: string, own: Readonly<Record<string, string>> = {}): string {
+  const sentence = Object.hasOwn(own, code) ? own[code] : refusalSentence(code);
+  return sentence ?? "A later session holds its position.";
+}
 
 function sentenceLine(code: string, caller: Caller, own: Readonly<Record<string, string>> = {}): string {
   // Own keys only, as the tables are read.

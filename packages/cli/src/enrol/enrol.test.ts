@@ -839,6 +839,21 @@ describe("enrol's endings", () => {
     expect(ran.stderr).not.toContain(REFUSAL_SENTENCES.position_draining);
   });
 
+  it("says of a report-in refused in a closed workspace that the same code works once it opens (#455)", async () => {
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 403,
+      body: JSON.stringify({ error: { code: "workspace_closed", stop: true } }),
+    }));
+
+    const ran = await enrolWith("nobody.0000");
+
+    expect(ran.exit).toBe(EXIT.stop);
+    expect(ran.stderr).toBe(
+      `politburo: this session must stop (workspace_closed): ${REPORT_IN_SENTENCES.workspace_closed}\n`,
+    );
+  });
+
   it.each(["constructor", "__proto__"])(
     "reads its own sentences by own key alone, so a code %s prints with no sentence",
     async (code) => {

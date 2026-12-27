@@ -720,3 +720,26 @@ describe("the telling's line", () => {
     expect(pastBound).toMatch(/; and 1 more\.$/);
   });
 });
+
+describe("a telling due while the deployment's owner has closed the workspace", () => {
+  it("is not told while closed, and is told once at the opening with the refusal's own time (#455, part 2)", async () => {
+    world.host.identity.signIn("owner-credential", "olu");
+    world.host.identity.ownDeployment("owner-credential");
+    const owner = { person: "owner-credential" } as const;
+    const opened = REFUSED + DAY;
+    await fiftyToTheLead();
+    await send(worker, toPosition(lead), [REFUSED]);
+    resultOf(await world.post("close_workspace", { commandId: "close" }, { ...owner, now: REFUSED + 1 }));
+
+    await alarm(toldAt(REFUSED));
+    expect(limitTellings()).toEqual([]);
+    expect(await limitTellMark()).toEqual([{ stream_id: worker.position, due_at: toldAt(REFUSED) }]);
+
+    resultOf(await world.post("open_workspace", { commandId: "open" }, { ...owner, now: opened }));
+    await alarm(opened);
+    await alarm(opened + DAY);
+
+    expect(limitTellings().map((telling) => telling.refusals.map((refusal) => refusal.refusedAt))).toEqual([[REFUSED]]);
+    expect(await limitTellMark()).toEqual([]);
+  });
+});

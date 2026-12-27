@@ -31,12 +31,17 @@ export async function closeTheWorkspace(
  * open is judged before, as for a close.
  */
 export async function openTheWorkspace(
-  host: Pick<Host, "storage">,
+  host: Pick<Host, "storage" | "wake">,
   call: { readonly command: OpenWorkspaceAgain; readonly context: CallContext },
 ): Promise<Result<WorkspaceOpenedAt, WorkspaceClosingError>> {
   const handled = await handle(host.storage, { handler: openWorkspaceAgain, ...call });
   if (!handled.ok) return err(handled.error);
-  return ok({ openedAt: onlyEvent(handled.value, "WorkspaceOpened").occurredAt });
+  const openedAt = onlyEvent(handled.value, "WorkspaceOpened").occurredAt;
+  // The alarm ran nothing while the workspace was closed and asked for no
+  // call, so the opening asks for one at once, which runs every mark held.
+  // A retry under the same id asks again, which a late or second call allows.
+  await host.wake.callAt(call.context.now);
+  return ok({ openedAt });
 }
 
 // Each decision appends one event of its kind, so anything else is a bug.

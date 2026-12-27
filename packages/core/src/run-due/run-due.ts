@@ -14,6 +14,7 @@ import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { Wake } from "../wake/wake.ts";
 import { askWake, expireWakeAnswer, type WakeWait, wakeWait } from "../wake-request/wake-request.ts";
+import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
 
 /**
  * The core's one entry for wake: the host calls it when the time it was asked
@@ -60,13 +61,25 @@ import { askWake, expireWakeAnswer, type WakeWait, wakeWait } from "../wake-requ
  * run then throws an error that names the mark and says whether it was
  * moved, with the host's fault as its cause and that fault's message in its
  * own, even when the move fails too.
+ *
+ * While the workspace is closed it runs nothing and asks wake for nothing,
+ * so its marks stay as they are and no alarm comes until the opening, which
+ * asks for one at once: each mark then runs once, as at any other call, and
+ * mail nobody asked for is timed afresh from the opening (#455, part 2).
  */
 export async function runDue(
   host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
   call: { readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
 ): Promise<void> {
   const { context, passedOver } = call;
-  const due = await host.storage.transaction((tx) => readDue(tx, { now: context.now, limit: DUE_PAGE }));
+  // Read with the marks, in the one transaction, so a run counts as many transactions as before (#455, part 2).
+  const read = await host.storage.transaction(async (tx) =>
+    (await readWorkspaceClosed(tx)) === undefined
+      ? { closed: false as const, due: await readDue(tx, { now: context.now, limit: DUE_PAGE }) }
+      : { closed: true as const },
+  );
+  if (read.closed) return;
+  const { due } = read;
   if (due.length === 0) {
     await askForEarliest(host, context.now);
     return;

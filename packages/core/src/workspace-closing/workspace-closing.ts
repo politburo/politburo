@@ -96,6 +96,15 @@ export class WorkspaceClosing {
     return events.reduce((model, event) => model.#evolve(event), new WorkspaceClosing({ status: "open" }));
   }
 
+  /**
+   * When the workspace was last opened again, from which mail nobody asked
+   * for is timed afresh (#455, part 2), or nothing for one never closed or
+   * closed now: while it is closed no due work runs at all.
+   */
+  lastOpenedAt(): Instant | undefined {
+    return this.state.status === "open" ? this.state.openedAt : undefined;
+  }
+
   close(command: CloseWorkspace, context: CallContext): Decision {
     switch (this.state.status) {
       case "closed":

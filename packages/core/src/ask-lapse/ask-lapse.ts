@@ -14,6 +14,7 @@ import { err } from "../result/result.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Duration, duration, type Instant } from "../time/time.ts";
 import { type Attendance, attendanceOf, TELL_AFTER } from "../unattended/unattended.ts";
+import { WorkspaceClosing } from "../workspace-closing/workspace-closing.ts";
 
 // Judging whether a position's asks lapsed with mail waiting (#14, step 2,
 // change 3). The alarm runs a position's `unasked` mark; the run reads the
@@ -86,7 +87,11 @@ const lapseRefusal: z.ZodType<StoredLapseRefusal> = z.strictObject({
 const lapseAskHandler: Handler<LapseAsk, StoredLapseRefusal> = {
   name: "LapseAsk",
   error: lapseRefusal,
-  streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
+  // The workspace's stream is read for when it was last opened again (#455, part 2), and never written.
+  streams: (command) => ({
+    reads: [Position.stream(command.position), WorkspaceClosing.stream()],
+    writes: [Position.stream(command.position)],
+  }),
   writeIndexes: async (tx, { command, context, events }) => {
     await markTell(tx, { position: command.position, lapsedAt: context.now });
     // A lapse with no session present asks for a wake, at once (#14, step 3). A mark a run left, its offers
@@ -100,7 +105,8 @@ const lapseAskHandler: Handler<LapseAsk, StoredLapseRefusal> = {
   },
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
-    const decided = model.lapseAsk(command, context);
+    const openedAt = (await models.load(WorkspaceClosing, WorkspaceClosing.id)).model.lastOpenedAt();
+    const decided = model.lapseAsk({ ...command, ...(openedAt === undefined ? {} : { openedAt }) }, context);
     if (decided.ok) return decided;
     switch (decided.error.code) {
       case "position_unknown":
@@ -281,7 +287,9 @@ export async function lapseUnasked(
       await clearDue(tx, { kind: "unasked", stream: position });
       return { kind: "done", judged: { kind: "cleared" } };
     }
-    const { boundAt } = watch;
+    // Waited from the workspace's last opening where that is later, as the decision waits (#455, part 2).
+    const openedAt = (await load(tx, WorkspaceClosing, WorkspaceClosing.id)).model.lastOpenedAt();
+    const boundAt = openedAt !== undefined && watch.boundAt < openedAt ? openedAt : watch.boundAt;
     const attendance = attendanceOf({ unread, listening: listeningOf({ generation, heard, now }), now });
     if (attendance.kind === "nothing_unread") {
       await clearDue(tx, { kind: "unasked", stream: position });

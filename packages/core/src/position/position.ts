@@ -825,6 +825,13 @@ export type LapseAsk = Command & {
   readonly position: PositionId;
   readonly heard?: LastHeard;
   readonly unread: Unread;
+  /**
+   * When the workspace was last opened again, where it was (#455, part 2):
+   * the wait runs from it where that is later, since no session could ask
+   * while the workspace was closed. The handler sets it from the workspace's
+   * own stream.
+   */
+  readonly openedAt?: Instant;
 };
 
 /**
@@ -1375,7 +1382,12 @@ export class Position {
     // unread for it too, so the wait runs from the later of the two, as a listener armed again waits, and the
     // event records that later time as when the mail was unattended, since an earlier session's asks, which
     // `attendanceOf` is not given, may have attended it until the binding.
-    const waitFrom = session.boundAt > attendance.since ? session.boundAt : attendance.since;
+    // A workspace opened again since starts the wait afresh too: while it was closed, no session could ask.
+    const waitFrom = latest([
+      session.boundAt,
+      attendance.since,
+      ...(command.openedAt === undefined ? [] : [command.openedAt]),
+    ]);
     if (now < addDuration(waitFrom, TELL_AFTER)) return err({ code: "position_ask_lapse_recent" });
     const { lastAskedAt } = listening;
     if (lapseTold(session, lastAskedAt)) return err({ code: "position_ask_lapse_told" });
@@ -2006,4 +2018,9 @@ function answered(wake: WakeHeld, event: StoredEvent<WakeAccepted | WakeRejected
 /** Whether `generation` names a session bound before the one of `later`. */
 function earlier(generation: number, later: number): boolean {
   return Number.isSafeInteger(generation) && generation >= 1 && generation < later;
+}
+
+// The latest of instants, of which there is at least one.
+function latest(instants: readonly [Instant, ...Instant[]]): Instant {
+  return instants.reduce((later, at) => (later < at ? at : later));
 }
