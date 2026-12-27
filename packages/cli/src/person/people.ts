@@ -88,7 +88,7 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
   if (!isPersonName(name)) {
     return failUsage(io, {
       json,
-      message: `A person's name is 1 to ${PERSON_NAME_MAX_LENGTH} characters, not all spaces, with no control character.`,
+      message: `A person's name is 1 to ${PERSON_NAME_MAX_LENGTH} characters, not all spaces, with no control character and none a reader cannot see.`,
     });
   }
   const given = givenCommandId(values["command-id"]);
@@ -161,7 +161,9 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
  * `person add` as a shell runs it again to show the same token: the name the
  * directory keeps and the command id, which together give back that person,
  * with the workspace and, where the run was given one, the server, so the
- * owner's shell cannot send it elsewhere. Each value is one shell word.
+ * owner's shell cannot send it elsewhere. Each value is one shell word, and
+ * prints as it is, since a name the core accepts holds no character that
+ * `visibleLine` escapes.
  */
 function addAgainCommand(given: {
   readonly cli: string;
@@ -172,7 +174,8 @@ function addAgainCommand(given: {
 }): string {
   const { cli, name, commandId, workspace, url } = given;
   const where = `--workspace ${shellWord(workspace)}${url === undefined ? "" : ` --url ${shellWord(url)}`}`;
-  return `${cli} person add ${shellWord(name)} --command-id ${shellWord(commandId)} ${where}`;
+  // The name comes last, after `--`, so one that begins with a dash is read as the name, not as an option.
+  return `${cli} person add --command-id ${shellWord(commandId)} ${where} -- ${shellWord(name)}`;
 }
 
 /**

@@ -89,6 +89,11 @@ const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string
     pinned: "bind-role, unbind-role, end-drain and init.",
     why: "part 2 of #462 added the person command, which init names among those its rules never allow, after 0.20.0 was tagged",
   },
+  {
+    source: /They never allow the commands that change the team, the deployment's people or settings:/g,
+    pinned: "They never allow the commands that change the team or write settings:",
+    why: "part 2 of #462 named the deployment's people among what init's never-allowed commands change, after 0.20.0 was tagged",
+  },
 ];
 
 type Block = { readonly lang: string; readonly text: string; readonly line: number };

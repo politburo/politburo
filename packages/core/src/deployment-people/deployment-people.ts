@@ -22,15 +22,28 @@ export function isDeploymentOperation(name: string): name is DeploymentOperation
 /** The longest name a person is added under, in characters. */
 export const PERSON_NAME_MAX_LENGTH = 100;
 
+// The characters a name may not hold: the controls, the line and paragraph
+// separators, and every character Unicode calls ignorable by default, but for
+// the bidi marks, the joiners and the two presentation selectors, which
+// ordinary names in several scripts need. They are the characters the CLI
+// prints escaped, so a name it prints, in a command to run again among other
+// places, is the name itself. The characters left alone are an alternation,
+// since lint reads a class holding the selectors as a misleading one.
+const NOT_IN_A_NAME = /(?!\u061c|[\u200c-\u200f]|\ufe0e|\ufe0f)[\p{Cc}\u2028\u2029\p{Default_Ignorable_Code_Point}]/u;
+
 /**
  * A name shown to the owner and to whoever binds the person: not blank, at
  * most {@link PERSON_NAME_MAX_LENGTH} characters, well formed, and with no
- * control character, so a name printed in a terminal cannot move its cursor
- * or hide what follows it.
+ * control character or character a reader cannot see, so a name printed in a
+ * terminal cannot move its cursor or hide what follows it, and prints as it
+ * is.
  */
 export function isPersonName(name: string): boolean {
   return (
-    name.trim().length > 0 && [...name].length <= PERSON_NAME_MAX_LENGTH && name.isWellFormed() && !/\p{Cc}/u.test(name)
+    name.trim().length > 0 &&
+    [...name].length <= PERSON_NAME_MAX_LENGTH &&
+    name.isWellFormed() &&
+    !NOT_IN_A_NAME.test(name)
   );
 }
 

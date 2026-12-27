@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addPersonRequest, listPeopleRequest } from "@politburo/core";
+import { addPersonRequest, isPersonName, listPeopleRequest } from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -14,6 +14,7 @@ import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
+import { visibleLine } from "../visible/visible.ts";
 import { PEOPLE_SENTENCES } from "./people.ts";
 
 // `person add` and `person list` against the deployment's own routes, which
@@ -167,7 +168,7 @@ describe("person add", () => {
       [
         `Added Bea Smith as person ${made?.person}.`,
         "",
-        `Their token. Nothing keeps it: only politburo person add 'Bea Smith' --command-id command-${ids} --workspace acme shows it again:`,
+        `Their token. Nothing keeps it: only politburo person add --command-id command-${ids} --workspace acme -- 'Bea Smith' shows it again:`,
         token,
         "",
         "Hand Bea Smith the token, by a way only they read, with where to use it:",
@@ -258,26 +259,49 @@ describe("person add", () => {
     expect(people.size).toBe(1);
     expect([text.exit, text.stdout, json.exit, json.stdout]).toEqual([EXIT.refused, "", EXIT.refused, ""]);
     expect(text.stderr).toBe(
-      `politburo: refused: command_id_reused\nThat --command-id added person ${bea?.person} as Bea, by another name, so it added no one now and prints no token. If that is who you meant, see their token with politburo person add Bea --command-id one --workspace acme; if not, run person add again without --command-id to add this person.\n`,
+      `politburo: refused: command_id_reused\nThat --command-id added person ${bea?.person} as Bea, by another name, so it added no one now and prints no token. If that is who you meant, see their token with politburo person add --command-id one --workspace acme -- Bea; if not, run person add again without --command-id to add this person.\n`,
     );
     expect(JSON.parse(json.stderr)).toEqual({ error: { code: "command_id_reused", person: bea?.person, name: "Bea" } });
   });
 
-  it("prints a command that, run as printed, shows the same person and token, whatever the name holds", async () => {
-    const { people } = directory();
-    const name = "Bea O'Neil; echo $HOME `id`";
+  // A name a shell would read as more than one word, or as a command, and one a parser would read as an option.
+  for (const name of ["Bea O'Neil; echo $HOME `id`", "-Bea", "--url=http://127.0.0.1:1"]) {
+    it(`prints a command that, run as printed, shows the same person and token, for the name ${JSON.stringify(name)}`, async () => {
+      const { people } = directory();
 
-    const first = await cli(["person", "add", name, "--workspace", "guests", "--url", server.url]);
-    const printed = /only (.+) shows it again:/.exec(first.stdout)?.[1] ?? "";
-    const words = shellWords(printed);
-    const again = await cli(words.slice(1), {
-      env: { POLITBURO_WORKSPACE: "elsewhere", POLITBURO_URL: "http://127.0.0.1:1" },
+      const first = await cli(["person", "add", "--workspace", "guests", "--url", server.url, "--", name]);
+      const printed = /only (.+) shows it again:/.exec(first.stdout)?.[1] ?? "";
+      const words = shellWords(printed);
+      const again = await cli(words.slice(1), {
+        env: { POLITBURO_WORKSPACE: "elsewhere", POLITBURO_URL: "http://127.0.0.1:1" },
+      });
+
+      expect(first.exit).toBe(EXIT.ok);
+      expect(words.slice(-2)).toEqual(["--", name]);
+      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+      expect(again.stdout).toBe(first.stdout);
+      expect(people.size).toBe(1);
     });
+  }
 
-    expect(words.slice(0, 4)).toEqual(["politburo", "person", "add", name]);
-    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-    expect(again.stdout).toBe(first.stdout);
-    expect(people.size).toBe(1);
+  it("takes in a name every character the CLI prints as it is, and no other", () => {
+    const differ: string[] = [];
+    for (let point = 0; point <= 0x10ffff; point += 1) {
+      if (point >= 0xd800 && point <= 0xdfff) continue;
+      const name = `Bea${String.fromCodePoint(point)}`;
+      if (isPersonName(name) !== (visibleLine(name) === name)) differ.push(point.toString(16));
+    }
+    expect(differ).toEqual([]);
+  });
+
+  it("refuses a name with a character a reader cannot see, so no printed name differs from the one kept", async () => {
+    directory();
+
+    const ran = await cli(["person", "add", "Bea\u200bSmith"]);
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).toContain("none a reader cannot see");
+    expect(deploymentCalls("add_person")).toEqual([]);
   });
 
   it("names, to a name typed another way under a used --command-id, the command that shows that person's token", async () => {
@@ -335,23 +359,24 @@ describe("person add", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
     expect(ran.stderr).toBe(
-      `politburo: person p-00000000-0000-4000-8000-000000000001 was added, but their token could not be written to standard output (EPIPE). Run politburo person add Bea --command-id command-${ids} --workspace acme to see it.\n`,
+      `politburo: person p-00000000-0000-4000-8000-000000000001 was added, but their token could not be written to standard output (EPIPE). Run politburo person add --command-id command-${ids} --workspace acme -- Bea to see it.\n`,
     );
   });
 
   it("escapes a name the server gave back that a terminal would act on, where it prints it", async () => {
+    // The CLI sends no such name, so only a used --command-id brings one back, from a server that kept it.
     interceptions.push((seen) =>
       seen.path === "/d/v1/add_person"
         ? answer(200, { result: { ...personNumbered(9, "Bea\u202e"), name: "Bea\u202e" } })
         : undefined,
     );
 
-    const ran = await cli(["person", "add", "Bea\u202e"]);
+    const ran = await cli(["person", "add", "Bea", "--command-id", "one"]);
 
-    expect(ran.exit).toBe(EXIT.ok);
-    expect(ran.stdout).not.toContain("\u202e");
-    expect(ran.stdout).toContain("Added Bea\\u202e as person");
-    expect(ran.stdout).toContain("Hand Bea\\u202e the token");
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).not.toContain("\u202e");
+    expect(ran.stderr).toContain("as Bea\\u202e, by another name");
+    expect(ran.stderr).toContain("-- 'Bea\\u202e';");
   });
 
   it("prints the token in --json with the person, the server, the workspace and the command id that shows it again", async () => {

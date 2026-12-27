@@ -495,6 +495,7 @@ const PERSON_SECTIONS: readonly Section[] = [
             token, with what to hand them: the server, a workspace and
             the bind-role line that gives them a role. Nothing keeps the
             token: only a run with the command id it prints shows it again.
+            A name that begins with a dash goes after --.
               --workspace <name>   The workspace the hand-over names.
                                    Default: POLITBURO_WORKSPACE.
               --command-id <id>    Run again with the same id, it prints

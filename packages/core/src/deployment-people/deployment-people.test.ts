@@ -26,6 +26,23 @@ describe("a person's name", () => {
     }
     expect(isPersonName("Ada Lovelace")).toBe(true);
   });
+
+  it("is refused with a character a reader cannot see, and kept with those ordinary names need", () => {
+    // A zero-width space, a word joiner, a byte order mark, a soft hyphen, a right-to-left override, a line separator and a tag.
+    for (const hidden of ["\u200b", "\u2060", "\ufeff", "\u00ad", "\u202e", "\u2028", "\u{e0041}"]) {
+      expect(isPersonName(`Bea${hidden} Smith`), JSON.stringify(hidden)).toBe(false);
+    }
+    // The joiners and marks of names in several scripts, an emoji's selector and a family of joined emoji.
+    for (const kept of [
+      "\u0645\u200c\u0646",
+      "\u0915\u094d\u200d\u0937",
+      "Bea\u200e",
+      "Bea \u2764\ufe0f",
+      "\u{1f468}\u200d\u{1f469}",
+    ]) {
+      expect(isPersonName(kept), JSON.stringify(kept)).toBe(true);
+    }
+  });
 });
 
 describe("add_person's request", () => {
