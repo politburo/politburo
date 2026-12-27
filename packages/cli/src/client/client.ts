@@ -2,11 +2,13 @@ import {
   CHARTER_CHANGED,
   CHARTER_HEADER,
   CHARTER_READS,
+  type DeploymentOperationName,
   DRAIN_ENDS_BY_HEADER,
   DRAIN_HEADER,
   DRAIN_LEFT_HEADER,
   DRAIN_READS,
   DRAIN_TOLD,
+  isDeploymentOperation,
   LIMITS_HEADER,
   LIMITS_READS,
   NAMES_HEADER,
@@ -115,10 +117,13 @@ const TOPOLOGY_START_UNKNOWN_SENTENCE = "which the server gives while it cannot 
 // handled, and asking again may meet what it did.
 const STORED_NOTHING_SENTENCE = "this answer stored nothing, and asking again shortly is expected to work";
 
-/** POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, and reads its answer. */
+/**
+ * POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, or to
+ * `{base}/d/v1/{operation}` for one of the deployment's own, and reads its answer.
+ */
 export async function call<T>(request: {
   readonly server: Server;
-  readonly operation: OperationName;
+  readonly operation: OperationName | DeploymentOperationName;
   readonly body: object;
   readonly credential: Credential;
   /** The schema the answer's `result` is read by: one of the core's exported answer schemas. */
@@ -154,7 +159,8 @@ export async function call<T>(request: {
   let response: Response;
   let text: string;
   try {
-    response = await fetch(`${server.base}/w/${server.workspace}/v1/${operation}`, {
+    const path = isDeploymentOperation(operation) ? `/d/v1/${operation}` : `/w/${server.workspace}/v1/${operation}`;
+    response = await fetch(`${server.base}${path}`, {
       method: "POST",
       headers,
       body: JSON.stringify(body),

@@ -21,6 +21,7 @@ import { SENT_OPTIONS } from "../mail/sent.ts";
 import { APPLY_OPTIONS } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
+import { PERSON_OPTIONS } from "../person/people.ts";
 import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
@@ -95,6 +96,7 @@ const COMMANDS = [
   "issue-code",
   "bind-role",
   "unbind-role",
+  "person",
   "end-drain",
   "version",
   "help",
@@ -148,6 +150,7 @@ describe("help", () => {
     "issue-code": ISSUE_CODE_OPTIONS,
     "bind-role": ROLE_OPTIONS,
     "unbind-role": ROLE_OPTIONS,
+    person: PERSON_OPTIONS,
     "end-drain": END_DRAIN_OPTIONS,
     version: {},
     help: {},
@@ -186,6 +189,7 @@ describe("help", () => {
       "issue-code",
       "bind-role",
       "unbind-role",
+      "person",
       "end-drain",
       "init",
     ]);

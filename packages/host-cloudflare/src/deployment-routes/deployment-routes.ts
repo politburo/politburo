@@ -1,0 +1,221 @@
+import {
+  type AddedPersonAnswer,
+  addPersonRequest,
+  isDeploymentOperation,
+  type ListedPeopleAnswer,
+  type ListedWorkspaceAnswer,
+  listPeopleRequest,
+  REQUEST_BODY_MAX_BYTES,
+  Secret,
+} from "@politburo/core";
+import { askDirectory } from "../deployment-identity/deployment-identity.ts";
+import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
+import { DIRECTORY_NAME, type DirectoryObject, type ListedWorkspace } from "../directory-object/directory-object.ts";
+import { logFault, logNotice, routeUnknown } from "../host-answer/host-answer.ts";
+import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
+import { PersonTokenKey } from "../person-token/person-token.ts";
+import { readBody } from "../request-body/request-body.ts";
+import type { WorkspaceUsage } from "../workspace-object/workspace-object.ts";
+
+/** How many workspaces `list_people` asks for their usage, at most. */
+export const USAGE_ASKED_MAX = 50;
+
+/** How long `list_people` waits for one workspace's usage, in milliseconds. */
+export const USAGE_WAIT_MS = 5_000;
+
+/**
+ * Serves the deployment's own operations, the directory's (#462 part 2):
+ * `add_person` and `list_people`. Only the deployment's owner reaches them:
+ * every other caller, a person's token or none, is answered 404
+ * `route_unknown`, as a path the Worker does not serve, so a guest learns
+ * nothing of the route. An unknown operation is answered the same, to the
+ * owner too. While the owner's set-up is broken, with OWNER_PERSON_ID
+ * missing say, every caller under `Owner`, the right token or a wrong one,
+ * is answered the logged 500 instead, as a workspace's routes answer it,
+ * since the set-up is judged before any token is compared. A deployment with no directory answers the owner 409
+ * `directory_missing` with the words the smoke run says: a refusal, not a
+ * passing failure, since asking again cannot help until its configuration
+ * has the directory, and a client asks again after any 5xx.
+ *
+ * `add_person` adds a person under the command's id and answers the token
+ * their first generation names, once: nothing keeps it, so the same add sent
+ * again after a lost answer finds the person the first call made and signs
+ * the token again from the generation the directory records, which is the
+ * same token while nothing raised it. The token is a `Secret` from signing
+ * until it is written into the answer's body, and no log or error holds it.
+ */
+export async function serveDeployment(given: {
+  readonly request: Request;
+  readonly env: Cloudflare.Env;
+  readonly operation: string;
+}): Promise<Response> {
+  const { request, env, operation } = given;
+  // Asked as a workspace's routes ask it, not as the host's version is: an
+  // owner set-up that cannot be used throws for a request under `Owner`, a
+  // fault the Worker logs and answers 500, since the owner, told 404, would
+  // look for the fault in their token or URL. That 500 goes to any `Owner`
+  // credential, the right token or a wrong one, since the set-up is judged
+  // before a token is compared; a `Person` credential or none is nobody.
+  const caller = await new OwnerIdentity({
+    token: env.OWNER_TOKEN === undefined ? undefined : new Secret(env.OWNER_TOKEN),
+    personId: env.OWNER_PERSON_ID,
+  }).identify(request);
+  if (caller.kind !== "person") return routeUnknown();
+  if (!isDeploymentOperation(operation)) return routeUnknown();
+  if (request.method !== "POST") return refusal(405, "method_not_allowed", undefined, { allow: "POST" });
+  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    return refusal(415, "request_content_type_unsupported");
+  }
+  const body = await readJson(request);
+  if (body.kind === "refused") return body.response;
+  const { DIRECTORY } = env;
+  if (DIRECTORY === undefined) return refusal(409, "directory_missing", DIRECTORY_MISSING_NOTE);
+  // Each question goes as identity's do: a reset is asked once more of a new
+  // stub, and one that is left throws DirectoryUnavailable, which the Worker
+  // answers 503 as a notice. Every operation here is safe to ask again.
+  const ask = <T>(question: (directory: DurableObjectStub<DirectoryObject>) => Promise<T>): Promise<T> =>
+    askDirectory(
+      {
+        directory: () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+        askingAgain: (first) =>
+          logNotice({
+            where: "the Worker",
+            what: `the deployment's directory was cut off during ${operation}; asking it once more`,
+            error: first,
+            ending: "plain",
+          }),
+      },
+      question,
+    );
+  switch (operation) {
+    case "add_person": {
+      const read = addPersonRequest.safeParse(body.value);
+      if (!read.success) return refusal(400, "request_invalid");
+      const parsed = read.data;
+      // The key first: a deployment with no secret to sign with stores no person whose token it cannot give.
+      const key = await PersonTokenKey.derive(deploymentSecretOf(env));
+      const added = await ask((directory) =>
+        directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId }),
+      );
+      const token = await key.sign({ person: added.id, generation: added.generation });
+      // The name is the directory's: a retry under the command id with another name finds the first person, by the first name.
+      return answered({ person: added.id, name: added.name, token: token.reveal() } satisfies AddedPersonAnswer);
+    }
+    case "list_people": {
+      if (!listPeopleRequest.safeParse(body.value).success) return refusal(400, "request_invalid");
+      const people = await ask((directory) => directory.people());
+      const workspaces = await ask((directory) => directory.othersWorkspaces());
+      const asked = workspaces.slice(0, USAGE_ASKED_MAX);
+      const now = Date.now();
+      const usages = await Promise.all(
+        asked.map((workspace) =>
+          usageOf({ source: env.WORKSPACE, workspace: workspace.name, now, waitMs: USAGE_WAIT_MS }),
+        ),
+      );
+      return answered({
+        people: people.map((person) => ({ person: person.id, name: person.name, removed: person.removed })),
+        // Every workspace is named; only the first are asked what they use.
+        workspaces: workspaces.map((workspace, index) => listedOf(workspace, usages[index])),
+        ...(workspaces.length > asked.length ? { stoppedShort: { asked: asked.length, of: workspaces.length } } : {}),
+      } satisfies ListedPeopleAnswer);
+    }
+    default:
+      return unreachableOperation(operation);
+  }
+}
+
+function unreachableOperation(operation: never): never {
+  throw new Error(`The deployment's routes serve no operation ${String(operation)}`);
+}
+
+/** Where `usageOf` asks a workspace for its usage: the Worker's `WORKSPACE` namespace, or a test's fake. */
+export interface UsageSource {
+  getByName(name: string): { usage(now: number): Promise<WorkspaceUsage> };
+}
+
+/**
+ * A workspace's usage, or absent where it did not answer within `waitMs` or
+ * threw, which is logged: one workspace that cannot answer leaves the rest
+ * of the list as it is, and the list is never held longer than the wait.
+ */
+export async function usageOf(given: {
+  readonly source: UsageSource;
+  readonly workspace: string;
+  readonly now: number;
+  readonly waitMs: number;
+}): Promise<WorkspaceUsage | undefined> {
+  const { source, workspace, now, waitMs } = given;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const waited = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), waitMs);
+  });
+  try {
+    return await Promise.race([source.getByName(workspace).usage(now), waited]);
+  } catch (error) {
+    // Logged as the fault it is, and the list goes on: the owner is told this
+    // workspace did not answer, not left without the rest.
+    logFault("the deployment's people list", error);
+    return undefined;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+function listedOf(workspace: ListedWorkspace, usage: WorkspaceUsage | undefined): ListedWorkspaceAnswer {
+  // `othersWorkspaces` lists only workspaces with a maker, so one without is a bug.
+  if (workspace.maker === undefined) throw new Error(`Workspace ${workspace.name} was listed with no maker`);
+  return {
+    workspace: workspace.name,
+    maker: workspace.maker,
+    opened: workspace.opened,
+    ...(usage === undefined
+      ? {}
+      : { usage: { positionsHeard: usage.positionsHeard, writtenInDay: usage.writtenInDay } }),
+  };
+}
+
+function deploymentSecretOf(env: Cloudflare.Env): Secret<string> {
+  if (env.DEPLOYMENT_SECRET === undefined) {
+    throw new Error("The deployment has no DEPLOYMENT_SECRET: no person token can be signed");
+  }
+  return new Secret(env.DEPLOYMENT_SECRET);
+}
+
+async function readJson(
+  request: Request,
+): Promise<
+  { readonly kind: "read"; readonly value: unknown } | { readonly kind: "refused"; readonly response: Response }
+> {
+  const bytes = await readBody(request);
+  if (bytes !== null && bytes.byteLength > REQUEST_BODY_MAX_BYTES) {
+    return { kind: "refused", response: refusal(413, "request_body_too_large") };
+  }
+  try {
+    return {
+      kind: "read",
+      value: JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes ?? new Uint8Array())),
+    };
+  } catch {
+    return { kind: "refused", response: refusal(400, "request_body_not_json") };
+  }
+}
+
+function refusal(
+  status: number,
+  code: string,
+  message?: string,
+  headers: Readonly<Record<string, string>> = {},
+): Response {
+  return new Response(JSON.stringify({ error: { code, ...(message === undefined ? {} : { message }) } }), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+function answered(body: AddedPersonAnswer | ListedPeopleAnswer): Response {
+  // Under `result`, as the core's boundary answers, so the CLI reads both alike.
+  return new Response(JSON.stringify({ result: body }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}

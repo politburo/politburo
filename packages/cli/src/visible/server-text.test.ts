@@ -11,6 +11,7 @@ import {
 import { giveDrain } from "@politburo/core/test-support/draining-session";
 import {
   hostileAnswers,
+  type Interception,
   type LoopbackServer,
   loopbackServer,
   type Tampered,
@@ -62,6 +63,7 @@ beforeEach(async () => {
   server = await loopbackServer({
     now: () => NOW,
     tamper: (operation, answer) => (tampering === undefined ? answer : tampering(operation, answer)),
+    intercept: (seen) => deploymentAnswer(seen.path),
   });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-server-text-"));
@@ -72,6 +74,34 @@ afterEach(async () => {
 });
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+/**
+ * The deployment's own routes, which no workspace serves, answered here as
+ * the host's route answers its owner, and through the same tampering as a
+ * workspace's answers, so `person` is walked as every other command is.
+ */
+function deploymentAnswer(path: string): Interception | undefined {
+  const operation = /^\/d\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
+  if (operation !== "list_people") return undefined;
+  const plain: Tampered = {
+    status: 200,
+    body: {
+      result: {
+        people: [{ person: "p-00000000-0000-4000-8000-000000000001", name: "Bea", removed: false }],
+        workspaces: [
+          {
+            workspace: "bea-work",
+            maker: "p-00000000-0000-4000-8000-000000000001",
+            opened: true,
+            usage: { positionsHeard: 1, writtenInDay: 3 },
+          },
+        ],
+      },
+    },
+  };
+  const answer = tampering === undefined ? plain : tampering(operation, plain);
+  return { kind: "answer", status: answer.status, body: JSON.stringify(answer.body) };
+}
 
 async function cli(
   home: string,
@@ -400,6 +430,8 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
     await drained(world);
     return under(() => asAda(["end-drain", "--position", "payments/worker"]), ...FOUND_BY_KEY);
   },
+  // The list prints the most of the deployment's text; add's one line of it, the name, is walked in its own tests.
+  person: (under) => under(() => asAda(["person", "list"])),
 };
 
 /** A hook calls nothing, so its scenario keeps what a command took under hostile answers, then runs the hook on it. */

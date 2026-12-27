@@ -20,6 +20,7 @@ import { SENT_OPTIONS, sent } from "../mail/sent.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, endDrain } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
+import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
@@ -339,10 +340,11 @@ const SESSION_SECTIONS: readonly Section[] = [
             file it can read, so keep both kinds out of the environment of
             a session that runs under these rules, and out of any file it
             can read.
-            They never allow the commands that change the team or write
-            settings: apply, plan, issue-code, bind-role, unbind-role,
-            end-drain and init. Rules an earlier init wrote stay where
-            this one writes none, to be removed by hand.
+            They never allow the commands that change the team, the
+            deployment's people or settings: apply, plan, issue-code,
+            bind-role, unbind-role, end-drain, person and init. Rules an
+            earlier init wrote stay where this one writes none, to be
+            removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
             and no rules for ./node_modules/.bin/politburo, and says
             what to add unless --hooks-only was given. --allow-bare
@@ -487,6 +489,26 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["person"],
+    text: `  person add <name>
+            Add a person to the deployment, as its owner, and print their
+            token, with what to hand them: the server, a workspace and
+            the bind-role line that gives them a role. Nothing keeps the
+            token: only a run with the command id it prints shows it again.
+            A name that begins with a dash goes after --.
+              --workspace <name>   The workspace the hand-over names.
+                                   Default: POLITBURO_WORKSPACE.
+              --command-id <id>    Run again with the same id, it prints
+                                   the same person and token, and refuses
+                                   another name. Default: a new id, and a
+                                   new person, each run.
+  person list
+            List the deployment's people, and each workspace someone else
+            made, with the positions it heard from and the events it wrote
+            in a day.
+`,
+  },
+  {
     commands: ["end-drain"],
     text: `  end-drain End the drain of a position, whatever its session has done,
             which retires it: for a session that will not hand over.
@@ -612,16 +634,17 @@ const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
 ${SESSION_LINK_TEXT}
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
-send, which may then send the message twice, and apply --fresh, a new
+send, which may then send the message twice, apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied). 4 also ends every command that calls the server when a call that
-succeeded could not be written to standard output, and standard error then
-says what the call did, and what running it again does where that matters;
-issue-code has then issued a code no one saw, which lapses unused unless it
-is run again with the same --command-id. Such a command that would end with
-0 ends with 4 when a line it wrote to standard error was lost; what it
-printed on standard output then stands, and an invite issue-code printed
-is live. listen ends with 0 when interrupted or when the process that
+applied, and person add, which adds a second person unless run again with
+the same name and the --command-id its failure names). 4 also ends every
+command that calls the server when a call that succeeded could not be
+written to standard output, and standard error then says what the call
+did, and what running it again does where that matters; issue-code has
+then issued a code no one saw, which lapses unused unless it is run again
+with the same --command-id. Such a command that would end with 0 ends with
+4 when a line it wrote to standard error was lost; what it printed on
+standard output then stands, and an invite issue-code printed is live. listen ends with 0 when interrupted or when the process that
 started it again for a proxy ends, its cursor kept, and with 4 at once when
 a line it writes while it goes on listening is lost; it waits out faults
 and network failures instead of ending. status ends with 1 when no session
@@ -708,8 +731,9 @@ export function endsOnSignal(command: string | undefined): boolean {
 
 /**
  * Who runs a command: a session, which `init` writes an allow rule for, a
- * person, whose commands change the team or write settings and so stay with
- * a harness's classifier or the person, or the harness itself, as a hook.
+ * person, whose commands change the team, the deployment's people or
+ * settings and so stay with a harness's classifier or the person, or the
+ * harness itself, as a hook.
  */
 type Caller = "session" | "person" | "harness";
 
@@ -749,6 +773,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   "issue-code": { calls: "server", run: issueCode, options: ISSUE_CODE_OPTIONS, caller: "person" },
   "bind-role": { calls: "server", run: bindRole, options: ROLE_OPTIONS, caller: "person" },
   "unbind-role": { calls: "server", run: unbindRole, options: ROLE_OPTIONS, caller: "person" },
+  person: { calls: "server", run: person, options: PERSON_OPTIONS, caller: "person" },
   heartbeat: { calls: "server", run: heartbeat, options: HEARTBEAT_OPTIONS, caller: "session" },
   charter: { calls: "nothing", run: charter, options: CHARTER_OPTIONS, caller: "session" },
   "fetch-charter": { calls: "server", run: fetchCharter, options: FETCH_CHARTER_OPTIONS, caller: "session" },

@@ -30,8 +30,8 @@ import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
 // invite that carries the server, the workspace, the topology and the code.
 // With `--json` it prints the answer with the code and the invite instead,
 // for a script. The code
-// and the invite are the one secret the CLI prints, since handing it over is
-// the command's purpose; the code's expiry goes to standard error. With
+// and the invite are a secret the CLI prints, as person add's token is, since
+// handing it over is the command's purpose; the code's expiry goes to standard error. With
 // `--team` and `--role` in place of the position it issues a role invite
 // instead, which up to `--uses` sessions join with, each taking a free
 // position of the role in the team, and prints the same kind of prompt.

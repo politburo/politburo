@@ -1,0 +1,123 @@
+import { z } from "zod";
+import { commandId } from "../event/event.ts";
+import { PERSON_TOKEN_PREFIX } from "../person-token/person-token.ts";
+
+// The deployment's own operations, its owner's people (#462 part 2). They
+// belong to no workspace, and the core serves neither: a host serves them at
+// `/d/v1/<operation>` to the deployment's owner, as the Cloudflare host's
+// Worker does. Their requests and answers are here so the host and the CLI
+// read one schema, as they do the core's own operations'.
+
+/** The deployment's own operations, which a host serves at `/d/v1/<operation>`. */
+export const DEPLOYMENT_OPERATIONS = ["add_person", "list_people"] as const;
+
+/** One of {@link DEPLOYMENT_OPERATIONS}. */
+export type DeploymentOperationName = (typeof DEPLOYMENT_OPERATIONS)[number];
+
+/** Whether a name is one of the deployment's own operations. */
+export function isDeploymentOperation(name: string): name is DeploymentOperationName {
+  return DEPLOYMENT_OPERATIONS.some((known) => known === name);
+}
+
+/** The longest name a person is added under, in characters. */
+export const PERSON_NAME_MAX_LENGTH = 100;
+
+// The characters a name may not hold: the controls, the line and paragraph
+// separators, and every character Unicode calls ignorable by default, but for
+// the bidi marks, the joiners and the two presentation selectors, which
+// ordinary names in several scripts need. They are the characters the CLI
+// prints escaped, so a name it prints, in a command to run again among other
+// places, is the name itself. The characters left alone are an alternation,
+// since lint reads a class holding the selectors as a misleading one.
+const NOT_IN_A_NAME = /(?!\u061c|[\u200c-\u200f]|\ufe0e|\ufe0f)[\p{Cc}\u2028\u2029\p{Default_Ignorable_Code_Point}]/u;
+
+/**
+ * A name shown to the owner and to whoever binds the person: not blank, at
+ * most {@link PERSON_NAME_MAX_LENGTH} characters, well formed, and with no
+ * control character or character a reader cannot see, so a name printed in a
+ * terminal cannot move its cursor or hide what follows it, and prints as it
+ * is.
+ */
+export function isPersonName(name: string): boolean {
+  return (
+    name.trim().length > 0 &&
+    [...name].length <= PERSON_NAME_MAX_LENGTH &&
+    name.isWellFormed() &&
+    !NOT_IN_A_NAME.test(name)
+  );
+}
+
+// A person's id as the directory makes one, `p-` and a UUID; read by its shape,
+// so a client keeps it whatever else an answer holds.
+const personIdText = z.string().regex(/^p-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+
+// A person token as the host signs one: the prefix, the person, the generation and the code.
+const personTokenText = z
+  .string()
+  .regex(new RegExp(`^${PERSON_TOKEN_PREFIX}\\.p-[0-9a-f-]{36}\\.[1-9][0-9]{0,15}\\.[0-9a-f]{64}$`));
+
+export type AddPersonRequest = { readonly name: string; readonly commandId: string };
+
+/** `add_person`'s request: the name to add the person under, and the command's id, which makes a retry give back the same person. */
+export const addPersonRequest: z.ZodType<AddPersonRequest> = z.strictObject({
+  name: z.string().refine(isPersonName),
+  commandId: z.string().refine((text) => commandId(text).ok),
+});
+
+export type ListPeopleRequest = Readonly<Record<string, never>>;
+
+/** `list_people`'s request, which names nothing. */
+export const listPeopleRequest: z.ZodType<ListPeopleRequest> = z.strictObject({});
+
+export type AddedPersonAnswer = { readonly person: string; readonly name: string; readonly token: string };
+
+/**
+ * `add_person`'s answer: the person's id, the name they were added under, and
+ * their token, which nothing keeps: this answer shows it, and only the same
+ * command id, sent again with the same name, shows it again. Read like the core's answers, passing over a key it does not know.
+ */
+export const addedPersonAnswer: z.ZodType<AddedPersonAnswer> = z.object({
+  person: personIdText,
+  name: z.string(),
+  token: personTokenText,
+});
+
+export type ListedPersonAnswer = { readonly person: string; readonly name: string; readonly removed: boolean };
+
+export type WorkspaceUsageAnswer = { readonly positionsHeard: number; readonly writtenInDay: number };
+
+/**
+ * A workspace someone other than the owner made, as `list_people` shows it:
+ * its maker, whether it is open, and, where it answered in time, its count of
+ * positions heard from and how many events its log took in the day before. Never its
+ * topologies' names.
+ */
+export type ListedWorkspaceAnswer = {
+  readonly workspace: string;
+  readonly maker: string;
+  readonly opened: boolean;
+  readonly usage?: WorkspaceUsageAnswer;
+};
+
+export type ListedPeopleAnswer = {
+  readonly people: readonly ListedPersonAnswer[];
+  readonly workspaces: readonly ListedWorkspaceAnswer[];
+  /** Present when the host asked fewer workspaces than it holds: how many it asked, of how many. */
+  readonly stoppedShort?: { readonly asked: number; readonly of: number };
+};
+
+const count = z.int().nonnegative();
+
+/** `list_people`'s answer. */
+export const listedPeopleAnswer: z.ZodType<ListedPeopleAnswer> = z.object({
+  people: z.array(z.object({ person: personIdText, name: z.string(), removed: z.boolean() })),
+  workspaces: z.array(
+    z.object({
+      workspace: z.string(),
+      maker: personIdText,
+      opened: z.boolean(),
+      usage: z.object({ positionsHeard: count, writtenInDay: count }).exactOptional(),
+    }),
+  ),
+  stoppedShort: z.object({ asked: count, of: count }).exactOptional(),
+});

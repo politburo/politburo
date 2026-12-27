@@ -86,6 +86,13 @@ export function failCall(
     readonly json: boolean;
     readonly failure: CallFailure;
     readonly rerun?: Rerun;
+    /**
+     * For a command whose re-run is safe only under the same command id, as
+     * `person add`'s is, since without one a re-run makes a new id and so a
+     * second person: the id, which the JSON error carries, and the sentence
+     * that tells a reader to run again with it, said in place of the rerun's.
+     */
+    readonly sameId?: { readonly commandId: string; readonly sentence: string };
     /** Who called, which no default chooses, so a command that forgets it does not compile. */
     readonly caller: Caller;
     /** When the call ended and how long it ran, for a command that says so, as `listen` does. */
@@ -103,6 +110,7 @@ export function failCall(
   const start = lineStart(given.timing);
   const timed = timingFields(given.timing);
   const printed = given.printed === true ? { printed: true } : {};
+  const sameIdField = given.sameId === undefined ? {} : { commandId: given.sameId.commandId };
   const failure: CallFailure =
     given.failure.kind === "stop" && caller === "person"
       ? { kind: "refused", status: 401, code: given.failure.code, fields: {} }
@@ -127,13 +135,18 @@ export function failCall(
       );
       return EXIT.stop;
     case "fault":
-    case "network":
+    case "network": {
+      const storedNothing = failure.kind === "fault" && failure.storedNothing === true;
+      // A fault that stored nothing is safe to run again under any id.
+      const rerunSentence =
+        storedNothing || given.sameId === undefined ? RERUN[storedNothing ? "safe" : rerun] : given.sameId.sentence;
       io.stderr(
         json
-          ? `${JSON.stringify({ ...timed, error: failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason, ...printed } : { code: "network", reason: failure.reason, ...printed } })}\n`
-          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${inCommandForm(RERUN[failure.kind === "fault" && failure.storedNothing === true ? "safe" : rerun], io.cli)}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
+          ? `${JSON.stringify({ ...timed, error: { ...(failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason }), ...sameIdField, ...printed } })}\n`
+          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${inCommandForm(rerunSentence, io.cli)}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
       );
       return EXIT.fault;
+    }
     default:
       return unreachable(failure);
   }
