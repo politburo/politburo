@@ -525,10 +525,10 @@ export async function receiveMail(
         throw new Error(`Delivery ${notice.delivery} is in the inbox of a caller its delivery does not name`);
       }
       // The caller lost its standing since the read: a later session holds the
-      // position, or the person holds no role now. What was handed over is
-      // given, as its handovers record; a page that handed nothing over is
-      // refused, though it gave mail the caller already had, since the stop
-      // is in hand and the caller is told it now.
+      // position, or the person holds no role now. What was given before it
+      // is returned, mail the caller already had included; a page that
+      // handed nothing over is refused, though it gave mail the caller
+      // already had, since the stop is in hand and the caller is told it now.
       if (!notices.some((each) => page.value.adding.has(each.delivery))) return err(handed.error);
       return ok({ notices, returns: given, next });
     }

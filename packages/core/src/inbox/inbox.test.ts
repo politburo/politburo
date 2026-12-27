@@ -937,10 +937,10 @@ const MAILBOXES: readonly Mailbox[] = [
  * receive or fetch made before #417 and now makes only for a later session,
  * drawn to the last session that acked receipt where one did, since a
  * replaced session is refused one. Handovers that only logs from before #417
- * hold, such as a second to the same session, are drawn too, since those
- * logs are kept. A position's delivery no receipt was acked for may
- * instead be returned, which ends it. Each later step only where the one
- * before it came, as the delivery decides.
+ * hold, such as a second to the same session or one after a processing ack,
+ * are drawn too, since those logs are kept. A position's delivery no receipt
+ * was acked for may instead be returned, which ends it. Each later step
+ * only where the one before it came, as the delivery decides.
  */
 const lifecycle = fc
   .tuple(
