@@ -50,9 +50,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             commands use where it joined for what the environment leaves
             unset.
               --again            Print it all again, without a call but
-                                 for a session whose workspace was
-                                 closed, which asks the server once
-                                 whether it is open again. While a
+                                 where this home kept the stop of a
+                                 closed workspace, when it asks the
+                                 server once whether it is open again. While a
                                  listener for the position runs on this
                                  machine, it prints one paragraph instead,
                                  binds nothing and ends with 1.
