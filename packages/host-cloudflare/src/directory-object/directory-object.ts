@@ -15,13 +15,14 @@ export type DirectoryPerson = { readonly generation: number; readonly removed: b
  * there. An absent maker means the owner, the only one who can make a
  * workspace until the step with who may make a workspace, and so the maker of
  * every workspace made before the note existed (the owners' ruling on PR
- * #409). `opened` is set only once an apply there was answered 200: identity
+ * #409). `opened` is set once an apply there was answered 200, or by a note
+ * made where the workspace's own storage says a topology is applied: identity
  * writes the note before an apply, bind or unbind by the owner or a person
  * the directory holds reaches the core, so a refused call can leave one, and
  * only the mark says a topology is there (the lead's ruling on PR #439).
- * `opened` false says only that no apply is known to have been answered 200
- * there: a workspace applied to before the mark existed, or whose mark could
- * not be written, reads false until its next apply answered 200.
+ * `opened` false says only that no topology is known to be applied there: a
+ * workspace applied to before the mark existed, or whose mark could not be
+ * written, reads false until its next apply, bind or unbind (#420 part 3c).
  */
 export type DirectoryWorkspace = { readonly maker?: string; readonly opened: boolean };
 
@@ -112,14 +113,18 @@ export class DirectoryObject extends DurableObject {
    * a second note changes it only to mark it opened, where `topology` says
    * one was applied there, which no note takes back. Safe to call again,
    * which is how a note an owner's apply could not write is written by the
-   * next call that notes.
+   * next call that notes. An absent `topology` is a workspace object from
+   * before part 3c of #420, which noted the name alone, while a deploy
+   * settles: it says nothing of whether a topology is applied, so the note
+   * leaves the mark as it is and the next note from a newer object fills it.
    */
-  async noteWorkspace(name: string, topology: NotedTopology): Promise<void> {
+  async noteWorkspace(name: string, topology?: NotedTopology): Promise<void> {
     checkWorkspaceName(name);
     switch (topology) {
       case "applied":
         await this.noteOpened(name);
         return;
+      case undefined:
       case "none":
         await this.#open((tx) =>
           tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]),

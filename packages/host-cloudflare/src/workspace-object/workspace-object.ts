@@ -65,11 +65,13 @@ export class WorkspaceObject extends DurableObject {
    * request and a fresh call context for each ask: the platform's clock, and
    * a random UUID for each new id.
    *
-   * A workspace comes into being at the first request from a person, the
-   * owner. Any other request to a workspace never opened is 404
-   * `route_unknown` and writes nothing, so a caller with no credential cannot
-   * make the deployment keep a database for every name it sends. That check
-   * comes before anything else, the hold included.
+   * A workspace comes into being only at a request from the owner: at their
+   * apply where the deployment has a directory, and at any of their requests
+   * where it has none, as the paragraph on the directory below says. Any
+   * other request to a workspace never opened is 404 `route_unknown` and
+   * writes nothing, so a caller with no credential cannot make the deployment
+   * keep a database for every name it sends. That check comes before
+   * anything else, the hold included.
    *
    * A receive that asked to wait and found nothing is held here, by
    * `holdReceive`, until the notice for its position, the wait asked for or
@@ -244,7 +246,9 @@ export class WorkspaceObject extends DurableObject {
   // one, once an apply there was answered 200, asking once more after a
   // reset as identity does. A mark it cannot write now is logged, a notice
   // when the directory could not answer and a fault otherwise, and the
-  // core's answer stands: the next apply answered 200 writes it.
+  // core's answer stands: the next apply answered 200 writes it, and so does
+  // the next note of an apply, bind or unbind, since it says a topology is
+  // applied here.
   async #markOpened(workspace: WorkspaceId): Promise<void> {
     const { DIRECTORY } = this.env;
     if (DIRECTORY === undefined) return;
@@ -264,7 +268,7 @@ export class WorkspaceObject extends DurableObject {
       }
       logNotice({
         where: "the workspace object",
-        what: "the deployment's directory could not mark this workspace opened; the next apply answered 200 marks it",
+        what: "the deployment's directory could not mark this workspace opened; the next apply, bind or unbind marks it",
         error,
         ending: "plain",
       });

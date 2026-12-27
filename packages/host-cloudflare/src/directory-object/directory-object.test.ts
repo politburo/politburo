@@ -176,6 +176,23 @@ describe("the deployment's directory", () => {
     expect(await stub.workspace("made-ws")).toEqual({ maker: "p-ben", opened: true });
   });
 
+  it("takes a note of the name alone, as a workspace object from before #420 part 3c sends it, and leaves the mark as it is", async () => {
+    const stub = newDirectory();
+    // Over RPC, as host-v0.1.1's workspace object calls it while a deploy settles.
+    const older = (instance: DirectoryObject, name: string): Promise<void> =>
+      Reflect.apply(instance.noteWorkspace, instance, [name]);
+
+    await runInDurableObject(stub, (instance: DirectoryObject) => older(instance, "old-ws"));
+    await stub.noteWorkspace("opened-ws", "applied");
+    await runInDurableObject(stub, (instance: DirectoryObject) => older(instance, "opened-ws"));
+
+    expect(await stub.workspace("old-ws")).toEqual({ opened: false });
+    expect(await stub.workspace("opened-ws")).toEqual({ opened: true });
+
+    await stub.noteWorkspace("old-ws", "applied");
+    expect(await stub.workspace("old-ws")).toEqual({ opened: true });
+  });
+
   it("refuses a note that names neither a topology applied nor none, and writes nothing", async () => {
     const stub = newDirectory();
 

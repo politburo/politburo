@@ -536,7 +536,7 @@ describe("the directory's note of a workspace", () => {
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
       "Politburo: a notice from the workspace object: the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
-      "Politburo: a notice from the workspace object: the deployment's directory could not mark this workspace opened; the next apply answered 200 marks it",
+      "Politburo: a notice from the workspace object: the deployment's directory could not mark this workspace opened; the next apply, bind or unbind marks it",
     ]);
 
     await giveDirectory(workspace, (id) => directory().person(id));

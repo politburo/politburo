@@ -89,7 +89,7 @@ export async function lookUpKeys(
         kind: "refused",
         code: "position_key_not_looked_up",
         message:
-          "This server cannot list positions, so a key cannot be looked up on it: give the position's id instead, and check that POLITBURO_URL is the server's base URL, without /w/<workspace>, since a URL that names no Politburo server is answered the same way.",
+          "This server cannot list positions, so a key cannot be looked up on it: give the position's id instead, or check the workspace's name, that something is applied there and that you hold a role there, since a server answers so for a workspace it does not show you, and that POLITBURO_URL is the server's base URL, without /w/<workspace>, since a URL that names no Politburo server is answered the same way.",
       };
     }
     if (result.kind !== "ok") return { kind: "failed", failure: result };

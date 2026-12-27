@@ -62,17 +62,16 @@ export type CallerNotAllowed = { readonly code: "caller_not_allowed" };
  * A person the host identified who holds no role in any topology of this
  * workspace and may neither make a workspace nor start a topology here
  * (#420 part 3c). They are answered as a workspace nobody opened answers
- * anyone, `route_unknown`, so what such a person learns of a workspace is the
- * same whether a topology was applied there or not.
+ * anyone, `route_unknown`, so what such a person learns of a well-formed call
+ * to a workspace they hold no place in is the same whether a topology was
+ * applied there or not. The route answers so, not the caller rule: a command
+ * this person sent before, whose outcome is stored under its id, goes on to
+ * its operation, so a retry is answered as on any other call (see
+ * {@link Resolved}).
  */
 export type PersonUnknownHere = { readonly code: "route_unknown" };
 
-export type CallerRefusal =
-  | CallerUnidentified
-  | CallerNotAllowed
-  | PersonUnknownHere
-  | SessionTokenError
-  | SessionPositionDraining;
+export type CallerRefusal = CallerUnidentified | CallerNotAllowed | SessionTokenError | SessionPositionDraining;
 
 /**
  * What a route does with the token of a session whose position drains:
@@ -118,9 +117,11 @@ export interface CallerRule<C, R extends DomainError> {
  * The caller a rule worked out, and whether it is a session whose position
  * drains, served because the route allows a drain. The route tells such a
  * session to hand over when its client asks to hear it, and by when, where the
- * drain's apply gave a limit (25 Dec 2026, #362).
+ * drain's apply gave a limit (25 Dec 2026, #362). `unknownHere` marks a
+ * person who holds no place in this workspace, whom the route answers as
+ * {@link PersonUnknownHere} says.
  */
-export type Resolved<C> = { readonly caller: C; readonly draining?: Draining };
+export type Resolved<C> = { readonly caller: C; readonly draining?: Draining; readonly unknownHere?: true };
 
 /** A drain a session is served under: the last instant it may run, where its apply gave a limit. */
 export type Draining = { readonly drainEndsBy?: Instant };
@@ -137,8 +138,9 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   async resolve(call) {
     const caller = await callerOf(call);
     if (!caller.ok) return caller;
-    const { caller: found } = caller.value;
-    return found.kind === "person" ? ok({ caller: found }) : err({ code: "caller_not_allowed" });
+    const { caller: found, unknownHere } = caller.value;
+    if (found.kind !== "person") return err({ code: "caller_not_allowed" });
+    return ok(unknownHere === undefined ? { caller: found } : { caller: found, unknownHere });
   },
 };
 
@@ -226,10 +228,7 @@ function bearerToken(request: Request): Secret<string> | undefined {
 async function callerOf(
   call: ResolveCall,
 ): Promise<
-  Result<
-    Resolved<PersonCaller | SessionCaller>,
-    CallerUnidentified | PersonUnknownHere | SessionTokenError | SessionPositionDraining
-  >
+  Result<Resolved<PersonCaller | SessionCaller>, CallerUnidentified | SessionTokenError | SessionPositionDraining>
 > {
   const { request, host, context, drainingSession } = call;
   const token = bearerToken(request);
@@ -382,29 +381,23 @@ export async function heardFrom(
 async function resolvedPerson(
   request: Request,
   host: Host,
-): Promise<Result<Resolved<PersonCaller>, CallerUnidentified | PersonUnknownHere>> {
+): Promise<Result<Resolved<PersonCaller>, CallerUnidentified>> {
   const person = await personOf(request, host);
-  return person.ok ? ok({ caller: person.value }) : person;
+  if (!person.ok) return person;
+  const known = await knownHere(host, person.value);
+  return ok(known ? { caller: person.value } : { caller: person.value, unknownHere: true });
 }
 
-/**
- * The person the host's identity names for a request that carries no bearer
- * token, unless they are unknown here: see {@link PersonUnknownHere}.
- */
-async function personOf(
-  request: Request,
-  host: Host,
-): Promise<Result<PersonCaller, CallerUnidentified | PersonUnknownHere>> {
+/** The person the host's identity names for a request that carries no bearer token. */
+async function personOf(request: Request, host: Host): Promise<Result<PersonCaller, CallerUnidentified>> {
   const caller = await host.identity.identify(request);
   switch (caller.kind) {
     case "none":
       return err({ code: "caller_unidentified" });
-    case "person": {
+    case "person":
       // The identity contract promises such an id; one that breaks it is a fault in the host.
       if (!isPersonId(caller.id)) throw new Error("The host's identity named a person by an id that is not one");
-      const person = copiedPerson(caller);
-      return (await knownHere(host, person)) ? ok(person) : err({ code: "route_unknown" });
-    }
+      return ok(copiedPerson(caller));
     default:
       return unreachable(caller);
   }
