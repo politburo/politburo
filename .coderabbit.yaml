@@ -4,7 +4,9 @@ reviews:
 # A folder's AGENTS.md reaches a review only for files under that folder, and
 # tools/check/AGENTS.md rules on files outside its own. The schema takes one
 # glob in each applyTo, so each path has an entry, and the folder's own is named
-# too, since nothing says a mapping keeps the file's scope (issue #445).
+# too, since nothing says a mapping keeps the file's scope (issue #445). An entry
+# takes a whole file, so pnpm-workspace.yaml is mapped whole, though the file
+# rules only on its install scripts.
 knowledge_base:
   code_guidelines:
     filePatterns:

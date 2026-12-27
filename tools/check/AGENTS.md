@@ -1,6 +1,6 @@
 # Working in the repository's checks
 
-Rules for changing the repository's checks, under `tools/check` and in `biome.json`, `lint/`, `enola-intent.yaml`, `tools/ripgrep` and `pnpm-workspace.yaml`'s list of install scripts, beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows, under the root's own section names. CodeRabbit reads this file for a change to any of those paths only because `.coderabbit.yaml` maps it onto each, so a path this file comes to rule on is added there too (#445).
+Rules for changing the repository's checks, under `tools/check` and in `biome.json`, `lint/`, `enola-intent.yaml`, `tools/ripgrep` and `pnpm-workspace.yaml`'s list of install scripts, beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows, under the root's own section names. CodeRabbit reads this file for the paths outside `tools/check` only because `.coderabbit.yaml` maps it onto each, so a path this file comes to rule on is added there too (#445).
 
 ## Tooling
 
