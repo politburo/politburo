@@ -235,7 +235,8 @@ export class WorkspaceObject extends DurableObject {
       );
     } catch (error) {
       if (!(error instanceof DirectoryUnavailable)) {
-        logFault("the workspace object", error);
+        // Named apart from a call answered 500: this apply was answered 200.
+        logFault("the workspace object's opened mark, after an apply answered 200", error);
         return;
       }
       logNotice({

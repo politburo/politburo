@@ -588,7 +588,9 @@ describe("the directory's note of a workspace", () => {
     });
 
     expect(applied.status).toBe(200);
-    expect(error.mock.calls.map((call) => String(call[0]))).toEqual(["Politburo: a fault in the workspace object"]);
+    expect(error.mock.calls.map((call) => String(call[0]))).toEqual([
+      "Politburo: a fault in the workspace object's opened mark, after an apply answered 200",
+    ]);
     expect(info).not.toHaveBeenCalled();
     expect(await directory().workspace(workspace)).toEqual({ opened: false });
   });

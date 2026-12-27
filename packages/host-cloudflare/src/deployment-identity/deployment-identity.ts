@@ -100,15 +100,18 @@ const NOBODY: Caller = { kind: "none" };
  * look at removal (the lead's ruling on PR #439). It is written whether or
  * not the workspace was opened before: a bind that waits while the
  * workspace's first apply is answered would otherwise reach a topology with
- * no note. Nobody, a session among them, never reaches the directory. The
+ * no note. A caller identity answers as nobody causes no note: one with no
+ * credential, a session's token or a token nobody signed never reaches the
+ * directory, and a token of a person removed, or of an earlier generation,
+ * reaches it only for the read that finds them not held. The
  * note follows the rules of every question to the directory: a reset is
  * asked once more, one it cannot write throws {@link DirectoryUnavailable},
  * and any other error is a fault. The owner's apply alone goes on without
- * its note, told through `noteMissed`: while the directory is down that apply
- * can give no role, since only a topology's first apply binds one, and the
- * owner's first apply waits on the standing it cannot read, and the owner
- * is no person a removal looks for. A person's first apply binds the person,
- * so a person's call waits for its note.
+ * its note, told through `noteMissed`: the most it can bind is the
+ * deployment's owner, by a topology's first apply where the directory
+ * answered the standing a moment before, and the owner is no person a
+ * removal looks for. A person's first apply binds the person, so a person's
+ * call waits for its note.
  */
 export class DeploymentIdentity implements Identity {
   readonly #owner: OwnerIdentity;

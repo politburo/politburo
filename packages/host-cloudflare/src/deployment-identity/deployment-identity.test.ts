@@ -492,7 +492,7 @@ describe("the note of each workspace, written by identity before the core (#420 
     }
   });
 
-  it("reaches the directory not at all for no credential, a session's token, a token nobody signed or a person it does not hold", async () => {
+  it("notes nothing for a caller it answers as nobody, and reaches the directory only to find a signed person not held", async () => {
     const removed = await tokenOf(ALICE, 2);
     for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
       for (const authorization of [undefined, `Bearer ${aliceToken}`, unsigned, `Person ${removed}`]) {
@@ -500,12 +500,11 @@ describe("the note of each workspace, written by identity before the core (#420 
 
         expect(await identityWith(directory).identify(requestWith(authorization, route))).toEqual(NOBODY);
         expect({ route, authorization, noted: directory.noted }).toEqual({ route, authorization, noted: [] });
-        if (authorization !== `Person ${removed}`) {
-          expect({ asked: directory.asked, workspaces: directory.askedWorkspaces }).toEqual({
-            asked: [],
-            workspaces: [],
-          });
-        }
+        // A signed token is checked against the directory before it can be nobody, and asks only who that person is.
+        expect({ asked: directory.asked, workspaces: directory.askedWorkspaces }).toEqual({
+          asked: authorization === `Person ${removed}` ? [ALICE] : [],
+          workspaces: [],
+        });
       }
     }
   });
