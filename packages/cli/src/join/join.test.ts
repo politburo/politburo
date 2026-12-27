@@ -2574,4 +2574,30 @@ describe("join --again after the workspace was closed (#455)", () => {
     expect(again.stdout).toContain("Politburo: this session was replaced (session_replaced)");
     expect(JSON.parse(readFileSync(stopFile(lead), "utf8"))).toMatchObject({ code: "session_replaced" });
   });
+
+  it("says the stop the server gave, not the file's, when that stop cannot be kept (the second review of PR #468)", async () => {
+    const { lead, invite, open } = await closedWorkspace();
+    expect((await cli(["listen", "--position", lead])).exit).toBe(EXIT.stop);
+    await open();
+    expect(
+      (await cli(["join", await invite("payments/lead")], { env: { POLITBURO_HOME: join(root, "other-home") } })).exit,
+    ).toBe(EXIT.ok);
+    // While the heartbeat is out, a folder takes the stop file's place, so the stop it answers cannot be kept there.
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/v1/heartbeat")) {
+        rmSync(stopFile(lead));
+        mkdirSync(join(stopFile(lead), "inside"), { recursive: true });
+      }
+      return undefined;
+    });
+
+    const again = await cli(["join", "--again", "--position", lead]);
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout).toContain("Politburo: this session was replaced (session_replaced)");
+    expect(again.stdout).not.toContain("this session joined workspace");
+    expect(again.stderr).toMatch(
+      /^politburo: the stop could not be kept for the next hook \((EISDIR|ENOTEMPTY|EEXIST)\)\.\n$/,
+    );
+  });
 });

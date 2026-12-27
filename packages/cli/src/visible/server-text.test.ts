@@ -597,7 +597,8 @@ describe("text a server gave", () => {
 // branch alone, as `read` and `fetch-return` were until #425, when an agent,
 // whose output is a pipe, was given a body's hidden characters raw. `Io` gives
 // a command no such word, so the entry point alone reads a stream's `isTTY`,
-// and only standard input's, to tell a person typing from a pipe.
+// and only standard input's, to tell a person typing from a pipe, and standard
+// error's, to tell whether a question asked there can be seen.
 describe("one run of each command covers every output (#425)", () => {
   const SOURCE = join(import.meta.dirname, "..");
 
@@ -609,7 +610,9 @@ describe("one run of each command covers every output (#425)", () => {
     });
   }
 
-  it("asks whether a stream is a terminal only in the entry point, and only of standard input", () => {
+  // Standard error's is asked once more, only to decide whether a command may ask a person a question there, which
+  // changes whether it asks, never what it prints (the second review of PR #468).
+  it("asks whether a stream is a terminal only in the entry point, and only of standard input but for where to ask", () => {
     const asked = sources(SOURCE).flatMap((path) =>
       readFileSync(path, "utf8")
         .split("\n")
@@ -617,6 +620,9 @@ describe("one run of each command covers every output (#425)", () => {
         .map((line) => `${path.slice(SOURCE.length + 1)}: ${line.trim()}`),
     );
 
-    expect(asked).toEqual(["main.ts: stdinIsTerminal: process.stdin.isTTY === true,"]);
+    expect(asked).toEqual([
+      "main.ts: stdinIsTerminal: process.stdin.isTTY === true,",
+      "main.ts: ...(process.stderr.isTTY === true",
+    ]);
   });
 });

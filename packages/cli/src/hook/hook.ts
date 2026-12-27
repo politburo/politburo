@@ -413,7 +413,9 @@ async function chooseAmong(given: {
   const lost: SessionState[] = [];
   // A lost position whose kept stop says it was retired, by an apply or its drain's end, is told so, not that it was replaced.
   const retired: string[] = [];
-  // One whose kept stop says the workspace is closed is told to come back once it opens.
+  // One whose kept stop says the workspace is closed is told to come back once it opens, but only while the
+  // position is this session's or no session's: one another session took before the closing is that session's
+  // stop, and told to this one, `join --again` would take it back from it (#455, the second review of PR #468).
   const closed: string[] = [];
   for (const { state, bound } of states) {
     const stop = await readStop(home, state);
@@ -425,7 +427,8 @@ async function chooseAmong(given: {
           : await wasTold(home, state, session);
     if (isLost) lost.push(state);
     if (isLost && stop?.code === POSITION_RETIRED) retired.push(state.position);
-    if (isLost && stop?.code === WORKSPACE_CLOSED) closed.push(state.position);
+    if (isLost && stop?.code === WORKSPACE_CLOSED && (bound === undefined || bound === session))
+      closed.push(state.position);
   }
   const own = states.filter(({ state, bound }) => bound === session && !lost.includes(state));
   // Held: every position this session is bound to and has not lost, the one acted as first when it is not
@@ -856,7 +859,11 @@ function lostLines(lost: Lost, cli: string): string {
     .map(({ position }) => {
       if (lost.closed.includes(position)) {
         const head = `politburo: position ${position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${cli} join --again --position ${position}, which comes back as it, with its mail.`;
-        return carryOn === undefined ? `${head}\n` : `${head} ${carryOn}\n`;
+        // A closing stops the whole workspace, so the positions still held there are closed too and only have
+        // made no call yet: the session is not sent to carry on as them (the second review of PR #468).
+        return carryOn === undefined
+          ? `${head}\n`
+          : `${head} The positions this session holds in the same workspace are closed with it, and each is told so at its next call.\n`;
       }
       const why = lost.retired.includes(position)
         ? "it is retired, by an apply or the end of its drain, and no session holds it again"

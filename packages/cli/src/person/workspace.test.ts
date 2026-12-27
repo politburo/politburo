@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
-import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { REFUSAL_SENTENCES, WORKSPACE_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { when } from "../time-text/time-text.ts";
 import { CLOSE_ANSWER, openedText, WORKSPACE_PAGES_MAX } from "./workspace.ts";
@@ -274,6 +274,8 @@ describe("workspace close", () => {
 
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stdout).toBe("");
+    expect(ran.stderr).toContain(WORKSPACE_SENTENCES.caller_not_allowed);
+    expect(ran.stderr).not.toContain("bug");
     expect(await leadRefusedAsClosed()).toBe(false);
   });
 
@@ -352,6 +354,17 @@ describe("workspace open", () => {
     const ran = await cli(["workspace", "open", "--json"]);
 
     expect([ran.exit, JSON.parse(ran.stdout), ran.stderr]).toEqual([EXIT.ok, { openedAt: NOW }, ""]);
+  });
+
+  it("tells a person who does not own the deployment that only its owner opens a workspace, and opens nothing", async () => {
+    expect((await cli(["workspace", "close", "--yes"])).exit).toBe(EXIT.ok);
+
+    const ran = await cli(["workspace", "open"], { token: ADA_TOKEN });
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain(WORKSPACE_SENTENCES.caller_not_allowed);
+    expect(ran.stderr).not.toContain("bug");
+    expect(await leadRefusedAsClosed()).toBe(true);
   });
 
   it("is refused as open already on a workspace never closed", async () => {

@@ -49,8 +49,11 @@ const SESSION_SECTIONS: readonly Section[] = [
             must name what the invite does. Afterwards a session's
             commands use where it joined for what the environment leaves
             unset.
-              --again            Print it all again, without a call. While
-                                 a listener for the position runs on this
+              --again            Print it all again, without a call but
+                                 for a session whose workspace was
+                                 closed, which asks the server once
+                                 whether it is open again. While a
+                                 listener for the position runs on this
                                  machine, it prints one paragraph instead,
                                  binds nothing and ends with 1.
               --position <id>    With --again, the position whose session
@@ -343,9 +346,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             can read.
             They never allow the commands that change the team, the
             deployment's people or settings: apply, plan, issue-code,
-            bind-role, unbind-role, end-drain, person and init. Rules an
-            earlier init wrote stay where this one writes none, to be
-            removed by hand.
+            bind-role, unbind-role, end-drain, person, workspace and init.
+            Rules an earlier init wrote stay where this one writes none, to
+            be removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
             and no rules for ./node_modules/.bin/politburo, and says
             what to add unless --hooks-only was given. --allow-bare

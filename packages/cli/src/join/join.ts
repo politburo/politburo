@@ -29,7 +29,7 @@ import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
 import { BINDING_CLAIM_LIFETIME_MS, claimWaits, keepBindingClaim, readBinding } from "../state/kept-binding.ts";
 import { charterText, readCharters } from "../state/kept-charter.ts";
-import { dropStop, isFileSystemError, keepStopTold, readStop } from "../state/kept-heartbeat.ts";
+import { dropStop, isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
@@ -289,7 +289,8 @@ function differs(name: string, what: string): string {
  * `join --again`: what join printed, from the state kept, for after a
  * compaction, a restart or a cleared context. It keeps a binding claim, as
  * join does, so the tool-use hook after it binds the position to the session
- * that ran it, with no call to the server and no new generation: a session
+ * that ran it, with no call to the server (but a heartbeat for a session
+ * whose workspace was closed, as askOpened says) and no new generation: a session
  * whose person cleared its context, or started another in the same folder,
  * takes its position back without a new invite (25 Dec 2026, #380). It takes
  * nothing from a session at work: a binding whose listener runs on this
@@ -362,7 +363,8 @@ async function printAgain(
  * goes on as for any session, binding the position to this one as itself,
  * with its token, its cursor and its mail, since the opening unbinds nothing
  * (#455, the owners on PR #464). Told a stop, it is kept, the closing's again
- * or a later session's, and printed as the stop that wins. Any other failure
+ * or a later session's, and printed as the server said it, whether or not it
+ * could be kept. A stop that cannot be taken away ends with 4. Any other failure
  * is said as the call's, and the stop stays kept, since whether the workspace
  * is open is not known.
  */
@@ -371,11 +373,24 @@ async function askOpened(io: PrintingIo, session: Session): Promise<"asked" | Ex
   const result = await call({ server, operation: "heartbeat", body: {}, credential, answer: heartbeatAnswer });
   switch (result.kind) {
     case "ok":
-      await dropStop({ home, session: state, code: WORKSPACE_CLOSED });
+      try {
+        await dropStop({ home, session: state, code: WORKSPACE_CLOSED });
+      } catch (error) {
+        if (!isFileSystemError(error)) throw error;
+        // Kept, the stop would print the closing's lines again, though the server has just answered.
+        io.stderr(
+          `politburo: the workspace is open again, but the stop kept for its closing could not be taken away from ${stopFile(home, state)} (${errorCode(error)}), so it is still kept and this session's hooks still say the workspace is closed: remove it and run this again.\n`,
+        );
+        return EXIT.fault;
+      }
       return "asked";
     case "stop":
       await keepStopTold(io, { home, session: state, code: result.code, json: false });
-      return "asked";
+      // The server's word, not the file's: a stop that could not be kept leaves the closing's on disk.
+      return printAnswer(io, {
+        text: [...replacedLines({ code: result.code, named: state, cli: io.cli }), ""].join("\n"),
+        json: false,
+      });
     case "refused":
     case "fault":
     case "network":

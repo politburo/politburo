@@ -11,6 +11,7 @@ import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { WORKSPACE_SENTENCES } from "../refusal/refusal.ts";
 import { when } from "../time-text/time-text.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { type Owner, openOwner } from "./owner.ts";
@@ -69,7 +70,8 @@ async function close(io: PrintingIo, args: readonly string[]): Promise<ExitCode>
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
 
   const listed = await stopped(io, owner.value);
-  if (listed.kind === "failed") return failCall(io, { json, failure: listed.failure, caller: "person" });
+  if (listed.kind === "failed")
+    return failCall(io, { json, failure: listed.failure, caller: "person", sentences: WORKSPACE_SENTENCES });
   const { positions, more } = listed;
   const workspaceName = visibleLine(owner.value.server.workspace);
   if (!json) io.stderr(stopsText({ workspace: workspaceName, positions, more }));
@@ -97,7 +99,8 @@ async function close(io: PrintingIo, args: readonly string[]): Promise<ExitCode>
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
+  if (result.kind !== "ok")
+    return failCall(io, { json, failure: result, caller: "person", sentences: WORKSPACE_SENTENCES });
   const { closedAt } = result.value;
   return printAnswer(io, {
     text: json
@@ -128,7 +131,8 @@ async function open(io: PrintingIo, args: readonly string[]): Promise<ExitCode> 
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
+  if (result.kind !== "ok")
+    return failCall(io, { json, failure: result, caller: "person", sentences: WORKSPACE_SENTENCES });
   const { openedAt } = result.value;
   const workspaceName = visibleLine(owner.value.server.workspace);
   return printAnswer(io, {

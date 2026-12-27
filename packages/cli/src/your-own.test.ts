@@ -85,6 +85,11 @@ const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string
     why: "part 3d of #420 named a person token beside the owner token in init's warning after 0.20.0 was tagged",
   },
   {
+    source: /end-drain, workspace and init\./g,
+    pinned: "end-drain and init.",
+    why: "part 3 of #455 added the workspace command, which init names among those its rules never allow, after 0.20.0 was tagged",
+  },
+  {
     source: /bind-role, unbind-role, person, end-drain and init\./g,
     pinned: "bind-role, unbind-role, end-drain and init.",
     why: "part 2 of #462 added the person command, which init names among those its rules never allow, after 0.20.0 was tagged",
