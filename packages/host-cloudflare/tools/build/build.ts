@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { experimental_readRawConfig } from "wrangler";
 import { isReleaseVersion } from "../../src/release-version/release-version.ts";
-import { shrinkwrapFrom } from "./shrinkwrap.ts";
 
 // Builds the package that would be published as @politburo/host-cloudflare
 // (#375, step 2): the Worker as one module with the core and Zod bundled in,
@@ -104,55 +103,46 @@ export async function buildHostPackage(given: { readonly version: string; readon
     license: field(source, "license"),
     type: "module",
     bin: { [COMMAND_NAME]: BUILT_COMMAND },
-    // npm leaves a shrinkwrap out of a tarball unless `files` names it.
-    files: ["dist", "npm-shrinkwrap.json"],
+    files: ["dist"],
     engines: field(root, "engines"),
     repository: field(source, "repository"),
     dependencies: { wrangler },
   };
   writeFileSync(join(out, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  const shrinkwrap = shrinkwrapFrom({
-    lockfile: readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8"),
-    importer: "packages/host-cloudflare",
-    name: String(manifest.name),
-    version: given.version,
-    dependencies: { wrangler },
-    binOf: installedBin,
-  });
-  writeFileSync(join(out, "npm-shrinkwrap.json"), `${JSON.stringify(shrinkwrap, null, 2)}\n`);
   copyFileSync(join(ROOT, "LICENSE"), join(out, "LICENSE"));
   // The package's own readme, for someone deploying from the registry; the source's is for a checkout.
   copyFileSync(join(import.meta.dirname, "package-readme.md"), join(out, "README.md"));
   return manifest;
 }
 
+/** The file npm reads as a package's own lockfile, which it publishes when `files` names it. */
+const SHRINKWRAP = "npm-shrinkwrap.json";
+
 /**
- * What the package built in `out` lacks that a published one must hold: a
- * command that names a file the package holds, which a deployment runs
- * (`deploy --dry-run` from the registry first), and a shrinkwrap the manifest
- * names that locks the manifest's own dependencies, each at the version the
- * manifest declares, so `npx` installs the tree the owners ran, Wrangler's
- * included. The script the publish workflow runs refuses a package that
- * lacks any of them. The refusal sits in this build, beside the workflow,
- * since a tag builds the commit it names (#393, second review), and it reads
- * what was built rather than trusting the build to have written it, so a
- * manifest whose command names nothing, or a shrinkwrap that is `{}`, is
- * refused as a missing one is (#375, step 4).
+ * What keeps the package built in `out` from being published, each said as
+ * the end of a sentence about the package. It must have a command that names
+ * a file the package holds, which a deployment runs (`deploy --dry-run` from
+ * the registry first). It must hold no shrinkwrap, and its manifest must not
+ * name one: npm installs a registry package's shrinkwrap whole, fetching
+ * every platform's esbuild, sharp and workerd before it leaves out the ones
+ * for other platforms, which a package from a file never shows (#442). The
+ * script the publish workflow runs refuses a package with any of them. The
+ * refusal sits in this build, beside the workflow, since a tag builds the
+ * commit it names (#393, second review), and it reads what was built rather
+ * than trusting the build to have written it, so a manifest whose command
+ * names nothing is refused as a missing one is (#375, step 4).
  */
 export function unpublishable(out: string): readonly string[] {
   const folder = resolve(out);
   const manifest = readManifest(join(folder, "package.json"));
   const files = manifest.files;
-  const named = Array.isArray(files) && files.includes("npm-shrinkwrap.json");
-  const shrinkwrap = join(folder, "npm-shrinkwrap.json");
+  const commands = commandsOf(manifest);
   return [
-    ...(commandsOf(manifest).some((path) => !isFile(join(folder, path))) || commandsOf(manifest).length === 0
-      ? ["a command that names a file the package holds"]
+    ...(commands.length === 0 || commands.some((path) => !isFile(join(folder, path)))
+      ? ["it lacks a command that names a file the package holds"]
       : []),
-    ...(named && existsSync(shrinkwrap) ? [] : ["a shrinkwrap the manifest names"]),
-    ...(existsSync(shrinkwrap) && !locks(readManifest(shrinkwrap), manifest)
-      ? ["a shrinkwrap that locks the manifest's dependencies"]
-      : []),
+    ...(existsSync(join(folder, SHRINKWRAP)) ? ["it holds a shrinkwrap"] : []),
+    ...(Array.isArray(files) && files.includes(SHRINKWRAP) ? ["its manifest names a shrinkwrap"] : []),
   ];
 }
 
@@ -172,31 +162,6 @@ function isFile(path: string): boolean {
     if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return false;
     throw error;
   }
-}
-
-/**
- * Whether `shrinkwrap`, an npm lockfile, is the one for `manifest`: version 3,
- * its root the manifest's name, version and dependencies, and each of those
- * dependencies installed at the top at the version the manifest declares.
- */
-function locks(shrinkwrap: Manifest, manifest: Manifest): boolean {
-  const packages = shrinkwrap.packages;
-  if (shrinkwrap.lockfileVersion !== 3 || !isRecord(packages)) return false;
-  const root = packages[""];
-  const dependencies = manifest.dependencies;
-  if (!isRecord(root) || !isRecord(dependencies) || Object.keys(dependencies).length === 0) return false;
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  return (
-    shrinkwrap.name === manifest.name &&
-    shrinkwrap.version === manifest.version &&
-    root.name === manifest.name &&
-    root.version === manifest.version &&
-    same(root.dependencies, dependencies) &&
-    Object.entries(dependencies).every(([name, version]) => {
-      const entry = packages[`node_modules/${name}`];
-      return isRecord(entry) && entry.version === version && typeof entry.integrity === "string";
-    })
-  );
 }
 
 /**
@@ -239,25 +204,6 @@ export function bundledNotices(inputs: readonly string[]): string {
   });
   sections.sort();
   return `The Worker bundles these packages, whose licences follow.\n\n${sections.join("\n")}`;
-}
-
-/**
- * The command map of `name` at `version`, read from its manifest in pnpm's
- * store, where the install that ran the tests put it: a folder named for the
- * package and version, with `+` for `/`, and `_` and its peers after when it
- * has any. A package with commands that is not installed here, as one for
- * another platform would be, is refused, since its map cannot be read.
- */
-function installedBin(name: string, version: string): Readonly<Record<string, string>> {
-  const store = join(ROOT, "node_modules", ".pnpm");
-  const prefix = `${name.replace("/", "+")}@${version}`;
-  const folder = entriesOf(store).find((entry) => entry === prefix || entry.startsWith(`${prefix}_`));
-  if (folder === undefined)
-    throw new Error(`${name}@${version} has commands and is not installed, so its map cannot be read`);
-  const bin = readManifest(join(store, folder, "node_modules", name, "package.json")).bin;
-  if (typeof bin === "string") return { [basename(name)]: bin };
-  if (!isRecord(bin)) throw new Error(`${name}@${version} has commands and its manifest names none`);
-  return stringRecord({ bin }, "bin");
 }
 
 function entriesOf(folder: string): readonly string[] {
@@ -306,10 +252,10 @@ if (process.argv[1] === import.meta.filename) {
     process.exitCode = 2;
   } else {
     await buildHostPackage({ version: values.version, out: values.out });
-    const missing = unpublishable(values.out);
-    if (missing.length > 0) {
+    const problems = unpublishable(values.out);
+    if (problems.length > 0) {
       process.stderr.write(
-        `Built @politburo/host-cloudflare ${values.version} in ${values.out}, but not to publish: it lacks ${missing.join(" and ")}.\n`,
+        `Built @politburo/host-cloudflare ${values.version} in ${values.out}, but not to publish: ${problems.join(", and ")}.\n`,
       );
       process.exitCode = 1;
     } else {

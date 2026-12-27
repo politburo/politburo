@@ -283,6 +283,11 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     return 1;
   }
   try {
+    // Wrangler takes seconds to start and to ask the platform, and from npx the run comes after minutes of
+    // fetching on a slow line, so the command says what it is doing before its first call (#442).
+    io.out(
+      `Deploying @politburo/host-cloudflare ${io.version} as ${name}: Wrangler is asked for the Worker's secrets first.`,
+    );
     const secrets = await listSecrets({ io, kept, shown });
     if (secrets.kind === "failed") {
       io.err(`Wrangler could not list the Worker's secrets, so whether a Worker named ${name} exists is unknown:`);
@@ -507,6 +512,8 @@ async function dryRun({
   const scratch = mkdtempSync(join(tmpdir(), "politburo-deploy-"));
   try {
     const config = writeConfig({ io, folder: scratch, kept });
+    // Said before Wrangler starts, which takes seconds, as a deploy says its first line (#442).
+    io.out(`Building @politburo/host-cloudflare ${io.version} as ${kept.name} with Wrangler, without deploying it.`);
     const built = await io.wrangler(["deploy", "--dry-run", "--config", config], { cwd: scratch, show: shown });
     if (built.code !== 0) {
       io.err("Wrangler did not build the Worker:");
