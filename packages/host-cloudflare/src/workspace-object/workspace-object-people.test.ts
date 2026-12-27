@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { type OperationName, Secret } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
+import { DIRECTORY_NAME, type DirectoryObject, type NotedTopology } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import type { WorkspaceObject } from "./workspace-object.ts";
 
@@ -87,6 +87,23 @@ async function openedBy(workspace: string): Promise<void> {
   expect(applied.status).toBe(200);
 }
 
+const OWNER = `Owner ${required(env.OWNER_TOKEN, "OWNER_TOKEN")}`;
+const ROUTE_UNKNOWN = { status: 404, body: { error: { code: "route_unknown" } } };
+
+/** The owner role of topology `build`, for `person`. */
+function roleFor(person: string) {
+  return { commandId: `role-${person}`, topology: "build", person, role: "owner" };
+}
+
+/** The workspace's tables, the platform's own, named `_cf_`, aside. */
+function tablesOf(workspace: string): Promise<readonly unknown[]> {
+  return runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) =>
+    instance.storage.transaction((tx) =>
+      tx.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'", []),
+    ),
+  );
+}
+
 function setInDirectory(statement: string, params: readonly (string | number)[]): Promise<void> {
   return runInDurableObject(directory(), (instance: DirectoryObject) =>
     instance.storage.transaction((tx) => tx.exec(statement, params)),
@@ -95,7 +112,7 @@ function setInDirectory(statement: string, params: readonly (string | number)[])
 
 type GivenDirectory = {
   readonly workspace?: (name: string) => Promise<unknown>;
-  readonly noteWorkspace?: (name: string) => Promise<unknown>;
+  readonly noteWorkspace?: (name: string, topology: NotedTopology) => Promise<unknown>;
   readonly noteOpened?: (name: string) => Promise<unknown>;
 };
 
@@ -110,7 +127,8 @@ function giveDirectory(
   const stub = {
     person,
     workspace: given.workspace ?? ((name: string) => directory().workspace(name)),
-    noteWorkspace: given.noteWorkspace ?? ((name: string) => directory().noteWorkspace(name)),
+    noteWorkspace:
+      given.noteWorkspace ?? ((name: string, topology: NotedTopology) => directory().noteWorkspace(name, topology)),
     noteOpened: given.noteOpened ?? ((name: string) => directory().noteOpened(name)),
   };
   return runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) => {
@@ -118,6 +136,23 @@ function giveDirectory(
       value: { ...env, DIRECTORY: { idFromName: () => DIRECTORY_NAME, get: () => stub } },
     });
   });
+}
+
+// A directory that counts every call made to it and answers none, as one that is down.
+async function countingDown(workspace: string): Promise<{ readonly calls: string[] }> {
+  const calls: string[] = [];
+  const down = (what: string) => () => {
+    calls.push(what);
+    return Promise.reject(
+      Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true }),
+    );
+  };
+  await giveDirectory(workspace, down("person"), {
+    workspace: down("workspace"),
+    noteWorkspace: down("noteWorkspace"),
+    noteOpened: down("noteOpened"),
+  });
+  return { calls };
 }
 
 describe("a person token through the Worker", () => {
@@ -135,6 +170,8 @@ describe("a person token through the Worker", () => {
     await setInDirectory("UPDATE people SET removed = 1 WHERE id = ?", [removed.id]);
     const current = await tokenFor(renewed.id, 2);
     const ofRemoved = await tokenFor(removed.id, 1);
+    // A role here, so the current token is served and not answered as a person who holds none (#420 part 3c).
+    expect((await answer(`/w/${workspace}/v1/bind_role`, OWNER, roleFor(renewed.id))).status).toBe(200);
 
     for (const route of PERSON_ROUTES) {
       const path = `/w/${workspace}/v1/${route}`;
@@ -153,6 +190,7 @@ describe("a person token through the Worker", () => {
     const workspace = "people-no-start";
     await openedBy(workspace);
     const person = await directory().addPerson({ name: "Alice", workspaces: 0 });
+    expect((await answer(`/w/${workspace}/v1/bind_role`, OWNER, roleFor(person.id))).status).toBe(200);
 
     const applied = await answer(`/w/${workspace}/v1/apply_topology`, `Person ${await tokenFor(person.id, 1)}`, {
       commandId: "apply-other",
@@ -231,11 +269,9 @@ describe("a person token through the Worker", () => {
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
     ]);
     expect(error).not.toHaveBeenCalled();
-    // A person, read as one, who holds no role there: not nobody, and not the 503.
-    expect({ status: served.status, body: await served.json() }).toEqual({
-      status: 403,
-      body: { error: { code: "position_list_not_owner" } },
-    });
+    // A person, read as one, who holds no role there: answered as a route unknown there (#420 part 3c), so
+    // not nobody, whose answer is 401, and not the 503.
+    expect({ status: served.status, body: await served.json() }).toEqual(ROUTE_UNKNOWN);
     expect(tries).toBe(2);
   });
 
@@ -277,6 +313,62 @@ describe("a person token through the Worker", () => {
     expect(unopened).toEqual({ status: 404, body: { error: { code: "route_unknown" } } });
     expect(asked).toEqual([]);
   });
+
+  it("answers route_unknown to all but the owner's apply where no topology is applied, the owner's list too, and leaves no table", async () => {
+    const workspace = "people-unopened-owner";
+    const { calls } = await countingDown(workspace);
+    const person = await directory().addPerson({ name: "Alice", workspaces: 0 });
+    const list = { topology: "build", after: 0 };
+
+    const answers = [
+      await answer(`/w/${workspace}/v1/list_positions`, OWNER, list),
+      await answer(`/w/${workspace}/v1/bind_role`, OWNER, roleFor(person.id)),
+      await answer(`/w/${workspace}/v1/list_positions`, `Person ${await tokenFor(person.id, 1)}`, list),
+    ];
+
+    expect(answers).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
+    // The question was read only: nobody's call made the workspace's schema.
+    expect(await tablesOf(workspace)).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("serves the owner's other routes where a topology is applied without asking the directory, which may be down", async () => {
+    const workspace = "people-applied-down";
+    await openedBy(workspace);
+    // A workspace applied to before the directory marked workspaces opened: the mark reads 0.
+    await setInDirectory("UPDATE workspaces SET opened = 0 WHERE name = ?", [workspace]);
+    const { calls } = await countingDown(workspace);
+
+    const listed = await answer(`/w/${workspace}/v1/list_positions`, OWNER, { topology: "build", after: 0 });
+
+    expect(listed.status).toBe(200);
+    expect(calls).toEqual([]);
+    // The next bind notes that a topology is applied, which marks the workspace opened.
+    await giveDirectory(workspace, (id) => directory().person(id));
+    const ben = await directory().addPerson({ name: "Ben", workspaces: 0 });
+    expect((await answer(`/w/${workspace}/v1/bind_role`, OWNER, roleFor(ben.id))).status).toBe(200);
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
+  });
+
+  it("is opened by the owner's first call of any route, as before, in a deployment with no directory", async () => {
+    const workspace = "people-no-directory";
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) => {
+      Object.defineProperty(instance, "env", { value: { ...env, DIRECTORY: undefined } });
+    });
+
+    expect(await answer(`/w/${workspace}/v1/apply_topology`)).toEqual(ROUTE_UNKNOWN);
+    expect(await tablesOf(workspace)).toEqual([]);
+    // The core answers: no topology of the name is there, so its list is not one the owner holds.
+    expect(await answer(`/w/${workspace}/v1/list_positions`, OWNER, { topology: "build", after: 0 })).toEqual({
+      status: 403,
+      body: { error: { code: "position_list_not_owner" } },
+    });
+    expect(await tablesOf(workspace)).not.toEqual([]);
+    expect(await answer(`/w/${workspace}/v1/apply_topology`)).toEqual({
+      status: 401,
+      body: { error: { code: "caller_unidentified" } },
+    });
+  });
 });
 
 // The note of each workspace a role may be bound in (#420 part 3b), written
@@ -313,16 +405,17 @@ describe("the directory's note of a workspace", () => {
     expect(listed.status).toBe(200);
     expect(await directory().workspace(workspace)).toBeUndefined();
 
+    // A topology is applied there, so the note of a bind or an unbind marks the workspace opened (#420 part 3c).
     const ben = await directory().addPerson({ name: "Ben", workspaces: 0 });
     expect((await answer(`/w/${workspace}/v1/bind_role`, owner(), binding("bind", ben.id))).status).toBe(200);
-    expect(await directory().workspace(workspace)).toEqual({ opened: false });
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
 
     await forgetNote(workspace);
     expect((await answer(`/w/${workspace}/v1/unbind_role`, owner(), binding("unbind", ben.id))).status).toBe(200);
-    expect(await directory().workspace(workspace)).toEqual({ opened: false });
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
   });
 
-  it("leaves the note but no opened mark for a refused bind or a refused apply", async () => {
+  it("notes a refused bind or apply, marked opened only where a topology is applied, and never a bind where none is", async () => {
     const workspace = "note-refused";
     await openedBy(workspace);
     await forgetNote(workspace);
@@ -332,7 +425,7 @@ describe("the directory's note of a workspace", () => {
       topology: "never",
     });
     expect(bind.status).not.toBe(200);
-    expect(await directory().workspace(workspace)).toEqual({ opened: false });
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
 
     await forgetNote(workspace);
     const apply = await answer(`/w/${workspace}/v1/apply_topology`, owner(), {
@@ -342,12 +435,23 @@ describe("the directory's note of a workspace", () => {
       document: TEAM,
     });
     expect(apply.status).not.toBe(200);
-    expect(await directory().workspace(workspace)).toEqual({ opened: false });
-    // A name nobody opened: the owner's bind there reaches no topology, and is noted all the same, since a
-    // bind that waits while the workspace's first apply is answered would otherwise reach one unnoted.
-    const never = await answer("/w/note-never/v1/bind_role", owner(), binding("bind-never", "p-anyone"));
-    expect(never.status).not.toBe(200);
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
+
+    // A name where no topology is applied: the owner's first apply the core refuses is noted, and not marked opened.
+    const first = await answer("/w/note-never/v1/apply_topology", owner(), {
+      commandId: "apply-too-far",
+      topology: "build",
+      baseVersion: 3,
+      document: TEAM,
+    });
+    expect(first.status).not.toBe(200);
     expect(await directory().workspace("note-never")).toEqual({ opened: false });
+    // The owner's bind there is answered as a route unknown before identity, so it is not noted, and binds nothing.
+    await forgetNote("note-never");
+    expect(await answer("/w/note-never/v1/bind_role", owner(), binding("bind-never", "p-anyone"))).toEqual(
+      ROUTE_UNKNOWN,
+    );
+    expect(await directory().workspace("note-never")).toBeUndefined();
   });
 
   it("notes a bind's workspace as the last thing it asks the directory before the core answers", async () => {
@@ -360,15 +464,15 @@ describe("the directory's note of a workspace", () => {
     const unlessNoted = <T>(asked: () => Promise<T>): Promise<T> => (noted ? resetError() : asked());
     await giveDirectory(workspace, (id) => unlessNoted(() => directory().person(id)), {
       workspace: (name) => unlessNoted(() => directory().workspace(name)),
-      noteWorkspace: async (name) => {
-        await directory().noteWorkspace(name);
+      noteWorkspace: async (name, topology) => {
+        await directory().noteWorkspace(name, topology);
         noted = true;
       },
     });
 
     expect((await answer(`/w/${workspace}/v1/bind_role`, owner(), binding("bind", ben.id))).status).toBe(200);
     expect(noted).toBe(true);
-    expect(await directory().workspace(workspace)).toEqual({ opened: false });
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
   });
 
   it("makes the owner's bind wait while the directory is down, and stores nothing in the workspace", async () => {
@@ -460,20 +564,6 @@ describe("the directory's note of a workspace", () => {
     expect(first).toEqual({ status: 503, body: { error: { code: "topology_start_unknown" } } });
     expect(await directory().workspace(workspace)).toBeUndefined();
   });
-  // A directory that counts every call made to it and answers none, as one that is down.
-  async function countingDown(workspace: string): Promise<{ readonly calls: string[] }> {
-    const calls: string[] = [];
-    const down = (what: string) => () => {
-      calls.push(what);
-      return resetError();
-    };
-    await giveDirectory(workspace, down("person"), {
-      workspace: down("workspace"),
-      noteWorkspace: down("noteWorkspace"),
-      noteOpened: down("noteOpened"),
-    });
-    return { calls };
-  }
 
   it("reaches the directory not at all for a caller with no credential, a session's token or a person token nobody signed, and answers each as before while it is down", async () => {
     const workspace = "note-strangers";
@@ -494,37 +584,15 @@ describe("the directory's note of a workspace", () => {
     expect(calls).toEqual([]);
   });
 
-  it("notes a bind that waited while the workspace's first apply was answered without its note", async () => {
+  it("notes a workspace opened at the first bind after its first apply was answered without a note", async () => {
     const workspace = "note-overlap";
     const ben = await directory().addPerson({ name: "Ben", workspaces: 0 });
-    // The bind holds at its read of the owner's standing; the first apply runs while the directory refuses writes.
-    let refuseWrites = false;
-    let reached = (): void => undefined;
-    const atRead = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    let release = (): void => undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let bindsRead = 0;
+    // The first apply runs while the directory refuses writes, so neither its note nor its mark is written.
     await giveDirectory(workspace, (id) => directory().person(id), {
-      workspace: async (name) => {
-        bindsRead += 1;
-        if (bindsRead === 1) {
-          reached();
-          await held;
-        }
-        return directory().workspace(name);
-      },
-      noteWorkspace: (name) => (refuseWrites ? resetError() : directory().noteWorkspace(name)),
-      noteOpened: (name) => (refuseWrites ? resetError() : directory().noteOpened(name)),
+      noteWorkspace: resetError,
+      noteOpened: resetError,
     });
     vi.spyOn(console, "info").mockImplementation(() => {});
-
-    const bind = answer(`/w/${workspace}/v1/bind_role`, owner(), binding("bind", ben.id));
-    await atRead;
-    refuseWrites = true;
     expect(
       (
         await answer(`/w/${workspace}/v1/apply_topology`, owner(), {
@@ -536,11 +604,10 @@ describe("the directory's note of a workspace", () => {
       ).status,
     ).toBe(200);
     expect(await directory().workspace(workspace)).toBeUndefined();
-    refuseWrites = false;
-    release();
 
-    expect((await bind).status).toBe(200);
-    expect(await directory().workspace(workspace)).toEqual({ opened: false });
+    await giveDirectory(workspace, (id) => directory().person(id));
+    expect((await answer(`/w/${workspace}/v1/bind_role`, owner(), binding("bind", ben.id))).status).toBe(200);
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
   });
 
   it("answers 500 with a fault line when the note meets an error the platform marks neither way", async () => {

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Storage, StorageRow, StorageTransaction } from "@politburo/core";
+import { type Storage, type StorageRow, type StorageTransaction, unreachable } from "@politburo/core";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
 
@@ -24,6 +24,14 @@ export type DirectoryPerson = { readonly generation: number; readonly removed: b
  * not be written, reads false until its next apply answered 200.
  */
 export type DirectoryWorkspace = { readonly maker?: string; readonly opened: boolean };
+
+/**
+ * What the workspace's own storage says when a call notes it: a topology
+ * applied there, or none yet (#420 part 3c). A note that says applied marks
+ * the workspace opened, so one applied to before the mark existed gets it at
+ * its next apply, bind or unbind.
+ */
+export type NotedTopology = "applied" | "none";
 
 /** A person just added: the id the directory made, and the generation their first token names. */
 export type AddedPerson = { readonly id: string; readonly generation: number };
@@ -101,18 +109,33 @@ export class DirectoryObject extends DurableObject {
   /**
    * Notes the workspace `name`, made by the deployment's owner, unless it is
    * noted already, whose maker it keeps: who made a workspace is a fact, and
-   * a second note changes nothing. Safe to call again, which is how a note
-   * an owner's apply could not write is written by the next call that notes.
+   * a second note changes it only to mark it opened, where `topology` says
+   * one was applied there, which no note takes back. Safe to call again,
+   * which is how a note an owner's apply could not write is written by the
+   * next call that notes.
    */
-  async noteWorkspace(name: string): Promise<void> {
+  async noteWorkspace(name: string, topology: NotedTopology): Promise<void> {
     checkWorkspaceName(name);
-    await this.#open((tx) => tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]));
+    switch (topology) {
+      case "applied":
+        await this.noteOpened(name);
+        return;
+      case "none":
+        await this.#open((tx) =>
+          tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]),
+        );
+        return;
+      default:
+        // Over RPC a caller may send any value the types would refuse, which throws here.
+        return unreachable(topology);
+    }
   }
 
   /**
    * Marks the workspace `name` opened, noting it first where it is not noted,
-   * as {@link noteWorkspace} would: called only once an apply there was
-   * answered 200, so the mark says a topology is there. Safe to call again.
+   * as {@link noteWorkspace} would: called once an apply there was answered
+   * 200, or by a note made where a topology was applied already, so the
+   * mark says a topology is there. Safe to call again.
    */
   async noteOpened(name: string): Promise<void> {
     checkWorkspaceName(name);

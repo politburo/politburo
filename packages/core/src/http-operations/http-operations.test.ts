@@ -106,6 +106,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "projectEvents",
   "readLog",
   "readStream",
+  "topologyApplied",
   "rebuildProjector",
   "refuseTransactionControl",
   "serveHttp",

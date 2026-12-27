@@ -132,17 +132,33 @@ describe("a workspace never opened", () => {
     expect(await tablesOf(workspace)).toEqual([]);
   });
 
-  it("is opened by the owner's first request, whatever its answer", async () => {
+  it("is opened by the owner's first apply: the owner's other routes before it are unknown and leave no table (#420 part 3c)", async () => {
     const workspace = "unopened-beta";
 
-    const refused = await post(`/w/${workspace}/v1/no_such_operation`, { ...AS_OWNER, body: {} });
+    const listed = await post(`/w/${workspace}/v1/list_positions`, { ...AS_OWNER, body: {} });
+    const unknown = await post(`/w/${workspace}/v1/no_such_operation`, { ...AS_OWNER, body: {} });
 
-    expect(refused).toEqual(ROUTE_UNKNOWN);
-    expect(await tablesOf(workspace)).not.toEqual([]);
+    expect([listed, unknown]).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
+    expect(await tablesOf(workspace)).toEqual([]);
+    expect((await apply(workspace, AS_OWNER)).status).toBe(200);
     expect(await apply(workspace, NO_CREDENTIAL)).toEqual({
       status: 401,
       body: { error: { code: "caller_unidentified" } },
     });
+  });
+
+  it("stays unknown to all but the owner's apply after an apply the core refused, which writes its tables", async () => {
+    const workspace = "unopened-gamma";
+
+    const refused = await post(`/w/${workspace}/v1/apply_topology`, {
+      ...AS_OWNER,
+      body: { commandId: "too-far", topology: "build", baseVersion: 3, document: TEAM },
+    });
+
+    expect(refused.status).toBe(409);
+    expect(await tablesOf(workspace)).not.toEqual([]);
+    expect(await apply(workspace, NO_CREDENTIAL)).toEqual(ROUTE_UNKNOWN);
+    expect(await post(`/w/${workspace}/v1/list_positions`, { ...AS_OWNER, body: {} })).toEqual(ROUTE_UNKNOWN);
   });
 });
 
@@ -157,7 +173,8 @@ describe("workspaces", () => {
     });
     const appliedAgain = await apply("apart-beta", AS_OWNER);
 
-    expect(issued).toEqual({ status: 403, body: { error: { code: "enrolment_code_not_owner" } } });
+    // No topology is applied in the second yet, so it is unknown there to the owner too (#420 part 3c).
+    expect(issued).toEqual(ROUTE_UNKNOWN);
     expect(appliedAgain.status).toBe(200);
     expect(appliedAgain.body).toMatchObject({ result: { version: 1 } });
   });
@@ -170,7 +187,7 @@ describe("the owner", () => {
 
   it("is nobody for a wrong token, the token as a bearer token, or no credential", async () => {
     const workspace = "owner-beta";
-    await post(`/w/${workspace}/v1/no_such_operation`, { ...AS_OWNER, body: {} });
+    await apply(workspace, AS_OWNER);
 
     const answers = [
       await apply(workspace, { authorization: `Owner ${ownerToken().slice(0, -1)}x` }),

@@ -1,5 +1,5 @@
 import { type Caller, type Identity, type PersonStanding, Secret } from "@politburo/core";
-import type { DirectoryPerson, DirectoryWorkspace } from "../directory-object/directory-object.ts";
+import type { DirectoryPerson, DirectoryWorkspace, NotedTopology } from "../directory-object/directory-object.ts";
 import { afterThrow } from "../object-call/object-call.ts";
 import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
@@ -7,12 +7,13 @@ import { PersonTokenKey } from "../person-token/person-token.ts";
 /**
  * What identity asks the directory: the person it holds under an id and the
  * workspace it noted under a name, and what it tells it: that a call that may
- * bind a role is about to reach a workspace.
+ * bind a role is about to reach a workspace, and whether a topology is
+ * applied there already.
  */
 export interface PeopleDirectory {
   person(id: string): Promise<DirectoryPerson | undefined>;
   workspace(name: string): Promise<DirectoryWorkspace | undefined>;
-  noteWorkspace(name: string): Promise<void>;
+  noteWorkspace(name: string, topology: NotedTopology): Promise<void>;
 }
 
 /**
@@ -90,17 +91,21 @@ const NOBODY: Caller = { kind: "none" };
  * apply is told the standing is `unknown`, which the core refuses as a wait
  * only where the owner holds no owner's role in the topology, so an owner
  * applies again to a topology that exists; an owner's bind or unbind, and
- * every person token's request, throw {@link DirectoryUnavailable}, so no
- * role is bound or unbound in a workspace the directory has not noted.
+ * every person token's request, throw {@link DirectoryUnavailable}, so a
+ * role is bound or unbound only where the directory answered a moment
+ * before. A workspace where no topology is applied answers such a call
+ * before identity is asked, so none reaches a workspace whose first apply
+ * went unnoted.
  *
  * Once a caller is known to be the owner or a person the directory holds, a
  * call on one of the {@link NOTED_ROUTES} notes the workspace before identity
  * answers, and so before the core decides, so a note cannot be lost after
  * the answer, while a note left by a call the core then refuses costs one
- * look at removal (the lead's ruling on PR #439). It is written whether or
- * not the workspace was opened before: a bind that waits while the
- * workspace's first apply is answered would otherwise reach a topology with
- * no note. A caller identity answers as nobody causes no note: one with no
+ * look at removal (the lead's ruling on PR #439). It carries whether a
+ * topology is applied in the workspace, as the object read it before the
+ * call, and where one is it marks the workspace opened too, so one whose
+ * first apply went unnoted, or that was applied to before the mark existed,
+ * is marked at its next apply, bind or unbind (#420 part 3c). A caller identity answers as nobody causes no note: one with no
  * credential, a session's token or a token nobody signed never reaches the
  * directory, and a token of a person removed, or of an earlier generation,
  * reaches it only for the read that finds them not held. The
@@ -121,6 +126,7 @@ export class DeploymentIdentity implements Identity {
   readonly #askingAgain: (first: unknown) => void;
   readonly #noteMissed: (error: unknown) => void;
   readonly #workspace: string;
+  readonly #topology: NotedTopology;
 
   constructor(given: {
     readonly owner: OwnerIdentity;
@@ -139,6 +145,8 @@ export class DeploymentIdentity implements Identity {
     readonly noteMissed: (error: unknown) => void;
     /** The workspace whose object asks, by the name the directory notes it under. */
     readonly workspace: string;
+    /** Whether the workspace's own storage holds a topology applied, read before the call, which the note carries. */
+    readonly topology: NotedTopology;
   }) {
     this.#owner = given.owner;
     this.#ownerPersonId = given.ownerPersonId;
@@ -147,6 +155,7 @@ export class DeploymentIdentity implements Identity {
     this.#askingAgain = given.askingAgain;
     this.#noteMissed = given.noteMissed;
     this.#workspace = given.workspace;
+    this.#topology = given.topology;
   }
 
   async identify(request: Request): Promise<Caller> {
@@ -199,7 +208,7 @@ export class DeploymentIdentity implements Identity {
   async #note(route: string | undefined, caller: "owner" | "person"): Promise<void> {
     if (this.#directory === undefined || route === undefined || !NOTED_ROUTES.has(route)) return;
     try {
-      await this.#ask((asked) => asked.noteWorkspace(this.#workspace));
+      await this.#ask((asked) => asked.noteWorkspace(this.#workspace, this.#topology));
     } catch (error) {
       if (!(error instanceof DirectoryUnavailable && caller === "owner" && route === "apply_topology")) throw error;
       this.#noteMissed(error);

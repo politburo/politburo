@@ -80,6 +80,7 @@ function identityMaking(make: () => PeopleDirectory, told: unknown[]): Deploymen
     askingAgain: (first) => told.push(first),
     noteMissed: () => undefined,
     workspace: WORKSPACE,
+    topology: "none",
   });
 }
 
@@ -103,6 +104,7 @@ function identityOf(given: {
     askingAgain: () => undefined,
     noteMissed: () => undefined,
     workspace: WORKSPACE,
+    topology: "none",
   });
 }
 
@@ -298,6 +300,7 @@ describe("the deployment's identity", () => {
       askingAgain: () => undefined,
       noteMissed: () => undefined,
       workspace: WORKSPACE,
+      topology: "none",
     });
 
     expect(await identity.identify(requestWith(`Person ${aliceToken}`))).toEqual(ALICE_CALLER);
@@ -472,6 +475,7 @@ function identityTelling(directory: () => PeopleDirectory, told: Told) {
     askingAgain: (first) => told.again.push(first),
     noteMissed: (error) => told.missed.push(error),
     workspace: WORKSPACE,
+    topology: "none",
   });
 }
 
@@ -517,6 +521,26 @@ describe("the note of each workspace, written by identity before the core (#420 
 
       expect(await identityWith(directory).identify(requestWith(`Person ${token}`, route))).toEqual(NOBODY);
       expect({ route, noted: directory.noted, asked: directory.asked }).toEqual({ route, noted: [], asked: [gone] });
+    }
+  });
+
+  it("tells the directory, in each note, whether the workspace holds a topology applied, as the object read it", async () => {
+    for (const topology of ["applied", "none"] as const) {
+      const notes: unknown[] = [];
+      const answering = directoryOf(people);
+      const identity = new DeploymentIdentity({
+        owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
+        ownerPersonId: "owner",
+        deploymentSecret: SECRET,
+        directory: () => ({ ...answering, noteWorkspace: async (...note) => void notes.push(note) }),
+        askingAgain: () => undefined,
+        noteMissed: () => undefined,
+        workspace: WORKSPACE,
+        topology,
+      });
+
+      expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).toEqual(OWNER);
+      expect({ topology, notes }).toEqual({ topology, notes: [[WORKSPACE, topology]] });
     }
   });
 

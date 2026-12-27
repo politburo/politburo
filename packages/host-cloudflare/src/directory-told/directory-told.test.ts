@@ -92,8 +92,8 @@ describe("a deployment with no directory", () => {
   });
 
   it("reads a person's credential as nobody, as it did before there was a directory", async () => {
-    // The owner opens the workspace, so the person meets the core and not a workspace never opened.
-    await worker.fetch(request("/w/directory-person/v1/no_such_operation", `Owner ${ownerToken()}`), withoutDirectory);
+    // The owner applies a topology there, so the person meets the core and not a workspace never opened.
+    await worker.fetch(applyBuild("directory-person", `Owner ${ownerToken()}`), withoutDirectory);
     const answer = await told(
       worker.fetch(applyBuild("directory-person", `Person ${A_PERSON_TOKEN}`), withoutDirectory),
     );

@@ -19,6 +19,7 @@ import {
 } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
+import { holdsARoleHere } from "../role-bindings/role-holder.ts";
 import { Secret } from "../secret/secret.ts";
 import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
@@ -57,7 +58,21 @@ export type CallerUnidentified = { readonly code: "caller_unidentified" };
 /** A caller was worked out, but of a kind the route does not take: an agent on a person's route, or the reverse. */
 export type CallerNotAllowed = { readonly code: "caller_not_allowed" };
 
-export type CallerRefusal = CallerUnidentified | CallerNotAllowed | SessionTokenError | SessionPositionDraining;
+/**
+ * A person the host identified who holds no role in any topology of this
+ * workspace and may neither make a workspace nor start a topology here
+ * (#420 part 3c). They are answered as a workspace nobody opened answers
+ * anyone, `route_unknown`, so what such a person learns of a workspace is the
+ * same whether a topology was applied there or not.
+ */
+export type PersonUnknownHere = { readonly code: "route_unknown" };
+
+export type CallerRefusal =
+  | CallerUnidentified
+  | CallerNotAllowed
+  | PersonUnknownHere
+  | SessionTokenError
+  | SessionPositionDraining;
 
 /**
  * What a route does with the token of a session whose position drains:
@@ -211,7 +226,10 @@ function bearerToken(request: Request): Secret<string> | undefined {
 async function callerOf(
   call: ResolveCall,
 ): Promise<
-  Result<Resolved<PersonCaller | SessionCaller>, CallerUnidentified | SessionTokenError | SessionPositionDraining>
+  Result<
+    Resolved<PersonCaller | SessionCaller>,
+    CallerUnidentified | PersonUnknownHere | SessionTokenError | SessionPositionDraining
+  >
 > {
   const { request, host, context, drainingSession } = call;
   const token = bearerToken(request);
@@ -364,24 +382,42 @@ export async function heardFrom(
 async function resolvedPerson(
   request: Request,
   host: Host,
-): Promise<Result<Resolved<PersonCaller>, CallerUnidentified>> {
+): Promise<Result<Resolved<PersonCaller>, CallerUnidentified | PersonUnknownHere>> {
   const person = await personOf(request, host);
   return person.ok ? ok({ caller: person.value }) : person;
 }
 
-/** The person the host's identity names for a request that carries no bearer token. */
-async function personOf(request: Request, host: Host): Promise<Result<PersonCaller, CallerUnidentified>> {
+/**
+ * The person the host's identity names for a request that carries no bearer
+ * token, unless they are unknown here: see {@link PersonUnknownHere}.
+ */
+async function personOf(
+  request: Request,
+  host: Host,
+): Promise<Result<PersonCaller, CallerUnidentified | PersonUnknownHere>> {
   const caller = await host.identity.identify(request);
   switch (caller.kind) {
     case "none":
       return err({ code: "caller_unidentified" });
-    case "person":
+    case "person": {
       // The identity contract promises such an id; one that breaks it is a fault in the host.
       if (!isPersonId(caller.id)) throw new Error("The host's identity named a person by an id that is not one");
-      return ok(copiedPerson(caller));
+      const person = copiedPerson(caller);
+      return (await knownHere(host, person)) ? ok(person) : err({ code: "route_unknown" });
+    }
     default:
       return unreachable(caller);
   }
+}
+
+// A person is known here who may make a workspace, who may start a topology
+// here or whom the host cannot yet tell of, whose apply the core answers as a
+// wait, or who holds a role in one of its topologies. A host that gives no
+// standing, as one with no people but its owner, is answered as before.
+async function knownHere(host: Host, person: PersonCaller): Promise<boolean> {
+  const { standing } = person;
+  if (standing === undefined || standing.makesWorkspaces === "yes" || standing.startsTopology !== "no") return true;
+  return host.storage.transaction((tx) => holdsARoleHere(tx, person.id));
 }
 
 // Copied field by field, the standing too (#420), so nothing else the host's

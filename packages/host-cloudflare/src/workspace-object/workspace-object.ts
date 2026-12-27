@@ -12,6 +12,7 @@ import {
   type Storage,
   serveHttp,
   type TellPeople,
+  topologyApplied,
   unavailableRunner,
 } from "@politburo/core";
 import {
@@ -20,7 +21,7 @@ import {
   DirectoryUnavailable,
   routeOf,
 } from "../deployment-identity/deployment-identity.ts";
-import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
+import { DIRECTORY_NAME, type NotedTopology } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
@@ -92,9 +93,14 @@ export class WorkspaceObject extends DurableObject {
    * allows: logged as a notice, as the Worker logs a reset of this object,
    * it is answered 503 `host_unavailable`, so the person asks again.
    *
-   * A workspace never opened is opened only by the owner, read without the
-   * directory, so no person token reaches the directory for a workspace that
-   * is not there.
+   * Where the deployment has a directory, a workspace is there once a
+   * topology was applied in it, read from its own storage without writing
+   * and without the directory (#420 part 3c): before that, every request but
+   * the owner's apply is answered 404 `route_unknown`, the owner's other
+   * routes included, and makes no table, so no caller learns of a workspace
+   * that holds nothing, and no person token reaches the directory for it.
+   * Where it has none, a workspace never opened is opened by the owner's
+   * first request of any route, as before there was a directory.
    *
    * Identity notes the workspace in the directory before the core is
    * called, on the routes through which a person comes to hold a role
@@ -103,21 +109,21 @@ export class WorkspaceObject extends DurableObject {
    * be answered by, since only such an apply says a topology is there. The
    * mark follows the directory's rules for a reset, but takes back no answer
    * the core gave: one the directory cannot write now is logged as a notice,
-   * and any other error as a fault, and the next apply answered 200 writes
-   * it. A workspace applied to before this change reads as not opened until
-   * then.
+   * and any other error as a fault. The next apply, bind or unbind writes it
+   * all the same, since its note says a topology is applied here, which is
+   * how a workspace applied to before the mark existed comes to read as
+   * opened.
    */
   override async fetch(request: Request): Promise<Response> {
     try {
-      const host = this.#hostFor(this.#workspace());
+      const workspace = this.#workspace();
       // Read first, so a bad value from the Worker faults before any work.
       const spent = waitSpent(request.headers);
-      const opened = await this.#opened();
-      if (!opened && (await this.#owner().identify(request)).kind !== "person") {
-        return routeUnknown();
-      }
-      await openWorkspace(this.storage, { at: callContext().now });
       const route = routeOf(request);
+      const topology = await this.#topology(request, route);
+      if (topology === "unknown_here") return routeUnknown();
+      const host = this.#hostFor(workspace, topology);
+      await openWorkspace(this.storage, { at: callContext().now });
       const response = await holdReceive({
         ask: await askFor(request, host),
         holds: this.holds,
@@ -126,7 +132,7 @@ export class WorkspaceObject extends DurableObject {
         signal: request.signal,
       });
       if (route === "apply_topology" && response.status === 200) {
-        await this.#markOpened(this.#workspace());
+        await this.#markOpened(workspace);
       }
       return response;
     } catch (error) {
@@ -210,6 +216,23 @@ export class WorkspaceObject extends DurableObject {
     return tellPeopleFor({ address: secretOf(this.env.TELL_WEBHOOK_URL), workspace });
   }
 
+  // What the request finds of the workspace, read without the directory and
+  // without writing. Where the deployment has a directory, a workspace is
+  // there once a topology was applied in it (#420 part 3c), and before that
+  // only the owner's apply reaches it: every other request is unknown here,
+  // the owner's on any other route included. Where it has none, a workspace
+  // is there once its database holds a table, as before there was one, and
+  // until then only the owner's request reaches it, on any route.
+  async #topology(request: Request, route: string | undefined): Promise<NotedTopology | "unknown_here"> {
+    if (this.env.DIRECTORY === undefined) {
+      if (await this.#opened()) return "none";
+      return (await this.#owner().identify(request)).kind === "person" ? "none" : "unknown_here";
+    }
+    if (await topologyApplied(this.storage)) return "applied";
+    if (route !== "apply_topology") return "unknown_here";
+    return (await this.#owner().identify(request)).kind === "person" ? "none" : "unknown_here";
+  }
+
   // Whether the workspace was ever opened: its database holds a table. The
   // platform's own tables, named `_cf_`, do not count.
   async #opened(): Promise<boolean> {
@@ -266,7 +289,7 @@ export class WorkspaceObject extends DurableObject {
   // Made for each request from the deployment's settings, which hold nothing
   // of the workspace: the same on every request, and lost with nothing when
   // the object is evicted.
-  #hostFor(workspace: WorkspaceId): Host {
+  #hostFor(workspace: WorkspaceId, topology: NotedTopology): Host {
     const { DEPLOYMENT_SECRET, DIRECTORY } = this.env;
     return {
       storage: this.storage,
@@ -287,6 +310,7 @@ export class WorkspaceObject extends DurableObject {
             ending: "plain",
           }),
         workspace,
+        topology,
       }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,
