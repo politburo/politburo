@@ -374,7 +374,9 @@ export type TopologyError =
    * the keys the command names as removed or added back are another
    * version's, or the caller the read admitted as an owner while the host
    * could not judge their start was unbound before the command (#420, 26 Dec
-   * 2026). Its own code, since a conflict would carry as current the base
+   * 2026), or the file raises a limit on sending, which the read judged
+   * only for a caller it admitted at a current base, and an apply or a
+   * binding between made it judgeable (#470, 27 Dec 2026). Its own code, since a conflict would carry as current the base
    * the command sent (#247, 23 Dec 2026). A refusal stored before #259 may
    * also have been given to a command whose read had not judged the mail of
    * a key removed, which no apply refuses since.
