@@ -132,8 +132,11 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
       caller: "person",
       sentences: PEOPLE_SENTENCES,
       // Named as this run was given it, which a name the core accepts prints
-      // as it is, so the command runs as printed whatever the shell's
-      // POLITBURO_WORKSPACE and POLITBURO_URL name.
+      // as it is, so the command runs as printed whatever workspace the next
+      // shell's POLITBURO_WORKSPACE names, and whatever server its
+      // POLITBURO_URL names where this run was given --url; a run that took
+      // its server from POLITBURO_URL prints none, so the next goes where
+      // that shell's variable points.
       sameId: {
         commandId,
         sentence: `The person may have been added: run ${addAgainCommand({ cli: io.cli, name, commandId, ...where })}, which gives back that person if they were, since a run without the same --command-id adds a second person.`,
@@ -224,7 +227,8 @@ async function renewPerson(io: PrintingIo, args: readonly string[]): Promise<Exi
   const { server, credential } = owner.value;
   // Run in the owner's shell, where POLITBURO_WORKSPACE and POLITBURO_URL may
   // name others, so it names the workspace this run used and, where it was
-  // given one, the server it reached, as person add's command does. Built
+  // given --url, the server it reached, as person add's command does; without
+  // --url it goes where that shell's POLITBURO_URL points. Built
   // before the call, since a lost answer needs it too.
   const url = values.url === undefined ? "" : ` --url ${shellWord(server.base)}`;
   const again = `${io.cli} person renew --command-id ${shellWord(commandId)} --workspace ${shellWord(server.workspace)}${url} ${request.data.person}`;
@@ -479,7 +483,7 @@ async function removePerson(io: PrintingIo, args: readonly string[]): Promise<Ex
       sentences: PEOPLE_SENTENCES,
       sameId: {
         commandId,
-        sentence: `The person may have been removed: run politburo person remove again, which finishes a removal that was cut off and moves nothing twice.`,
+        sentence: `The person may have been removed: run ${io.cli} person remove again, which finishes a removal that was cut off and moves nothing twice.`,
       },
     });
   }

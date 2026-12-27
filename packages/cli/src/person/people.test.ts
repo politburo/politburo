@@ -33,6 +33,8 @@ import { PEOPLE_SENTENCES } from "./people.ts";
 // The host's own tests cover the route behind it.
 
 const OWNER_TOKEN = "deployment-owner-token-for-tests-only-4e1a9c";
+// The form a CLI run through npx names itself in, which its output writes for each `politburo ` before a word.
+const NPX = "npx -y @politburo/cli@0.21.0";
 /** A person token, which the deployment's routes answer as a route the server lacks. */
 const GUEST_TOKEN =
   "pbp1.p-00000000-0000-4000-8000-000000000001.1.6b1f0e4c2a9d8e7f3c5b1a0d9e8f7c6b5a4d3e2f1c0b9a8d7e6f5c4b3a2d1e0f";
@@ -70,6 +72,7 @@ async function cli(
     readonly stdoutClosed?: boolean;
     readonly stdin?: string;
     readonly stdinIsTerminal?: boolean;
+    readonly cli?: string;
   } = {},
 ): Promise<Ran> {
   let stdout = "";
@@ -104,7 +107,7 @@ async function cli(
     sleep: () => Promise.resolve(),
     now: () => 10_000,
     interrupt: new AbortController().signal,
-    cli: "politburo",
+    cli: given.cli ?? "politburo",
     machine: thisMachine(),
     startDetached: () => {
       throw new Error("Only a hook starts a process of its own");
@@ -274,6 +277,18 @@ describe("person add", () => {
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(people.size).toBe(2);
     expect(again.stdout).toContain(`\n${people.get(first)?.token}\n`);
+  });
+
+  it("prints the command to run again as built, so a workspace and a name holding politburo stay as they are, under npx", async () => {
+    directory();
+    interceptions.unshift((seen) => (seen.path === "/d/v1/add_person" ? { kind: "drop" } : undefined));
+
+    const lost = await cli(["person", "add", "politburo bot"], { cli: NPX, env: { POLITBURO_WORKSPACE: "politburo" } });
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).toContain(
+      `run ${NPX} person add --command-id command-${ids} --workspace politburo -- 'politburo bot', which gives back`,
+    );
   });
 
   it("says a run again is safe, and names no --command-id, when every answer was a fault that stored nothing", async () => {
@@ -922,6 +937,21 @@ describe("person renew", () => {
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toContain(`\n${tokenOf(bea.person, 2)}\n`);
+  });
+
+  it("prints the command to see the token again as built, so a workspace named politburo stays as it is, under npx", async () => {
+    const { people } = directory();
+    await cli(["person", "add", "Bea"]);
+    const bea = [...people.values()][0];
+    if (bea === undefined) throw new Error("Bea was not added");
+    interceptions.unshift((seen) => (seen.path === "/d/v1/renew_person" ? { kind: "drop" } : undefined));
+
+    const lost = await cli(["person", "renew", bea.person], { cli: NPX, env: { POLITBURO_WORKSPACE: "politburo" } });
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).toContain(
+      `run ${NPX} person renew --command-id command-${ids} --workspace politburo ${bea.person} to see the new one`,
+    );
   });
 
   it("prints the token in --json with the person, the server, the workspace and the command id that shows it again", async () => {
