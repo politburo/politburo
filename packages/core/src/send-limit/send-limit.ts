@@ -72,7 +72,8 @@ export type LimitStanding =
   | { readonly kind: "topology"; readonly value: LimitValue }
   | { readonly kind: "default"; readonly value: number };
 
-type LimitsDocument = Pick<NormalisedTopology, "limits" | "teamLimits">;
+// The part of a normalised topology the limits are read from.
+export type LimitsDocument = Pick<NormalisedTopology, "limits" | "teamLimits">;
 
 /** The setting `document` makes of `name` at `place` itself, absent where it makes none there. */
 export function ownSetting(document: LimitsDocument, place: LimitPlace, name: LimitName): LimitValue | undefined {
@@ -109,6 +110,76 @@ export function limitStanding(document: LimitsDocument, place: LimitPlace, name:
     if (top !== undefined) return { kind: "topology", value: top };
   }
   return { kind: "default", value: SEND_LIMITS[BOUND_OF[name]] };
+}
+
+/**
+ * A limit a document's own setting raises: a value above its default in
+ * {@link SEND_LIMITS}, or `none`, at the top level or in a team (#470).
+ */
+export type RaisedLimit = {
+  readonly place: LimitPlace;
+  readonly limit: LimitName;
+  readonly value: LimitValue;
+  readonly default: number;
+};
+
+/**
+ * A plan's or an apply's refusal of a document that raises a limit where the
+ * caller may not raise them, or where the host cannot tell now whether they
+ * may (#470). Neither is a rule of the log: both turn on a standing the host
+ * gives, so neither is stored, and the same command goes through once the
+ * standing allows it.
+ */
+export type LimitRaiseRefusal =
+  | ({ readonly code: "limit_not_yours_to_raise" } & RaisedLimit)
+  | { readonly code: "limit_raise_unknown" };
+
+/**
+ * The first setting `document` makes above its limit's default, or `none`:
+ * the top level's first, then each team's in the document's order of teams,
+ * within a place in {@link LIMIT_NAMES}' order. Absent where every setting is
+ * at or below its default. The default is read here at each judging, so a
+ * later change to one moves the bound with it. Every limit is a bound a
+ * higher value loosens, so "above" means the same for all five.
+ */
+export function raisedLimit(document: LimitsDocument): RaisedLimit | undefined {
+  const places: readonly LimitPlace[] = [
+    { kind: "topology" },
+    ...(document.teamLimits ?? []).map(({ team }): LimitPlace => ({ kind: "team", team })),
+  ];
+  for (const place of places) {
+    for (const limit of LIMIT_NAMES) {
+      const value = ownSetting(document, place, limit);
+      const ceiling = SEND_LIMITS[BOUND_OF[limit]];
+      if (value !== undefined && (value === "none" || value > ceiling))
+        return { place, limit, value, default: ceiling };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The refusal of `document` by a caller who raises limits as `raises` says,
+ * or absent where it goes on: a caller who may (`yes`), or one given no
+ * standing, as a host with no people but its owner gives, sets what they
+ * like; one who may not (`no`) is refused the first limit raised; one the
+ * host cannot judge now (`unknown`) waits only where a limit is raised.
+ */
+export function limitRaiseRefusal(
+  document: LimitsDocument,
+  raises: "yes" | "no" | "unknown" | undefined,
+): LimitRaiseRefusal | undefined {
+  if (raises === undefined || raises === "yes") return undefined;
+  const raised = raisedLimit(document);
+  if (raised === undefined) return undefined;
+  switch (raises) {
+    case "no":
+      return { code: "limit_not_yours_to_raise", ...raised };
+    case "unknown":
+      return { code: "limit_raise_unknown" };
+    default:
+      return unreachable(raises);
+  }
 }
 
 /**

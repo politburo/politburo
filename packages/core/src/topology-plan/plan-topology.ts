@@ -13,6 +13,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { type DrainingEntry, readDraining } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { type LimitRaiseRefusal, limitRaiseRefusal } from "../send-limit/send-limit.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Duration, Instant } from "../time/time.ts";
 import { heldKeys, type PlanHash, planHash } from "../topology/plan-hash.ts";
@@ -152,7 +153,9 @@ export type TopologyPlanError =
   /** The plan names a key to terminate that the document does not remove, as the apply refuses it. */
   | Extract<TopologyError, { readonly code: "topology_terminate_not_removed" }>
   /** The plan gives a drain limit and drains no key a session holds, as the apply refuses it (#297). */
-  | Extract<TopologyError, { readonly code: "topology_drain_limit_unused" }>;
+  | Extract<TopologyError, { readonly code: "topology_drain_limit_unused" }>
+  /** The document raises a limit the workspace's maker may not raise, or the host cannot tell now, as the apply refuses it (#470). */
+  | LimitRaiseRefusal;
 
 /**
  * A plan of applying the request's document over its topology's current
@@ -203,6 +206,9 @@ export function planTopology(
     const document = normaliseTopology(given);
     if (!document.ok) return document;
     if (document.value.topology !== topology) return err({ code: "topology_name_mismatch" });
+    // Where the apply's look judges it: the last check on the document.
+    const raised = limitRaiseRefusal(document.value, caller.standing?.raisesLimits);
+    if (raised !== undefined) return err(raised);
     const terminating = applied.terminating({ document: given, ...(terminate === undefined ? {} : { terminate }) });
     if (!terminating.ok) return terminating;
     const terminated = new Set(terminating.value);

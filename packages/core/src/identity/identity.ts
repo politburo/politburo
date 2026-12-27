@@ -43,6 +43,16 @@ export type PersonStanding = {
    * whether it exists, since they could learn that by making a workspace.
    */
   readonly makesWorkspaces: "yes" | "no";
+  /**
+   * Whether a topology this person plans or applies in the workspace the
+   * request is for may raise a limit on sending above its default, or set
+   * it to `none` (#470): `no` where the workspace's maker may not raise
+   * them, or was removed and the person is not the deployment's owner. A
+   * host judges it on a plan and an apply; on any other call nothing reads
+   * it. `unknown` when the host cannot tell now: a plan or an apply that
+   * raises a limit then waits, and one that raises none goes on.
+   */
+  readonly raisesLimits: "yes" | "no" | "unknown";
 };
 
 /** The longest person id a host may give, in UTF-16 code units: room for an email address or an OpenID Connect subject. */

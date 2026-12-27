@@ -20,13 +20,22 @@ export interface PeopleDirectory {
  * The routes on which the deployment owner's call waits on the directory,
  * and on which identity notes the workspace before the core is called (#420
  * part 3b): a person comes to hold a role in a topology only through one of
- * them, so a workspace noted before each is one removal can find. Every other
- * route of the owner's, and every session's, never reaches the directory.
+ * them, so a workspace noted before each is one removal can find. Of the
+ * owner's other routes only `plan_topology` reaches the directory, for her
+ * standing on the {@link BOUNDED_ROUTES}, and no session's route does.
  * A takeover is the fourth way to come to hold a role (#462 part 4), and it
  * needs no note: it makes the deployment's owner an owner, whom removal
  * never looks for, and runs only in a workspace removal found noted.
  */
 export const NOTED_ROUTES: ReadonlySet<string> = new Set(["apply_topology", "bind_role", "unbind_role"]);
+
+/**
+ * The routes that judge whether a topology may raise the limits on sending,
+ * on which identity reads the workspace's maker for the caller's standing
+ * (#470): a plan, which notes nothing, and an apply. The owner's standing is
+ * read on these as well as on the {@link NOTED_ROUTES}.
+ */
+export const BOUNDED_ROUTES: ReadonlySet<string> = new Set(["plan_topology", "apply_topology"]);
 
 const ROUTE = /^\/v1\/(?<operation>[a-z_]+)$/;
 
@@ -54,13 +63,13 @@ export class DirectoryUnavailable extends Error {
 }
 
 // The owner makes workspaces, and a person does not until `person add` says
-// what they may. Who starts a topology in a workspace is its maker's, which
-// the directory holds; the owner's standing off the routes that read it, and
-// a person's, are fixed.
-const OWNER_STANDING: PersonStanding = { startsTopology: "yes", makesWorkspaces: "yes" };
-const OWNER_UNKNOWN: PersonStanding = { startsTopology: "unknown", makesWorkspaces: "yes" };
-const PERSON_STANDING: PersonStanding = { startsTopology: "no", makesWorkspaces: "no" };
-const PERSON_MAKER: PersonStanding = { startsTopology: "yes", makesWorkspaces: "no" };
+// what they may. Who starts a topology in a workspace, and whether it may
+// raise the limits, is its maker's, which the directory holds; the owner's
+// standing off the routes that read it, and a person's, are fixed, and on
+// a route that does not read it nothing judges whether the limits are raised.
+const OWNER_STANDING: PersonStanding = { startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" };
+const OWNER_UNKNOWN: PersonStanding = { startsTopology: "unknown", makesWorkspaces: "yes", raisesLimits: "unknown" };
+const PERSON_STANDING: PersonStanding = { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "no" };
 
 // The scheme in any case, then the token, as the owner's is read.
 const PERSON = /^person +(?<token>\S+)$/i;
@@ -85,15 +94,17 @@ const NOBODY: Caller = { kind: "none" };
  * the deployment has no directory, as before there was one.
  *
  * Every person comes with a standing. A person token's request reaches the
- * directory, and so does the owner's on the {@link NOTED_ROUTES} alone, so no
- * session and no other call of the owner's waits on it. There the owner may
+ * directory, and so does the owner's on the {@link NOTED_ROUTES} and the
+ * {@link BOUNDED_ROUTES} alone, so no session and no other call of the
+ * owner's waits on it. There the owner may
  * start a topology when the workspace's maker is the owner, whom an absent
  * note or maker means, or a person removed or never held, since the right
  * then passes to the owner (the owners' ruling on PR #409); a person may
  * when they are its maker. While the directory cannot answer, an owner's
- * apply is told the standing is `unknown`, which the core refuses as a wait
- * only where the owner holds no owner's role in the topology, so an owner
- * applies again to a topology that exists; an owner's bind or unbind, and
+ * plan or apply is told the standing is `unknown`, which the core refuses as
+ * a wait only where the owner holds no owner's role in the topology or the
+ * file raises a limit on sending, so an owner applies again to a topology
+ * that exists, at the limits' defaults; an owner's bind or unbind, and
  * every person token's request, throw {@link DirectoryUnavailable}, so a
  * role is bound or unbound only where the directory answered a moment
  * before. A workspace where no topology is applied answers such a call
@@ -128,6 +139,7 @@ export class DeploymentIdentity implements Identity {
   readonly #directory: (() => PeopleDirectory) | undefined;
   readonly #askingAgain: (first: unknown) => void;
   readonly #noteMissed: (error: unknown) => void;
+  readonly #standingUnknown: (error: unknown) => void;
   readonly #workspace: string;
   readonly #topology: NotedTopology;
 
@@ -146,6 +158,12 @@ export class DeploymentIdentity implements Identity {
     readonly askingAgain: (first: unknown) => void;
     /** Told why an owner's apply goes on without its note, which the next noted call writes. */
     readonly noteMissed: (error: unknown) => void;
+    /**
+     * Told why the owner's plan or apply goes on with an unknown standing, so
+     * a refusal to raise a limit while the directory cannot answer has its
+     * cause in the logs: a plan writes no note to miss (#470).
+     */
+    readonly standingUnknown: (error: unknown) => void;
     /** The workspace whose object asks, by the name the directory notes it under. */
     readonly workspace: string;
     /** Whether the workspace's own storage holds a topology applied, read before the call, which the note carries. */
@@ -157,6 +175,7 @@ export class DeploymentIdentity implements Identity {
     this.#directory = given.directory;
     this.#askingAgain = given.askingAgain;
     this.#noteMissed = given.noteMissed;
+    this.#standingUnknown = given.standingUnknown;
     this.#workspace = given.workspace;
     this.#topology = given.topology;
   }
@@ -181,13 +200,13 @@ export class DeploymentIdentity implements Identity {
     const held = await this.#ask((asked) => asked.person(subject.person));
     if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
     await this.#note(route, "person");
-    if (route !== "apply_topology") return { kind: "person", id: subject.person, standing: PERSON_STANDING };
-    const made = await this.#ask((asked) => asked.workspace(this.#workspace));
-    return {
-      kind: "person",
-      id: subject.person,
-      standing: made?.maker === subject.person ? PERSON_MAKER : PERSON_STANDING,
-    };
+    if (route === undefined || !BOUNDED_ROUTES.has(route)) {
+      return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+    }
+    const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
+    const startsTopology = route === "apply_topology" && maker === subject.person ? "yes" : "no";
+    const raisesLimits = await this.#raisesLimits(maker);
+    return { kind: "person", id: subject.person, standing: { ...PERSON_STANDING, startsTopology, raisesLimits } };
   }
 
   /**
@@ -205,19 +224,38 @@ export class DeploymentIdentity implements Identity {
     return held.removed ? "removed" : "signs_in";
   }
 
-  // The owner's standing: asked of the directory on the noted routes alone,
-  // and without one, as before there was one.
+  // The owner's standing: asked of the directory on the noted routes and the
+  // bounded ones alone, and without one, as before there was one. A plan and
+  // an apply wait on a directory that cannot answer only where they must,
+  // as the core judges `unknown`; a bind or an unbind throws.
   async #ownerStanding(route: string | undefined): Promise<PersonStanding> {
-    if (this.#directory === undefined || route === undefined || !NOTED_ROUTES.has(route)) return OWNER_STANDING;
+    const reads = route !== undefined && (NOTED_ROUTES.has(route) || BOUNDED_ROUTES.has(route));
+    if (this.#directory === undefined || !reads) return OWNER_STANDING;
     try {
       const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
       if (maker === undefined) return OWNER_STANDING;
       const held = await this.#ask((asked) => asked.person(maker));
-      return held === undefined || held.removed ? OWNER_STANDING : { ...OWNER_STANDING, startsTopology: "no" };
+      if (held === undefined || held.removed) return OWNER_STANDING;
+      // A maker held and not removed, so no one may raise the limits here.
+      return { ...OWNER_STANDING, startsTopology: "no", raisesLimits: "no" };
     } catch (error) {
-      if (error instanceof DirectoryUnavailable && route === "apply_topology") return OWNER_UNKNOWN;
+      if (error instanceof DirectoryUnavailable && route !== undefined && BOUNDED_ROUTES.has(route)) {
+        this.#standingUnknown(error);
+        return OWNER_UNKNOWN;
+      }
       throw error;
     }
+  }
+
+  // Whether a person's topology in this workspace may raise the limits
+  // (#470): yes where it has no maker or one the directory never held, which
+  // is the deployment owner's, and no where its maker is held, since no
+  // person may raise them until the allowance gives one a yes, or was
+  // removed, since only the deployment's owner may then. The owner's own
+  // answer comes from #ownerStanding's read of the same rows.
+  async #raisesLimits(maker: string | undefined): Promise<"yes" | "no"> {
+    if (maker === undefined) return "yes";
+    return (await this.#ask((asked) => asked.person(maker))) === undefined ? "yes" : "no";
   }
 
   // Notes the workspace before the core is called, on the noted routes alone

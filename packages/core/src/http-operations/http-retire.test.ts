@@ -434,7 +434,7 @@ describe("the topology moving between the apply's look and its command", () => {
         }),
       REAPPLIED_AT,
     );
-    const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no" } as const;
+    const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no", raisesLimits: "yes" } as const;
 
     const { answer, transactions } = await race(
       { baseVersion: 1, document: builders(2), standing: UNKNOWN },
@@ -504,6 +504,51 @@ describe("the topology moving between the apply's look and its command", () => {
       { type: "PositionRetired", stream: { id: third } },
       { type: "DeliveryReturned", stream: { id: sent }, payload: { recipient: { reason: "no_session" } } },
     ]);
+  });
+
+  // The look judges the bound on raising the limits only for a caller it
+  // admits at a current base, so a file it passed over for either reason
+  // that an apply or a binding between makes judgeable reaches the decision
+  // raising a limit, and is refused there as overtaken, stored (#470).
+  const MAY_NOT_RAISE = { startsTopology: "yes", makesWorkspaces: "no", raisesLimits: "no" } as const;
+  const unbounded = { ...builders(3), limits: { sender_per_day: "none" } };
+
+  it("refuses as topology_version_moved, stored, a raised limit at a base the apply between made current", async () => {
+    await running();
+    const before = (await world.log()).length;
+
+    const { answer, transactions } = await race(
+      { baseVersion: 2, document: unbounded, standing: MAY_NOT_RAISE },
+      applied(1, builders(3)),
+    );
+
+    expect(transactions).toBe(2);
+    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
+    // Only the apply between was applied: version 3 never was.
+    expect((await world.log()).filter(({ type }, index) => index >= before && type === "TopologyApplied")).toHaveLength(
+      1,
+    );
+    const outcome = await world.core(
+      (_core, host) =>
+        host.storage.transaction(async (tx) =>
+          tx.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [command("raced")]),
+        ),
+      REAPPLIED_AT,
+    );
+    expect(JSON.stringify(outcome)).toContain("topology_version_moved");
+  });
+
+  it("refuses as topology_version_moved a raised limit by a caller the look found no owner and who was bound between", async () => {
+    await running();
+    const before = (await world.log()).length;
+
+    const { answer } = await race(
+      { baseVersion: 1, document: unbounded, by: "bob", standing: MAY_NOT_RAISE },
+      bound("bob"),
+    );
+
+    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
+    expect((await world.log()).slice(before).some(({ type }) => type === "TopologyApplied")).toBe(false);
   });
 
   it("retires a key removed that held no mail when the look found the caller no owner and one was bound between", async () => {

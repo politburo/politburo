@@ -548,8 +548,10 @@ describe("the directory's note of a workspace", () => {
     expect((await again("apply-down", 1)).status).toBe(200);
     expect(await directory().workspace(workspace)).toBeUndefined();
     expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
-      // The owner's standing, then the note, then the opened mark, each asked once more after the first reset.
+      // The owner's standing, then the note, then the opened mark, each asked once more after the first reset;
+      // the standing, left unknown, says why.
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
+      "Politburo: a notice from the workspace object: the deployment's directory could not say whether this workspace's maker may raise the limits on sending; an owner's plan or apply that raises one waits",
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
       "Politburo: a notice from the workspace object: the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",

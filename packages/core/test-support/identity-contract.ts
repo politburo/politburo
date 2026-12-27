@@ -89,7 +89,7 @@ export function describeIdentityContract(name: string, open: () => IdentityUnder
         signedIn.standing === undefined ? ["id", "kind"] : ["id", "kind", "standing"],
       );
       if (caller.kind === "person" && caller.standing !== undefined) {
-        expect(Object.keys(caller.standing).sort()).toEqual(["makesWorkspaces", "startsTopology"]);
+        expect(Object.keys(caller.standing).sort()).toEqual(["makesWorkspaces", "raisesLimits", "startsTopology"]);
       }
     });
   });

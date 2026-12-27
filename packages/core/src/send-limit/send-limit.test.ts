@@ -4,7 +4,7 @@ import { made } from "../../test-support/topology/topology-world.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type Instant, instant } from "../time/time.ts";
-import type { LimitName, NormalisedTopology } from "../topology-document/topology-document.ts";
+import { LIMIT_NAMES, type LimitName, type NormalisedTopology } from "../topology-document/topology-document.ts";
 import { parseTeamPath, type TeamPath } from "../topology-document/topology-names.ts";
 import {
   type Counted,
@@ -14,9 +14,12 @@ import {
   LIMIT_HOUR,
   LIMIT_MINUTE,
   type LimitPlace,
+  type LimitsDocument,
+  limitRaiseRefusal,
   limitStanding,
   limitsFor,
   type RecipientCounts,
+  raisedLimit,
   SEND_LIMITS,
   type SendLimits,
   type SendToJudge,
@@ -900,5 +903,138 @@ describe("the limits a topology sets", () => {
       limits,
     });
     expect(judged.ok).toBe(true);
+  });
+});
+
+// Given a topology's own limits, when a plan or an apply is judged for a
+// caller who may, may not or cannot now be told to raise them, then it goes
+// on, or it is refused at the first limit set above its default (#470).
+describe("a limit raised above its default", () => {
+  const DEFAULTS = {
+    pair_per_hour: SEND_LIMITS.pairPerHour,
+    pair_per_day: SEND_LIMITS.pairPerDay,
+    sender_per_hour: SEND_LIMITS.senderPerHour,
+    sender_per_day: SEND_LIMITS.senderPerDay,
+    mail_not_taken: SEND_LIMITS.mailNotTaken,
+  } as const satisfies Record<LimitName, number>;
+  const NAMES = LIMIT_NAMES;
+  const payments = made(parseTeamPath("payments"));
+  const ops = made(parseTeamPath("ops"));
+  const atTop = (limit: LimitName, value: number | "none"): LimitsDocument => ({ limits: { [limit]: value } });
+  const inTeam = (team: TeamPath, limit: LimitName, value: number | "none"): LimitsDocument => ({
+    teamLimits: [{ team, limits: { [limit]: value } }],
+  });
+
+  it("takes each default as the design's, so a later change to one moves the bound with it", () => {
+    expect(DEFAULTS).toEqual({
+      pair_per_hour: 120,
+      pair_per_day: 2_500,
+      sender_per_hour: 300,
+      sender_per_day: 4_000,
+      mail_not_taken: 50,
+    });
+  });
+
+  it("lets each limit through at its default and below, at the top level and in a team, and finds none in a file with no limits", () => {
+    expect(raisedLimit({})).toBeUndefined();
+    for (const limit of NAMES) {
+      for (const value of [DEFAULTS[limit], 1]) {
+        expect(raisedLimit(atTop(limit, value))).toBeUndefined();
+        expect(raisedLimit(inTeam(payments, limit, value))).toBeUndefined();
+      }
+    }
+  });
+
+  it("finds each limit one past its default, or none, at the top level and in a team, with where, what and the default", () => {
+    for (const limit of NAMES) {
+      for (const value of [DEFAULTS[limit] + 1, "none"] as const) {
+        expect(raisedLimit(atTop(limit, value))).toEqual({
+          place: { kind: "topology" },
+          limit,
+          value,
+          default: DEFAULTS[limit],
+        });
+        expect(raisedLimit(inTeam(payments, limit, value))).toEqual({
+          place: { kind: "team", team: payments },
+          limit,
+          value,
+          default: DEFAULTS[limit],
+        });
+      }
+    }
+  });
+
+  it("names the top level's first, then each team's by its path, within a place in the limits' own order", () => {
+    const document: LimitsDocument = {
+      limits: { pair_per_hour: 120, mail_not_taken: 51, sender_per_day: "none" },
+      teamLimits: [
+        { team: ops, limits: { pair_per_hour: 121 } },
+        { team: payments, limits: { pair_per_day: "none" } },
+      ],
+    };
+    expect(raisedLimit(document)).toMatchObject({ place: { kind: "topology" }, limit: "sender_per_day" });
+    expect(raisedLimit({ ...document, limits: { pair_per_hour: 120 } })).toMatchObject({
+      place: { kind: "team", team: ops },
+      limit: "pair_per_hour",
+    });
+    expect(raisedLimit({ teamLimits: [{ team: ops, limits: {} }, ...(document.teamLimits ?? []).slice(1)] })).toEqual({
+      place: { kind: "team", team: payments },
+      limit: "pair_per_day",
+      value: "none",
+      default: 2_500,
+    });
+  });
+
+  it("finds a raise wherever it is among any settings, and only where one is", () => {
+    const value = (limit: LimitName) =>
+      fc.oneof(fc.integer({ min: 1, max: DEFAULTS[limit] + 2 }), fc.constant("none" as const));
+    const limits = fc.record(
+      {
+        pair_per_hour: value("pair_per_hour"),
+        pair_per_day: value("pair_per_day"),
+        sender_per_hour: value("sender_per_hour"),
+        sender_per_day: value("sender_per_day"),
+        mail_not_taken: value("mail_not_taken"),
+      },
+      { requiredKeys: [] },
+    );
+    fc.assert(
+      fc.property(limits, fc.array(limits, { maxLength: 3 }), (top, teams) => {
+        const document: LimitsDocument = {
+          limits: top,
+          teamLimits: teams.map((each, index) => ({ team: made(parseTeamPath(`team-${index}`)), limits: each })),
+        };
+        const raises = [top, ...teams].some((each) =>
+          NAMES.some((limit) => {
+            const set = each[limit];
+            return set !== undefined && (set === "none" || set > DEFAULTS[limit]);
+          }),
+        );
+        expect(raisedLimit(document) !== undefined).toBe(raises);
+      }),
+    );
+  });
+
+  it("refuses a caller who may not raise them the first limit raised, and stores nothing of who they are", () => {
+    expect(limitRaiseRefusal(atTop("mail_not_taken", 51), "no")).toEqual({
+      code: "limit_not_yours_to_raise",
+      place: { kind: "topology" },
+      limit: "mail_not_taken",
+      value: 51,
+      default: 50,
+    });
+    expect(limitRaiseRefusal(atTop("mail_not_taken", 50), "no")).toBeUndefined();
+  });
+
+  it("makes a caller the host cannot judge now wait only where a limit is raised", () => {
+    expect(limitRaiseRefusal(inTeam(payments, "pair_per_day", "none"), "unknown")).toEqual({
+      code: "limit_raise_unknown",
+    });
+    expect(limitRaiseRefusal(inTeam(payments, "pair_per_day", 2_500), "unknown")).toBeUndefined();
+  });
+
+  it("lets a caller who may, or one the host gives no standing, set what they like", () => {
+    expect(limitRaiseRefusal(atTop("sender_per_day", "none"), "yes")).toBeUndefined();
+    expect(limitRaiseRefusal(atTop("sender_per_day", "none"), undefined)).toBeUndefined();
   });
 });

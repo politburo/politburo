@@ -471,11 +471,11 @@ async function knownHere(host: Host, person: PersonCaller): Promise<boolean> {
 function copiedPerson(caller: PersonCaller): PersonCaller {
   const { id, standing } = caller;
   if (standing === undefined) return { kind: "person", id };
-  const { startsTopology, makesWorkspaces } = standing;
-  if (!named(STARTS, startsTopology) || !named(MAKES, makesWorkspaces)) {
+  const { startsTopology, makesWorkspaces, raisesLimits } = standing;
+  if (!named(STARTS, startsTopology) || !named(MAKES, makesWorkspaces) || !named(RAISES, raisesLimits)) {
     throw new Error("The host's identity gave a person a standing the contract does not name");
   }
-  return { kind: "person", id, standing: { startsTopology, makesWorkspaces } };
+  return { kind: "person", id, standing: { startsTopology, makesWorkspaces, raisesLimits } };
 }
 
 // A value the record names. The type test comes first, since `Object.hasOwn`
@@ -487,6 +487,7 @@ function named(record: Readonly<Record<string, true>>, value: unknown): boolean 
 // Records over each union, so the compiler asks for a value the contract adds.
 const STARTS: Readonly<Record<PersonStanding["startsTopology"], true>> = { yes: true, no: true, unknown: true };
 const MAKES: Readonly<Record<PersonStanding["makesWorkspaces"], true>> = { yes: true, no: true };
+const RAISES: Readonly<Record<PersonStanding["raisesLimits"], true>> = { yes: true, no: true, unknown: true };
 
 /**
  * Whom a command id belongs to: the caller who sent it, or, for report-in,

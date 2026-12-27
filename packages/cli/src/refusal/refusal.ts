@@ -72,7 +72,7 @@ export type RefusalCode = Exclude<
  * every answer of 500 or more as a fault and asks again (`client/client.ts`),
  * which words it as passing, so no table here holds a sentence for it.
  */
-type PassingRefusalCode = "topology_start_unknown";
+type PassingRefusalCode = "topology_start_unknown" | "limit_raise_unknown";
 
 /**
  * How a session reports in again, given the command that joins and the one
@@ -210,6 +210,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A key given to --terminate, shown as key, is not one the file removes, so nothing was applied: run politburo plan on the file, which lists each position it removes, and give --terminate only those, or --terminate-removed for all of them. Shown with no key, this is a stored answer to an earlier run under the same command id that named other keys: run politburo plan on the file, which names the key it refuses.",
   topology_drain_limit_unused:
     "The command gave --drain-within, a limit for drains, and the file drains no position: it removes none a session holds, or every one a session holds is terminated, so nothing was applied or planned. Run politburo plan on the file without --drain-within, which lists each position it removes and whether a session holds it, and apply without it too. If a session comes to hold a position the file removes and does not terminate, plan again with --drain-within and apply with the same --drain-within, the hash that plan prints and --fresh, since an apply's refusal is stored under the file's command.",
+  limit_not_yours_to_raise:
+    "The topology file raises a limit on sending above its default, or sets it to none, in a workspace a person made who may not raise the limits, which holds whoever applies there, the deployment's owner included unless that person was removed. `place` says where, the top level or the team named, `limit` which, `value` what the file gives and `default` the most it may give here. Nothing was applied or planned, and nothing was stored: give that limit its default or less, or leave it out, and run the command again. Whether that person may raise the limits is the deployment's owner's to decide; once they allow it, the same command goes through. If that person was removed, only the deployment's owner can apply a file that raises them.",
   topology_name_mismatch:
     "The topology file names another topology than the one the command sent it for, which this CLI does not send: report it as a bug.",
   topology_plan_stale:

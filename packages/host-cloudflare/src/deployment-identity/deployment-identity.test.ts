@@ -10,8 +10,16 @@ const OWNER_TOKEN = "an-owner-token-of-thirty-six-bytes!!";
 const SECRET = new Secret("a-deployment-secret-of-forty-bytes-long!");
 const ALICE = "p-0b6d3c1e-7a2f-4e9b-8c5d-1f2e3a4b5c6d";
 const NOBODY: Caller = { kind: "none" };
-const OWNER: Caller = { kind: "person", id: "owner", standing: { startsTopology: "yes", makesWorkspaces: "yes" } };
-const ALICE_CALLER: Caller = { kind: "person", id: ALICE, standing: { startsTopology: "no", makesWorkspaces: "no" } };
+const OWNER: Caller = {
+  kind: "person",
+  id: "owner",
+  standing: { startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" },
+};
+const ALICE_CALLER: Caller = {
+  kind: "person",
+  id: ALICE,
+  standing: { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "no" },
+};
 
 const WORKSPACE = "build-ws";
 
@@ -79,6 +87,7 @@ function identityMaking(make: () => PeopleDirectory, told: unknown[]): Deploymen
     directory: make,
     askingAgain: (first) => told.push(first),
     noteMissed: () => undefined,
+    standingUnknown: () => undefined,
     workspace: WORKSPACE,
     topology: "none",
   });
@@ -103,6 +112,7 @@ function identityOf(given: {
     directory: directory === undefined ? undefined : () => directory,
     askingAgain: () => undefined,
     noteMissed: () => undefined,
+    standingUnknown: () => undefined,
     workspace: WORKSPACE,
     topology: "none",
   });
@@ -125,7 +135,7 @@ describeIdentityContract("the deployment's people", () => ({
   signedIn: {
     request: () => requestWith(`Person ${aliceToken}`),
     personId: ALICE,
-    standing: { startsTopology: "no", makesWorkspaces: "no" },
+    standing: { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "no" },
   },
   refused: () => requestWith(`Person ${aliceToken.slice(0, -1)}${aliceToken.endsWith("0") ? "1" : "0"}`),
 }));
@@ -135,7 +145,7 @@ describeIdentityContract("the deployment's owner", () => ({
   signedIn: {
     request: () => requestWith(`Owner ${OWNER_TOKEN}`),
     personId: "owner",
-    standing: { startsTopology: "yes", makesWorkspaces: "yes" },
+    standing: { startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" },
   },
   refused: () => requestWith(`Owner ${OWNER_TOKEN.slice(0, -1)}?`),
 }));
@@ -299,6 +309,7 @@ describe("the deployment's identity", () => {
       directory: () => directoryOf({ [ALICE]: { generation: 1, removed: false } }),
       askingAgain: () => undefined,
       noteMissed: () => undefined,
+      standingUnknown: () => undefined,
       workspace: WORKSPACE,
       topology: "none",
     });
@@ -370,14 +381,17 @@ describe("whether a person can still sign in (#462 part 4)", () => {
   });
 });
 
-const OWNER_ASKS: Readonly<Record<OperationName, "asks" | "asks_nothing">> = {
-  apply_topology: "asks",
-  plan_topology: "asks_nothing",
+// What identity does on each route for the owner: ask the directory of the
+// workspace and note it, ask only, as a plan does to judge the limits (#470),
+// or neither.
+const OWNER_ASKS: Readonly<Record<OperationName, "asks_and_notes" | "asks" | "asks_nothing">> = {
+  apply_topology: "asks_and_notes",
+  plan_topology: "asks",
   issue_enrolment_code: "asks_nothing",
   issue_role_invite: "asks_nothing",
   report_in: "asks_nothing",
-  bind_role: "asks",
-  unbind_role: "asks",
+  bind_role: "asks_and_notes",
+  unbind_role: "asks_and_notes",
   send: "asks_nothing",
   receive: "asks_nothing",
   fetch: "asks_nothing",
@@ -400,7 +414,7 @@ const OWNER_ASKS: Readonly<Record<OperationName, "asks" | "asks_nothing">> = {
 const ROUTES = Object.keys(OWNER_ASKS);
 
 describe("the deployment owner's standing from the directory (#420 part 3b)", () => {
-  it("asks the directory, once, for the owner's call on the noted routes alone, and for a session's on none", async () => {
+  it("asks the directory, once, for the owner's call on the noted routes and a plan alone, and for a session's on none", async () => {
     for (const route of ROUTES) {
       const directory = directoryOf({});
       const identity = identityWith(directory);
@@ -408,7 +422,8 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
       expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
       expect(await identity.identify(requestWith(`Bearer ${aliceToken}`, route))).toEqual(NOBODY);
 
-      const expected = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) === "asks" ? [WORKSPACE] : [];
+      const asks = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) !== "asks_nothing";
+      const expected = asks ? [WORKSPACE] : [];
       expect({ route, asked: directory.askedWorkspaces, people: directory.asked }).toEqual({
         route,
         asked: expected,
@@ -426,7 +441,7 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
     const starts = (startsTopology: "yes" | "no"): Caller => ({
       kind: "person",
       id: "owner",
-      standing: { startsTopology, makesWorkspaces: "yes" },
+      standing: { startsTopology, makesWorkspaces: "yes", raisesLimits: startsTopology },
     });
 
     expect(await standing({}, { opened: true })).toEqual(starts("yes"));
@@ -439,14 +454,16 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
     expect(await standing({}, { maker: BEN, opened: true })).toEqual(starts("yes"));
   });
 
-  it("gives the owner's apply an unknown standing while the directory is down, and makes a bind or unbind wait", async () => {
+  it("gives the owner's plan and apply an unknown standing while the directory is down, and makes a bind or unbind wait", async () => {
     const identity = identityWith(DOWN);
-
-    expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "apply_topology"))).toEqual({
+    const unknown: Caller = {
       kind: "person",
       id: "owner",
-      standing: { startsTopology: "unknown", makesWorkspaces: "yes" },
-    });
+      standing: { startsTopology: "unknown", makesWorkspaces: "yes", raisesLimits: "unknown" },
+    };
+
+    expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "apply_topology"))).toEqual(unknown);
+    expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "plan_topology"))).toEqual(unknown);
     await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).rejects.toBeInstanceOf(
       DirectoryUnavailable,
     );
@@ -454,6 +471,27 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
       DirectoryUnavailable,
     );
     expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "list_positions"))).toEqual(OWNER);
+  });
+
+  it("tells why the owner's plan and apply go on with an unknown standing, and tells nothing for a bind's wait", async () => {
+    const overloaded = stubError("Durable Object is overloaded.", { overloaded: true });
+    const told: Told = { again: [], missed: [], unknown: [] };
+    const identity = identityTelling(() => failingWith(overloaded), told);
+
+    await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).rejects.toBeInstanceOf(
+      DirectoryUnavailable,
+    );
+    expect(told.unknown).toEqual([]);
+
+    for (const route of ["plan_topology", "apply_topology"]) {
+      expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toMatchObject({
+        standing: { raisesLimits: "unknown" },
+      });
+    }
+    expect(told.unknown).toHaveLength(2);
+    expect(told.unknown.every((error) => error instanceof DirectoryUnavailable)).toBe(true);
+    // An overloaded directory is not asked once more, so nothing was told of asking again.
+    expect(told.again).toEqual([]);
   });
 
   it("keeps the directory's own fault a fault for the owner's apply, not an unknown standing", async () => {
@@ -465,26 +503,84 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
   });
 
   it("gives the owner every standing on the noted routes where the deployment has no directory, as before", async () => {
-    for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
+    for (const route of ["apply_topology", "plan_topology", "bind_role", "unbind_role"]) {
       expect(await identityWith(undefined).identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
     }
   });
 
-  it("lets a person start a topology only in a workspace they made, and asks about the workspace only on an apply", async () => {
+  it("lets a person start a topology only in a workspace they made, and asks about the workspace only on a plan or an apply", async () => {
     const people = { [ALICE]: { generation: 1, removed: false } };
     const theirs = directoryOf(people, { [WORKSPACE]: { maker: ALICE, opened: true } });
-    const others = directoryOf(people, { [WORKSPACE]: { opened: true } });
 
     expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "apply_topology"))).toEqual({
       kind: "person",
       id: ALICE,
-      standing: { startsTopology: "yes", makesWorkspaces: "no" },
+      standing: { startsTopology: "yes", makesWorkspaces: "no", raisesLimits: "no" },
     });
-    expect(await identityWith(others).identify(requestWith(`Person ${aliceToken}`, "apply_topology"))).toEqual(
+    expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "plan_topology"))).toEqual(
       ALICE_CALLER,
     );
     expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "bind_role"))).toEqual(ALICE_CALLER);
-    expect(theirs.askedWorkspaces).toEqual([WORKSPACE]);
+    expect(theirs.askedWorkspaces).toEqual([WORKSPACE, WORKSPACE]);
+  });
+});
+
+// Given a workspace's maker as the directory holds them, when the owner or a
+// person plans or applies there, then identity says whether a topology may
+// raise the limits on sending above their defaults (#470).
+describe("whether a plan or an apply may raise the limits (#470)", () => {
+  const BEN = "p-1b6d3c1e-7a2f-4e9b-8c5d-1f2e3a4b5c6d";
+  const HELD = { [ALICE]: { generation: 1, removed: false }, [BEN]: { generation: 1, removed: false } };
+  const BEN_REMOVED = { [ALICE]: { generation: 1, removed: false }, [BEN]: { generation: 2, removed: true } };
+  const raises = async (
+    who: "owner" | "alice",
+    route: string,
+    people: Readonly<Record<string, DirectoryPerson>>,
+    made: DirectoryWorkspace,
+  ) => {
+    const caller = await identityWith(directoryOf(people, { [WORKSPACE]: made })).identify(
+      requestWith(who === "owner" ? `Owner ${OWNER_TOKEN}` : `Person ${aliceToken}`, route),
+    );
+    return caller.kind === "person" ? caller.standing?.raisesLimits : undefined;
+  };
+
+  it("lets anyone raise them in a workspace with no maker, or one whose maker the directory never held, the owner's own", async () => {
+    for (const route of ["plan_topology", "apply_topology"]) {
+      for (const who of ["owner", "alice"] as const) {
+        expect(await raises(who, route, HELD, { opened: true })).toBe("yes");
+        expect(await raises(who, route, { [ALICE]: HELD[ALICE] }, { maker: BEN, opened: true })).toBe("yes");
+      }
+    }
+  });
+
+  it("lets nobody raise them in a workspace whose maker is held, the maker and the owner included, until an allowance says", async () => {
+    for (const route of ["plan_topology", "apply_topology"]) {
+      expect(await raises("owner", route, HELD, { maker: BEN, opened: true })).toBe("no");
+      expect(await raises("alice", route, HELD, { maker: BEN, opened: true })).toBe("no");
+      expect(await raises("alice", route, HELD, { maker: ALICE, opened: true })).toBe("no");
+    }
+  });
+
+  it("keeps the bound where the maker was removed, but for the deployment's owner, in whose care the workspace now is", async () => {
+    for (const route of ["plan_topology", "apply_topology"]) {
+      expect(await raises("owner", route, BEN_REMOVED, { maker: BEN, opened: true })).toBe("yes");
+      expect(await raises("alice", route, BEN_REMOVED, { maker: BEN, opened: true })).toBe("no");
+    }
+  });
+
+  it("says nothing new off a plan or an apply: the owner may, a person may not, and the directory is not asked", async () => {
+    const directory = directoryOf(HELD, { [WORKSPACE]: { maker: BEN, opened: true } });
+    expect(await identityWith(directory).identify(requestWith(`Owner ${OWNER_TOKEN}`, "send"))).toEqual(OWNER);
+    expect(await identityWith(directory).identify(requestWith(`Person ${aliceToken}`, "send"))).toEqual(ALICE_CALLER);
+    expect(directory.askedWorkspaces).toEqual([]);
+  });
+
+  it("makes a person's plan or apply wait while the directory is down, as any call of theirs does", async () => {
+    for (const route of ["plan_topology", "apply_topology"]) {
+      await expect(identityWith(DOWN).identify(requestWith(`Person ${aliceToken}`, route))).rejects.toBeInstanceOf(
+        DirectoryUnavailable,
+      );
+    }
   });
 });
 
@@ -497,8 +593,9 @@ function noteFailingWith(answering: PeopleDirectory, error: Error): PeopleDirect
   };
 }
 
-// What identity told the object: each first error it asked again after, and each note an owner's apply went on without.
-type Told = { readonly again: unknown[]; readonly missed: unknown[] };
+// What identity told the object: each first error it asked again after, each note an owner's apply went on without,
+// and each unknown standing an owner's plan or apply went on with.
+type Told = { readonly again: unknown[]; readonly missed: unknown[]; readonly unknown: unknown[] };
 
 function identityTelling(directory: () => PeopleDirectory, told: Told) {
   return new DeploymentIdentity({
@@ -508,6 +605,7 @@ function identityTelling(directory: () => PeopleDirectory, told: Told) {
     directory,
     askingAgain: (first) => told.again.push(first),
     noteMissed: (error) => told.missed.push(error),
+    standingUnknown: (error) => told.unknown.push(error),
     workspace: WORKSPACE,
     topology: "none",
   });
@@ -525,7 +623,7 @@ describe("the note of each workspace, written by identity before the core (#420 
       expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
       expect(await identity.identify(requestWith(`Person ${aliceToken}`, route))).toMatchObject({ id: ALICE });
 
-      const noted = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) === "asks";
+      const noted = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) === "asks_and_notes";
       expect({ route, noted: directory.noted }).toEqual({ route, noted: noted ? [WORKSPACE, WORKSPACE] : [] });
     }
   });
@@ -569,6 +667,7 @@ describe("the note of each workspace, written by identity before the core (#420 
         directory: () => ({ ...answering, noteWorkspace: async (...note) => void notes.push(note) }),
         askingAgain: () => undefined,
         noteMissed: () => undefined,
+        standingUnknown: () => undefined,
         workspace: WORKSPACE,
         topology,
       });
@@ -583,19 +682,19 @@ describe("the note of each workspace, written by identity before the core (#420 
     const answering = directoryOf(people);
     // The owner's standing takes the first stub, the note the second, and the note's second try the third.
     const stubs = stubsInTurn([answering, noteFailingWith(answering, reset), answering]);
-    const told: Told = { again: [], missed: [] };
+    const told: Told = { again: [], missed: [], unknown: [] };
 
     expect(await identityTelling(stubs.make, told).identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).toEqual(
       OWNER,
     );
     expect(answering.noted).toEqual([WORKSPACE]);
     expect(stubs.made).toBe(3);
-    expect(told).toEqual({ again: [reset], missed: [] });
+    expect(told).toEqual({ again: [reset], missed: [], unknown: [] });
   });
 
   it("makes a bind or an unbind, and any call of a person's, wait when the note cannot be written, and lets the owner's apply go on, telling why", async () => {
     const down = stubError("Durable Object reset because its code was updated.", { retryable: true });
-    const told: Told = { again: [], missed: [] };
+    const told: Told = { again: [], missed: [], unknown: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), down), told);
 
     for (const route of ["bind_role", "unbind_role"]) {
@@ -617,12 +716,12 @@ describe("the note of each workspace, written by identity before the core (#420 
 
   it("keeps an error in the note the platform marks neither way a fault, for the owner's apply too", async () => {
     const fault = new Error("The directory's schema step 2 differs from the step recorded");
-    const told: Told = { again: [], missed: [] };
+    const told: Told = { again: [], missed: [], unknown: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), fault), told);
 
     for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
       await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).rejects.toBe(fault);
     }
-    expect(told).toEqual({ again: [], missed: [] });
+    expect(told).toEqual({ again: [], missed: [], unknown: [] });
   });
 });

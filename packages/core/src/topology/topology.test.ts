@@ -353,13 +353,13 @@ describe("who may apply a topology", () => {
 // The host's word on who may start a topology (#420, 26 Dec 2026).
 describe("who may start a topology", () => {
   const BO = (standing: PersonStanding): Applier => ({ kind: "person", id: "bo", standing });
-  const MAY_NOT = { startsTopology: "no", makesWorkspaces: "no" } as const;
-  const MAKER_WHO_MAY_NOT = { startsTopology: "no", makesWorkspaces: "yes" } as const;
-  const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no" } as const;
+  const MAY_NOT = { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "yes" } as const;
+  const MAKER_WHO_MAY_NOT = { startsTopology: "no", makesWorkspaces: "yes", raisesLimits: "yes" } as const;
+  const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no", raisesLimits: "yes" } as const;
 
   it("is a person the host says may start it, who becomes its first owner", async () => {
     const result = await world.when(
-      apply({ appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "no" }) }),
+      apply({ appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "no", raisesLimits: "yes" }) }),
       at(5_000),
     );
 
@@ -406,7 +406,7 @@ describe("who may start a topology", () => {
     const after = await world.when(
       apply({
         commandId: command("after"),
-        appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "yes" }),
+        appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" }),
         baseVersion: 1,
       }),
       noNewIds(6_000),
@@ -421,7 +421,7 @@ describe("who may start a topology", () => {
     const result = await world.when(
       apply({
         commandId: command("again"),
-        appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "yes" } },
+        appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "yes", raisesLimits: "yes" } },
         baseVersion: 1,
       }),
       noNewIds(5_000),
@@ -436,7 +436,7 @@ describe("who may start a topology", () => {
     expect(await world.log()).toEqual([]);
 
     const result = await world.when(
-      apply({ appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "no" }) }),
+      apply({ appliedBy: BO({ startsTopology: "yes", makesWorkspaces: "no", raisesLimits: "yes" }) }),
       at(6_000),
     );
 
@@ -496,7 +496,9 @@ describe("who may start a topology", () => {
 
   it("records only the applier's kind and id, never the standing the host gave", async () => {
     const result = await world.when(
-      apply({ appliedBy: { ...ADA, standing: { startsTopology: "yes", makesWorkspaces: "yes" } } }),
+      apply({
+        appliedBy: { ...ADA, standing: { startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" } },
+      }),
       at(5_000),
     );
 
@@ -509,7 +511,7 @@ describe("who may start a topology", () => {
 describe("a retried apply, judged as a new command would be on who may apply", () => {
   it("returns a refused start again while the topology is not applied, even once the person may start it", async () => {
     const first = await world.when(
-      apply({ appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "no" } } }),
+      apply({ appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "yes" } } }),
       noNewIds(5_000),
     );
 
@@ -523,7 +525,10 @@ describe("a retried apply, judged as a new command would be on who may apply", (
     const first = await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
 
     const again = await world.when(
-      apply({ baseVersion: 1, appliedBy: { ...ADA, standing: { startsTopology: "unknown", makesWorkspaces: "no" } } }),
+      apply({
+        baseVersion: 1,
+        appliedBy: { ...ADA, standing: { startsTopology: "unknown", makesWorkspaces: "no", raisesLimits: "yes" } },
+      }),
       noNewIds(6_000),
     );
 
@@ -535,7 +540,10 @@ describe("a retried apply, judged as a new command would be on who may apply", (
     await world.when(apply({ baseVersion: 1 }), noNewIds(5_000));
 
     const again = await world.when(
-      apply({ baseVersion: 1, appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "yes" } } }),
+      apply({
+        baseVersion: 1,
+        appliedBy: { ...ADA, standing: { startsTopology: "no", makesWorkspaces: "yes", raisesLimits: "yes" } },
+      }),
       noNewIds(6_000),
     );
 
@@ -546,7 +554,9 @@ describe("a retried apply, judged as a new command would be on who may apply", (
     const first = await world.when(apply(), at(5_000));
 
     const again = await world.when(
-      apply({ appliedBy: { ...ADA, standing: { startsTopology: "unknown", makesWorkspaces: "no" } } }),
+      apply({
+        appliedBy: { ...ADA, standing: { startsTopology: "unknown", makesWorkspaces: "no", raisesLimits: "yes" } },
+      }),
       noNewIds(6_000),
     );
 
