@@ -125,8 +125,11 @@ function countedOf(row: ToldRow): Counted {
  * stored, when it is the first refusal for what the limit counts in a day:
  * none was kept for it, or the one kept is {@link LIMIT_DAY} old or more. A
  * day is the 24 hours since the refusal last kept, not a day of the
- * calendar, so a person is told at most once in any 24 hours for each thing
- * a limit counts, wherever the day's line falls. A refusal kept marks the
+ * calendar, so a refusal is kept at most once in 24 hours from the last kept
+ * for each thing a limit counts, wherever the day's line falls. A telling
+ * usually follows within a minute, but the 24 hours run from the refusal
+ * kept, not from the telling: an alarm run late can bring two tellings
+ * closer, and a run cut off after the host took one can repeat it. A refusal kept marks the
  * sender's `limit_tell` due {@link LIMIT_TELL_GATHER} later, where none is marked; one under a day
  * after the last writes nothing.
  */
