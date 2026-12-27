@@ -18,7 +18,7 @@ import {
 // positions and a third position whose drain ended, when the deployment's
 // owner asks what a close would stop, then every topology's positions are
 // given, each with whether a session is bound and when it was last heard
-// from, the drained one left out; anyone else is answered as a close answers
+// from, the drained one left out and one still draining given with its drain; anyone else is answered as a close answers
 // them, and nothing is stored (#455, part 3, the lead's ruling of 27 Dec 2026).
 
 let world: HttpWorld;
@@ -161,6 +161,36 @@ describe("the deployment's owner asks what a close would stop", () => {
       status: 400,
       body: { error: { code: "request_invalid", path: ["after"] } },
     });
+  });
+});
+
+describe("a position still draining", () => {
+  it("is given with when its drain began and its limit, since a close stops its session too", async () => {
+    const draining = httpWorld();
+    try {
+      draining.host.identity.signIn("ada-credential", "ada");
+      draining.host.identity.signIn("owner-credential", "olu");
+      draining.host.identity.ownDeployment("owner-credential");
+      const { worker: still } = await drainingWorker(draining, { workerSessions: 1, drainEndsBy: 50_000 });
+      await draining.core((core, host, context) =>
+        host.storage.transaction((tx) =>
+          core.rebuildProjector(tx, { projector: core.positionListProjector, at: context.now }),
+        ),
+      );
+
+      const page = workspacePositionsAnswer.parse(
+        resultOf(await draining.post("workspace_positions", { after: 0 }, { now: ASKED_AT, ...OWNER })),
+      );
+
+      expect(page.positions.find((each) => each.id === still.position)).toMatchObject({
+        drainingSince: 10_000,
+        drainEndsBy: 50_000,
+        generation: 1,
+      });
+      expect(page.positions.find((each) => each.id !== still.position)).not.toHaveProperty("drainingSince");
+    } finally {
+      draining.dispose();
+    }
   });
 });
 

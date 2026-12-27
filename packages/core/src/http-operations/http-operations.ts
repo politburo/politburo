@@ -2067,6 +2067,10 @@ export type WorkspacePositionAnswer = {
   /** When the current binding's session was last heard from; absent when never. */
   readonly lastHeardAt?: number;
   readonly present: boolean;
+  /** When the position began to drain; absent while it does not. */
+  readonly drainingSince?: number;
+  /** The last instant of its drain, where the apply gave it a limit; absent otherwise. */
+  readonly drainEndsBy?: number;
 };
 
 /** A page of the workspace's positions, at most 100, the cursor to list from next, and whether more follow it. */
@@ -2086,6 +2090,8 @@ export const workspacePositionsAnswer: z.ZodType<WorkspacePositionsAnswer> = ans
       role: z.string(),
       generation: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
+      drainingSince: z.int().exactOptional(),
+      drainEndsBy: z.int().exactOptional(),
       present: z.boolean(),
     }),
   ),

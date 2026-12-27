@@ -9,7 +9,8 @@ import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-
 // What a close of the workspace would stop, for the deployment's owner to see
 // before closing (#455, part 3, the lead's ruling of 27 Dec 2026): every
 // topology's positions, each with whether a session is bound and when it was
-// last heard from, never a body or a token. A read, not a command: it takes no
+// last heard from, and when a draining one began to drain, never a body or a
+// token. A read, not a command: it takes no
 // command id, appends nothing and stores no outcome. Who may call it is the
 // route's rule, the one `close_workspace` has.
 
@@ -26,6 +27,10 @@ export type WorkspacePosition = {
   readonly lastHeardAt?: Instant;
   /** Whether that is within the presence window of the call's time, as `list_positions` judges it. */
   readonly present: boolean;
+  /** When the position began to drain; absent while it does not. A draining session is one a close stops too. */
+  readonly drainingSince?: Instant;
+  /** The last instant of its drain, where the apply gave the drain a limit; absent otherwise. */
+  readonly drainEndsBy?: Instant;
 };
 
 /** A page of the workspace's positions, at most {@link POSITION_LIST_PAGE_MAX}, the cursor to read from next, and whether more follow. */
@@ -38,7 +43,8 @@ export type WorkspacePositions = {
 /**
  * The workspace's positions after the cursor `after`, 0 the first time, in
  * the order they were created across its topologies, with a position whose
- * drain ended left out, since it holds no session. Throws when `after` is not
+ * drain ended left out, since it holds no session, and one still draining
+ * given with its drain, since a close stops its session too. Throws when `after` is not
  * an integer of zero or more that a number holds exactly: the boundary parses
  * it first.
  */
@@ -62,6 +68,8 @@ export function listWorkspacePositions(
         role: entry.role,
         ...(generation === undefined ? {} : { generation }),
         ...presenceOf({ generation, heard, now: context.now }),
+        ...(entry.drainingSince === undefined ? {} : { drainingSince: entry.drainingSince }),
+        ...(entry.drainEndsBy === undefined ? {} : { drainEndsBy: entry.drainEndsBy }),
       });
     }
     return { positions, next: page.next, more: page.more };
