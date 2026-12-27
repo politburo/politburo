@@ -409,24 +409,39 @@ export const storedNormalisedTopologyBeforeLimits: z.ZodType<NormalisedTopology>
 });
 
 /** A normalised document as an event records it, with the limits it sets since `TopologyApplied` version 6. */
-export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = z.strictObject({
-  topology: storedTopologyName,
-  teams: z.array(z.strictObject({ path: storedTeamPath, parent: storedTeamPath.exactOptional() })),
-  positions: z.array(
-    z.strictObject({
-      key: storedPositionKey,
-      team: storedTeamPath,
-      name: storedValue(positionName),
-      role: storedRoleName,
-    }),
-  ),
-  roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
-  limits: storedLimits.exactOptional(),
-  teamLimits: z
-    .array(z.strictObject({ team: storedTeamPath, limits: storedLimits }))
-    .min(1)
-    .exactOptional(),
-});
+export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = z
+  .strictObject({
+    topology: storedTopologyName,
+    teams: z.array(z.strictObject({ path: storedTeamPath, parent: storedTeamPath.exactOptional() })),
+    positions: z.array(
+      z.strictObject({
+        key: storedPositionKey,
+        team: storedTeamPath,
+        name: storedValue(positionName),
+        role: storedRoleName,
+      }),
+    ),
+    roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
+    limits: storedLimits.exactOptional(),
+    teamLimits: z
+      .array(z.strictObject({ team: storedTeamPath, limits: storedLimits }))
+      .min(1)
+      .exactOptional(),
+  })
+  .refine(limitsNameItsTeams, {
+    message: "A document's team limits name each of its teams at most once, in path order, and no other team",
+  });
+
+// As `build` makes them, so a send that looks a team's limits up by its path
+// finds one set or none, never two to choose between.
+function limitsNameItsTeams(document: NormalisedTopology): boolean {
+  const paths = new Set(document.teams.map((team) => team.path));
+  const named = (document.teamLimits ?? []).map((each) => each.team);
+  return (
+    named.every((path) => paths.has(path)) &&
+    named.every((path, at) => at === 0 || compareText(named[at - 1] ?? path, path) < 0)
+  );
+}
 
 /** An issue's code, as a stored or answered refusal gives it. */
 export const topologyIssueCode: z.ZodType<TopologyIssueCode> = z.enum(ISSUE_CODES);

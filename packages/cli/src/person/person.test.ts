@@ -1193,7 +1193,7 @@ describe("apply", () => {
       'politburo: refused: topology_invalid {"issues":[{"code":"key_reserved","path":["teams","payments","limits"]}]}',
     );
     expect(second).toBe(REFUSAL_SENTENCES.topology_invalid);
-    expect(second).toContain("An issue key_reserved names a position called limits");
+    expect(second).toContain("Where an issue is key_reserved, it names a position called limits");
   });
 
   describe("reading the file", () => {

@@ -1854,6 +1854,20 @@ describe("replaying a topology's stream", () => {
       teamLimits.teamLimits,
     ]);
 
+    // Two teams in path order are taken, as `build` gives them.
+    const ordered = topologyWorld();
+    try {
+      const both = [
+        { team: "payments", limits: { pair_per_hour: 60 } },
+        { team: "payments/api", limits: { pair_per_hour: 60 } },
+      ];
+      await ordered.given(withDocument({ teamLimits: both }));
+      const loaded = (await ordered.load(BUILD)).model.state;
+      expect(loaded.status === "applied" && loaded.document.teamLimits).toEqual(both);
+    } finally {
+      ordered.dispose();
+    }
+
     const refused = [
       withDocument(limits, 5),
       withDocument(teamLimits, 5),
@@ -1865,6 +1879,15 @@ describe("replaying a topology's stream", () => {
       withDocument({ limits: { pair_per_hour: 1.5 } }),
       withDocument({ limits: { sender_per_minute: 30 } }),
       withDocument({ limits: { pairPerHour: 60 } }),
+      // A team the document does not hold, one named twice, or two out of path order.
+      withDocument({ teamLimits: [{ team: "ghost", limits: { pair_per_hour: 60 } }] }),
+      withDocument({ teamLimits: [...teamLimits.teamLimits, ...teamLimits.teamLimits] }),
+      withDocument({
+        teamLimits: [
+          { team: "payments/api", limits: { pair_per_hour: 60 } },
+          { team: "payments", limits: { pair_per_hour: 60 } },
+        ],
+      }),
     ];
     for (const raw of refused) {
       const each = topologyWorld();
