@@ -486,6 +486,30 @@ describe("removing a person (#462 part 4)", () => {
     });
   });
 
+  it("asks only the workspaces after the request's after, in the preview and the removal", async () => {
+    const rae = addedOf(await addPerson("Rae", "add-rae"));
+    await ownedBy("rae-1-ws", rae.person);
+    await ownedBy("rae-2-ws", rae.person);
+
+    const previewed = await call({
+      path: "/d/v1/preview_removal",
+      authorization: AS_OWNER,
+      body: { person: rae.person, after: "rae-1-ws" },
+    });
+    expect(ofWorkspace(previewed, "rae-1-ws")).toBeUndefined();
+    expect(ofWorkspace(previewed, "rae-2-ws")?.takeOvers).toHaveLength(1);
+
+    const removed = await call({
+      path: "/d/v1/remove_person",
+      authorization: AS_OWNER,
+      body: { person: rae.person, commandId: "remove-rae", after: "rae-1-ws" },
+    });
+    expect(ofWorkspace(removed, "rae-1-ws")).toBeUndefined();
+    expect(ofWorkspace(removed, "rae-2-ws")?.takeOvers).toHaveLength(1);
+    // The first page, asked after, still finds its topology to take.
+    expect(ofWorkspace(await remove(rae.person, "remove-rae-first"), "rae-1-ws")?.takeOvers).toHaveLength(1);
+  });
+
   it("answers 404 person_unknown for a person the directory never gave, and refuses the deployment's owner's id, which no person has", async () => {
     const before = await sql("SELECT id, removed FROM people ORDER BY id");
 
@@ -505,6 +529,8 @@ describe("removing a person (#462 part 4)", () => {
       ["/d/v1/remove_person", { person: NOBODY }],
       ["/d/v1/remove_person", { person: "not-a-person", commandId: "x" }],
       ["/d/v1/remove_person", { person: NOBODY, commandId: "" }],
+      ["/d/v1/preview_removal", { person: NOBODY, after: "" }],
+      ["/d/v1/remove_person", { person: NOBODY, commandId: "x", after: 1 }],
     ] as const) {
       expect(await call({ path, authorization: AS_OWNER, body })).toEqual({
         status: 400,
@@ -518,7 +544,7 @@ describe("removalOf", () => {
   const PERSON = { id: NOBODY, name: "Rae", removed: true };
   const names = (count: number) => Array.from({ length: count }, (_, index) => `w-${String(index).padStart(3, "0")}`);
 
-  it(`asks ${USAGE_ASKED_MAX} workspaces, and stops short of one past them, naming how many of how many`, async () => {
+  it(`asks ${USAGE_ASKED_MAX} workspaces a page, names the last as next where more remain, and pages through them all`, async () => {
     const asked: string[] = [];
     const ask = async (workspace: string) => {
       asked.push(workspace);
@@ -527,13 +553,33 @@ describe("removalOf", () => {
 
     const atBound = await removalOf({ person: PERSON, workspaces: names(USAGE_ASKED_MAX), ask });
     expect(atBound.workspaces).toHaveLength(USAGE_ASKED_MAX);
-    expect(atBound).not.toHaveProperty("stoppedShort");
+    expect(atBound).not.toHaveProperty("next");
 
     asked.length = 0;
-    const past = await removalOf({ person: PERSON, workspaces: names(USAGE_ASKED_MAX + 1), ask });
-    expect(asked).toHaveLength(USAGE_ASKED_MAX);
-    expect(past.workspaces).toHaveLength(USAGE_ASKED_MAX);
-    expect(past.stoppedShort).toEqual({ asked: USAGE_ASKED_MAX, of: USAGE_ASKED_MAX + 1 });
+    const all = names(2 * USAGE_ASKED_MAX + 1);
+    // Given out of order: a page asks in order of name all the same.
+    const shuffled = [...all].reverse();
+    const first = await removalOf({ person: PERSON, workspaces: shuffled, ask });
+    expect(asked).toEqual(all.slice(0, USAGE_ASKED_MAX));
+    expect(first.next).toBe(all[USAGE_ASKED_MAX - 1]);
+
+    const second = await removalOf({ person: PERSON, workspaces: shuffled, after: first.next ?? "", ask });
+    expect(second.workspaces.map(({ workspace }) => workspace)).toEqual(
+      all.slice(USAGE_ASKED_MAX, 2 * USAGE_ASKED_MAX),
+    );
+    expect(second.next).toBe(all[2 * USAGE_ASKED_MAX - 1]);
+
+    const third = await removalOf({ person: PERSON, workspaces: shuffled, after: second.next ?? "", ask });
+    expect(third.workspaces.map(({ workspace }) => workspace)).toEqual(all.slice(2 * USAGE_ASKED_MAX));
+    expect(third).not.toHaveProperty("next");
+    expect(asked).toEqual(all);
+  });
+
+  it("asks only the workspaces after the one named, by code unit, whether or not that one is still noted", async () => {
+    const ask = async () => [];
+    const page = await removalOf({ person: PERSON, workspaces: ["B", "a", "b", "c"], after: "a-gone", ask });
+
+    expect(page.workspaces.map(({ workspace }) => workspace)).toEqual(["b", "c"]);
   });
 
   it("names a workspace that threw, or did not answer within the wait, as unanswered, and keeps the rest", async () => {

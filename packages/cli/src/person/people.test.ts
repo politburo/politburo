@@ -647,14 +647,52 @@ describe("person remove", () => {
     expect(ran.stdout).not.toContain("\u001b");
   });
 
-  it("says, where the host asked only some workspaces, that a run again asks the same ones", async () => {
-    removals({ moves: { ...MOVES, stoppedShort: { asked: 50, of: 51 } } });
+  /** A deployment's removal routes that answer in two pages, the second after acme, and a third if `third` is given. */
+  function paged(third?: RemovalAnswer): void {
+    interceptions.push((seen) => {
+      if (seen.path !== "/d/v1/preview_removal" && seen.path !== "/d/v1/remove_person") return undefined;
+      const body: unknown = JSON.parse(seen.body);
+      const { after } =
+        seen.path === "/d/v1/preview_removal" ? previewRemovalRequest.parse(body) : removePersonRequest.parse(body);
+      const page: RemovalAnswer =
+        after === undefined
+          ? { ...MOVES, workspaces: [{ workspace: "acme", takeOvers: [] }], next: "acme" }
+          : after === "acme"
+            ? {
+                ...MOVES,
+                workspaces: [{ workspace: "bolt", takeOvers: [{ topology: "ship", from: RAE, reason: "removed" }] }],
+                unanswered: ["crane"],
+                ...(third === undefined ? {} : { next: "crane" }),
+              }
+            : (third ?? MOVES);
+      return answer(200, { result: page });
+    });
+  }
+
+  it("asks every page of workspaces, each after the last the page before asked, in the preview and the removal", async () => {
+    paged();
 
     const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
 
-    expect(ran.stdout).toContain(
-      "Only the first 50 of 51 workspaces were asked, by name, and a run again asks the same ones: no topology in the rest moved.",
-    );
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(`  workspace bolt, topology ship: from ${RAE}, who is removed`);
+    expect(ran.stdout).toContain("These workspaces did not answer, and may hold more: crane.");
+    expect(deploymentCalls("preview_removal").map((seen) => JSON.parse(seen.body))).toEqual([
+      { person: RAE },
+      { person: RAE, after: "acme" },
+    ]);
+    expect(deploymentCalls("remove_person").map((seen) => JSON.parse(seen.body).after)).toEqual([undefined, "acme"]);
+  });
+
+  it("stops with a fault, and removes no one, where a page names a next that does not come after the last", async () => {
+    paged({ ...MOVES, next: "acme" });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain("the server named a next page that does not come after the last");
+    expect(deploymentCalls("preview_removal")).toHaveLength(3);
+    expect(deploymentCalls("remove_person")).toEqual([]);
   });
 
   it("finishes when run again, moving nothing twice", async () => {

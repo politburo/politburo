@@ -61,7 +61,9 @@ export const USAGE_WAIT_MS = 5_000;
  * token of theirs works from before the first workspace is asked. A
  * workspace that did not answer in time, or could not ask the directory, is
  * named as unanswered; the removal sent again marks nobody twice and asks it
- * once more. A person the directory never gave is answered 404
+ * once more. Each call asks one page of workspaces in order of name, those
+ * after the request's `after`, and names the last it asked as `next` where
+ * more remain, so the caller pages through every noted workspace. A person the directory never gave is answered 404
  * `person_unknown`, the deployment's owner included, whom it does not hold.
  */
 export async function serveDeployment(given: {
@@ -142,7 +144,7 @@ export async function serveDeployment(given: {
     case "preview_removal": {
       const read = previewRemovalRequest.safeParse(body.value);
       if (!read.success) return refusal(400, "request_invalid");
-      const { person } = read.data;
+      const { person, after } = read.data;
       const held = (await ask((directory) => directory.people())).find((each) => each.id === person);
       if (held === undefined) return refusal(404, "person_unknown");
       const workspaces = await ask((directory) => directory.notedWorkspaces());
@@ -150,6 +152,7 @@ export async function serveDeployment(given: {
         await removalOf({
           person: held,
           workspaces,
+          ...(after === undefined ? {} : { after }),
           ask: (name) => env.WORKSPACE.getByName(name).previewTakeOver(person),
         }),
       );
@@ -161,8 +164,14 @@ export async function serveDeployment(given: {
       const removed = await ask((directory) => directory.removePerson(read.data.person));
       if (removed === undefined) return refusal(404, "person_unknown");
       const workspaces = await ask((directory) => directory.notedWorkspaces());
+      const { after } = read.data;
       return answered(
-        await removalOf({ person: removed, workspaces, ask: (name) => env.WORKSPACE.getByName(name).takeOver() }),
+        await removalOf({
+          person: removed,
+          workspaces,
+          ...(after === undefined ? {} : { after }),
+          ask: (name) => env.WORKSPACE.getByName(name).takeOver(),
+        }),
       );
     }
     default:
@@ -175,18 +184,26 @@ function unreachableOperation(operation: never): never {
 }
 
 /**
- * The answer of a removal or of its preview: asks the first
- * {@link USAGE_ASKED_MAX} workspaces, each within {@link USAGE_WAIT_MS},
- * names as unanswered each that did not answer or threw, and says how many
- * it asked of how many where it stopped short.
+ * One page of a removal or of its preview: asks the first
+ * {@link USAGE_ASKED_MAX} workspaces whose names sort after `after`, each
+ * within {@link USAGE_WAIT_MS}, names as unanswered each that did not answer
+ * or threw, and names the last it asked as `next` where more remain. Names
+ * are compared by code unit, as SQLite's `ORDER BY` compares them, so a
+ * workspace noted between two pages sorts the same way in both, and one
+ * that sorts before `after` waits for a run from the start.
  */
 export async function removalOf(given: {
   readonly person: ListedPerson;
   readonly workspaces: readonly string[];
+  readonly after?: string;
   readonly ask: (workspace: string) => Promise<readonly TakeOver[]>;
 }): Promise<RemovalAnswer> {
-  const { person, workspaces, ask } = given;
+  const { person, after, ask } = given;
+  const workspaces = [...given.workspaces]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .filter((workspace) => after === undefined || workspace > after);
   const asked = workspaces.slice(0, USAGE_ASKED_MAX);
+  const next = workspaces.length > asked.length ? asked[asked.length - 1] : undefined;
   const answers = await Promise.all(
     asked.map((workspace) =>
       answerWithin({ ask: () => ask(workspace), waitMs: USAGE_WAIT_MS, what: "a person's removal" }),
@@ -208,7 +225,7 @@ export async function removalOf(given: {
     name: person.name,
     workspaces: answeredIn,
     unanswered,
-    ...(workspaces.length > asked.length ? { stoppedShort: { asked: asked.length, of: workspaces.length } } : {}),
+    ...(next === undefined ? {} : { next }),
   };
 }
 

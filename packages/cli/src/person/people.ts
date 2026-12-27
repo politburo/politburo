@@ -13,7 +13,7 @@ import {
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arguments.ts";
-import { callRetrying } from "../client/client.ts";
+import { type CallResult, callRetrying } from "../client/client.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
@@ -320,9 +320,11 @@ async function removePerson(io: PrintingIo, args: readonly string[]): Promise<Ex
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
   const { server, credential } = owner.value;
 
-  const preview = await callRetrying(
-    { server, operation: "preview_removal", body: { person }, credential, answer: removalAnswer },
-    io.sleep,
+  const preview = await everyPage((after) =>
+    callRetrying(
+      { server, operation: "preview_removal", body: { person, ...after }, credential, answer: removalAnswer },
+      io.sleep,
+    ),
   );
   if (preview.kind !== "ok") {
     return failCall(io, { json, failure: preview, caller: "person", sentences: PEOPLE_SENTENCES });
@@ -356,9 +358,11 @@ async function removePerson(io: PrintingIo, args: readonly string[]): Promise<Ex
   }
 
   const commandId = given.value ?? io.newCommandId();
-  const removed = await callRetrying(
-    { server, operation: "remove_person", body: { person, commandId }, credential, answer: removalAnswer },
-    io.sleep,
+  const removed = await everyPage((after) =>
+    callRetrying(
+      { server, operation: "remove_person", body: { person, commandId, ...after }, credential, answer: removalAnswer },
+      io.sleep,
+    ),
   );
   if (removed.kind !== "ok") {
     return failCall(io, {
@@ -376,6 +380,35 @@ async function removePerson(io: PrintingIo, args: readonly string[]): Promise<Ex
     text: json ? `${visibleJson({ removed: removed.value })}\n` : removalText({ answer: removed.value, made: "did" }),
     json,
   });
+}
+
+/**
+ * Asks for each page of a removal or its preview, each after the workspace
+ * the page before named as `next`, until one names none, and joins them into
+ * one answer, so every workspace the directory noted is asked. A page whose
+ * `next` does not sort after the one it was asked after would never end, and
+ * is a fault.
+ */
+async function everyPage(
+  ask: (after: { readonly after?: string }) => Promise<CallResult<RemovalAnswer>>,
+): Promise<CallResult<RemovalAnswer>> {
+  const first = await ask({});
+  if (first.kind !== "ok") return first;
+  const workspaces = [...first.value.workspaces];
+  const unanswered = [...first.value.unanswered];
+  let after = first.value.next;
+  while (after !== undefined) {
+    const page = await ask({ after });
+    if (page.kind !== "ok") return page;
+    workspaces.push(...page.value.workspaces);
+    unanswered.push(...page.value.unanswered);
+    const next = page.value.next;
+    if (next !== undefined && !(next > after)) {
+      return { kind: "fault", status: 200, reason: "the server named a next page that does not come after the last" };
+    }
+    after = next;
+  }
+  return { kind: "ok", value: { person: first.value.person, name: first.value.name, workspaces, unanswered } };
 }
 
 /** What `person remove` prints of a removal's preview, which `would` happen, or of the removal, which it `did`. */
@@ -411,11 +444,5 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
           `These workspaces did not answer, and may hold more: ${answer.unanswered.map(visibleLine).join(", ")}.`,
           ...(made === "did" ? ["Run person remove again to finish there."] : []),
         ];
-  const short =
-    answer.stoppedShort === undefined
-      ? []
-      : [
-          `Only the first ${answer.stoppedShort.asked} of ${answer.stoppedShort.of} workspaces were asked, by name, and a run again asks the same ones: no topology in the rest ${made === "did" ? "moved" : "is shown"}.`,
-        ];
-  return [...head, ...moves, ...unanswered, ...short, ""].join("\n");
+  return [...head, ...moves, ...unanswered, ""].join("\n");
 }

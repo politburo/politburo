@@ -7,6 +7,9 @@ import {
   listedPeopleAnswer,
   listPeopleRequest,
   PERSON_NAME_MAX_LENGTH,
+  previewRemovalRequest,
+  removalAnswer,
+  removePersonRequest,
 } from "./deployment-people.ts";
 
 const PERSON = "p-0b8f4c2e-1d3a-4e5f-9a7b-6c5d4e3f2a1b";
@@ -93,6 +96,19 @@ describe("the answers", () => {
         workspaces: [{ workspace: "w1", maker: PERSON, opened: true, usage: { positionsHeard: -1, writtenInDay: 0 } }],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("a removal's pages", () => {
+  it("ask after a workspace, and answer the next, each a name of one character or more", () => {
+    expect(previewRemovalRequest.safeParse({ person: PERSON, after: "w1" }).success).toBe(true);
+    expect(previewRemovalRequest.safeParse({ person: PERSON, after: "" }).success).toBe(false);
+    expect(removePersonRequest.safeParse({ person: PERSON, commandId: "c1", after: "w1" }).success).toBe(true);
+    expect(removePersonRequest.safeParse({ person: PERSON, commandId: "c1", after: "" }).success).toBe(false);
+    const page = { person: PERSON, name: "Ada", workspaces: [], unanswered: [] };
+    expect(removalAnswer.safeParse({ ...page, next: "w1" }).success).toBe(true);
+    expect(removalAnswer.safeParse({ ...page, next: "" }).success).toBe(false);
+    expect(removalAnswer.safeParse(page).success).toBe(true);
   });
 });
 
