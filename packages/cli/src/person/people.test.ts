@@ -847,7 +847,7 @@ describe("person renew", () => {
       [
         `Renewed the token of Bea, person ${bea.person}. Every token of theirs from before now reads as nobody.`,
         "",
-        `Their new token. Nothing keeps it: only politburo person renew --command-id command-${ids} ${bea.person} shows it again:`,
+        `Their new token. Nothing keeps it: only politburo person renew --command-id command-${ids} --workspace acme ${bea.person} shows it again:`,
         token,
         "",
         "Hand Bea the new token, by a way only they read, with where to use it, as before:",
@@ -887,6 +887,56 @@ describe("person renew", () => {
     expect(ran.stdout).toContain(`\n${tokenOf(bea.person, 2)}\n`);
   });
 
+  it("names the command id to run again with when every answer was lost, and that the token may have been renewed", async () => {
+    const { people, renewals } = directory();
+    await cli(["person", "add", "Bea"]);
+    const bea = [...people.values()][0];
+    if (bea === undefined) throw new Error("Bea was not added");
+    let lose = true;
+    interceptions.unshift((seen) => {
+      if (seen.path !== "/d/v1/renew_person" || !lose) return undefined;
+      const request = renewPersonRequest.parse(JSON.parse(seen.body));
+      if (!renewals.has(request.commandId)) renewals.set(request.commandId, { ...bea, token: tokenOf(bea.person, 2) });
+      return { kind: "drop" };
+    });
+
+    const lost = await cli(["person", "renew", bea.person]);
+    const first = `command-${ids}`;
+    const lostJson = await cli(["person", "renew", bea.person, "--json"]);
+
+    expect([lost.exit, lost.stdout]).toEqual([EXIT.fault, ""]);
+    expect(lost.stderr).toContain(
+      `The token may have been renewed, which ends every earlier one of theirs: run politburo person renew --command-id ${first} ${bea.person} to see the new one if it was, since a run without it renews again.`,
+    );
+    expect(lost.stderr).not.toContain("Running the command again is safe");
+    expect(JSON.parse(lostJson.stderr).error).toMatchObject({ code: "network", commandId: `command-${ids}` });
+
+    lose = false;
+    const again = await cli(["person", "renew", bea.person, "--command-id", first]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`\n${tokenOf(bea.person, 2)}\n`);
+  });
+
+  it("prints the token in --json with the person, the server, the workspace and the command id that shows it again", async () => {
+    const { people } = directory();
+    await cli(["person", "add", "Bea"]);
+    const bea = [...people.values()][0];
+    if (bea === undefined) throw new Error("Bea was not added");
+
+    const ran = await cli(["person", "renew", bea.person, "--json", "--command-id", "renew-bea-json"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(ran.stdout)).toEqual({
+      person: bea.person,
+      name: "Bea",
+      token: tokenOf(bea.person, 2),
+      server: server.url,
+      workspace: "acme",
+      commandId: "renew-bea-json",
+    });
+  });
+
   it("prints the same token run again with the same --command-id, and renews again without one", async () => {
     const { people } = directory();
     await cli(["person", "add", "Bea"]);
@@ -916,7 +966,16 @@ describe("person renew", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     const again = shellWords(/only (.+) shows it again:/.exec(ran.stdout)?.[1] ?? "");
-    expect(again.slice(-6)).toEqual(["renew", "--command-id", "renew-bea", "--url", url, person]);
+    expect(again.slice(-8)).toEqual([
+      "renew",
+      "--command-id",
+      "renew-bea",
+      "--workspace",
+      "acme",
+      "--url",
+      url,
+      person,
+    ]);
     const assignment = ran.stdout.split("\n").find((line) => line.trim().startsWith("POLITBURO_URL=")) ?? "";
     expect(shellWords(assignment.trim())).toEqual([`POLITBURO_URL=${url}`]);
   });
@@ -990,7 +1049,7 @@ describe("person renew", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
     expect(ran.stderr).toBe(
-      `politburo: the token of person ${bea.person} was renewed, but the new one could not be written to standard output (EPIPE). Run politburo person renew --command-id command-${ids} ${bea.person} to see it.\n`,
+      `politburo: the token of person ${bea.person} was renewed, but the new one could not be written to standard output (EPIPE). Run politburo person renew --command-id command-${ids} --workspace acme ${bea.person} to see it.\n`,
     );
   });
 

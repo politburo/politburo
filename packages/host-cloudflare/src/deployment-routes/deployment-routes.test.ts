@@ -272,18 +272,18 @@ async function listedAs(workspace: string, token: string): Promise<Answer> {
 
 describe("renew_person", () => {
   it("answers a new token for the same person, after which every earlier token reads as nobody", async () => {
-    const added = addedOf(await addPerson("Nia", "add-nia"));
-    await boundIn("nia-bound", added.person);
-    expect((await listedAs("nia-bound", added.token)).status).toBe(200);
+    const added = addedOf(await addPerson("Nell", "add-nell"));
+    await boundIn("nell-bound", added.person);
+    expect((await listedAs("nell-bound", added.token)).status).toBe(200);
 
-    const renewed = addedOf(await renewPerson(added.person, "renew-nia"));
+    const renewed = addedOf(await renewPerson(added.person, "renew-nell"));
 
     expect(renewed.person).toBe(added.person);
-    expect(renewed.name).toBe("Nia");
+    expect(renewed.name).toBe("Nell");
     expect(renewed.token).not.toBe(added.token);
     expect(await (await keyOf()).verify(new Secret(renewed.token))).toEqual({ person: added.person, generation: 2 });
-    expect((await listedAs("nia-bound", renewed.token)).status).toBe(200);
-    expect(await listedAs("nia-bound", added.token)).toEqual({
+    expect((await listedAs("nell-bound", renewed.token)).status).toBe(200);
+    expect(await listedAs("nell-bound", added.token)).toEqual({
       status: 401,
       body: { error: { code: "caller_unidentified" } },
     });
@@ -341,22 +341,22 @@ describe("renew_person", () => {
   });
 
   it("run again with a new command id, renews again and ends the token before", async () => {
-    const added = addedOf(await addPerson("Pia", "add-pia"));
-    await boundIn("pia-bound", added.person);
-    const first = addedOf(await renewPerson(added.person, "renew-pia-1"));
-    const second = addedOf(await renewPerson(added.person, "renew-pia-2"));
+    const added = addedOf(await addPerson("Pax", "add-pax"));
+    await boundIn("pax-bound", added.person);
+    const first = addedOf(await renewPerson(added.person, "renew-pax-1"));
+    const second = addedOf(await renewPerson(added.person, "renew-pax-2"));
 
     expect(await (await keyOf()).verify(new Secret(second.token))).toEqual({ person: added.person, generation: 3 });
-    expect((await listedAs("pia-bound", first.token)).status).toBe(401);
-    expect((await listedAs("pia-bound", second.token)).status).toBe(200);
+    expect((await listedAs("pax-bound", first.token)).status).toBe(401);
+    expect((await listedAs("pax-bound", second.token)).status).toBe(200);
   });
 
   it("refuses a person who was removed, the retry of a renewal made before the removal too, and raises nothing", async () => {
-    const added = addedOf(await addPerson("Quin", "add-quin"));
-    const before = addedOf(await renewPerson(added.person, "renew-quin-before"));
+    const added = addedOf(await addPerson("Quill", "add-quill"));
+    const before = addedOf(await renewPerson(added.person, "renew-quill-before"));
     await sql("UPDATE people SET removed = 1 WHERE id = ?", [added.person]);
 
-    for (const commandId of ["renew-quin-after", "renew-quin-before"]) {
+    for (const commandId of ["renew-quill-after", "renew-quill-before"]) {
       expect(await renewPerson(added.person, commandId)).toEqual({
         status: 409,
         body: { error: { code: "person_removed" } },
@@ -367,9 +367,9 @@ describe("renew_person", () => {
   });
 
   it("refuses a person the directory does not hold, and a command id that renewed another person", async () => {
-    const rae = addedOf(await addPerson("Rae", "add-rae"));
+    const rory = addedOf(await addPerson("Rory", "add-rory"));
     const sol = addedOf(await addPerson("Sol", "add-sol"));
-    addedOf(await renewPerson(rae.person, "renew-shared"));
+    addedOf(await renewPerson(rory.person, "renew-shared"));
 
     expect(await renewPerson("p-00000000-0000-4000-8000-00000000dead", "renew-nobody")).toEqual({
       status: 404,

@@ -44,11 +44,11 @@ export type AddedPerson = {
 };
 
 /**
- * What `renewPerson` gives: the person at their new generation, or why
- * nothing was renewed.
+ * What `renewPerson` gives: the person at their new generation, who is never
+ * one removed, or why nothing was renewed.
  */
 export type RenewedPerson =
-  | ({ readonly kind: "renewed" } & AddedPerson)
+  | { readonly kind: "renewed"; readonly id: string; readonly name: string; readonly generation: number }
   | { readonly kind: "refused"; readonly code: "person_unknown" | "person_removed" | "command_id_reused" };
 
 /** A person as `person list` shows them: their id, the name shown, and whether they were removed. */
@@ -111,7 +111,7 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
  * It holds each person the deployment's owner added: an id it makes and
  * never gives twice, and never one equal to `OWNER_PERSON_ID`, since the core
  * compares a person's id as text; the name shown; a generation, which removal
- * and renewal will raise so that every token issued before reads as nobody;
+ * and renewal raise so that every token issued before reads as nobody;
  * whether they were removed; and how many workspaces they may make. Nothing
  * secret: a person's token is computed from their id and generation, never
  * stored.
@@ -276,8 +276,7 @@ export class DirectoryObject extends DurableObject {
         // generation would read as nobody.
         return { kind: "renewed", id, name, generation: held.generation };
       }
-      const generation = held.generation + 1;
-      await tx.exec("UPDATE people SET generation = ? WHERE id = ?", [generation, id]);
+      const generation = await this.#raiseGeneration(tx, { id, generation: held.generation });
       await tx.exec("INSERT INTO people_renewed (command_id, person) VALUES (?, ?)", [commandId, id]);
       return { kind: "renewed", id, name, generation };
     });
@@ -292,15 +291,22 @@ export class DirectoryObject extends DurableObject {
   }
 
   /**
-   * Marks the person `id` removed, so that from then on no token of theirs
-   * reads as them and no topology counts them as an owner (#462 part 4), and
-   * answers them as `person list` shows them; absent for an id the directory
-   * never gave, which changes nothing. Marking one removed already changes
-   * nothing, so a removal cut off and sent again finds them as it left them.
+   * Marks the person `id` removed and raises their generation, so that from
+   * then on no token of theirs reads as them, whether the host reads the
+   * mark or the generation, and no topology counts them as an owner (#462
+   * part 4), and answers them as `person list` shows them; absent for an id
+   * the directory never gave, which changes nothing. Marking one removed
+   * already changes nothing, the generation included, so a removal cut off
+   * and sent again finds them as it left them.
    */
   async removePerson(id: string): Promise<ListedPerson | undefined> {
     return this.#open(async (tx) => {
-      await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
+      const [held] = await tx.query("SELECT generation, removed FROM people WHERE id = ?", [id]);
+      const person = held === undefined ? undefined : personOf(held);
+      if (person !== undefined && !person.removed) {
+        await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
+        await this.#raiseGeneration(tx, { id, generation: person.generation });
+      }
       const [row] = await tx.query("SELECT id, name, removed FROM people WHERE id = ?", [id]);
       return row === undefined ? undefined : listedPersonOf(row);
     });
@@ -344,6 +350,20 @@ export class DirectoryObject extends DurableObject {
   }
 
   // Brings the schema up to date in the same transaction as the work.
+  /**
+   * Raises the person's generation by one and gives the new one: every token
+   * signed at an earlier generation then reads as nobody. Renewal and removal
+   * both raise it here, each in the transaction that decides to.
+   */
+  async #raiseGeneration(
+    tx: StorageTransaction,
+    person: { readonly id: string; readonly generation: number },
+  ): Promise<number> {
+    const generation = person.generation + 1;
+    await tx.exec("UPDATE people SET generation = ? WHERE id = ?", [generation, person.id]);
+    return generation;
+  }
+
   async #open<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
     return this.storage.transaction(async (tx) => {
       await tx.exec(
