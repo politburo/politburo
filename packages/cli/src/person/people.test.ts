@@ -770,6 +770,20 @@ describe("person remove", () => {
     );
   });
 
+  it("names the npx command to run again when the removal answer is lost", async () => {
+    removals({ moves: MOVES });
+    interceptions.unshift((seen) => (seen.path === "/d/v1/remove_person" ? { kind: "drop" } : undefined));
+
+    const lost = await cli(["person", "remove", RAE], {
+      cli: NPX,
+      env: { POLITBURO_WORKSPACE: "politburo" },
+      stdin: "yes",
+    });
+
+    expect(lost.exit).toBe(EXIT.fault);
+    expect(lost.stderr).toContain(`run ${NPX} person remove again, which finishes a removal that was cut off`);
+  });
+
   it("finishes when run again, moving nothing twice", async () => {
     removals({ moves: MOVES });
     await cli(["person", "remove", RAE], { stdin: "yes" });
