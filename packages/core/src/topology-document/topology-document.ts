@@ -60,6 +60,32 @@ export const ROLE_GRANTS_MAX = 20;
 /** The most role names in one grant's `to`. The least is 1: a grant for every role leaves `to` out. */
 export const GRANT_TO_MAX = 20;
 
+/**
+ * The send limits a topology may set, by the names its file gives them, which
+ * a document records as given (#381, step 3, the lead's ruling of 27 Dec
+ * 2026). Each is a bound of the send's limits, to which the send maps it. The
+ * minute's limit is fixed, so no topology sets it.
+ */
+export const LIMIT_NAMES = [
+  "pair_per_hour",
+  "pair_per_day",
+  "sender_per_hour",
+  "sender_per_day",
+  "mail_not_taken",
+] as const;
+
+/** One of {@link LIMIT_NAMES}. */
+export type LimitName = (typeof LIMIT_NAMES)[number];
+
+/** A limit's value: a whole number of one or more, or `none` for no limit at all. */
+export type LimitValue = number | "none";
+
+/** The limits one place in a document sets, each only where the file gives it, in {@link LIMIT_NAMES}' order. */
+export type Limits = { readonly [Name in LimitName]?: LimitValue };
+
+/** The limits a team sets, by its path. */
+export type TeamLimits = { readonly team: TeamPath; readonly limits: Limits };
+
 /** A team, with the team above it. A team at the root has no parent. */
 export type NormalisedTeam = { readonly path: TeamPath; readonly parent?: TeamPath };
 
@@ -84,6 +110,14 @@ export type NormalisedTopology = {
   readonly teams: readonly NormalisedTeam[];
   readonly positions: readonly NormalisedPosition[];
   readonly roles: readonly NormalisedRole[];
+  /** The limits the file's top level sets. Absent when it sets none. */
+  readonly limits?: Limits;
+  /**
+   * The limits each team sets, in the order of `teams`, for the teams that
+   * set any. Absent when none does. Kept apart from `teams`, so a change to a
+   * team's limits never reads as a change to the teams, which feed a charter.
+   */
+  readonly teamLimits?: readonly TeamLimits[];
 };
 
 export type TopologyIssueCode =
@@ -122,7 +156,16 @@ export type TopologyIssueCode =
   /** More than {@link ROLE_GRANTS_MAX} grants in one role. */
   | "grants_too_many"
   /** A grant's `to` with no role name, or more than {@link GRANT_TO_MAX}. */
-  | "recipient_roles_out_of_range";
+  | "recipient_roles_out_of_range"
+  /** A limit's value that is neither a whole number of one or more nor `none`. */
+  | "limit_invalid"
+  /** `sender_per_minute` in `limits`: the minute's limit is fixed, and no topology sets it. */
+  | "limit_fixed"
+  /**
+   * A position named `limits`, a word a team keeps for its own limits since
+   * #381's step 3: an entry there with a `role` key, which only a position has.
+   */
+  | "key_reserved";
 
 /**
  * One fault in a document, and where it is: the keys from the document's root
@@ -139,10 +182,14 @@ export type TopologyInvalid = {
 /** A position entry as the file gives it, its role already parsed. */
 export type PositionFile = { readonly role: RoleName; readonly count?: number | undefined };
 
-/** A team as the file gives it, with its sub-teams and its positions apart. */
+/** The limits one place in the file gives, each value already checked. */
+export type LimitsFile = { readonly [Name in LimitName]?: LimitValue | undefined };
+
+/** A team as the file gives it, with its sub-teams, its positions and its limits apart. */
 export type TeamFile = {
   readonly teams: Readonly<Record<string, TeamFile>>;
   readonly positions: Readonly<Record<string, PositionFile>>;
+  readonly limits?: LimitsFile | undefined;
 };
 
 /** A grant as the file gives it. */
@@ -160,14 +207,25 @@ export type TopologyFile = {
   readonly topology: TopologyName;
   readonly teams: Readonly<Record<string, TeamFile>>;
   readonly roles?: Readonly<Record<string, RoleFile>> | undefined;
+  readonly limits?: LimitsFile | undefined;
 };
 
-/** Keys inside a team that never name a position. `quota` is refused until wake gives it a meaning. */
-const RESERVED_IN_TEAM: ReadonlySet<string> = new Set(["teams", "quota"]);
+/**
+ * Keys inside a team that never name a position. `quota` is refused until
+ * wake gives it a meaning, and `limits` holds the team's limits (#381).
+ */
+const RESERVED_IN_TEAM: ReadonlySet<string> = new Set(["teams", "quota", "limits"]);
 
 /** The issue codes a value of the schema's own making reports. */
-type ValueCode = "name_invalid" | "kind_unknown" | "scope_unknown";
-const VALUE_CODES: readonly ValueCode[] = ["name_invalid", "kind_unknown", "scope_unknown"];
+type ValueCode = "name_invalid" | "kind_unknown" | "scope_unknown" | "limit_invalid" | "limit_fixed" | "key_reserved";
+const VALUE_CODES: readonly ValueCode[] = [
+  "name_invalid",
+  "kind_unknown",
+  "scope_unknown",
+  "limit_invalid",
+  "limit_fixed",
+  "key_reserved",
+];
 
 function idValue<Kind extends string>(make: IdConstructor<Kind>): z.ZodType<Id<Kind>, string> {
   return z.string().transform((input, context) => {
@@ -194,17 +252,55 @@ const positionFile: z.ZodType<PositionFile> = z.strictObject({
   count: z.int().min(1).max(POSITION_COUNT_MAX).optional(),
 });
 
-// Every key of a team other than `teams` and `quota` is a position, so the
-// team is a loose object whose other keys must each be a position entry.
+// A limit's value. One issue for every other value, so a string and a number
+// below one alike say what a limit takes.
+const limitValue: z.ZodType<LimitValue> = z.unknown().transform((input, context) => {
+  if (input === "none" || (typeof input === "number" && Number.isSafeInteger(input) && input >= 1)) return input;
+  context.issues.push({ code: "custom", input, message: "limit_invalid", params: { code: "limit_invalid" } });
+  return z.NEVER;
+});
+
+// The minute's limit, which a file may name only to be told it is fixed.
+const fixedLimit: z.ZodType<never> = z.unknown().transform((input, context) => {
+  context.issues.push({ code: "custom", input, message: "limit_fixed", params: { code: "limit_fixed" } });
+  return z.NEVER;
+});
+
+const limitsFile: z.ZodType<LimitsFile> = z
+  .strictObject({
+    pair_per_hour: limitValue.optional(),
+    pair_per_day: limitValue.optional(),
+    sender_per_hour: limitValue.optional(),
+    sender_per_day: limitValue.optional(),
+    mail_not_taken: limitValue.optional(),
+    sender_per_minute: fixedLimit.optional(),
+  })
+  .transform(({ sender_per_minute: _fixed, ...limits }) => limits);
+
+// A team's `limits`. An entry there with a `role` is a position named
+// `limits`, which a file could hold before the word was reserved, so it is
+// refused as one, at the key, rather than as limits with unknown keys.
+const teamLimitsFile: z.ZodType<LimitsFile> = z
+  .unknown()
+  .transform((input, context) => {
+    if (!isMap(input) || !Object.hasOwn(input, "role")) return input;
+    context.issues.push({ code: "custom", input, message: "key_reserved", params: { code: "key_reserved" } });
+    return z.NEVER;
+  })
+  .pipe(limitsFile);
+
+// Every key of a team other than `teams`, `quota` and `limits` is a position,
+// so the team is a loose object whose other keys must each be a position entry.
 const teamFile: z.ZodType<TeamFile> = z
   .object({
     get teams(): z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<TeamFile>>> {
       return z.record(z.string(), teamFile).optional();
     },
     quota: z.never().optional(),
+    limits: teamLimitsFile.optional(),
   })
   .catchall(positionFile)
-  .transform(({ teams, quota: _reserved, ...positions }) => ({ teams: teams ?? {}, positions }));
+  .transform(({ teams, quota: _reserved, limits, ...positions }) => ({ teams: teams ?? {}, positions, limits }));
 
 // The lengths of a role's lists are the survey's to check, so a long list
 // with a fault in it reports both.
@@ -226,6 +322,7 @@ export const topologyFile: z.ZodType<TopologyFile> = z.strictObject({
   topology: idValue(topologyName),
   teams: z.record(z.string(), teamFile),
   roles: z.record(z.string(), roleFile).optional(),
+  limits: limitsFile.optional(),
 });
 
 // Every issue code, so a stored `topology_invalid` parses back. A record over
@@ -249,6 +346,9 @@ const ISSUE_CODES: Readonly<Record<TopologyIssueCode, TopologyIssueCode>> = {
   roles_too_many: "roles_too_many",
   grants_too_many: "grants_too_many",
   recipient_roles_out_of_range: "recipient_roles_out_of_range",
+  limit_invalid: "limit_invalid",
+  limit_fixed: "limit_fixed",
+  key_reserved: "key_reserved",
 };
 
 // The schemas below read back what the core itself recorded: a normalised
@@ -277,7 +377,38 @@ const storedRoleGrant: z.ZodType<RoleGrant> = z.strictObject({
   to: z.array(storedRoleName).min(1).exactOptional(),
 });
 
-/** A normalised document as an event records it. */
+const storedLimitValue: z.ZodType<LimitValue> = z.union([z.int().min(1), z.literal("none")]);
+
+// Normalising keeps no empty set of limits, so a stored one names at least one.
+const storedLimits: z.ZodType<Limits> = z
+  .strictObject({
+    pair_per_hour: storedLimitValue.exactOptional(),
+    pair_per_day: storedLimitValue.exactOptional(),
+    sender_per_hour: storedLimitValue.exactOptional(),
+    sender_per_day: storedLimitValue.exactOptional(),
+    mail_not_taken: storedLimitValue.exactOptional(),
+  })
+  .refine((limits) => Object.keys(limits).length > 0, { message: "A stored set of limits names none" });
+
+/**
+ * A normalised document as `TopologyApplied` versions 1 to 5 recorded it,
+ * before a topology could set limits, so a key for them fails the load.
+ */
+export const storedNormalisedTopologyBeforeLimits: z.ZodType<NormalisedTopology> = z.strictObject({
+  topology: storedTopologyName,
+  teams: z.array(z.strictObject({ path: storedTeamPath, parent: storedTeamPath.exactOptional() })),
+  positions: z.array(
+    z.strictObject({
+      key: storedPositionKey,
+      team: storedTeamPath,
+      name: storedValue(positionName),
+      role: storedRoleName,
+    }),
+  ),
+  roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
+});
+
+/** A normalised document as an event records it, with the limits it sets since `TopologyApplied` version 6. */
 export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = z.strictObject({
   topology: storedTopologyName,
   teams: z.array(z.strictObject({ path: storedTeamPath, parent: storedTeamPath.exactOptional() })),
@@ -290,6 +421,11 @@ export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = z.strictO
     }),
   ),
   roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
+  limits: storedLimits.exactOptional(),
+  teamLimits: z
+    .array(z.strictObject({ team: storedTeamPath, limits: storedLimits }))
+    .min(1)
+    .exactOptional(),
 });
 
 /** An issue's code, as a stored or answered refusal gives it. */
@@ -333,10 +469,13 @@ function invalid(issues: readonly TopologyIssue[]): Result<never, TopologyInvali
 function build(file: TopologyFile): NormalisedTopology {
   const teams: NormalisedTeam[] = [];
   const positions: NormalisedPosition[] = [];
+  const teamLimits: TeamLimits[] = [];
   const visit = (children: Readonly<Record<string, TeamFile>>, parent: TeamPath | undefined): void => {
     for (const [key, team] of Object.entries(children)) {
       const path = teamPath(parent, surveyed(teamName(key)));
       teams.push(parent === undefined ? { path } : { path, parent });
+      const limits = normalisedLimits(team.limits);
+      if (limits !== undefined) teamLimits.push({ team: path, limits });
       for (const [entry, position] of Object.entries(team.positions)) {
         const name = surveyed(positionName(entry));
         for (const segment of positionSegments(name, position.count)) {
@@ -347,12 +486,26 @@ function build(file: TopologyFile): NormalisedTopology {
     }
   };
   visit(file.teams, undefined);
+  const limits = normalisedLimits(file.limits);
   return {
     topology: file.topology,
     teams: teams.sort((a, b) => compareText(a.path, b.path)),
     positions: positions.sort((a, b) => compareText(a.key, b.key)),
     roles: buildRoles(file.roles ?? {}, positions),
+    ...(limits === undefined ? {} : { limits }),
+    ...(teamLimits.length === 0 ? {} : { teamLimits: teamLimits.sort((a, b) => compareText(a.team, b.team)) }),
   };
+}
+
+// The limits a place gives, in one order whatever the file's, or absent when
+// it gives none, so an empty `limits` and none at all are the same document.
+function normalisedLimits(file: LimitsFile | undefined): Limits | undefined {
+  if (file === undefined) return undefined;
+  const given = LIMIT_NAMES.flatMap((name) => {
+    const value = file[name];
+    return value === undefined ? [] : [[name, value] as const];
+  });
+  return given.length === 0 ? undefined : Object.fromEntries(given);
 }
 
 // Every declared role, and each built-in role named by a position or by a

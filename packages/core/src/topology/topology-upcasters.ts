@@ -141,7 +141,7 @@ export function upcastTopologyAppliedV3(payload: TopologyAppliedV3Payload): Topo
  * is handed over or ended. The result has no `drainEndsBy`: the key is
  * absent, as for an apply given no limit, never a time made up for it.
  */
-export function upcastTopologyAppliedV4(payload: TopologyAppliedV4Payload): TopologyAppliedPayload {
+export function upcastTopologyAppliedV4(payload: TopologyAppliedV4Payload): TopologyAppliedV5Payload {
   return {
     version: payload.version,
     document: payload.document,
@@ -152,5 +152,29 @@ export function upcastTopologyAppliedV4(payload: TopologyAppliedV4Payload): Topo
     retired: payload.retired,
     terminated: payload.terminated,
     appliedBy: payload.appliedBy,
+  };
+}
+
+/** The payload of a version 5 apply: version 6's, from before a topology could set limits. */
+export type TopologyAppliedV5Payload = TopologyAppliedPayload;
+
+/**
+ * A version 5 apply as version 6. No apply that wrote version 5 could set
+ * limits, and its stored document was refused a key for them, so the
+ * document is version 6's as it stands: one without `limits` or
+ * `teamLimits`, whose positions the send holds to the defaults.
+ */
+export function upcastTopologyAppliedV5(payload: TopologyAppliedV5Payload): TopologyAppliedPayload {
+  return {
+    version: payload.version,
+    document: payload.document,
+    grants: payload.grants,
+    positions: payload.positions,
+    added: payload.added,
+    kept: payload.kept,
+    retired: payload.retired,
+    terminated: payload.terminated,
+    appliedBy: payload.appliedBy,
+    ...(payload.drainEndsBy === undefined ? {} : { drainEndsBy: payload.drainEndsBy }),
   };
 }

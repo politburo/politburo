@@ -1181,6 +1181,21 @@ describe("apply", () => {
     expect([second, ...rest]).toEqual([REFUSAL_SENTENCES.topology_invalid, ""]);
   });
 
+  it("says a position named limits is refused since a team now keeps the word for its send limits (#381, step 3)", async () => {
+    const ran = await cli([
+      "apply",
+      file("limits.yaml", "topology: build\nteams:\n  payments:\n    limits: { role: worker }\n"),
+    ]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    const [first, second] = ran.stderr.split("\n");
+    expect(first).toBe(
+      'politburo: refused: topology_invalid {"issues":[{"code":"key_reserved","path":["teams","payments","limits"]}]}',
+    );
+    expect(second).toBe(REFUSAL_SENTENCES.topology_invalid);
+    expect(second).toContain("An issue key_reserved names a position called limits");
+  });
+
   describe("reading the file", () => {
     it("reads a file of exactly the bound, and refuses one byte more before calling or reading the token", async () => {
       const head = `${YAML_TEAM}#`;

@@ -1120,7 +1120,7 @@ describe("a draining session", () => {
     const control = { kind: "control_plane" } as const;
     const applied: TopologyApplied = {
       type: "TopologyApplied",
-      v: 5,
+      v: 6,
       stream: { kind: "topology", id: "build" },
       assertedBy: control,
       occurredAt: at,

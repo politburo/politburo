@@ -20,11 +20,17 @@ import { at, command, made, type TopologyWorld, topologyWorld } from "./topology
 // read, the older ones through their upcasters, though those older files lack
 // the keys their versions did not record.
 //
-// Version 5 is what the code writes, and its fixture is written by a second
-// apply, which drains under a limit the second worker's position a session
-// holds, so it holds `drainEndsBy`, the key version 5 adds, beside `kept` and
-// `retired` with keys, and pins their shape (#297, change 4). No deployment
-// had written version 5 when the fixture was written again from this scenario.
+// Version 5's fixture was written by a second apply, which drains under a
+// limit the second worker's position a session holds, so it holds
+// `drainEndsBy`, the key version 5 adds, beside `kept` and `retired` with
+// keys (#297, change 4). It is only reopened now, and loads through its
+// upcaster as an apply whose document sets no limits.
+//
+// Version 6 is what the code writes, and its fixture is written by the same
+// second apply, its document now setting limits at its top and in two teams,
+// a team at the root and one below it, so the fixture holds `limits` and
+// `teamLimits`, the keys version 6 adds to the document, and pins their shape
+// (#381, step 3).
 
 const BUILD = made(topologyName("build"));
 
@@ -74,7 +80,11 @@ async function firstApply(): Promise<void> {
   if (event?.type !== "TopologyApplied") throw new Error("Expected the apply to record TopologyApplied first");
 }
 
-/** The second apply's event: one worker fewer, the position of the one dropped held by a session, drained under a limit. */
+/**
+ * The second apply's event: one worker fewer, the position of the one dropped
+ * held by a session, drained under a limit, and limits set at the document's
+ * top and in two of its teams.
+ */
 async function writtenByThisVersion(): Promise<StoredEvent> {
   await firstApply();
   const position = made(positionId("position-4"));
@@ -106,10 +116,23 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 const KEYS = ["payments/api/reviewer", "payments/lead", "payments/workers-1", "payments/workers-2"];
-/** The document applied again: one worker, so the second worker's key is removed. */
+/**
+ * The document applied again: one worker, so the second worker's key is
+ * removed, and limits, given out of their order and with a team's last, so
+ * the document's own order shows. A `limits` key in a team is the team's
+ * limits, never a position.
+ */
 const SHRUNK = {
   ...DOCUMENT,
-  teams: { payments: { ...DOCUMENT.teams.payments, workers: { role: "worker", count: 1 } } },
+  limits: { sender_per_day: "none", pair_per_hour: 60 },
+  teams: {
+    payments: {
+      ...DOCUMENT.teams.payments,
+      workers: { role: "worker", count: 1 },
+      teams: { api: { reviewer: { role: "reviewer" }, limits: { pair_per_day: 1000 } } },
+      limits: { mail_not_taken: 20 },
+    },
+  },
 };
 const POSITIONS = KEYS.map((key, index) => ({ key, id: `position-${index + 1}` }));
 
@@ -233,15 +256,7 @@ describe("the stored TopologyApplied v4", () => {
 });
 
 describe("the stored TopologyApplied v5", () => {
-  // While v5 is the version the code writes. When v6 arrives, this test moves
-  // to the v6 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-
-    expect(eventFixture(written)).toEqual(written);
-  });
-
-  it("reopens after the first apply: it appends unchanged but for its sequence, and loads into the state it records, with the last instant its drains may run", async () => {
+  it("reopens after the first apply: it appends unchanged but for its sequence, and loads through its upcaster into the state it records, with the last instant its drains may run and no limits", async () => {
     const fixture = readEventFixture("TopologyApplied", 5);
     await firstApply();
     const given = await world.log();
@@ -256,6 +271,12 @@ describe("the stored TopologyApplied v5", () => {
     expect(fixture.payload.drainEndsBy).toBe(APPLIED_AGAIN_AT + DRAIN_LIMIT);
     const { state } = (await world.load(BUILD)).model;
     expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [first] });
+    expect(state.status === "applied" && Object.keys(state.document)).toEqual([
+      "topology",
+      "teams",
+      "positions",
+      "roles",
+    ]);
     expect(
       state.status === "applied" && [
         state.positions,
@@ -273,5 +294,42 @@ describe("the stored TopologyApplied v5", () => {
       [],
       APPLIED_AGAIN_AT + DRAIN_LIMIT,
     ]);
+  });
+});
+
+describe("the stored TopologyApplied v6", () => {
+  // While v6 is the version the code writes. When v7 arrives, this test moves
+  // to the v7 fixture, and this one is only reopened.
+  it("is what the code writes now, field for field", async () => {
+    const written = await writtenByThisVersion();
+
+    expect(eventFixture(written)).toEqual(written);
+  });
+
+  it("reopens after the first apply: it appends unchanged but for its sequence, and loads into the state it records, with the limits its file set as the file names them", async () => {
+    const fixture = readEventFixture("TopologyApplied", 6);
+    await firstApply();
+    const given = await world.log();
+    const before = given.length;
+    const first = given.find(({ type }) => type === "TopologyApplied")?.payload;
+
+    const log = await reopen(fixture);
+    expect(log.slice(before)).toEqual([{ ...fixture, sequence: fixture.sequence - 1 }]);
+    expect(fixture.streamVersion).toBe(2);
+    const { state } = (await world.load(BUILD)).model;
+    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [first] });
+    // In the order the document keeps, whatever the file's: limits by name, teams by path.
+    expect(state.status === "applied" && [state.document.limits, state.document.teamLimits]).toEqual([
+      { pair_per_hour: 60, sender_per_day: "none" },
+      [
+        { team: "payments", limits: { mail_not_taken: 20 } },
+        { team: "payments/api", limits: { pair_per_day: 1000 } },
+      ],
+    ]);
+    // Kept apart from the teams, which feed a charter, so the teams are those version 5 recorded.
+    expect(readEventFixture("TopologyApplied", 5).payload).toMatchObject({
+      document: { teams: state.status === "applied" ? state.document.teams : [] },
+    });
+    expect(state.status === "applied" && state.drainEndsBy).toBe(APPLIED_AGAIN_AT + DRAIN_LIMIT);
   });
 });
