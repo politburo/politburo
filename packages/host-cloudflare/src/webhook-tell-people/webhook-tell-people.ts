@@ -1,4 +1,5 @@
 import { type Secret, silentTellPeople, type Telling, type TellPeople } from "@politburo/core";
+import { chatText } from "../chat-text/chat-text.ts";
 import type { WorkspaceId } from "../workspace-id/workspace-id.ts";
 
 /** How long a telling waits for the webhook to answer before it is refused and tried again a retry later. */
@@ -20,10 +21,12 @@ export class WebhookRefused extends Error {
  * Tells a person through a webhook: a `POST` to the deployment's address
  * whose body is the JSON `{"text": "..."}` and nothing else, since the chat
  * services the owners use take that key and have been tried with no other
- * (the owners' word on #14, step 2, change 5). The text is the core's line
- * with the workspace before it, `Politburo workspace <id>: <line>`, since the
- * core does not know its own name, or `Politburo: <line>` where the host could
- * not read the name, as an alarm the platform runs may not give it.
+ * (the owners' word on #14, step 2, change 5). The text is the telling as a
+ * chat channel shows it, written by {@link chatText} from the telling's own
+ * facts at the host's clock, and ends with the workspace and the topology,
+ * since the core does not know its workspace's name; the topology alone where
+ * the host could not read the name, as an alarm the platform runs may not
+ * give it. The core's one line of plain text is not sent (#448).
  *
  * Any answer from 200 to 299 is the telling taken; anything else, a redirect
  * included, which is not followed, refuses it, and so does no answer within
@@ -38,24 +41,27 @@ export class WebhookTellPeople implements TellPeople {
   readonly #workspace: WorkspaceId | undefined;
   readonly #fetch: WebhookFetch;
   readonly #timeoutMs: number;
+  readonly #clock: () => number;
 
   constructor(held: {
     readonly address: Secret<string>;
     readonly workspace: WorkspaceId | undefined;
     readonly fetch?: WebhookFetch;
     readonly timeoutMs?: number;
+    /** The host's clock, in milliseconds since the epoch, for the times the text gives in words. */
+    readonly clock?: () => number;
   }) {
     this.#address = held.address;
     this.#workspace = held.workspace;
     this.#fetch = held.fetch ?? ((input, init) => fetch(input, init));
     this.#timeoutMs = held.timeoutMs ?? WEBHOOK_TIMEOUT_MS;
+    this.#clock = held.clock ?? (() => Date.now());
   }
 
   async tell(telling: Telling): Promise<void> {
     const address = this.#address.reveal();
     if (!isHttpsUrl(address)) throw new WebhookRefused("The webhook address is not an https URL");
-    const from = this.#workspace === undefined ? "Politburo" : `Politburo workspace ${this.#workspace}`;
-    const body = JSON.stringify({ text: `${from}: ${telling.text}` });
+    const body = JSON.stringify({ text: chatText(telling, { workspace: this.#workspace, now: this.#clock() }) });
     let response: Response;
     try {
       response = await this.#fetch(address, {

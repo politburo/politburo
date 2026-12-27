@@ -171,7 +171,9 @@ describe("the workspace object's alarm, with a webhook set", () => {
 
     expect(posted).toHaveLength(1);
     expect(posted[0]?.[0]).toBe(ADDRESS);
-    expect(textOf(posted[0]?.[1])).toMatch(/^Politburo workspace alarm-tell: In topology build, 1 position /);
+    expect(textOf(posted[0]?.[1])).toMatch(
+      /^📬 \*1 position has mail nobody is reading\*\n.*\n`alarm-tell \/ build`$/u,
+    );
     expect(await tellMarks(stub)).toEqual([]);
   });
 
@@ -182,7 +184,7 @@ describe("the workspace object's alarm, with a webhook set", () => {
     const posted = await alarmWithWebhook(stub);
 
     expect(posted).toHaveLength(1);
-    expect(textOf(posted[0]?.[1])).toMatch(/^Politburo: In topology build, 1 position /);
+    expect(textOf(posted[0]?.[1])).toMatch(/^📬 \*1 position has mail nobody is reading\*\n.*\n`build`$/u);
     expect(await tellMarks(stub)).toEqual([]);
   });
 });
