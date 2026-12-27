@@ -430,6 +430,8 @@ describe("an install of the host's package from a registry", () => {
     expect(tarballs.some((each) => each.name === "wrangler")).toBe(true);
   });
 
+  // Under a shrinkwrap this test fails for a reason of its own: the shrinkwrap carries each package's real
+  // integrity, which the stand-in tarballs do not match, so npm ends with 1. Only the test above shows the bug.
   it("asks for nothing the registry does not hold, and runs the package's command with the package's Wrangler", () => {
     expect(
       asked.filter((each) => each.kind === "other" || !(each.name === NAME || lockedPackages().has(each.name))),
@@ -439,6 +441,7 @@ describe("an install of the host's package from a registry", () => {
     expect(installed.output).toContain(`Built ${NAME} ${VERSION} as registry-check, without deploying it.`);
   });
 
+  // Under a shrinkwrap this fails too, since that install ends before it puts anything in npx's folder.
   it("puts Wrangler where npx looks for a command, beside the package", async () => {
     const installs = join(npmCache, "_npx");
     const tops = readdirSync(installs).map((each) => join(installs, each, "node_modules"));
