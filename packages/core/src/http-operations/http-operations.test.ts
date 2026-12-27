@@ -125,6 +125,8 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "presenceOf",
   // What the host runs when the time it was asked for falls due: no client calls it.
   "runDue",
+  // The control plane's own decision, which removing a person from the deployment makes: no client asks for it.
+  "reassignRole",
 ];
 
 /**

@@ -52,7 +52,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Delivery | Delivery id, one per message and recipient | Created by a policy when its message is stored, repeating what the inbox shows; handed over, each time it is given; receipt acked and processing acked by the recipient, with the session's generation; returned by the control plane when its position's drain ends, or, for one session's mail, when a later session is bound (`DeliveryReturned`) | Acks follow the order of delivery; a processing ack needs a receipt ack from the same session, or for a person's mailbox from the same person; a position's delivery is returned only while no session acked its receipt, and one session's while that session is not done with it; a processing ack or a return ends the delivery |
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
 | Enrolment code | Code id | Issued by an owner of the position's topology, with the position, the expiry and the issuer; redeemed by the control plane at report-in, with the position. Never the code's text | Single use, before its expiry |
-| Role bindings | Topology name | Bound and unbound, each with the person, the role and who did it; the first owner bound by the control plane at the topology's first apply | One owner at least; a person holds a role once; at most 100 bindings |
+| Role bindings | Topology name | Bound and unbound, each with the person, the role and who did it; the first owner bound by the control plane at the topology's first apply; a takeover, which the control plane decides, with the role, the person it is taken from, the one it goes to and why | One owner at least; a person holds a role once; at most 100 bindings |
 | Workspace closing | One stream per workspace, since each workspace is its own log | Closed, with who closed it, a person who asked or the control plane; opened again, with the person who asked | A workspace is closed only while it is open, and opened again only while it is closed |
 
 - **The mailbox is not a model.** Each delivery is. A mailbox is a query model over delivery streams: the inbox (built 17 Dec 2026, see "Query models").
@@ -167,7 +167,7 @@ The control plane sees the outside world late and partially, through requests it
 
 | Kind of fact | Verbs | Example | What it does not claim |
 | --- | --- | --- | --- |
-| A decision about the control plane's own records | Applied, Created, Issued, Redeemed, Offered, Released, Bound, Unbound, Revoked, Retired, Returned, Closed, Opened | `SessionBound`, `SessionTokenRevoked`, `DeliveryReturned` | That the session stopped, or that no session fetched a returned message without saying so |
+| A decision about the control plane's own records | Applied, Created, Issued, Redeemed, Offered, Released, Bound, Unbound, Reassigned, Revoked, Retired, Returned, Closed, Opened | `SessionBound`, `SessionTokenRevoked`, `DeliveryReturned` | That the session stopped, or that no session fetched a returned message without saying so |
 | A request sent outward | Requested, then Accepted or Rejected by the reply | `RoutineFireRequested`, `RoutineFireAccepted` | That a session started |
 | Something a party said | Reported, Acked, Declared | `ModelReported`, `ReceiptAcked`, `ProcessingAcked` | That the report is true, or the work was done |
 | Something handed over | Stored, HandedOver | `MessageStored`, `DeliveryHandedOver` | That it was received or read |

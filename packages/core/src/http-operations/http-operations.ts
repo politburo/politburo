@@ -701,6 +701,9 @@ function bindingFrom(outcome: readonly StoredEvent[]): RoleBindingAnswer {
   if (first?.stream.kind !== RoleBindings.streamKind)
     throw new Error("A role binding stored an outcome that does not open with its own event");
   const event = parseEvent(RoleBindings, first);
+  // Only a binding or an unbinding stores an outcome a route answers; a
+  // takeover is the control plane's, and no route takes it.
+  if (event.type === "RoleReassigned") throw new Error("A role binding stored an outcome that opens with a takeover");
   return { topology: event.stream.id, person: event.payload.person, role: event.payload.role };
 }
 

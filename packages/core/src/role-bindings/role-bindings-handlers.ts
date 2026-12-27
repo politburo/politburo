@@ -3,8 +3,11 @@ import { parseEvent } from "../model/model.ts";
 import { err, ok } from "../result/result.ts";
 import {
   type BindRole,
+  type ReassignError,
+  type ReassignRole,
   RoleBindings,
   type RoleBindingsError,
+  reassignError,
   roleBindingsError,
   type UnbindRole,
 } from "./role-bindings.ts";
@@ -57,5 +60,24 @@ export const unbindRole: Handler<UnbindRole, RoleBindingsError> = {
     if (ownRoleTaken) return ok(undefined);
     const { model } = await models.load(RoleBindings, command.topology);
     return model.holds(command.unboundBy.id, "owner") ? ok(undefined) : err({ code: "role_binding_not_owner" });
+  },
+};
+
+// The control plane's own takeover, issued once it judged who no longer
+// counts, so no caller's standing is judged, on the first try or a retry.
+export const reassignRole: Handler<ReassignRole, ReassignError> = {
+  name: "ReassignRole",
+  error: reassignError,
+  streams: (command) => ({
+    reads: [RoleBindings.stream(command.topology)],
+    writes: [RoleBindings.stream(command.topology)],
+  }),
+  async decide(models, command, context) {
+    const { model } = await models.load(RoleBindings, command.topology);
+    return model.reassign(command, context);
+  },
+  async judgeRetry(_models, command, earlier) {
+    sameCommandRetried({ handler: "ReassignRole", command }, earlier, (event) => event.stream.id === command.topology);
+    return ok(undefined);
   },
 };
