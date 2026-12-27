@@ -360,7 +360,7 @@ export const REPORT_IN_SENTENCES: OwnSentences<"report_in", "position_draining" 
  * as a caller they do not take: no bug, and no version to check (the second
  * review of PR #468).
  */
-export const WORKSPACE_SENTENCES: Readonly<Record<"caller_not_allowed", string>> = {
+export const WORKSPACE_SENTENCES: OwnSentences<"close_workspace" | "open_workspace", "caller_not_allowed"> = {
   caller_not_allowed:
     "Only the deployment's owner closes or opens a workspace, with the deployment's owner token: a topology's owner, or any other person, cannot. Ask the deployment's owner to do it.",
 };

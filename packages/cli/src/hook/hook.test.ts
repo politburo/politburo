@@ -4364,12 +4364,46 @@ describe("a home that keeps several positions, none named", () => {
       `${JSON.stringify({ ...JSON.parse(readFileSync(stopFile, "utf8")), code: "workspace_closed" })}\n`,
     );
 
-    const closedLine = `politburo: position ${tester.position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${CLI} join --again --position ${tester.position}, which comes back as it, with its mail. The positions this session holds in the same workspace are closed with it, and each is told so at its next call.\n`;
+    const closedLine = `politburo: position ${tester.position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${CLI} join --again --position ${tester.position}, which comes back as it, with its mail.\n`;
     const started = await start(home, "session-a");
 
     expect(started.exit).toBe(EXIT.ok);
     expect(started.stdout.slice(0, closedLine.length)).toBe(closedLine);
     expect(started.stdout).not.toContain("replaced");
+  });
+
+  it("calls no position closed that join --again took back once the workspace opened (the second review of PR #468)", async () => {
+    const { enrol } = await workspace(TRIO);
+    const home = join(root, "trio");
+    const joined: { readonly position: string; readonly stdout: string }[] = [];
+    for (const key of ["payments/lead", "payments/worker", "payments/tester"]) {
+      const each = await enrol(key, home);
+      expect((await toolUseAs(home, bashCall("session-a", each.stdout))).exit).toBe(EXIT.ok);
+      joined.push(each);
+      now += 1_000;
+    }
+    const [lead, worker, tester] = joined;
+    if (lead === undefined || worker === undefined || tester === undefined) throw new Error("Three positions");
+    // The closing stopped all three; the server here was never closed, so it answers as one opened again.
+    for (const { position } of joined) {
+      const state = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8"));
+      writeFileSync(
+        join(home, "sessions", "acme", `${position}.stop.json`),
+        `${JSON.stringify({ format: state.format, server: state.server, workspace: state.workspace, position, generation: state.generation, code: "workspace_closed" })}\n`,
+      );
+    }
+    const again = await cli(home, ["join", "--again", "--position", lead.position]);
+    expect(again.exit).toBe(EXIT.ok);
+    await toolUseAs(home, bashCall("session-a", again.stdout));
+    now += 1_000;
+
+    const after = await toolUseAs(home, bashCall("session-a", "anything"));
+
+    const told = `${after.stdout}${after.stderr}`;
+    expect(told).toContain(`position ${worker.position} in this home is stopped`);
+    expect(told).toContain(`position ${tester.position} in this home is stopped`);
+    expect(told).not.toContain(`position ${lead.position} in this home is stopped`);
+    expect(told).not.toContain("closed with it");
   });
 
   it("tells a session that lost one position that its listener for the other is gone, and still names that one as held (#255)", async () => {

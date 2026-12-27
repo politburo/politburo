@@ -8,6 +8,7 @@ import {
   REPORT_IN_AGAIN,
   REPORT_IN_SENTENCES,
   reportInAgainAs,
+  WORKSPACE_SENTENCES,
 } from "./refusal.ts";
 
 const AGAIN =
@@ -42,7 +43,13 @@ describe("the advice to report in again", () => {
 
 describe("the commands a sentence names, in the form the CLI was run (#373)", () => {
   const NPX = "npx -y @politburo/cli@1.2.3";
-  const TABLES = { REFUSAL_SENTENCES, PERSON_SENTENCES, REPORT_IN_SENTENCES, ISSUE_CODE_SENTENCES };
+  const TABLES = {
+    REFUSAL_SENTENCES,
+    PERSON_SENTENCES,
+    REPORT_IN_SENTENCES,
+    ISSUE_CODE_SENTENCES,
+    WORKSPACE_SENTENCES,
+  };
   const every = Object.entries(TABLES).flatMap(([table, sentences]) =>
     Object.entries(sentences).map(([code, sentence]) => ({ at: `${table}.${code}`, sentence })),
   );

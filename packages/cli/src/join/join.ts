@@ -42,7 +42,8 @@ import { visibleLine } from "../visible/visible.ts";
 // charter, and how to print all of it again, since a session that joined
 // without the kit's hooks is told nothing on its own after a compaction or a
 // restart. `join --again` is that reprint, from what was kept, without a
-// call. Nothing it prints holds the invite or any part of it, nor a token.
+// call but for a session whose workspace was closed, which asks the server
+// once whether it is open again (#455). Nothing it prints holds the invite or any part of it, nor a token.
 // Every command it prints names the session's position, since several
 // sessions of one workspace can be kept in one home, and a command that names
 // none would then not know which to act as.

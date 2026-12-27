@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -2574,6 +2575,30 @@ describe("join --again after the workspace was closed (#455)", () => {
     expect(again.stdout).toContain("Politburo: this session was replaced (session_replaced)");
     expect(JSON.parse(readFileSync(stopFile(lead), "utf8"))).toMatchObject({ code: "session_replaced" });
   });
+
+  // Root writes through any mode, so only a run that is not root can see the folder refuse.
+  it.skipIf(process.getuid?.() === 0)(
+    "ends with 4 and keeps the stop when the closing's stop cannot be taken away (the second review of PR #468)",
+    async () => {
+      const { lead, open } = await closedWorkspace();
+      expect((await cli(["listen", "--position", lead])).exit).toBe(EXIT.stop);
+      await open();
+      const folder = join(home, "sessions", "acme");
+      chmodSync(folder, 0o555);
+      let again: Awaited<ReturnType<typeof cli>>;
+      try {
+        again = await cli(["join", "--again", "--position", lead]);
+      } finally {
+        chmodSync(folder, 0o755);
+      }
+
+      expect([again.exit, again.stdout]).toEqual([EXIT.fault, ""]);
+      expect(again.stderr).toBe(
+        `politburo: the workspace is open again, but the stop kept for its closing could not be taken away from ${stopFile(lead)} (EACCES), so it is still kept and this session's hooks still say the workspace is closed: remove it and run this again.\n`,
+      );
+      expect(existsSync(stopFile(lead))).toBe(true);
+    },
+  );
 
   it("says the stop the server gave, not the file's, when that stop cannot be kept (the second review of PR #468)", async () => {
     const { lead, invite, open } = await closedWorkspace();

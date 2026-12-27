@@ -859,11 +859,10 @@ function lostLines(lost: Lost, cli: string): string {
     .map(({ position }) => {
       if (lost.closed.includes(position)) {
         const head = `politburo: position ${position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${cli} join --again --position ${position}, which comes back as it, with its mail.`;
-        // A closing stops the whole workspace, so the positions still held there are closed too and only have
-        // made no call yet: the session is not sent to carry on as them (the second review of PR #468).
-        return carryOn === undefined
-          ? `${head}\n`
-          : `${head} The positions this session holds in the same workspace are closed with it, and each is told so at its next call.\n`;
+        // Nothing of the positions still held: while the workspace is closed they are closed too, so carrying on
+        // as them is untrue, and once it is open the one join --again took back works, so calling it closed is
+        // untrue, and the stop is kept until each runs join --again (the second review of PR #468, both rounds).
+        return `${head}\n`;
       }
       const why = lost.retired.includes(position)
         ? "it is retired, by an apply or the end of its drain, and no session holds it again"
