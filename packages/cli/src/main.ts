@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { createInterface } from "node:readline";
 import { buffer } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -109,6 +110,19 @@ switch (launch.kind) {
         env: process.env,
         stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,
+        ask: (question) =>
+          new Promise((resolve) => {
+            const reader = createInterface({ input: process.stdin, output: process.stderr });
+            let answer: string | undefined;
+            reader.once("line", (line) => {
+              answer = line;
+              reader.close();
+            });
+            // An interrupt at the question closes it unanswered, which confirms nothing.
+            reader.once("SIGINT", () => reader.close());
+            reader.once("close", () => resolve(answer));
+            process.stderr.write(question);
+          }),
         stdout: (written) => process.stdout.write(written),
         print: (written) => {
           if (!printing) {

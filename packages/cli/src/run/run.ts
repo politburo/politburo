@@ -23,6 +23,7 @@ import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
 import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
+import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
 
@@ -529,6 +530,21 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["workspace"],
+    text: `  workspace close
+            Stop every session in the workspace, for the deployment's
+            owner token alone: each is refused, and told to stop, until
+            the workspace is opened. It takes nothing away, no binding,
+            code or mail. It lists first what it will stop, and closes
+            only when you type yes at the terminal or give --yes.
+              --yes                Close without asking.
+  workspace open
+            Let the sessions of a closed workspace come back. It wakes
+            nobody and changes no role: a stopped session comes back
+            when it runs join --again.
+`,
+  },
+  {
     commands: ["positions"],
     text: `  positions --as-person
             List every position of a topology, one line each, as a
@@ -788,6 +804,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   positions: { calls: "server", run: positions, options: POSITIONS_OPTIONS, caller: "session" },
   "hand-over": { calls: "server", run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
   "end-drain": { calls: "server", run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
+  workspace: { calls: "server", run: workspace, options: WORKSPACE_OPTIONS, caller: "person" },
   hook: { calls: "nothing", run: hook, options: HOOK_OPTIONS, caller: "harness" },
   // init writes an allow rule for each session command, and names the person's it never allows, so it is given both from this table.
   init: {

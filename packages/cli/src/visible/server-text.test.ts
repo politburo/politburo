@@ -432,6 +432,12 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
   },
   // The list prints the most of the deployment's text; add's one line of it, the name, is walked in its own tests.
   person: (under) => under(() => asAda(["person", "list"])),
+  // Close lists the positions it stops, from the server's words, before it closes.
+  workspace: async (under) => {
+    await enrolled();
+    server.world("acme").host.identity.ownDeployment(ADA_TOKEN);
+    return under(() => asAda(["workspace", "close", "--yes"]));
+  },
 };
 
 /** A hook calls nothing, so its scenario keeps what a command took under hostile answers, then runs the hook on it. */

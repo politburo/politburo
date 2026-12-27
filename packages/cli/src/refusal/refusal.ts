@@ -47,6 +47,9 @@ type PersonOperation =
   | "unbind_role"
   | "list_positions"
   | "end_drain"
+  | "close_workspace"
+  | "open_workspace"
+  | "workspace_positions"
   | PersonMailOperation;
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
@@ -248,6 +251,9 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   role_invite_no_position:
     "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
+  workspace_already_closed:
+    "The workspace is closed already, so this changed nothing: `politburo workspace open` opens it again.",
+  workspace_already_open: "The workspace is open already, so this changed nothing.",
   // The words of this CLI, which can end the stop: an earlier one cannot, and the server's own words say only
   // what is true for every client (#455, the owners on PR #464).
   workspace_closed:

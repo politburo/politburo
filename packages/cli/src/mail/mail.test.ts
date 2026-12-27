@@ -21,7 +21,7 @@ import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
-import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
+import { inCommandForm, REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { INBOX_RECEIVES_MAX } from "./inbox.ts";
 import { SEND_SESSION_REQUEST_INVALID } from "./send.ts";
@@ -2058,12 +2058,17 @@ describe("refusals", () => {
 
       expect(sentence).toMatch(/^[A-Z][^\n]*\.$/);
       if (answer.stop === true) {
-        // A stop's sentence is printed as it is, never in the command form the
-        // CLI runs in, so it may name no command.
-        expect(sentence).not.toMatch(/\bpolitburo [a-z]/);
+        // A stop's sentence is printed in the command form the CLI runs in, as a
+        // refusal's is, since a closed workspace's names \`join --again\` (#455).
+        const npx = "npx -y @politburo/cli@1.2.3";
+        const stopped = await worker.as(["ack", "d-1"], { cli: npx });
         expect([ran.exit, ran.stderr]).toEqual([
           EXIT.stop,
           `politburo: this session must stop (${code}): ${sentence}\n`,
+        ]);
+        expect([stopped.exit, stopped.stderr]).toEqual([
+          EXIT.stop,
+          `politburo: this session must stop (${code}): ${inCommandForm(sentence, npx)}\n`,
         ]);
       } else {
         expect([ran.exit, ran.stderr]).toEqual([EXIT.refused, `politburo: refused: ${code}\n${sentence}\n`]);
