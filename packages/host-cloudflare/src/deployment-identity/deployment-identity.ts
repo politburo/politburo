@@ -1,5 +1,10 @@
 import { type Caller, type Identity, type PersonSignIn, type PersonStanding, Secret } from "@politburo/core";
-import type { DirectoryPerson, DirectoryWorkspace, NotedTopology } from "../directory-object/directory-object.ts";
+import type {
+  DirectoryPerson,
+  DirectoryWorkspace,
+  NotedTopology,
+  WorkspaceClaim,
+} from "../directory-object/directory-object.ts";
 import { afterThrow } from "../object-call/object-call.ts";
 import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
@@ -13,8 +18,23 @@ import { PersonTokenKey } from "../person-token/person-token.ts";
 export interface PeopleDirectory {
   person(id: string): Promise<DirectoryPerson | undefined>;
   workspace(name: string): Promise<DirectoryWorkspace | undefined>;
-  noteWorkspace(name: string, topology: NotedTopology): Promise<void>;
+  noteWorkspace(name: string, topology: NotedTopology, now?: number): Promise<void>;
+  claimWorkspace(given: {
+    readonly name: string;
+    readonly person: string;
+    readonly claimId: string;
+    readonly topology: NotedTopology;
+    readonly now: number;
+  }): Promise<WorkspaceClaim>;
 }
+
+/**
+ * What {@link DeploymentIdentity.claim} gives the workspace's object (#470
+ * part 5): nobody, where the request carries no person token the directory
+ * holds at its generation, or the directory's answer to the person's claim,
+ * with the person's id.
+ */
+export type ClaimAnswer = { readonly kind: "nobody" } | (WorkspaceClaim & { readonly person: string });
 
 /**
  * The routes on which the deployment owner's call waits on the directory,
@@ -62,8 +82,8 @@ export class DirectoryUnavailable extends Error {
   }
 }
 
-// The owner makes workspaces, and a person does not until the claim of
-// #470 part 5 turns it on. Who starts a topology in a workspace, and whether it may
+// The owner makes workspaces, and a person makes one only by the claim of
+// #470 part 5, in the name it holds, up to their number. Who starts a topology in a workspace, and whether it may
 // raise the limits, is its maker's, which the directory holds; the owner's
 // standing off the routes that read it, and a person's, are fixed, and on
 // a route that does not read it nothing judges whether the limits are raised.
@@ -142,6 +162,7 @@ export class DeploymentIdentity implements Identity {
   readonly #standingUnknown: (error: unknown) => void;
   readonly #workspace: string;
   readonly #topology: NotedTopology;
+  readonly #now: number | undefined;
 
   constructor(given: {
     readonly owner: OwnerIdentity;
@@ -168,6 +189,12 @@ export class DeploymentIdentity implements Identity {
     readonly workspace: string;
     /** Whether the workspace's own storage holds a topology applied, read before the call, which the note carries. */
     readonly topology: NotedTopology;
+    /**
+     * The call's time, which a note of a workspace with no topology carries,
+     * so the deployment owner's note renews their row's time as a claim does
+     * (#470 part 5). Absent, a note writes no time.
+     */
+    readonly now?: number;
   }) {
     this.#owner = given.owner;
     this.#ownerPersonId = given.ownerPersonId;
@@ -178,44 +205,88 @@ export class DeploymentIdentity implements Identity {
     this.#standingUnknown = given.standingUnknown;
     this.#workspace = given.workspace;
     this.#topology = given.topology;
+    this.#now = given.now;
   }
 
   async identify(request: Request): Promise<Caller> {
     const route = routeOf(request);
     const owner = await this.#owner.identify(request);
     if (owner.kind === "person") {
+      // Where no topology is applied, the note comes first, so a claim of
+      // another person's that has lapsed is taken over before the standing
+      // reads whose the workspace is (#470 part 5); elsewhere it is the last
+      // thing asked before the core, as it always was.
+      if (this.#topology === "none") await this.#note(route, "owner");
       const standing = await this.#ownerStanding(route);
-      await this.#note(route, "owner");
+      if (this.#topology === "applied") await this.#note(route, "owner");
       return { kind: "person", id: owner.id, standing };
     }
-    const presented = PERSON.exec(request.headers.get("authorization") ?? "")?.groups?.token;
-    const directory = this.#directory;
-    if (presented === undefined || directory === undefined) return NOBODY;
-    const secret = this.#deploymentSecret;
-    if (secret === undefined) {
-      throw new Error("The deployment has no DEPLOYMENT_SECRET: no person token can be checked");
-    }
-    const subject = await (await PersonTokenKey.derive(secret)).verify(new Secret(presented));
-    if (subject === undefined || subject.person === this.#ownerPersonId) return NOBODY;
-    const held = await this.#ask((asked) => asked.person(subject.person));
-    if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
+    const found = await this.#heldPerson(request);
+    if (found === undefined) return NOBODY;
+    const { subject, held } = found;
     await this.#note(route, "person");
-    // No person has the standing to make workspaces yet, whatever their
-    // number (#470 part 4). The core answers one who has it as known in
-    // every workspace, so a number above 0 would let a person holding no
-    // role tell a workspace that exists from a name nobody opened. The claim
-    // of part 5, which lets their first apply through, turns it on.
     if (route === undefined || !BOUNDED_ROUTES.has(route)) {
       return { kind: "person", id: subject.person, standing: PERSON_STANDING };
     }
     const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
+    // The standing to make workspaces is given only in the workspace whose
+    // name the person's claim holds (#470 part 5), with a number above 0.
+    // The core answers one who has it as known, so given in every workspace
+    // it would let a person holding no role tell a workspace that exists
+    // from a name nobody opened (the second review of PR #477).
+    const makesWorkspaces = held.workspaces > 0 && maker === subject.person ? "yes" : "no";
     const startsTopology = route === "apply_topology" && maker === subject.person ? "yes" : "no";
     const raisesLimits = await this.#raisesLimits(maker);
     return {
       kind: "person",
       id: subject.person,
-      standing: { ...PERSON_STANDING, startsTopology, raisesLimits },
+      standing: { ...PERSON_STANDING, makesWorkspaces, startsTopology, raisesLimits },
     };
+  }
+
+  /**
+   * Claims this workspace's name for the person whose token the request
+   * carries, before their first apply where nobody opened it (#470 part 5),
+   * checking the token as {@link identify} does: nobody for a request with
+   * no person token the directory holds at its generation, the owner token
+   * included, which needs no claim. The directory decides the rest in one
+   * call, under `claimId`, at `now`. It asks the directory as every
+   * question does, so one that cannot answer throws
+   * {@link DirectoryUnavailable} and the apply waits.
+   */
+  async claim(request: Request, given: { readonly claimId: string; readonly now: number }): Promise<ClaimAnswer> {
+    const found = await this.#heldPerson(request);
+    if (found === undefined) return { kind: "nobody" };
+    const person = found.subject.person;
+    const answer = await this.#ask((asked) =>
+      asked.claimWorkspace({
+        name: this.#workspace,
+        person,
+        claimId: given.claimId,
+        topology: this.#topology,
+        now: given.now,
+      }),
+    );
+    return { ...answer, person };
+  }
+
+  // The person a request's token names, where it is a person token signed
+  // under the deployment's key, not for the owner's id, whose person the
+  // directory holds, not removed, at the token's generation.
+  async #heldPerson(
+    request: Request,
+  ): Promise<{ readonly subject: { readonly person: string }; readonly held: DirectoryPerson } | undefined> {
+    const presented = PERSON.exec(request.headers.get("authorization") ?? "")?.groups?.token;
+    if (presented === undefined || this.#directory === undefined) return undefined;
+    const secret = this.#deploymentSecret;
+    if (secret === undefined) {
+      throw new Error("The deployment has no DEPLOYMENT_SECRET: no person token can be checked");
+    }
+    const subject = await (await PersonTokenKey.derive(secret)).verify(new Secret(presented));
+    if (subject === undefined || subject.person === this.#ownerPersonId) return undefined;
+    const held = await this.#ask((asked) => asked.person(subject.person));
+    if (held === undefined || held.removed || held.generation !== subject.generation) return undefined;
+    return { subject, held };
   }
 
   /**
@@ -277,7 +348,7 @@ export class DeploymentIdentity implements Identity {
   async #note(route: string | undefined, caller: "owner" | "person"): Promise<void> {
     if (this.#directory === undefined || route === undefined || !NOTED_ROUTES.has(route)) return;
     try {
-      await this.#ask((asked) => asked.noteWorkspace(this.#workspace, this.#topology));
+      await this.#ask((asked) => asked.noteWorkspace(this.#workspace, this.#topology, this.#now));
     } catch (error) {
       if (!(error instanceof DirectoryUnavailable && caller === "owner" && route === "apply_topology")) throw error;
       this.#noteMissed(error);

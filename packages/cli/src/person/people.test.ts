@@ -24,7 +24,7 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import { visibleLine } from "../visible/visible.ts";
-import { KEPT_FOR_LATER, PEOPLE_SENTENCES } from "./people.ts";
+import { ALLOWANCE_MEANING, PEOPLE_SENTENCES } from "./people.ts";
 
 // `person add`, `person list` and `person renew` against the deployment's own
 // routes, which the loopback server does not serve: each test's interception
@@ -1199,10 +1199,10 @@ describe("person renew", () => {
   });
 });
 
-describe("a person's allowance (#470 part 4)", () => {
+describe("a person's allowance (#470 parts 4 and 5)", () => {
   const BEA = "p-00000000-0000-4000-8000-000000000001";
 
-  it("adds a person with an allowance, sends it as given, and says it is kept for later", async () => {
+  it("adds a person with an allowance, sends it as given, and says what it means", async () => {
     const { allowances } = directory();
 
     const ran = await cli(["person", "add", "--workspaces", "3", "--raise-limits", "yes", "Bea"]);
@@ -1222,7 +1222,7 @@ describe("a person's allowance (#470 part 4)", () => {
       ran.stdout.endsWith(
         [
           "This run was sent with 3 workspaces of their own, and raising the limits in them: yes. person list shows their allowance as it is now.",
-          KEPT_FOR_LATER,
+          ALLOWANCE_MEANING,
           "",
         ].join("\n"),
       ),
@@ -1352,7 +1352,7 @@ describe("a person's allowance (#470 part 4)", () => {
     );
   });
 
-  it("sets a person's allowance, changing only what it names, and says it is kept for later", async () => {
+  it("sets a person's allowance, changing only what it names, and says what it means", async () => {
     const { allowances } = directory();
     await cli(["person", "add", "--workspaces", "2", "--raise-limits", "yes", "Bea"]);
 
@@ -1369,7 +1369,7 @@ describe("a person's allowance (#470 part 4)", () => {
       [
         `Set the allowance of Bea, person ${BEA}.`,
         "Their allowance: 5 workspaces of their own, and raising the limits in them: yes.",
-        KEPT_FOR_LATER,
+        ALLOWANCE_MEANING,
         "",
       ].join("\n"),
     );
@@ -1403,7 +1403,7 @@ describe("a person's allowance (#470 part 4)", () => {
       [
         `That --command-id set the allowance of Bea, person ${BEA}, before, and a later person allow changed it since, so this run changed nothing. It now holds:`,
         "Their allowance: 0 workspaces of their own, and raising the limits in them: yes.",
-        KEPT_FOR_LATER,
+        ALLOWANCE_MEANING,
         "",
       ].join("\n"),
     );
@@ -1498,7 +1498,7 @@ describe("a person's allowance (#470 part 4)", () => {
     expect(ran.stderr).toContain("from before person allow");
   });
 
-  it("lists each person's allowance as kept for later, with how many workspaces they made", async () => {
+  it("lists each person's allowance with how many workspaces they made", async () => {
     interceptions.push((seen) =>
       seen.path === "/d/v1/list_people"
         ? answer(200, {
@@ -1523,9 +1523,9 @@ describe("a person's allowance (#470 part 4)", () => {
 
     expect(ran.stdout).toBe(
       [
-        `${BEA} Bea: made 1; kept for later, 3 workspaces and raising the limits yes`,
-        "p-00000000-0000-4000-8000-000000000002 Cy (removed): made 0; kept for later, 1 workspace and raising the limits no",
-        KEPT_FOR_LATER,
+        `${BEA} Bea: made 1 of 3 workspaces, raising the limits yes`,
+        "p-00000000-0000-4000-8000-000000000002 Cy (removed): made 0 of 1 workspace, raising the limits no",
+        ALLOWANCE_MEANING,
         "",
         "Workspaces others made:",
         `  bea-work made by ${BEA}, open: did not answer`,
@@ -1534,18 +1534,18 @@ describe("a person's allowance (#470 part 4)", () => {
     );
   });
 
-  it("says nothing any person may do now, in what person add, person allow and person list print", async () => {
+  it("says how a person makes a workspace, in what person add, person allow and person list print, and what an older server does (#470 part 5)", async () => {
     directory();
     const added = await cli(["person", "add", "--workspaces", "3", "--raise-limits", "yes", "Bea"]);
     const allowed = await cli(["person", "allow", "--workspaces", "4", BEA]);
     const listed = await cli(["person", "list"]);
 
     for (const ran of [added, allowed, listed]) {
-      expect(ran.stdout).toContain(KEPT_FOR_LATER);
-      // What it says of the deployment's owner aside, nothing says what a person may do.
-      expect(ran.stdout.replaceAll(KEPT_FOR_LATER, "")).not.toMatch(/may (now )?make|can (now )?make|may raise/i);
+      expect(ran.stdout).toContain(ALLOWANCE_MEANING);
+      expect(ran.stdout).not.toMatch(/kept for later/i);
     }
-    expect(KEPT_FOR_LATER).toContain("only the deployment's owner can make a workspace yet");
+    expect(ALLOWANCE_MEANING).toContain("applying a topology in a name no one has opened");
+    expect(ALLOWANCE_MEANING).toContain("A server from before #470 part 5 lets only the deployment's owner make one.");
   });
 
   it("is refused by person list, person renew and person remove, which set no allowance", async () => {

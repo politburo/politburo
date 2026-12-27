@@ -21,6 +21,7 @@ import {
   type TellPeople,
   topologyApplied,
   unavailableRunner,
+  unreachable,
   type WorkspaceMaker,
   type WorkspaceRemoval,
 } from "@politburo/core";
@@ -33,7 +34,14 @@ import {
 import { DIRECTORY_NAME, type NotedTopology } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { holdLimit } from "../hold-limit/hold-limit.ts";
-import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
+import {
+  claimRefused,
+  faultResponse,
+  logFault,
+  logNotice,
+  routeUnknown,
+  unavailableResponse,
+} from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { logPassedOver } from "../passed-over/passed-over.ts";
@@ -137,8 +145,11 @@ export class WorkspaceObject extends DurableObject {
       // Read first, so a bad value from the Worker faults before any work.
       const spent = waitSpent(request.headers);
       const route = routeOf(request);
-      const topology = await this.#topology(request, route);
-      if (topology === "unknown_here") return routeUnknown();
+      const found = await this.#topology(request, route);
+      if (found === "unknown_here") return routeUnknown();
+      const claim = found === "claim" ? await this.#claim(request, workspace) : undefined;
+      if (claim instanceof Response) return claim;
+      const topology = found === "claim" ? "none" : found;
       const host = this.#hostFor(workspace, topology);
       await openWorkspace(this.storage, { at: callContext().now });
       const response = await holdReceive({
@@ -150,7 +161,9 @@ export class WorkspaceObject extends DurableObject {
         signal: request.signal,
       });
       if (route === "apply_topology" && response.status === 200) {
-        await this.#markOpened(workspace);
+        await this.#markOpened(workspace, claim?.person);
+      } else if (claim?.kind === "claimed") {
+        await this.#releaseClaim(workspace, claim.claimId);
       }
       return response;
     } catch (error) {
@@ -335,13 +348,14 @@ export class WorkspaceObject extends DurableObject {
   // What the request finds of the workspace, read without the directory and
   // without writing. Where the deployment has a directory, a workspace is
   // there once a topology was applied in it (#420 part 3c), and before that
-  // only the owner's apply reaches it: every other request is unknown here,
-  // the owner's on any other route included. Where it has none, a workspace
+  // only an apply reaches it: the owner's goes on, and anyone else's is a
+  // claim of the name, which the directory judges (#470 part 5); every
+  // other request is unknown here, the owner's on any other route included. Where it has none, a workspace
   // is there once its database holds a table, as before there was one, and
   // until then only the owner's request reaches it, on any route but a
   // close, an open or a look at what a close would stop, so a mistyped name
   // is not closed into being (#455).
-  async #topology(request: Request, route: string | undefined): Promise<NotedTopology | "unknown_here"> {
+  async #topology(request: Request, route: string | undefined): Promise<NotedTopology | "claim" | "unknown_here"> {
     if (this.env.DIRECTORY === undefined) {
       if (await this.#opened()) return "none";
       if (route === "close_workspace" || route === "open_workspace" || route === "workspace_positions") {
@@ -351,7 +365,65 @@ export class WorkspaceObject extends DurableObject {
     }
     if (await topologyApplied(this.storage)) return "applied";
     if (route !== "apply_topology") return "unknown_here";
-    return (await this.#owner().identify(request)).kind === "person" ? "none" : "unknown_here";
+    return (await this.#owner().identify(request)).kind === "person" ? "none" : "claim";
+  }
+
+  // Claims the name for a person's first apply where no topology is applied
+  // (#470 part 5), under a new claim id at the platform's time. A request
+  // with no person token the directory holds, and a person not allowed to
+  // make a workspace, are answered as before, `route_unknown`, so the
+  // answer says nothing of the name to anyone who could not make it; the
+  // other refusals are answered here, before the core, with nothing
+  // written. A directory that cannot answer throws, and the apply waits.
+  async #claim(
+    request: Request,
+    workspace: WorkspaceId,
+  ): Promise<Response | { readonly kind: "claimed" | "go_on"; readonly person: string; readonly claimId: string }> {
+    const claimId = crypto.randomUUID();
+    const answer = await this.#deploymentIdentity(workspace, "none").claim(request, {
+      claimId,
+      now: callContext().now,
+    });
+    switch (answer.kind) {
+      case "nobody":
+        return routeUnknown();
+      case "refused":
+        return answer.code === "not_allowed" ? routeUnknown() : claimRefused(answer.code);
+      case "claimed":
+      case "go_on":
+        return { kind: answer.kind, person: answer.person, claimId };
+      default:
+        return unreachable(answer);
+    }
+  }
+
+  // Releases a claim once the core answered its apply with anything but
+  // 200, so a refused apply does not count against its maker for the ten
+  // minutes a claim holds. One the directory cannot take now is logged,
+  // and the claim lapses at its time all the same.
+  async #releaseClaim(workspace: WorkspaceId, claimId: string): Promise<void> {
+    const { DIRECTORY } = this.env;
+    if (DIRECTORY === undefined) return;
+    try {
+      await askDirectory(
+        {
+          directory: () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+          askingAgain: (first) => this.#askingAgain(first),
+        },
+        (directory) => directory.releaseClaim({ name: workspace, claimId }),
+      );
+    } catch (error) {
+      if (!(error instanceof DirectoryUnavailable)) {
+        logFault("the workspace object's release of a claim, after an apply it was made for was refused", error);
+        return;
+      }
+      logNotice({
+        where: "the workspace object",
+        what: "the deployment's directory could not release a claim of this workspace's name; it lapses ten minutes after it was made",
+        error,
+        ending: "plain",
+      });
+    }
   }
 
   // Whether the workspace was ever opened: its database holds a table. The
@@ -368,7 +440,7 @@ export class WorkspaceObject extends DurableObject {
   // core's answer stands: the next apply answered 200 writes it, and so does
   // the next note of an apply, bind or unbind, since it says a topology is
   // applied here.
-  async #markOpened(workspace: WorkspaceId): Promise<void> {
+  async #markOpened(workspace: WorkspaceId, maker: string | undefined): Promise<void> {
     const { DIRECTORY } = this.env;
     if (DIRECTORY === undefined) return;
     try {
@@ -377,7 +449,7 @@ export class WorkspaceObject extends DurableObject {
           directory: () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
           askingAgain: (first) => this.#askingAgain(first),
         },
-        (directory) => directory.noteOpened(workspace),
+        (directory) => directory.noteOpened(workspace, maker),
       );
     } catch (error) {
       if (!(error instanceof DirectoryUnavailable)) {
@@ -427,41 +499,44 @@ export class WorkspaceObject extends DurableObject {
   // of the workspace: the same on every request, and lost with nothing when
   // the object is evicted.
   #hostFor(workspace: WorkspaceId, topology: NotedTopology): Host {
-    const { DEPLOYMENT_SECRET, DIRECTORY } = this.env;
     return {
       storage: this.storage,
       wake: this.#wake,
       notify: this.holds,
       tellPeople: this.#tellPeople(workspace),
-      identity: this.#identityFor(
-        new DeploymentIdentity({
-          owner: this.#owner(),
-          ownerPersonId: this.env.OWNER_PERSON_ID,
-          deploymentSecret: secretOf(DEPLOYMENT_SECRET),
-          directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
-          askingAgain: (first) => this.#askingAgain(first),
-          noteMissed: (error) =>
-            logNotice({
-              where: "the workspace object",
-              what: "the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
-              error,
-              ending: "plain",
-            }),
-          standingUnknown: (error) =>
-            logNotice({
-              where: "the workspace object",
-              what: "the deployment's directory could not say whether this workspace's maker may raise the limits on sending; an owner's plan or apply that raises one waits, as an apply by an owner who holds no role in that topology waits as topology_start_unknown",
-              error,
-              ending: "plain",
-            }),
-          workspace,
-          topology,
-        }),
-      ),
-      secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
+      identity: this.#identityFor(this.#deploymentIdentity(workspace, topology)),
+      secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(this.env.DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,
       providers: noProviders,
     };
+  }
+
+  #deploymentIdentity(workspace: WorkspaceId, topology: NotedTopology): DeploymentIdentity {
+    const { DEPLOYMENT_SECRET, DIRECTORY } = this.env;
+    return new DeploymentIdentity({
+      owner: this.#owner(),
+      ownerPersonId: this.env.OWNER_PERSON_ID,
+      deploymentSecret: secretOf(DEPLOYMENT_SECRET),
+      directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+      askingAgain: (first) => this.#askingAgain(first),
+      noteMissed: (error) =>
+        logNotice({
+          where: "the workspace object",
+          what: "the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
+          error,
+          ending: "plain",
+        }),
+      standingUnknown: (error) =>
+        logNotice({
+          where: "the workspace object",
+          what: "the deployment's directory could not say whether this workspace's maker may raise the limits on sending; an owner's plan or apply that raises one waits, as an apply by an owner who holds no role in that topology waits as topology_start_unknown",
+          error,
+          ending: "plain",
+        }),
+      workspace,
+      topology,
+      now: callContext().now,
+    });
   }
 }
 

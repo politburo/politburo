@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { PERSON_WORKSPACES_MAX, Secret } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersonTokenKey } from "../person-token/person-token.ts";
-import type { DirectoryObject } from "./directory-object.ts";
+import { CLAIM_HOLDS_MS, type DirectoryObject } from "./directory-object.ts";
 
 type Stub = DurableObjectStub<DirectoryObject>;
 
@@ -494,6 +494,158 @@ describe("the deployment's directory", () => {
         removed: false,
       });
     }
-    expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 5 }]);
+    expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 6 }]);
+  });
+});
+
+describe("a person's claim of a workspace's name (#470 part 5)", () => {
+  const NOW = 1_000_000_000;
+  const claim = (stub: Stub, name: string, person: string, claimId = `claim-${name}`, now = NOW) =>
+    stub.claimWorkspace({ name, person, claimId, topology: "none", now });
+  // A row of the person's elsewhere, as a claim or an opened workspace leaves it.
+  const rowOf = (stub: Stub, row: { name: string; maker: string; opened: 0 | 1; at: number; released?: 0 | 1 }) =>
+    sql(
+      stub,
+      "INSERT INTO workspaces (name, maker, opened, claim_id, claimed_at, released) VALUES (?, ?, ?, 'earlier', ?, ?)",
+      [row.name, row.maker, row.opened, row.at, row.released ?? 0],
+    );
+
+  it("claims a name nobody holds for a person allowed one, as its maker, not opened", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Ada", workspaces: 1 });
+
+    expect(await claim(stub, "ada", person.id)).toEqual({ kind: "claimed" });
+    expect(await stub.workspace("ada")).toEqual({ maker: person.id, opened: false });
+  });
+
+  it("refuses as not allowed a person it never gave, one removed, and one allowed none, writing nothing", async () => {
+    const stub = newDirectory();
+    const none = await stub.addPerson({ name: "None", workspaces: 0 });
+    const removed = await stub.addPerson({ name: "Gone", workspaces: 1 });
+    await stub.removePerson(removed.id);
+
+    const answers = [
+      await claim(stub, "w", "p-00000000-0000-4000-8000-000000000000"),
+      await claim(stub, "w", removed.id),
+      await claim(stub, "w", none.id),
+    ];
+
+    expect(answers).toEqual(Array(3).fill({ kind: "refused", code: "not_allowed" }));
+    expect(await stub.workspace("w")).toBeUndefined();
+  });
+
+  it("counts each workspace opened by the person, and each claim held, released or lapsed ones aside, at the bound and one inside it", async () => {
+    const cases = [
+      { row: { opened: 1, at: NOW - 10 * CLAIM_HOLDS_MS }, answer: "allowance_reached" },
+      { row: { opened: 0, at: NOW - CLAIM_HOLDS_MS + 1 }, answer: "allowance_reached" },
+      { row: { opened: 0, at: NOW - CLAIM_HOLDS_MS }, answer: "claimed" },
+      { row: { opened: 0, at: NOW, released: 1 }, answer: "claimed" },
+    ] as const;
+    for (const { row, answer } of cases) {
+      const stub = newDirectory();
+      const person = await stub.addPerson({ name: "Ben", workspaces: 1 });
+      await rowOf(stub, { name: "earlier", maker: person.id, ...row });
+
+      const claimed = await claim(stub, "next", person.id);
+
+      expect({ row, claimed }).toEqual({
+        row,
+        claimed: answer === "claimed" ? { kind: "claimed" } : { kind: "refused", code: answer },
+      });
+    }
+  });
+
+  it("does not count the person's own row for the same name, so a retry and a second apply go on", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Cy", workspaces: 1 });
+
+    expect(await claim(stub, "cy", person.id, "first")).toEqual({ kind: "claimed" });
+    expect(await claim(stub, "cy", person.id, "second")).toEqual({ kind: "claimed" });
+    await stub.noteOpened("cy", person.id);
+    expect(await claim(stub, "cy", person.id, "third")).toEqual({ kind: "go_on" });
+    expect(await stub.workspace("cy")).toEqual({ maker: person.id, opened: true });
+  });
+
+  it("goes on in a name the person opened, though a lowered number is reached by their others", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Di", workspaces: 1 });
+    await rowOf(stub, { name: "other", maker: person.id, opened: 1, at: NOW });
+    await rowOf(stub, { name: "own", maker: person.id, opened: 1, at: NOW });
+
+    expect(await claim(stub, "own", person.id)).toEqual({ kind: "go_on" });
+    expect(await claim(stub, "next", person.id)).toEqual({ kind: "refused", code: "allowance_reached" });
+  });
+
+  it("refuses a name another holds, by an opened workspace or a claim inside its time, and takes over one lapsed at the bound or released", async () => {
+    const cases = [
+      { row: { opened: 1, at: NOW - 10 * CLAIM_HOLDS_MS }, answer: "name_taken" },
+      { row: { opened: 0, at: NOW - CLAIM_HOLDS_MS + 1 }, answer: "name_taken" },
+      { row: { opened: 0, at: NOW - CLAIM_HOLDS_MS }, answer: "claimed" },
+      { row: { opened: 0, at: NOW, released: 1 }, answer: "claimed" },
+    ] as const;
+    for (const { row, answer } of cases) {
+      const stub = newDirectory();
+      const holder = await stub.addPerson({ name: "Holder", workspaces: 1 });
+      const other = await stub.addPerson({ name: "Other", workspaces: 1 });
+      await rowOf(stub, { name: "shared", maker: holder.id, ...row });
+
+      const claimed = await claim(stub, "shared", other.id);
+
+      expect({ row, claimed, maker: (await stub.workspace("shared"))?.maker }).toEqual({
+        row,
+        claimed: answer === "claimed" ? { kind: "claimed" } : { kind: "refused", code: answer },
+        maker: answer === "claimed" ? other.id : holder.id,
+      });
+    }
+  });
+
+  it("refuses a name the deployment's owner noted inside its time, and takes it over once that lapses", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Dee", workspaces: 1 });
+    await stub.noteWorkspace("owners", "none", NOW);
+
+    expect(await claim(stub, "owners", person.id, "c", NOW + CLAIM_HOLDS_MS - 1)).toEqual({
+      kind: "refused",
+      code: "name_taken",
+    });
+    expect(await claim(stub, "owners", person.id, "c", NOW + CLAIM_HOLDS_MS)).toEqual({ kind: "claimed" });
+  });
+
+  it("goes on, whoever asks, where the workspace holds a topology applied, marking it opened", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Eve", workspaces: 0 });
+
+    expect(
+      await stub.claimWorkspace({ name: "live", person: person.id, claimId: "c", topology: "applied", now: NOW }),
+    ).toEqual({ kind: "go_on" });
+    expect(await stub.workspace("live")).toEqual({ opened: true });
+  });
+
+  it("releases only the claim it names, and never a workspace opened", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Fay", workspaces: 1 });
+    await claim(stub, "fay", person.id, "first");
+    await claim(stub, "fay", person.id, "second");
+
+    await stub.releaseClaim({ name: "fay", claimId: "first" });
+    expect(await claim(stub, "other", person.id)).toEqual({ kind: "refused", code: "allowance_reached" });
+    await stub.releaseClaim({ name: "fay", claimId: "second" });
+    expect(await claim(stub, "other", person.id)).toEqual({ kind: "claimed" });
+
+    await stub.noteOpened("other", person.id);
+    await stub.releaseClaim({ name: "other", claimId: "claim-other" });
+    expect(await stub.workspace("other")).toEqual({ maker: person.id, opened: true });
+    expect(await claim(stub, "third", person.id)).toEqual({ kind: "refused", code: "allowance_reached" });
+  });
+
+  it("lets the owner's note take over a person's claim once it lapses, and leaves one inside its time", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Gil", workspaces: 1 });
+    await claim(stub, "gil", person.id);
+
+    await stub.noteWorkspace("gil", "none", NOW + CLAIM_HOLDS_MS - 1);
+    expect(await stub.workspace("gil")).toEqual({ maker: person.id, opened: false });
+    await stub.noteWorkspace("gil", "none", NOW + CLAIM_HOLDS_MS);
+    expect(await stub.workspace("gil")).toEqual({ opened: false });
   });
 });

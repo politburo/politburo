@@ -64,13 +64,13 @@ const SUBCOMMANDS =
   "Name what to do: person add <name>, person allow <person>, person list, person renew <person>, or person remove <person>.";
 
 /**
- * What each line that shows a person's allowance says of it: no person may
- * make a workspace yet, whatever their number, so the number and the yes or
- * no are kept for the change that lets them (#470 part 5), and none of it
- * reads as something they may do now.
+ * What each command that shows a person's allowance says of it: how a
+ * person makes a workspace and what counts against their number (#470 part
+ * 5), and that a server from before that change lets no person make one,
+ * since this CLI may call a server older than itself.
  */
-export const KEPT_FOR_LATER =
-  "Kept for later: only the deployment's owner can make a workspace yet, so neither the number nor the yes or no lets them do anything today.";
+export const ALLOWANCE_MEANING =
+  "A person makes a workspace by applying a topology in a name no one has opened, and each workspace they made counts against their number, closed ones included. A server from before #470 part 5 lets only the deployment's owner make one.";
 
 type Allowance = { readonly workspaces?: number; readonly raisesLimits?: RaisesLimits };
 
@@ -385,12 +385,12 @@ const ALLOW_SENTENCES: Readonly<Record<string, string>> = {
 
 /**
  * What person allow prints: whose allowance it is and what it now holds,
- * that it is kept for later, and, where a no is what they now hold and was
- * sent, that a yes taken back holds from the next plan or apply in a
- * workspace of theirs, since a limit already applied stays until then. Run
- * again under an earlier id after a later allow, it changes nothing and the
- * answer holds the later values, so it says so where they differ from what
- * was sent.
+ * what it means, and, where a no is what they now hold and was sent, that
+ * a yes taken back holds from the next plan or apply in a workspace of
+ * theirs, since a limit already applied stays until then. Run again under
+ * an earlier id after a later allow, it changes nothing and the answer
+ * holds the later values, so it says so where they differ from what was
+ * sent.
  */
 function allowedText(given: { readonly answer: AllowanceAnswer; readonly sent: Allowance }): string {
   const { answer, sent } = given;
@@ -402,7 +402,7 @@ function allowedText(given: { readonly answer: AllowanceAnswer; readonly sent: A
       ? `That --command-id set the allowance of ${visibleLine(answer.name)}, person ${answer.person}, before, and a later person allow changed it since, so this run changed nothing. It now holds:`
       : `Set the allowance of ${visibleLine(answer.name)}, person ${answer.person}.`,
     allowanceText(answer),
-    KEPT_FOR_LATER,
+    ALLOWANCE_MEANING,
     ...(sent.raisesLimits === "no" && answer.raisesLimits === "no"
       ? [
           "Where they had a yes, taking it back holds from the next plan or apply in a workspace they made: the limits applied there before stay until then.",
@@ -554,7 +554,7 @@ function handOver(given: {
       : [
           // What this run was sent with: an add from before may have kept none, and a person allow since may have changed it, which person list shows.
           `This run was sent with ${count(allowance.workspaces ?? 0, "workspace")} of their own, and raising the limits in them: ${allowance.raisesLimits ?? "no"}. person list shows their allowance as it is now.`,
-          KEPT_FOR_LATER,
+          ALLOWANCE_MEANING,
           "",
         ]),
   ].join("\n");
@@ -605,10 +605,10 @@ function listed(answer: ListedPeopleAnswer): string {
               // A host from before #470 part 4 sends no allowance, so none is shown.
               each.workspaces === undefined || each.raisesLimits === undefined
                 ? ""
-                : `: made ${made(each.person)}; kept for later, ${count(each.workspaces, "workspace")} and raising the limits ${each.raisesLimits}`
+                : `: made ${made(each.person)} of ${count(each.workspaces, "workspace")}, raising the limits ${each.raisesLimits}`
             }`,
         );
-  const later = answer.people.some((each) => each.workspaces !== undefined) ? [KEPT_FOR_LATER] : [];
+  const later = answer.people.some((each) => each.workspaces !== undefined) ? [ALLOWANCE_MEANING] : [];
   const workspaces =
     answer.workspaces.length === 0
       ? ["No one else has made a workspace."]

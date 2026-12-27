@@ -2,7 +2,12 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { type OperationName, PERSON_WORKSPACES_MAX, Secret } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DIRECTORY_NAME, type DirectoryObject, type NotedTopology } from "../directory-object/directory-object.ts";
+import {
+  CLAIM_HOLDS_MS,
+  DIRECTORY_NAME,
+  type DirectoryObject,
+  type NotedTopology,
+} from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import type { WorkspaceObject } from "./workspace-object.ts";
 
@@ -118,7 +123,9 @@ function setInDirectory(statement: string, params: readonly (string | number)[])
 type GivenDirectory = {
   readonly workspace?: (name: string) => Promise<unknown>;
   readonly noteWorkspace?: (name: string, topology: NotedTopology) => Promise<unknown>;
-  readonly noteOpened?: (name: string) => Promise<unknown>;
+  readonly noteOpened?: (name: string, maker?: string) => Promise<unknown>;
+  readonly claimWorkspace?: (given: Parameters<DirectoryObject["claimWorkspace"]>[0]) => Promise<unknown>;
+  readonly releaseClaim?: (given: Parameters<DirectoryObject["releaseClaim"]>[0]) => Promise<unknown>;
 };
 
 // Gives the workspace's object a directory of the test's own: one whose every
@@ -134,7 +141,13 @@ function giveDirectory(
     workspace: given.workspace ?? ((name: string) => directory().workspace(name)),
     noteWorkspace:
       given.noteWorkspace ?? ((name: string, topology: NotedTopology) => directory().noteWorkspace(name, topology)),
-    noteOpened: given.noteOpened ?? ((name: string) => directory().noteOpened(name)),
+    noteOpened: given.noteOpened ?? ((name: string, maker?: string) => directory().noteOpened(name, maker)),
+    claimWorkspace:
+      given.claimWorkspace ??
+      ((claim: Parameters<DirectoryObject["claimWorkspace"]>[0]) => directory().claimWorkspace(claim)),
+    releaseClaim:
+      given.releaseClaim ??
+      ((claim: Parameters<DirectoryObject["releaseClaim"]>[0]) => directory().releaseClaim(claim)),
   };
   return runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) => {
     Object.defineProperty(instance, "env", {
@@ -156,6 +169,8 @@ async function countingDown(workspace: string): Promise<{ readonly calls: string
     workspace: down("workspace"),
     noteWorkspace: down("noteWorkspace"),
     noteOpened: down("noteOpened"),
+    claimWorkspace: down("claimWorkspace"),
+    releaseClaim: down("releaseClaim"),
   });
   return { calls };
 }
@@ -299,13 +314,13 @@ describe("a person token through the Worker", () => {
     expect(await fault.json()).toEqual({ error: { code: "fault" } });
   });
 
-  it("never reaches the directory for a workspace not yet opened, which answers it route_unknown", async () => {
+  it("answers route_unknown to a person allowed no workspace who applies where nothing is applied, and writes nothing (#470 part 5)", async () => {
     const workspace = "people-unopened";
     const asked: string[] = [];
     const person = await directory().addPerson({ name: "Alice", workspaces: 0 });
     await giveDirectory(workspace, async (id) => {
       asked.push(id);
-      return { generation: 1, removed: false };
+      return directory().person(id);
     });
 
     const unopened = await answer(`/w/${workspace}/v1/apply_topology`, `Person ${await tokenFor(person.id, 1)}`, {
@@ -316,45 +331,119 @@ describe("a person token through the Worker", () => {
     });
 
     expect(unopened).toEqual({ status: 404, body: { error: { code: "route_unknown" } } });
-    expect(asked).toEqual([]);
+    // The claim asked whom the token names, and the directory refused it.
+    expect(asked).toEqual([person.id]);
+    expect(await tablesOf(workspace)).toEqual([]);
+    expect(await directory().workspace(workspace)).toBeUndefined();
   });
 
-  it("answers route_unknown to a person whose allowance is above zero, at the bound, who applies or plans where nothing is applied (#470 part 4)", async () => {
-    // The allowance is kept for later: until closing on removal lands (#470
-    // part 5), no workspace a person makes is ever without it, so a number
-    // above zero still lets them make none, and a yes raises no limit.
-    const workspace = "people-allowed-none-yet";
+  it("lets a person allowed workspaces, at the bound, make one by applying where nothing is applied, as its maker, while a plan there is still unknown (#470 part 5)", async () => {
+    const workspace = "people-allowed-makes";
     const person = await directory().addPerson({
       name: "Alma",
-      workspaces: PERSON_WORKSPACES_MAX,
-      raisesLimits: "yes",
-    });
-    expect(await directory().person(person.id)).toMatchObject({
       workspaces: PERSON_WORKSPACES_MAX,
       raisesLimits: "yes",
     });
     const asAlma = `Person ${await tokenFor(person.id, 1)}`;
     const document = { ...TEAM, topology: "alma" };
 
-    const answers = [
-      await answer(`/w/${workspace}/v1/apply_topology`, asAlma, {
-        commandId: "alma-apply",
-        topology: "alma",
-        baseVersion: 0,
-        document,
-      }),
-      await answer(`/w/${workspace}/v1/plan_topology`, asAlma, { topology: "alma", baseVersion: 0, document }),
-    ];
+    const planned = await answer(`/w/${workspace}/v1/plan_topology`, asAlma, {
+      topology: "alma",
+      baseVersion: 0,
+      document,
+    });
+    const applied = await answer(`/w/${workspace}/v1/apply_topology`, asAlma, {
+      commandId: "alma-apply",
+      topology: "alma",
+      baseVersion: 0,
+      document,
+    });
 
-    expect(answers).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
+    expect(planned).toEqual(ROUTE_UNKNOWN);
+    expect(applied.status).toBe(200);
+    expect(await directory().workspace(workspace)).toEqual({ maker: person.id, opened: true });
+  });
+
+  it("refuses a person's apply in a second name once their one workspace is made, and the same name again goes on (#470 part 5)", async () => {
+    const person = await directory().addPerson({ name: "Una", workspaces: 1 });
+    const asUna = `Person ${await tokenFor(person.id, 1)}`;
+    const applyIn = (workspace: string, commandId: string) =>
+      answer(`/w/${workspace}/v1/apply_topology`, asUna, {
+        commandId,
+        topology: "una",
+        baseVersion: 0,
+        document: { ...TEAM, topology: "una" },
+      });
+
+    const first = await applyIn("people-una-first", "una-first");
+    const second = await applyIn("people-una-second", "una-second");
+    const again = await applyIn("people-una-first", "una-first");
+
+    expect(first.status).toBe(200);
+    expect(second).toEqual({ status: 403, body: { error: { code: "workspace_allowance_reached" } } });
+    expect(await tablesOf("people-una-second")).toEqual([]);
+    expect(await directory().workspace("people-una-second")).toBeUndefined();
+    // The retry of the first apply, whose answer a client may have lost, is
+    // its stored answer: the name is theirs, so it is not counted again.
+    expect(again).toEqual(first);
+  });
+
+  it("refuses another person's apply in a name someone holds, and gives it to them once the claim lapses (#470 part 5)", async () => {
+    const workspace = "people-held-name";
+    const holder = await directory().addPerson({ name: "Hal", workspaces: 2 });
+    const other = await directory().addPerson({ name: "Ora", workspaces: 2 });
+    const asOther = `Person ${await tokenFor(other.id, 1)}`;
+    const body = (commandId: string, document: unknown) => ({ commandId, topology: "hal", baseVersion: 0, document });
+
+    // Held, with the apply the claim was made for still to come: a claim
+    // made a moment ago, which the test writes as the directory would.
+    const now = Date.now();
+    await setInDirectory(
+      "INSERT INTO workspaces (name, maker, opened, claim_id, claimed_at, released) VALUES (?, ?, 0, 'held', ?, 0)",
+      [workspace, holder.id, now],
+    );
+    const taken = await answer(
+      `/w/${workspace}/v1/apply_topology`,
+      asOther,
+      body("ora-1", { ...TEAM, topology: "hal" }),
+    );
+    expect(taken).toEqual({ status: 409, body: { error: { code: "workspace_name_taken" } } });
+
+    // At the bound, ten minutes old, it has lapsed and the name is the other's.
+    await setInDirectory("UPDATE workspaces SET claimed_at = ? WHERE name = ?", [now - CLAIM_HOLDS_MS, workspace]);
+    const lapsed = await answer(
+      `/w/${workspace}/v1/apply_topology`,
+      asOther,
+      body("ora-2", { ...TEAM, topology: "hal" }),
+    );
+    expect(lapsed.status).toBe(200);
+    expect(await directory().workspace(workspace)).toEqual({ maker: other.id, opened: true });
+  });
+
+  it("answers a person's apply where nothing is applied 503 host_unavailable while the directory cannot answer, writing nothing (#470 part 5)", async () => {
+    const workspace = "people-claim-down";
+    const person = await directory().addPerson({ name: "Dot", workspaces: 1 });
+    const { calls } = await countingDown(workspace);
+
+    const down = await answer(`/w/${workspace}/v1/apply_topology`, `Person ${await tokenFor(person.id, 1)}`, {
+      commandId: "dot-apply",
+      topology: "build",
+      baseVersion: 0,
+      document: TEAM,
+    });
+
+    expect(down).toEqual({ status: 503, body: { error: { code: "host_unavailable" } } });
+    // Asked once and once more after the reset, and never further.
+    expect(calls).toEqual(["person", "person"]);
     expect(await tablesOf(workspace)).toEqual([]);
     expect(await directory().workspace(workspace)).toBeUndefined();
   });
 
-  it("answers a person allowed workspaces who holds no role the same from a workspace that exists as from a name nobody opened (#470 part 4)", async () => {
-    // A standing to make workspaces lets the core answer a person as known
-    // in every workspace, which would tell them which ones exist: none is
-    // given until the claim of part 5.
+  it("answers a person allowed workspaces who holds no role the same from a workspace that exists as from a name nobody opened, but for an apply (#470 part 4)", async () => {
+    // A standing to make workspaces lets the core answer a person as known,
+    // which, given in every workspace, would tell them which ones exist: it
+    // is given only where their claim holds the name (part 5). An apply
+    // claims the name, so it alone tells a name taken from one that is not.
     const existing = "people-allowed-existing";
     const unopened = "people-allowed-unopened";
     await openedBy(existing);
@@ -362,7 +451,6 @@ describe("a person token through the Worker", () => {
     const asAda = `Person ${await tokenFor(person.id, 1)}`;
     const document = { ...TEAM, topology: "ada" };
     const routes: readonly (readonly [string, unknown])[] = [
-      ["apply_topology", { commandId: "ada-apply", topology: "ada", baseVersion: 0, document }],
       ["plan_topology", { topology: "ada", baseVersion: 0, document }],
       ["list_positions", {}],
       ["bind_role", { commandId: "ada-bind", topology: "build", person: person.id, role: "owner" }],
@@ -377,7 +465,37 @@ describe("a person token through the Worker", () => {
     const nowhere = await answersIn(unopened);
 
     expect(there).toEqual(nowhere);
-    expect(there).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
+    expect(there).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
+  });
+
+  it("releases a claim whose apply the core refused, so it does not count against its maker (#470 part 5)", async () => {
+    const person = await directory().addPerson({ name: "Rae", workspaces: 1 });
+    const asRae = `Person ${await tokenFor(person.id, 1)}`;
+    const released: unknown[] = [];
+    await giveDirectory("people-rae-refused", (id) => directory().person(id), {
+      releaseClaim: async (claim) => {
+        released.push(claim.name);
+        return directory().releaseClaim(claim);
+      },
+    });
+
+    // A file the core refuses: its version is not the one a first apply has.
+    const refused = await answer(`/w/people-rae-refused/v1/apply_topology`, asRae, {
+      commandId: "rae-refused",
+      topology: "build",
+      baseVersion: 7,
+      document: TEAM,
+    });
+    const made = await answer(`/w/people-rae-made/v1/apply_topology`, asRae, {
+      commandId: "rae-made",
+      topology: "build",
+      baseVersion: 0,
+      document: TEAM,
+    });
+
+    expect(refused.status).not.toBe(200);
+    expect(released).toEqual(["people-rae-refused"]);
+    expect(made.status).toBe(200);
   });
 
   it("answers route_unknown to all but the owner's apply where no topology is applied, the owner's list too, and leaves no table", async () => {
