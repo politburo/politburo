@@ -107,6 +107,12 @@ async function only(type: string): Promise<StoredEvent> {
   return event;
 }
 
+// An event without the place in its log, its version in the stream and its sequence.
+function unplaced(event: StoredEvent): Omit<StoredEvent, "streamVersion" | "sequence"> {
+  const { streamVersion: _version, sequence: _sequence, ...rest } = event;
+  return rest;
+}
+
 // The fixtures before `last`, each written in a scenario of its own, appended to a fresh log as one position's.
 async function reopened(last: StoredEvent): Promise<PositionId> {
   const stream = last.stream;
@@ -117,10 +123,11 @@ async function reopened(last: StoredEvent): Promise<PositionId> {
     ...(last.type === "WakeRequested" ? [] : [readEventFixture("WakeRequested", 1)]),
   ];
   for (const each of [...before, last]) {
-    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = each;
+    const { recordedAt, ...event } = unplaced(each);
     await world.record([{ ...event, stream }], recordedAt);
   }
-  expect((await world.log()).map((each) => each.type)).toEqual([...before, last].map((each) => each.type));
+  // Field for field, but where the log places each: its stream, version and sequence are this log's.
+  expect((await world.log()).map(unplaced)).toEqual([...before, last].map((each) => ({ ...unplaced(each), stream })));
   return made(positionId(stream.id));
 }
 

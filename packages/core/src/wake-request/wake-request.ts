@@ -150,9 +150,11 @@ export type WakeRun =
  * The one wait an alarm's run gives the providers' calls: a signal asked for
  * from `Providers.within` at the run's first call and shared by every wake
  * the run asks for, so however many wakes hang, the run waits at most
- * {@link WAKE_ANSWER_WAIT} for them all, and a drain or a return due after
- * them waits no longer than that. A call begun once the signal has aborted is
- * not made.
+ * {@link WAKE_ANSWER_WAIT} for them all, and, while the wakes due fit in one
+ * page of the alarm's, a drain or a return due after them waits no longer
+ * than that. Past a page, wakes put off keep the earliest places, so work
+ * due after them waits one wait for each wake that hangs, until the rest fit.
+ * A call begun once the signal has aborted is not made.
  */
 export type WakeWait = { readonly signal: () => AbortSignal };
 
@@ -191,8 +193,9 @@ export function wakeWait(host: Pick<Host, "providers">): WakeWait {
  * the request is recorded, the mark is left where it is, due already and
  * before the marks of calls that hung, so a wake behind providers that hang
  * is asked for at a later run ahead of them; once it is recorded, the call
- * throws, and the request expires at its `wake_answer` mark. A call that throws or is not settled in time is not made again: the
- * error is thrown, for the alarm to pass over and the host to log. Offers
+ * throws, and the request expires at its `wake_answer` mark. A call that
+ * throws or is not settled in time is not made again: the error is thrown,
+ * for the alarm to pass over and the host to log. Offers
  * that fail leave the `wake` mark, which the alarm moves on past the wait
  * (`runDue`); a request that fails expires at its `wake_answer` mark. An
  * answer that comes after the wait is not kept: nothing is left waiting for
