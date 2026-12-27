@@ -15,7 +15,6 @@ import {
   issuedRoleInviteAnswer,
   OPERATIONS,
   reportedInAnswer,
-  SESSIONS_REPORT_IN_AGAIN,
 } from "../http-operations/http-operations.ts";
 
 // The deployment's owner closes a workspace and opens it again (#455, part
@@ -98,14 +97,14 @@ describe("who may close and open a workspace", () => {
     });
   });
 
-  it("opens it again for the deployment's owner, saying what its stopped sessions must do", async () => {
+  it("opens it again for the deployment's owner, answering when and nothing more", async () => {
     await close();
 
     const answer = await open();
 
     expect(answered(answer)).toEqual({
       status: 200,
-      body: { result: { openedAt: OPENED_AT, sessions: SESSIONS_REPORT_IN_AGAIN } },
+      body: { result: { openedAt: OPENED_AT } },
     });
     expect((await world.log()).at(-1)).toMatchObject({
       type: "WorkspaceOpened",

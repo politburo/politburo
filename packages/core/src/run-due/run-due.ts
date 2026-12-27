@@ -68,7 +68,7 @@ import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index
  * mail nobody asked for is timed afresh from the opening (#455, part 2).
  * It reads whether the workspace is closed once, with the page of marks, so
  * a run already under way when a close commits finishes that page, up to
- * `DUE_PAGE` marks, and may ask wake once more: that work was due before the
+ * `DUE_PAGE` marks, and may still ask wake: that work was due before the
  * close, as a call that read the workspace open just before it is ordered
  * before it. The next run reads the close and runs nothing.
  */

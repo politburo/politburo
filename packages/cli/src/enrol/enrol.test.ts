@@ -839,7 +839,7 @@ describe("enrol's endings", () => {
     expect(ran.stderr).not.toContain(REFUSAL_SENTENCES.position_draining);
   });
 
-  it("says of a report-in refused in a closed workspace that a session that had reported in needs a new code once it opens (#455)", async () => {
+  it("says of a report-in refused in a closed workspace only that nothing is lost and not to run it again (#455)", async () => {
     interceptions.push(() => ({
       kind: "answer",
       status: 403,
@@ -852,10 +852,10 @@ describe("enrol's endings", () => {
     expect(ran.stderr).toBe(
       `politburo: this session must stop (workspace_closed): ${REPORT_IN_SENTENCES.workspace_closed}\n`,
     );
-    // The same code gives an earlier session its generation back, and its kept
-    // stop with it, so the sentence never sends such a session back with it.
-    expect(REPORT_IN_SENTENCES.workspace_closed).toContain("needs a new code or invite");
-    expect(REPORT_IN_SENTENCES.workspace_closed).not.toMatch(/same code|Nothing was redeemed/);
+    // What holds for every client alone (the owners on PR #464): how a session
+    // comes back depends on its CLI, which the owner is told at the opening.
+    expect(REPORT_IN_SENTENCES.workspace_closed).toContain("Do not run this again while it is closed.");
+    expect(REPORT_IN_SENTENCES.workspace_closed).not.toMatch(/code|invite/);
   });
 
   it.each(["constructor", "__proto__"])(

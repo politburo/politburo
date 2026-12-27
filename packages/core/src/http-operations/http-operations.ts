@@ -1995,23 +1995,18 @@ export type WorkspaceClosedAnswer = { readonly closedAt: number };
 export const workspaceClosedAnswer: z.ZodType<WorkspaceClosedAnswer> = answerObject({ closedAt: z.int() });
 
 /**
- * What every session the closing stopped must do now that the workspace is
- * open: report in again with a new enrolment code or invite. Each released
- * CLI, 0.4.1 to 0.20.0, was told the closing as a stop and keeps it beside
- * its state until it reports in again; `join --again` does not end it, as the
- * check on issue #455 showed (27 Dec 2026), so the owner is told which.
+ * When the workspace was opened again, and no more: nothing on the server
+ * asks a session the closing stopped for a new code, since the opening
+ * unbinds nothing and every token still checks. Only the stop a released CLI
+ * keeps stands in its way, which the CLI tells the owner (the owners on PR
+ * #464, 27 Dec 2026).
  */
-export const SESSIONS_REPORT_IN_AGAIN = "report_in_with_new_code_or_invite";
-
-/** When the workspace was opened again, and what its stopped sessions must do. */
 export type WorkspaceOpenedAnswer = {
   readonly openedAt: number;
-  readonly sessions: typeof SESSIONS_REPORT_IN_AGAIN;
 };
 
 export const workspaceOpenedAnswer: z.ZodType<WorkspaceOpenedAnswer> = answerObject({
   openedAt: z.int(),
-  sessions: z.literal(SESSIONS_REPORT_IN_AGAIN),
 });
 
 // The workspace is the only thing either is about, and the owner is its caller.
@@ -2043,7 +2038,7 @@ const openWorkspaceRoute: Route<CallerRefusal | WorkspaceClosingError> = route({
       command: { commandId: await workspaceClosingCommand(call), openedBy: recordedPerson(call.caller) },
       context: call.context,
     }),
-  answer: (opened: WorkspaceOpenedAt) => ({ openedAt: opened.openedAt, sessions: SESSIONS_REPORT_IN_AGAIN }),
+  answer: (opened: WorkspaceOpenedAt) => ({ openedAt: opened.openedAt }),
 });
 
 // A person as an event keeps them: kind and id alone, never the standing the host gave the call.
