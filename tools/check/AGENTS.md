@@ -1,6 +1,6 @@
-# Working in the repository's checks, under `tools/`
+# Working in the repository's checks
 
-Rules for changing the repository's checks, under `tools/`, beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows, under the root's own section names.
+Rules for changing the repository's checks, under `tools/check` and in `biome.json`, `lint/`, `enola-intent.yaml` and `tools/ripgrep`, beyond those in the root's [AGENTS.md](../../AGENTS.md), which every change follows, under the root's own section names.
 
 ## Tooling
 
