@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/receive-hold/receive-hold.ts";
+import { HOLD_LIMIT_MAX, HOLD_LIMIT_MIN } from "../../src/hold-limit/hold-limit.ts";
 import { workerSettings } from "../build/build.ts";
 import { configHome, type DeployIo, deploy, VERSION_WAIT_MS, type WranglerRun } from "./deploy.ts";
 

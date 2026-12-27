@@ -17,10 +17,19 @@ import {
   sentAnswer,
 } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { holdLimit } from "../hold-limit/hold-limit.ts";
 import { callObject, type ObjectStub } from "../object-call/object-call.ts";
 import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
-import { HOLDS_MAX, HOLDS_PER_POSITION_MAX, holdLimit } from "./receive-hold.ts";
+import {
+  HOLD_BODY_HEADER,
+  HOLD_FOR_HEADER,
+  HOLD_HEADER,
+  HOLD_OVER_SOCKET,
+  HOLDS_MAX,
+  HOLDS_PER_POSITION_MAX,
+  markForHold,
+} from "./receive-hold.ts";
 
 // The waiting receive through the Worker, in the Workers runtime against a
 // real Durable Object: a listener's receive is held by the object while
@@ -84,7 +93,7 @@ function stubOf(workspace: string): DurableObjectStub<WorkspaceObject> {
 
 /** How many receives the workspace's object holds now. */
 function holdsOf(workspace: string): Promise<number> {
-  return runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => holds.size);
+  return runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => holds.open());
 }
 
 /** Settles once the workspace's object holds `count` receives. */
@@ -176,18 +185,25 @@ async function world(workspace: string) {
      * The worker's listener asks for its mail through the Worker's call to the
      * object, with stubs that give a throw the marks given, as the deployed
      * platform marks the error of an object reset. The local runtime's reset
-     * throws with no mark, so the test adds it.
+     * throws with no mark, so the test adds it. With `object` "throws" every
+     * call throws so, without reaching the object.
      */
-    listenMarked: async (marks: Readonly<Record<string, boolean>>, wait: number) => {
+    listenMarked: async (
+      marks: Readonly<Record<string, boolean>>,
+      wait: number,
+      object: "reached" | "throws" = "reached",
+    ) => {
       let made = 0;
       const stub = (): ObjectStub => {
         made += 1;
         const real = stubOf(workspace);
         return {
           fetch: (request) =>
-            real.fetch(request).catch((error: unknown) => {
-              throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), marks);
-            }),
+            (object === "throws" ? Promise.reject(new Error("the object was reset")) : real.fetch(request)).catch(
+              (error: unknown) => {
+                throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), marks);
+              },
+            ),
         };
       };
       const response = await callObject({
@@ -218,7 +234,9 @@ async function world(workspace: string) {
     /**
      * The worker's listener asks for its mail with the header that says how
      * much of the wait has gone, set to `spent`: to the Worker, as a caller
-     * from outside would, or to the object itself, as only the Worker does.
+     * from outside would, or to the object itself, marked as one it may hold,
+     * as only the Worker asks. An answer that holds is closed at once and
+     * gives how long the Worker was to hold it.
      */
     listenSpent: async (request: {
       readonly wait: number;
@@ -226,17 +244,24 @@ async function world(workspace: string) {
       readonly to: "worker" | "object";
     }) => {
       const { wait, spent, to } = request;
-      const asked = new Request(to === "worker" ? `${ORIGIN}/w/${workspace}/v1/receive` : `${ORIGIN}/v1/receive`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${worker.mailboxToken.text}`,
-          [WAIT_SPENT_HEADER]: spent,
-        },
-        body: JSON.stringify({ topology: "build", after: worker.mail.next, wait }),
+      const body = JSON.stringify({ topology: "build", after: worker.mail.next, wait });
+      const headers = new Headers({
+        "content-type": "application/json",
+        authorization: `Bearer ${worker.mailboxToken.text}`,
+        [WAIT_SPENT_HEADER]: spent,
       });
-      const response = await (to === "worker" ? exports.default.fetch(asked) : stubOf(workspace).fetch(asked));
-      return { status: response.status, body: await response.json() };
+      if (to === "worker") {
+        const response = await exports.default.fetch(
+          new Request(`${ORIGIN}/w/${workspace}/v1/receive`, { method: "POST", headers, body }),
+        );
+        return { status: response.status, body: await response.json() };
+      }
+      markForHold(headers, new TextEncoder().encode(body));
+      const response = await stubOf(workspace).fetch(new Request(`${ORIGIN}/v1/receive`, { method: "GET", headers }));
+      if (response.webSocket === null) return { status: response.status, body: await response.json() };
+      response.webSocket.accept();
+      response.webSocket.close(1000, "the test read how long to hold");
+      return { status: response.status, body: null, holdFor: response.headers.get(HOLD_FOR_HEADER) };
     },
     /** The lead sends a message to the worker's position. */
     send: async () => {
@@ -396,28 +421,32 @@ describe("a waiting receive through the Worker", () => {
     expect(types).not.toContain("DeliveryHandedOver");
   }, 20_000);
 
-  // The local runtime's reset (`state.abort`) throws with no `retryable` mark,
-  // so through the Worker it is a throw the Worker does not ask again: should
-  // a later runtime mark it, this test fails, and the tests below, which add
-  // the mark as the deployed platform does, become the Worker's own.
-  it("loses only the hold when its object restarts: the next receive from the same cursor returns the mail", async () => {
+  // A reset closes the object's end of a held socket, which the Worker reads
+  // as a cut-off whatever mark the platform gives a throw, since a close
+  // carries none: so even the local runtime's reset (`state.abort`), whose
+  // throw has no `retryable` mark, is asked again once.
+  it("is asked again when its object restarts while it is held, and the new instance holds it until the mail comes", async () => {
     const workspace = "held-eta";
     const { listen, send } = await world(workspace);
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const lost = listen({ wait: RECEIVE_WAIT_MAX });
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    const faults = vi.spyOn(console, "error").mockImplementation(() => {});
+    const started = performance.now();
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
     await held(workspace, 1);
 
     // The platform resets the object, as a restart does: its calls in flight end with an error.
     await expect(
       runInDurableObject(stubOf(workspace), (_instance: WorkspaceObject, state) => state.abort("restarted")),
     ).rejects.toThrow("restarted");
-    expect(await lost).toEqual({ status: 500, body: { error: { code: "fault" } } });
-    expect(await holdsOf(workspace)).toBe(0);
+    await held(workspace, 1);
     const sent = await send();
-    const received = receivedAnswer.parse(resultOf(await listen({ wait: RECEIVE_WAIT_MAX })));
 
-    expect(received.notices.map(({ message }) => message)).toEqual([sent.message]);
-    expect(JSON.stringify(logged.mock.calls)).toContain("a fault in the Worker");
+    expect(receivedAnswer.parse(resultOf(await listening)).notices.map(({ message }) => message)).toEqual([
+      sent.message,
+    ]);
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
+    expect(JSON.stringify(notices.mock.calls)).toContain("asking it once more");
+    expect(faults).not.toHaveBeenCalled();
   }, 20_000);
 });
 
@@ -500,7 +529,8 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
 
     const answer = await listening;
     expect(answer.status).toBe(200);
-    expect(answer.stubs).toBe(2);
+    // One call for each ask: the first, the one after the cut-off, and the last after the notice.
+    expect(answer.stubs).toBe(3);
     expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
     // Answered by the notice to the second hold, not at its limit.
     expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
@@ -528,7 +558,7 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
 
     const answer = await listening;
     const took = performance.now() - started;
-    expect(answer.stubs).toBe(2);
+    expect(answer.stubs).toBe(3);
     expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
     expect(took).toBeGreaterThanOrEqual(wait);
     expect(took).toBeLessThan(wait + margin);
@@ -550,7 +580,7 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     const sent = await send();
 
     const answer = await listening;
-    expect(answer.stubs).toBe(2);
+    expect(answer.stubs).toBe(3);
     expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
     expect(performance.now() - started).toBeLessThan(wait);
   }, 20_000);
@@ -585,10 +615,9 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
     const { listenMarked } = await world(workspace);
     const notices = vi.spyOn(console, "info").mockImplementation(() => {});
     const faults = vi.spyOn(console, "error").mockImplementation(() => {});
-    const listening = listenMarked({ retryable: true, overloaded: true }, RECEIVE_WAIT_MAX);
-    await held(workspace, 1);
-
-    await reset(workspace);
+    // A reset of a held receive reaches the Worker as its socket's close,
+    // which carries no mark, so the throw here comes before any hold.
+    const listening = listenMarked({ retryable: true, overloaded: true }, RECEIVE_WAIT_MAX, "throws");
 
     expect(await listening).toEqual({
       stubs: 1,
@@ -605,15 +634,11 @@ describe("a held receive cut off by a reset the platform marks retryable", () =>
 describe("the time spent on a wait, as the Worker tells the object", () => {
   it("leaves the object holding only what is left of the wait asked for", async () => {
     const workspace = "spent-alpha";
-    const { listenSpent, worker } = await world(workspace);
-    const started = performance.now();
+    const { listenSpent } = await world(workspace);
 
     const answer = await listenSpent({ wait: 2_000, spent: "1000", to: "object" });
 
-    const took = performance.now() - started;
-    expect(receivedAnswer.parse(resultOf(answer))).toEqual({ notices: [], next: worker.mail.next });
-    expect(took).toBeGreaterThanOrEqual(1_000);
-    expect(took).toBeLessThan(2_000);
+    expect(answer).toEqual({ status: 101, body: null, holdFor: "1000" });
   }, 20_000);
 
   it("has the object answer at once, without a hold, when the whole wait has gone", async () => {
@@ -645,10 +670,14 @@ describe("the time spent on a wait, as the Worker tells the object", () => {
 });
 
 describe("the cap on holds", () => {
-  /** Takes `count` holds in the workspace's object on positions no receive waits for. */
+  /**
+   * Takes `count` holds in the workspace's object on positions no receive
+   * waits for. Their far ends are never accepted, as no Worker holds them, so
+   * nothing is ever sent on them: a send on such a socket waits for ever.
+   */
   function fill(workspace: string, count: number): Promise<void> {
     return runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => {
-      for (let index = 0; index < count; index += 1) holds.take(`elsewhere-${index}`);
+      for (let index = 0; index < count; index += 1) holds.accept(new WebSocketPair()[1], `elsewhere-${index}`);
     });
   }
 
@@ -681,22 +710,133 @@ describe("the cap on holds", () => {
 
   it(`holds a receive that is its position's ${HOLDS_PER_POSITION_MAX}th, and answers one past that at once`, async () => {
     const workspace = "cap-gamma";
-    const { listen, send, workerPosition, worker } = await world(workspace);
-    const taken = await runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => {
-      for (let index = 0; index < HOLDS_PER_POSITION_MAX - 1; index += 1) holds.take(workerPosition);
-      return holds.size;
-    });
+    const { listen, send, worker } = await world(workspace);
+    const before = Array.from({ length: HOLDS_PER_POSITION_MAX - 1 }, () => listen({ wait: RECEIVE_WAIT_MAX }));
+    await held(workspace, HOLDS_PER_POSITION_MAX - 1);
     const atTheCap = listen({ wait: RECEIVE_WAIT_MAX });
     await held(workspace, HOLDS_PER_POSITION_MAX);
 
     const pastTheCap = await listen({ wait: RECEIVE_WAIT_MAX });
     const sent = await send();
 
-    expect(taken).toBe(HOLDS_PER_POSITION_MAX - 1);
     expect(receivedAnswer.parse(resultOf(pastTheCap))).toEqual({ notices: [], next: worker.mail.next });
-    expect(receivedAnswer.parse(resultOf(await atTheCap)).notices.map(({ message }) => message)).toEqual([
-      sent.message,
-    ]);
+    for (const answer of await Promise.all([...before, atTheCap])) {
+      expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
+    }
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+
+  it(`takes the ${HOLDS_PER_POSITION_MAX}th place of a hold whose caller went away, and answers one past that at once`, async () => {
+    const workspace = "cap-delta";
+    const { listen, send, worker } = await world(workspace);
+    const going = new AbortController();
+    const leaving = listen({ wait: RECEIVE_WAIT_MAX, signal: going.signal }).catch(() => "gone");
+    const before = Array.from({ length: HOLDS_PER_POSITION_MAX - 1 }, () => listen({ wait: RECEIVE_WAIT_MAX }));
+    await held(workspace, HOLDS_PER_POSITION_MAX);
+    going.abort();
+    await leaving;
+    await held(workspace, HOLDS_PER_POSITION_MAX - 1);
+
+    const atTheCap = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, HOLDS_PER_POSITION_MAX);
+    const pastTheCap = await listen({ wait: RECEIVE_WAIT_MAX });
+    const sent = await send();
+
+    expect(receivedAnswer.parse(resultOf(pastTheCap))).toEqual({ notices: [], next: worker.mail.next });
+    for (const answer of await Promise.all([...before, atTheCap])) {
+      expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
+    }
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+});
+
+describe("a hold while its object sleeps", () => {
+  it("is answered within a second of a send from the object's next instance", async () => {
+    const workspace = "sleep-alpha";
+    const { listen, send } = await world(workspace);
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, 1);
+
+    await evictDurableObject(stubOf(workspace));
+    const started = Date.now();
+    const sent = await send();
+    const answer = await listening;
+
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
+    expect(await holdsOf(workspace)).toBe(0);
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+
+  it("leaves the object no alarm while it holds", async () => {
+    const workspace = "sleep-beta";
+    const { listen } = await world(workspace);
+    const going = new AbortController();
+    const listening = listen({ wait: RECEIVE_WAIT_MAX, signal: going.signal }).catch(() => "gone");
+    await held(workspace, 1);
+
+    const alarm = await runInDurableObject(stubOf(workspace), (_object: WorkspaceObject, state) =>
+      state.storage.getAlarm(),
+    );
+
+    expect(alarm).toBeNull();
+    going.abort();
+    await listening;
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+});
+
+describe("a receive that carries the Worker's marks from outside", () => {
+  it("is held by its own body, not the one the marks carry, and answered over HTTP", async () => {
+    const workspace = "forged-alpha";
+    const { send, worker } = await world(workspace);
+    const forged = btoa(JSON.stringify({ topology: "build", after: worker.mail.next, wait: 0 }));
+
+    const listening = post(workspace, {
+      operation: "receive",
+      authorization: `Bearer ${worker.mailboxToken.text}`,
+      body: { topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX },
+      headers: { [HOLD_HEADER]: HOLD_OVER_SOCKET, [HOLD_BODY_HEADER]: forged },
+    });
+    await held(workspace, 1);
+    const sent = await send();
+    const answer = await listening;
+
+    expect(answer.status).toBe(200);
+    expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+
+  it("is answered over HTTP, and held nowhere, when it asks to upgrade as well", async () => {
+    const workspace = "forged-gamma";
+    const { worker } = await world(workspace);
+
+    const answer = await post(workspace, {
+      operation: "receive",
+      authorization: `Bearer ${worker.mailboxToken.text}`,
+      body: { topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX },
+      headers: { [HOLD_HEADER]: HOLD_OVER_SOCKET, [HOLD_BODY_HEADER]: btoa("{}"), upgrade: "websocket" },
+    });
+
+    // The runtime sends a fetch that asks to upgrade as a GET, which no route takes.
+    expect(answer).toEqual({ status: 405, body: { error: { code: "method_not_allowed" } } });
+    expect(await holdsOf(workspace)).toBe(0);
+    await evictDurableObject(stubOf(workspace));
+  }, 20_000);
+
+  it("is answered over HTTP when it is not a receive, and held nowhere", async () => {
+    const workspace = "forged-beta";
+    const { worker } = await world(workspace);
+
+    const answer = await post(workspace, {
+      operation: "send",
+      authorization: `Bearer ${worker.mailboxToken.text}`,
+      body: { commandId: "forged-send" },
+      headers: { [HOLD_HEADER]: HOLD_OVER_SOCKET, [HOLD_BODY_HEADER]: btoa("{}"), upgrade: "websocket" },
+    });
+
+    expect(answer.status).not.toBe(101);
+    expect(await holdsOf(workspace)).toBe(0);
     await evictDurableObject(stubOf(workspace));
   }, 20_000);
 });

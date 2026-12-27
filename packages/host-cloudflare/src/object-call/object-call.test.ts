@@ -1,6 +1,7 @@
 import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FAULT_POINTER } from "../host-answer/host-answer.ts";
+import { HOLD_BODY_HEADER, HOLD_HEADER, HOLD_OVER_SOCKET } from "../receive-hold/receive-hold.ts";
 import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import { afterThrow, callObject, type ObjectStub } from "./object-call.ts";
 
@@ -112,7 +113,7 @@ describe("what follows a stub's throw", () => {
 });
 
 describe("the Worker's call to the object", () => {
-  it("asks a new stub once more after a retryable throw, sends the request whole again, and returns that answer", async () => {
+  it("asks a new stub once more after a retryable throw, sends the request whole and marked again, and returns that answer", async () => {
     const { notices, faults } = spies();
     const tries = stubs([thrown({ retryable: true })]);
     const body = JSON.stringify({ topology: "build", after: 3, wait: 50_000 });
@@ -123,11 +124,18 @@ describe("the Worker's call to the object", () => {
 
     expect(answer).toEqual({ status: 200, retryAfter: null, body: { result: { answered: 2 } } });
     expect(tries.made()).toBe(2);
+    // A receive is marked as one the object may hold, so its body goes in a header.
     const expected: Seen = {
       url: URL_TO_OBJECT.href,
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer not-a-real-token" },
-      body: new TextEncoder().encode(body),
+      method: "GET",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer not-a-real-token",
+        [HOLD_HEADER]: HOLD_OVER_SOCKET,
+        [HOLD_BODY_HEADER]: btoa(body),
+        upgrade: "websocket",
+      },
+      body: new Uint8Array(),
     };
     expect(tries.seen).toEqual([expected, { ...expected, headers: { ...expected.headers, [WAIT_SPENT_HEADER]: "0" } }]);
     expect(notices).toHaveBeenCalledTimes(1);
