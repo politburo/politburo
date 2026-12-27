@@ -273,8 +273,8 @@ export async function keepStop(given: {
 
 /**
  * Takes away the stop kept for this session, when it is one of `code` alone:
- * the closing of a workspace is the one stop that ends, once a call succeeds
- * after the opening (#455, the owners on PR #464). Any other stop kept since,
+ * the closing of a workspace is the one stop that ends, when `join --again`'s
+ * call succeeds after the opening (#455, the owners on PR #464). Any other stop kept since,
  * a later session's included, is left as it is. Like keeping one, the look
  * narrows the window to the moment between reading and removing, and is no lock.
  */

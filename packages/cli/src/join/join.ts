@@ -408,7 +408,7 @@ async function joinedText(
   const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again, or \`${command(`join --again --${TAKE}`)}\` while a monitor this session armed for the position still runs.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
-    return [...replacedLines(stop.code, state, cli), ""].join("\n");
+    return [...replacedLines({ code: stop.code, named: state, cli }), ""].join("\n");
   }
   const before = [
     visibleLine(

@@ -255,7 +255,12 @@ export function standingInstructions(cli: string, position?: string): string {
  * (#455, the owners on PR #464). `code` is the server's, kept beside the
  * state, and is shown with its control characters escaped.
  */
-export function replacedLines(code: string, named: NamedPosition, cli: string): readonly [string, string] {
+export function replacedLines(given: {
+  readonly code: string;
+  readonly named: NamedPosition;
+  readonly cli: string;
+}): readonly [string, string] {
+  const { code, named, cli } = given;
   const position = positionName(named);
   // The position is named, since lines for the session's other positions can come before these (#250).
   if (code === WORKSPACE_CLOSED) {

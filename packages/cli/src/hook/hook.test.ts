@@ -4311,6 +4311,35 @@ describe("a home that keeps several positions, none named", () => {
     expect([started.exit, started.stdout]).toEqual([EXIT.ok, `${retiredLine(tester.position, ...held)}${joinedLine}`]);
   });
 
+  it("tells a session that holds several positions and lost one the closing stopped to come back with join --again, not that it was replaced (#455)", async () => {
+    const { enrol } = await workspace(TRIO);
+    const home = join(root, "trio");
+    const joined: { readonly position: string; readonly stdout: string }[] = [];
+    for (const key of ["payments/lead", "payments/worker", "payments/tester"]) {
+      const each = await enrol(key, home);
+      expect((await toolUseAs(home, bashCall("session-a", each.stdout))).exit).toBe(EXIT.ok);
+      joined.push(each);
+      now += 1_000;
+    }
+    const [lead, worker, tester] = joined;
+    if (lead === undefined || worker === undefined || tester === undefined) throw new Error("Three positions");
+    await enrol("payments/tester", join(root, "later-tester"));
+    expect((await cli(home, ["heartbeat", "--position", tester.position])).exit).toBe(EXIT.stop);
+    const stopFile = join(home, "sessions", "acme", `${tester.position}.stop.json`);
+    writeFileSync(
+      stopFile,
+      `${JSON.stringify({ ...JSON.parse(readFileSync(stopFile, "utf8")), code: "workspace_closed" })}\n`,
+    );
+
+    const held = [lead.position, worker.position].sort();
+    const closedLine = `politburo: position ${tester.position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${CLI} join --again --position ${tester.position}, which comes back as it, with its mail. Carry on as the positions this session still holds (${held.join(", ")}).\n`;
+    const started = await start(home, "session-a");
+
+    expect(started.exit).toBe(EXIT.ok);
+    expect(started.stdout.slice(0, closedLine.length)).toBe(closedLine);
+    expect(started.stdout).not.toContain("replaced");
+  });
+
   it("tells a session that lost one position that its listener for the other is gone, and still names that one as held (#255)", async () => {
     const { enrol } = await workspace();
     const home = join(root, "both");
