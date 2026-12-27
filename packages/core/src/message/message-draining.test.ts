@@ -318,6 +318,23 @@ describe("a send from a draining position", () => {
     expect(world.notices()).toEqual([CARDS_LEAD]);
   });
 
+  it("is held to the limits of the version it drains from, and not the current version's (#381, step 3)", async () => {
+    // Version 2, which drains the second dev, holds the team cards to one send an hour from each sender.
+    // The dev drains from version 1, which set no limits, so its second send in the hour still goes through.
+    const limited = messageWorld();
+    try {
+      await limited.given(...givens(applied(2, { sender_per_hour: 1 })));
+      expect((await limited.send(send(DRAINING, CARDS_LEAD, "inform"), sendingAt(5_000, "first"))).ok).toBe(true);
+      const result = await limited.send(
+        send(DRAINING, CARDS_LEAD, "inform", { commandId: command("send-again") }),
+        sendingAt(6_000, "second"),
+      );
+      expect(result.ok).toBe(true);
+    } finally {
+      limited.dispose();
+    }
+  });
+
   it("goes through informing the owners", async () => {
     const result = await world.send(send(DRAINING, "owners", "inform"), sendingAt(5_000));
 

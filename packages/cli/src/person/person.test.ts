@@ -5,7 +5,6 @@ import { join } from "node:path";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
-  LIMIT_NAMES,
   reportedInAnswer,
   roleBindingAnswer,
   sentAnswer,
@@ -1264,7 +1263,7 @@ describe("apply", () => {
       'politburo: refused: topology_invalid {"issues":[{"code":"key_unknown","path":["limits","pair_per_hr"]}]}',
     );
     expect(second).toContain(
-      `A key_unknown at a path below limits, with no key_missing at that limits and role, names a limit the server does not take: check its spelling, which is one of ${LIMIT_NAMES.join(", ").replace(/, (?=[^,]*$)/, " and ")}.`,
+      `A key_unknown at a path below limits, with no key_missing at that limits and role, names a limit the server does not take: check its spelling, which is one of pair_per_hour, pair_per_day, sender_per_hour, sender_per_day and mail_not_taken.`,
     );
   });
 

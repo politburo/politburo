@@ -59,9 +59,8 @@ const BOUND_OF: Readonly<Record<LimitName, Exclude<keyof SendLimits, "senderPerM
  * the nearest setting wins, the team's own, then each team above it, then
  * the document's top level, then {@link SEND_LIMITS} (#381, step 3). `none`
  * is no bound, which no count reaches. The minute's bound is never set, so it
- * is always the constant's. The team is matched by path alone, so a team the
- * document no longer holds, as a draining sender's may be, still finds the
- * limits of the teams above it that remain.
+ * is always the constant's. The caller chooses the document: for a draining
+ * sender, that of the version it drains from, which holds its team.
  */
 export function limitsFor(document: Pick<NormalisedTopology, "limits" | "teamLimits">, team: TeamPath): SendLimits {
   const byTeam = new Map((document.teamLimits ?? []).map((each): [string, Limits] => [each.team, each.limits]));
