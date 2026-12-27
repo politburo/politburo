@@ -1172,9 +1172,11 @@ describe("a person's allowance (#470 part 4)", () => {
     );
     expect(
       ran.stdout.endsWith(
-        ["Their allowance: 3 workspaces of their own, and raising the limits in them: yes.", KEPT_FOR_LATER, ""].join(
-          "\n",
-        ),
+        [
+          "The add was sent with 3 workspaces of their own, and raising the limits in them: yes. person list shows their allowance as it is now.",
+          KEPT_FOR_LATER,
+          "",
+        ].join("\n"),
       ),
     ).toBe(true);
   });
@@ -1203,7 +1205,35 @@ describe("a person's allowance (#470 part 4)", () => {
       raisesLimits: "no",
     });
     expect(ran.stdout).toContain(`--workspace acme --raise-limits no -- Bea shows it again:`);
-    expect(ran.stdout).toContain("Their allowance: 0 workspaces of their own, and raising the limits in them: no.");
+    expect(ran.stdout).toContain(
+      "The add was sent with 0 workspaces of their own, and raising the limits in them: no. person list shows their allowance as it is now.",
+    );
+  });
+
+  it("says, run again after a person allow, what the add was sent with, and not that it is their allowance now", async () => {
+    const { allowances } = directory();
+    const add = ["person", "add", "--command-id", "add-bea", "--workspaces", "3", "--raise-limits", "yes", "Bea"];
+    await cli(add);
+    await cli(["person", "allow", "--workspaces", "0", "--raise-limits", "no", BEA]);
+
+    const again = await cli(add);
+
+    expect(allowances.get(BEA)).toEqual({ workspaces: 0, raisesLimits: "no" });
+    expect(again.stdout).toContain("The add was sent with 3 workspaces of their own");
+    expect(again.stdout).not.toContain("Their allowance:");
+  });
+
+  it("names an older server where an add sent with an allowance is refused request_invalid, and keeps the plain sentence for one sent with none", async () => {
+    interceptions.push((seen) =>
+      seen.path === "/d/v1/add_person" ? answer(400, { error: { code: "request_invalid" } }) : undefined,
+    );
+
+    const allowed = await cli(["person", "add", "--workspaces", "1", "Bea"]);
+    const plain = await cli(["person", "add", "Bea"]);
+
+    expect(allowed.stderr).toContain("from before person add took --workspaces and --raise-limits");
+    expect(plain.stderr).not.toContain("from before person add took");
+    expect(plain.stderr).toMatch(/^politburo: refused: request_invalid\n/);
   });
 
   it("takes a number of workspaces at the bound, and refuses one past it, before any call, without repeating it", async () => {
@@ -1309,6 +1339,26 @@ describe("a person's allowance (#470 part 4)", () => {
     expect(no.stdout).toContain(tookBack);
     expect(yes.stdout).not.toContain(tookBack);
     expect(number.stdout).not.toContain(tookBack);
+  });
+
+  it("says, run again under an earlier id after a later allow, that it changed nothing, and takes no yes back that holds", async () => {
+    directory();
+    await cli(["person", "add", "--raise-limits", "yes", "Bea"]);
+    const first = ["person", "allow", "--command-id", "allow-no", "--raise-limits", "no", BEA];
+    await cli(first);
+    await cli(["person", "allow", "--raise-limits", "yes", BEA]);
+
+    const again = await cli(first);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toBe(
+      [
+        `That --command-id set the allowance of Bea, person ${BEA}, before, and a later person allow changed it since, so this run changed nothing. It now holds:`,
+        "Their allowance: 0 workspaces of their own, and raising the limits in them: yes.",
+        KEPT_FOR_LATER,
+        "",
+      ].join("\n"),
+    );
   });
 
   it("prints the allowance in --json with the command id that sends it again", async () => {

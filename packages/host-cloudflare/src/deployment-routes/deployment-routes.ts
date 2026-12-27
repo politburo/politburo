@@ -144,7 +144,10 @@ export async function serveDeployment(given: {
       );
       // A retry is compared with the allowance its add was sent with, kept beside its id, so an add run again
       // after a `person allow` still finds its person, and one sent with another allowance changes nothing.
-      if (added.sentWith.workspaces !== workspaces || added.sentWith.raisesLimits !== raisesLimits) {
+      // An add a directory from before #470 part 4 stored kept none, which its answer and its retry both say
+      // by giving none: it is given back, as every retry is, since the person was stored.
+      const { sentWith } = added;
+      if (sentWith !== undefined && (sentWith.workspaces !== workspaces || sentWith.raisesLimits !== raisesLimits)) {
         return refusal(409, "command_id_reused");
       }
       // A retry for a person removed since gives no token: it would read as nobody.

@@ -64,9 +64,10 @@ export type AddedPerson = {
   /**
    * The allowance the add that made the person was sent with (#470), which a
    * retry is compared with: not the person's allowance now, so the add run
-   * again after a `person allow` still finds its person.
+   * again after a `person allow` still finds its person. Absent for an add a
+   * directory from before #470 part 4 recorded, which kept none.
    */
-  readonly sentWith: Allowance;
+  readonly sentWith?: Allowance;
 };
 
 /**
@@ -144,14 +145,17 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
   // how many workspaces they may make, whether a topology in one they made
   // may raise the limits on sending, no for everyone until the owner says
   // yes. An add keeps the allowance it was sent with beside its command id,
-  // which a retry is compared with; an add from before kept none, and was
-  // made with 0 and no, which the defaults fill in. A change of allowance
+  // which a retry is compared with; an add from before kept none, so its
+  // columns are left empty, and a retry of it is given back whatever it is
+  // sent with, since what it was sent with is not known: an add answered by
+  // a directory from before, just after a deploy, is stored by it with no
+  // allowance under its id. A change of allowance
   // keeps its command id with what it set, so a retry that arrives after a
   // later change undoes nothing.
   [
     "ALTER TABLE people ADD COLUMN raises_limits INTEGER NOT NULL DEFAULT 0 CHECK (raises_limits IN (0, 1))",
-    "ALTER TABLE people_added ADD COLUMN workspaces INTEGER NOT NULL DEFAULT 0 CHECK (workspaces >= 0)",
-    "ALTER TABLE people_added ADD COLUMN raises_limits INTEGER NOT NULL DEFAULT 0 CHECK (raises_limits IN (0, 1))",
+    "ALTER TABLE people_added ADD COLUMN workspaces INTEGER CHECK (workspaces IS NULL OR workspaces >= 0)",
+    "ALTER TABLE people_added ADD COLUMN raises_limits INTEGER CHECK (raises_limits IS NULL OR raises_limits IN (0, 1))",
     `CREATE TABLE allowances_set (
       command_id TEXT PRIMARY KEY CHECK (length(command_id) > 0),
       person TEXT NOT NULL REFERENCES people (id),
@@ -293,7 +297,11 @@ export class DirectoryObject extends DurableObject {
           "SELECT people.id AS id, people.name AS name, people.generation AS generation, people.removed AS removed, people_added.workspaces AS workspaces, people_added.raises_limits AS raises_limits FROM people_added JOIN people ON people.id = people_added.person WHERE people_added.command_id = ?",
           [commandId],
         );
-        if (earlier !== undefined) return { ...addedOf(earlier), sentWith: allowanceOf(earlier) };
+        if (earlier !== undefined) {
+          // Both columns are empty for an add recorded before #470 part 4, or both hold a value.
+          if (earlier.workspaces === null && earlier.raises_limits === null) return addedOf(earlier);
+          return { ...addedOf(earlier), sentWith: allowanceOf(earlier) };
+        }
       }
       for (;;) {
         const id = `p-${crypto.randomUUID()}`;

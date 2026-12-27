@@ -348,7 +348,36 @@ describe("a person token through the Worker", () => {
 
     expect(answers).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
     expect(await tablesOf(workspace)).toEqual([]);
-    expect(await directory().workspace(workspace)).not.toEqual({ opened: true });
+    expect(await directory().workspace(workspace)).toBeUndefined();
+  });
+
+  it("answers a person allowed workspaces who holds no role the same from a workspace that exists as from a name nobody opened (#470 part 4)", async () => {
+    // A standing to make workspaces lets the core answer a person as known
+    // in every workspace, which would tell them which ones exist: none is
+    // given until the claim of part 5.
+    const existing = "people-allowed-existing";
+    const unopened = "people-allowed-unopened";
+    await openedBy(existing);
+    const person = await directory().addPerson({ name: "Ada", workspaces: 3, raisesLimits: "yes" });
+    const asAda = `Person ${await tokenFor(person.id, 1)}`;
+    const document = { ...TEAM, topology: "ada" };
+    const routes: readonly (readonly [string, unknown])[] = [
+      ["apply_topology", { commandId: "ada-apply", topology: "ada", baseVersion: 0, document }],
+      ["plan_topology", { topology: "ada", baseVersion: 0, document }],
+      ["list_topology", { topology: "build", after: 0 }],
+      ["bind_role", { commandId: "ada-bind", topology: "build", person: person.id, role: "owner" }],
+    ];
+    const answersIn = async (workspace: string) => {
+      const answers = [];
+      for (const [route, body] of routes) answers.push(await answer(`/w/${workspace}/v1/${route}`, asAda, body));
+      return answers;
+    };
+
+    const there = await answersIn(existing);
+    const nowhere = await answersIn(unopened);
+
+    expect(there).toEqual(nowhere);
+    expect(there).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
   });
 
   it("answers route_unknown to all but the owner's apply where no topology is applied, the owner's list too, and leaves no table", async () => {

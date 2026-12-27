@@ -200,15 +200,13 @@ export class DeploymentIdentity implements Identity {
     const held = await this.#ask((asked) => asked.person(subject.person));
     if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
     await this.#note(route, "person");
-    // A number above 0 gives the standing to make workspaces (#470 part 4),
-    // which lets the core answer such a person as one who may be here. It
-    // makes no workspace by itself: a name no topology was applied in is
-    // answered `route_unknown` by the workspace's object before identity is
-    // asked, for every caller but the deployment's owner, until the claim
-    // of part 5 lets a person's first apply through.
-    const makesWorkspaces = held.workspaces > 0 ? "yes" : "no";
+    // No person has the standing to make workspaces yet, whatever their
+    // number (#470 part 4). The core answers one who has it as known in
+    // every workspace, so a number above 0 would let a person holding no
+    // role tell a workspace that exists from a name nobody opened. The claim
+    // of part 5, which lets their first apply through, turns it on.
     if (route === undefined || !BOUNDED_ROUTES.has(route)) {
-      return { kind: "person", id: subject.person, standing: { ...PERSON_STANDING, makesWorkspaces } };
+      return { kind: "person", id: subject.person, standing: PERSON_STANDING };
     }
     const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
     const startsTopology = route === "apply_topology" && maker === subject.person ? "yes" : "no";
@@ -216,7 +214,7 @@ export class DeploymentIdentity implements Identity {
     return {
       kind: "person",
       id: subject.person,
-      standing: { ...PERSON_STANDING, makesWorkspaces, startsTopology, raisesLimits },
+      standing: { ...PERSON_STANDING, startsTopology, raisesLimits },
     };
   }
 

@@ -213,7 +213,10 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
       json,
       failure: result,
       caller: "person",
-      sentences: ADD_SENTENCES,
+      sentences:
+        allowance.value.workspaces === undefined && allowance.value.raisesLimits === undefined
+          ? ADD_SENTENCES
+          : ADD_WITH_ALLOWANCE_SENTENCES,
       // Named as this run was given it, which a name the core accepts prints
       // as it is, so the command runs as printed whatever workspace the next
       // shell's POLITBURO_WORKSPACE names, and whatever server its
@@ -300,6 +303,17 @@ const ADD_SENTENCES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * What person add says of a refusal where an allowance was given: a server
+ * from before #470 part 4 refuses a request with a key more, and an add
+ * with none is never refused so by it.
+ */
+const ADD_WITH_ALLOWANCE_SENTENCES: Readonly<Record<string, string>> = {
+  ...ADD_SENTENCES,
+  request_invalid:
+    "The server refused the request, as one that runs a version of Politburo from before person add took --workspaces and --raise-limits does: add the person without them, then set their allowance with person allow once the server is updated. If it is up to date, check the options you gave.",
+};
+
+/**
  * Sets a person's allowance, as the deployment's owner: the number of
  * workspaces they may make, whether they may raise the limits in them, or
  * both, and changes only what it names. It goes under a command id, a new one
@@ -353,7 +367,7 @@ async function allowPerson(io: PrintingIo, args: readonly string[]): Promise<Exi
   return printAnswer(io, {
     text: json
       ? `${visibleJson({ ...result.value, commandId })}\n`
-      : allowedText({ answer: result.value, tookBack: allowance.value.raisesLimits === "no" }),
+      : allowedText({ answer: result.value, sent: allowance.value }),
     json,
   });
 }
@@ -366,22 +380,30 @@ const ALLOW_SENTENCES: Readonly<Record<string, string>> = {
   person_removed:
     "That person was removed, so nothing of theirs could use an allowance, and none was set: to let them back in, add them again, with the allowance, under a new command id.",
   command_id_reused:
-    "That --command-id set an allowance for another person, or other values, so it set nothing here: run again without --command-id, or with the one that allow printed for this change.",
+    "That --command-id set an allowance for another person, or other values, so it set nothing here: run again without --command-id.",
 };
 
 /**
  * What person allow prints: whose allowance it is and what it now holds,
- * that it is kept for later, and, where a no was sent, that a yes taken back
- * holds from the next plan or apply in a workspace of theirs, since a limit
- * already applied stays until then.
+ * that it is kept for later, and, where a no is what they now hold and was
+ * sent, that a yes taken back holds from the next plan or apply in a
+ * workspace of theirs, since a limit already applied stays until then. Run
+ * again under an earlier id after a later allow, it changes nothing and the
+ * answer holds the later values, so it says so where they differ from what
+ * was sent.
  */
-function allowedText(given: { readonly answer: AllowanceAnswer; readonly tookBack: boolean }): string {
-  const { answer, tookBack } = given;
+function allowedText(given: { readonly answer: AllowanceAnswer; readonly sent: Allowance }): string {
+  const { answer, sent } = given;
+  const changedSince =
+    (sent.workspaces !== undefined && sent.workspaces !== answer.workspaces) ||
+    (sent.raisesLimits !== undefined && sent.raisesLimits !== answer.raisesLimits);
   return [
-    `Set the allowance of ${visibleLine(answer.name)}, person ${answer.person}.`,
+    changedSince
+      ? `That --command-id set the allowance of ${visibleLine(answer.name)}, person ${answer.person}, before, and a later person allow changed it since, so this run changed nothing. It now holds:`
+      : `Set the allowance of ${visibleLine(answer.name)}, person ${answer.person}.`,
     allowanceText(answer),
     KEPT_FOR_LATER,
-    ...(tookBack
+    ...(sent.raisesLimits === "no" && answer.raisesLimits === "no"
       ? [
           "Where they had a yes, taking it back holds from the next plan or apply in a workspace they made: the limits applied there before stay until then.",
         ]
@@ -530,7 +552,8 @@ function handOver(given: {
     ...(allowance.workspaces === undefined && allowance.raisesLimits === undefined
       ? []
       : [
-          allowanceText({ workspaces: allowance.workspaces ?? 0, raisesLimits: allowance.raisesLimits ?? "no" }),
+          // As the add was sent: a person allow since may have changed it, which person list shows.
+          `The add was sent with ${count(allowance.workspaces ?? 0, "workspace")} of their own, and raising the limits in them: ${allowance.raisesLimits ?? "no"}. person list shows their allowance as it is now.`,
           KEPT_FOR_LATER,
           "",
         ]),

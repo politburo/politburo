@@ -451,6 +451,29 @@ describe("a person's allowance (#470 part 4)", () => {
     expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Juno'")).toEqual([{ n: 1 }]);
   });
 
+  it("gives back an add with an allowance that a directory from before stored just after a deploy, at once and when sent again", async () => {
+    // A directory from before #470 part 4 answers with no allowance beside the person, and keeps none under the id.
+    const older = { ...env };
+    const stub = {
+      addPerson: async (given: Parameters<DirectoryObject["addPerson"]>[0]) => {
+        const added = await directory().addPerson({ name: given.name, workspaces: given.workspaces });
+        await sql("INSERT INTO people_added (command_id, person) VALUES (?, ?)", [String(given.commandId), added.id]);
+        return { id: added.id, name: added.name, generation: added.generation, removed: added.removed };
+      },
+    };
+    Object.defineProperty(older, "DIRECTORY", { value: { idFromName: () => DIRECTORY_NAME, get: () => stub } });
+    const body = { name: "Window", commandId: "add-window", workspaces: 3, raisesLimits: "yes" };
+
+    const first = addedOf(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body }, older));
+    const again = addedOf(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body }));
+
+    expect(again).toEqual(first);
+    expect(await sql("SELECT workspaces, raises_limits FROM people_added WHERE command_id = 'add-window'")).toEqual([
+      { workspaces: null, raises_limits: null },
+    ]);
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Window'")).toEqual([{ n: 1 }]);
+  });
+
   it("refuses an add whose allowance is past its bound or not one, and adds nobody", async () => {
     for (const [index, allowance] of [
       { workspaces: PERSON_WORKSPACES_MAX + 1 },

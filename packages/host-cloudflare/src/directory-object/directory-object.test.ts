@@ -448,7 +448,7 @@ describe("the deployment's directory", () => {
     expect(await sql(stub, "SELECT command_id FROM allowances_set")).toEqual([{ command_id: "allow-100" }]);
   });
 
-  it("reads the people a directory held before #470 part 4 as allowed nothing, and an add of theirs sent again as sent with nothing", async () => {
+  it("reads the people a directory held before #470 part 4 as allowed nothing, and an add of theirs sent again as sent with no allowance it kept, whatever it is sent with", async () => {
     // The first four steps as a directory from before this one recorded them, read from one opened now.
     const opened = newDirectory();
     await opened.people();
@@ -483,10 +483,17 @@ describe("the deployment's directory", () => {
     expect(await older.people()).toEqual([
       { id: "p-old", name: "Old", removed: false, allowance: { workspaces: 0, raisesLimits: "no" } },
     ]);
-    expect(await older.addPerson({ name: "Old", workspaces: 0, commandId: "add-old" })).toMatchObject({
-      id: "p-old",
-      sentWith: { workspaces: 0, raisesLimits: "no" },
-    });
+    for (const sent of [{ workspaces: 0 }, { workspaces: 3, raisesLimits: "yes" }] satisfies readonly {
+      readonly workspaces: number;
+      readonly raisesLimits?: "yes" | "no";
+    }[]) {
+      expect(await older.addPerson({ name: "Old", ...sent, commandId: "add-old" })).toEqual({
+        id: "p-old",
+        name: "Old",
+        generation: 1,
+        removed: false,
+      });
+    }
     expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 5 }]);
   });
 });

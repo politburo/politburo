@@ -619,11 +619,14 @@ describe("a person's standing to make workspaces, from their number (#470 part 4
     return caller.kind === "person" ? caller.standing?.makesWorkspaces : undefined;
   };
 
-  it("is yes for a number above 0 and no for 0, on every route", async () => {
+  it("is no for every number, on every route, until the claim of part 5 turns it on", async () => {
     for (const route of ["send", "apply_topology", "plan_topology", "bind_role"]) {
-      expect(await standingOf(0, route)).toBe("no");
-      expect(await standingOf(1, route)).toBe("yes");
-      expect(await standingOf(100, route)).toBe("yes");
+      for (const workspaces of [0, 1, 100])
+        expect({ route, workspaces, standing: await standingOf(workspaces, route) }).toEqual({
+          route,
+          workspaces,
+          standing: "no",
+        });
     }
   });
 
@@ -637,7 +640,7 @@ describe("a person's standing to make workspaces, from their number (#470 part 4
     expect(caller).toEqual({
       kind: "person",
       id: ALICE,
-      standing: { startsTopology: "no", makesWorkspaces: "yes", raisesLimits: "yes" },
+      standing: { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "yes" },
     });
   });
 });
