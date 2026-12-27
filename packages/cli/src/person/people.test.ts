@@ -244,7 +244,7 @@ describe("person add", () => {
     );
   });
 
-  it("names the command id to run again with when every answer was lost, and a run with it adds no second person", async () => {
+  it("names a command to run again when every answer was lost, which, run as printed in another shell, adds no second person", async () => {
     const { people } = directory();
     let lose = true;
     interceptions.unshift((seen) => {
@@ -254,19 +254,22 @@ describe("person add", () => {
       return { kind: "drop" };
     });
 
-    const lost = await cli(["person", "add", "Bea"]);
+    const lost = await cli(["person", "add", "--workspace", "guests", "--url", server.url, "--", "Bea O'Neil"]);
     const lostJson = await cli(["person", "add", "Cy", "--json"]);
 
     expect([lost.exit, lost.stdout]).toEqual([EXIT.fault, ""]);
     const first = `command-${ids - 1}`;
     expect(lost.stderr).toContain(
-      `The person may have been added: run politburo person add again with the same name and --command-id ${first}, which gives back that person if they were, since a run without it adds a second person.`,
+      `The person may have been added: run politburo person add --command-id ${first} --workspace guests --url ${server.url} -- 'Bea O'"'"'Neil', which gives back that person if they were, since a run without the same --command-id adds a second person.`,
     );
     expect(lost.stderr).not.toContain("Running the command again is safe");
     expect(JSON.parse(lostJson.stderr).error).toMatchObject({ code: "network", commandId: `command-${ids}` });
 
     lose = false;
-    const again = await cli(["person", "add", "Bea", "--command-id", first]);
+    const printed = shellWords(/run (.+), which gives back/.exec(lost.stderr)?.[1] ?? "");
+    const again = await cli(printed.slice(1), {
+      env: { POLITBURO_WORKSPACE: "elsewhere", POLITBURO_URL: "http://127.0.0.1:1" },
+    });
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(people.size).toBe(2);
@@ -887,7 +890,7 @@ describe("person renew", () => {
     expect(ran.stdout).toContain(`\n${tokenOf(bea.person, 2)}\n`);
   });
 
-  it("names the command id to run again with when every answer was lost, and that the token may have been renewed", async () => {
+  it("names a command to run again when every answer was lost, which, run as printed in another shell, gives the token the lost renewal made", async () => {
     const { people, renewals } = directory();
     await cli(["person", "add", "Bea"]);
     const bea = [...people.values()][0];
@@ -900,19 +903,22 @@ describe("person renew", () => {
       return { kind: "drop" };
     });
 
-    const lost = await cli(["person", "renew", bea.person]);
+    const lost = await cli(["person", "renew", bea.person, "--workspace", "guests", "--url", server.url]);
     const first = `command-${ids}`;
     const lostJson = await cli(["person", "renew", bea.person, "--json"]);
 
     expect([lost.exit, lost.stdout]).toEqual([EXIT.fault, ""]);
     expect(lost.stderr).toContain(
-      `The token may have been renewed, which ends every earlier one of theirs: run politburo person renew --command-id ${first} ${bea.person} to see the new one if it was, since a run without it renews again.`,
+      `The token may have been renewed, which ends every earlier one of theirs: run politburo person renew --command-id ${first} --workspace guests --url ${server.url} ${bea.person} to see the new one if it was, since a run without the same --command-id renews again.`,
     );
     expect(lost.stderr).not.toContain("Running the command again is safe");
     expect(JSON.parse(lostJson.stderr).error).toMatchObject({ code: "network", commandId: `command-${ids}` });
 
     lose = false;
-    const again = await cli(["person", "renew", bea.person, "--command-id", first]);
+    const printed = shellWords(/run (.+) to see the new one/.exec(lost.stderr)?.[1] ?? "");
+    const again = await cli(printed.slice(1), {
+      env: { POLITBURO_WORKSPACE: "elsewhere", POLITBURO_URL: "http://127.0.0.1:1" },
+    });
 
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toContain(`\n${tokenOf(bea.person, 2)}\n`);
