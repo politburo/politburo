@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { command } from "../../test-support/door/door-world.ts";
+import { at, command } from "../../test-support/door/door-world.ts";
 import {
   closedAt,
   OWNER,
@@ -47,6 +47,36 @@ describe("closing a workspace", () => {
     expect(await world.closed()).toEqual({ closedAt: 5_000 });
   });
 
+  it("closes an open workspace as the control plane, as removal will", async () => {
+    const closing = await world.close({ ...CLOSE, closedBy: { kind: "control_plane" } }, 5_000);
+
+    expect(closing.ok && closing.value).toEqual([
+      expect.objectContaining({
+        type: "WorkspaceClosed",
+        assertedBy: { kind: "control_plane" },
+        payload: { closedBy: { kind: "control_plane" } },
+      }),
+    ]);
+    expect((await world.load()).model.state).toEqual({
+      status: "closed",
+      closedAt: 5_000,
+      closedBy: { kind: "control_plane" },
+    });
+    expect(await world.closed()).toEqual({ closedAt: 5_000 });
+  });
+
+  it("keeps only the kind and id of the person who closed or opened it, whatever else the caller carries", async () => {
+    const caller = { kind: "person", id: "owner", name: "the owner" } as const;
+
+    await world.close({ ...CLOSE, closedBy: caller }, 5_000);
+    await world.open({ ...OPEN, openedBy: caller }, 6_000);
+
+    expect((await world.log()).map(({ assertedBy, payload }) => ({ assertedBy, payload }))).toEqual([
+      { assertedBy: OWNER, payload: { closedBy: OWNER } },
+      { assertedBy: OWNER, payload: { openedBy: OWNER } },
+    ]);
+  });
+
   it("refuses to close a closed workspace, and appends nothing", async () => {
     await world.close(CLOSE, 5_000);
 
@@ -80,7 +110,7 @@ describe("opening a workspace again", () => {
         payload: { openedBy: OWNER },
       }),
     ]);
-    expect((await world.load()).model.state).toEqual({ status: "open" });
+    expect((await world.load()).model.state).toEqual({ status: "open", openedAt: 7_000 });
     expect(await world.closed()).toBeUndefined();
   });
 
@@ -127,6 +157,17 @@ describe("the index of whether the workspace is closed", () => {
     );
   });
 
+  it("is written over when the version recorded is not the code's and the workspace is still closed", async () => {
+    await world.close(CLOSE, 5_000);
+    await world.query(
+      `UPDATE index_versions SET version = ${WORKSPACE_CLOSED_VERSION + 1} WHERE name = 'workspace_closed'`,
+    );
+
+    await world.reopen(9_000);
+
+    expect(await world.closed()).toEqual({ closedAt: 5_000 });
+  });
+
   it("is left as it is when its version is recorded", async () => {
     await world.given(closedAt(500));
 
@@ -171,6 +212,28 @@ describe("the workspace's events", () => {
     await world.given(closedAt(500), closedAt(600));
 
     await expect(world.load()).rejects.toThrow("WorkspaceClosed cannot follow a workspace that is closed");
+  });
+
+  it("load a close the control plane recorded, the form removal will write", async () => {
+    await world.given({
+      ...closedAt(500),
+      assertedBy: { kind: "control_plane" },
+      payload: { closedBy: { kind: "control_plane" } },
+    });
+
+    expect((await world.load()).model.state).toEqual({
+      status: "closed",
+      closedAt: 500,
+      closedBy: { kind: "control_plane" },
+    });
+  });
+
+  it("throw on load when an opening names the control plane, since only a person opens", async () => {
+    await world.given(closedAt(500));
+    // Through the untyped record, since the event's own type allows no such opening.
+    await world.record([{ ...openedAt(600), payload: { openedBy: { kind: "control_plane" } } }], at(600).now);
+
+    await expect(world.load()).rejects.toThrow();
   });
 
   it("throw on load when the person recorded is not a person's id", async () => {

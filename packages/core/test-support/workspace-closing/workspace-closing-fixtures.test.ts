@@ -48,7 +48,7 @@ describe("the stored WorkspaceClosed v1 and WorkspaceOpened v1", () => {
     await world.record([openedEvent], openedRecorded);
 
     expect(await world.log()).toEqual([closed, opened]);
-    expect((await world.load()).model.state).toEqual({ status: "open" });
+    expect((await world.load()).model.state).toEqual({ status: "open", openedAt: 1_798_300_600_000 });
     expect(closed.payload).toEqual({ closedBy: { kind: "person", id: "owner" } });
     expect(opened.payload).toEqual({ openedBy: { kind: "person", id: "owner" } });
   });

@@ -13,16 +13,20 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // part of #16). One stream per workspace, since each workspace is its own
 // log, so its id is fixed. Today only the deployment's owner closes and
 // opens a workspace, by the owner token; removal, in a later step, closes
-// one through the same decision. Which calls a closed workspace refuses, and
+// one through the same decision as the control plane, which is why a close
+// may be the control plane's as well as a person's. Which calls a closed workspace refuses, and
 // what its alarm holds, are the operations' and the due-work runner's: this
 // model decides only whether it is closed.
 
 /** The id of the workspace's one stream of this kind. */
 const STREAM_ID = "workspace";
 
-/** The deployment's owner closed the workspace, through the owner token. */
-export type WorkspaceClosed = NewEvent<"WorkspaceClosed", 1, { readonly closedBy: RecordedPerson }>;
-/** The deployment's owner opened a closed workspace again, through the owner token. */
+/** Who closes a workspace: a person who asked, or the control plane, as removal will. */
+export type WorkspaceCloser = { readonly kind: "control_plane" } | RecordedPerson;
+
+/** `closedBy` closed the workspace. */
+export type WorkspaceClosed = NewEvent<"WorkspaceClosed", 1, { readonly closedBy: WorkspaceCloser }>;
+/** The person in `openedBy` opened the closed workspace again. */
 export type WorkspaceOpened = NewEvent<"WorkspaceOpened", 1, { readonly openedBy: RecordedPerson }>;
 export type WorkspaceClosingEvent = WorkspaceClosed | WorkspaceOpened;
 
@@ -35,7 +39,9 @@ const workspaceClosingEvents = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("WorkspaceClosed"),
     v: z.literal(1),
-    payload: z.strictObject({ closedBy: person }),
+    payload: z.strictObject({
+      closedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("control_plane") }), person]),
+    }),
   }),
   z.strictObject({
     type: z.literal("WorkspaceOpened"),
@@ -45,13 +51,14 @@ const workspaceClosingEvents = z.discriminatedUnion("type", [
 ]);
 
 /**
- * A workspace never closed is open. A closed one carries when it was closed,
- * which its opening needs: mail nobody asked for is timed afresh from the
- * opening, and a limit's telling held while closed gives the time it happened.
+ * A workspace never closed is open, with no `openedAt`. One opened again
+ * keeps when it was last opened, from which mail nobody asked for is to be
+ * timed afresh. A closed one keeps when it was closed, which the index holds,
+ * and who closed it.
  */
 export type WorkspaceClosingState =
-  | { readonly status: "open" }
-  | { readonly status: "closed"; readonly closedAt: Instant; readonly closedBy: RecordedPerson };
+  | { readonly status: "open"; readonly openedAt?: Instant }
+  | { readonly status: "closed"; readonly closedAt: Instant; readonly closedBy: WorkspaceCloser };
 
 /** A close of a closed workspace, or an open of an open one, appends nothing. */
 export type WorkspaceClosingError =
@@ -63,7 +70,7 @@ export const workspaceClosingError: z.ZodType<WorkspaceClosingError> = z.strictO
 });
 
 /** `closedBy` closes the workspace. Who may is judged before: today the deployment's owner alone. */
-export type CloseWorkspace = Command & { readonly closedBy: RecordedPerson };
+export type CloseWorkspace = Command & { readonly closedBy: WorkspaceCloser };
 /** `openedBy` opens the closed workspace again. Who may is judged before: the deployment's owner alone. */
 export type OpenWorkspaceAgain = Command & { readonly openedBy: RecordedPerson };
 
@@ -102,7 +109,7 @@ export class WorkspaceClosing {
             payload: readBack("CloseWorkspace", {
               type: "WorkspaceClosed",
               v: 1,
-              payload: { closedBy: recorded(command.closedBy) },
+              payload: { closedBy: recordedCloser(command.closedBy) },
             }),
           },
         ]);
@@ -147,14 +154,13 @@ export class WorkspaceClosing {
         });
       case "WorkspaceOpened":
         if (state.status !== "closed") throw impossible(event, state);
-        return new WorkspaceClosing({ status: "open" });
+        return new WorkspaceClosing({ status: "open", openedAt: event.occurredAt });
       default:
         return unreachable(event);
     }
   }
 }
 
-/** Only the person's kind and id are kept, whatever else the caller's value carries. */
 // Read back as a load will read it, so an event the model could not load is
 // never appended: that would make every later load of the stream throw.
 function readBack<E extends EventBody<WorkspaceClosingEvent>>(command: string, body: E): E["payload"] {
@@ -164,18 +170,23 @@ function readBack<E extends EventBody<WorkspaceClosingEvent>>(command: string, b
   return body.payload;
 }
 
+/** Only the person's kind and id are kept, whatever else the caller's value carries. */
 function recorded(by: RecordedPerson): RecordedPerson {
   return { kind: "person", id: by.id };
 }
 
+function recordedCloser(by: WorkspaceCloser): WorkspaceCloser {
+  return by.kind === "control_plane" ? { kind: "control_plane" } : recorded(by);
+}
+
 function envelope(
-  by: RecordedPerson,
+  by: WorkspaceCloser,
   command: Command,
   context: CallContext,
 ): Pick<WorkspaceClosingEvent, "stream" | "assertedBy" | "occurredAt" | "commandId"> {
   return {
     stream: WorkspaceClosing.stream(),
-    assertedBy: recorded(by),
+    assertedBy: recordedCloser(by),
     occurredAt: context.now,
     commandId: command.commandId,
   };
