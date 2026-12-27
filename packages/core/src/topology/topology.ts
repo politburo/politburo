@@ -9,9 +9,12 @@ import type { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { type LimitPlace, type LimitStanding, limitStanding, ownSetting } from "../send-limit/send-limit.ts";
 import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import {
   compareText,
+  LIMIT_NAMES,
+  type LimitName,
   type NormalisedTopology,
   normaliseTopology,
   storedNormalisedTopology,
@@ -490,13 +493,26 @@ export type TopologyChange =
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
   | CharterSourceChange
   /**
-   * The send limits differ, at the top or in a team (#381, step 3). No
-   * charter is made from them, so an apply whose only change this is drains
-   * no one and tells no session its charter changed. A plan lists it only
-   * to a client that reads it, so a released CLI, up to 0.19.0, still
-   * shows a file that changes only its limits as no change.
+   * The send limits differ, at the top or in a team (#381, step 3), with
+   * each setting that differs (step 4). No charter is made from them, so an
+   * apply whose only change this is drains no one and tells no session its
+   * charter changed. A plan lists it only to a client that reads it, so a
+   * released CLI, up to 0.19.0, still shows a file that changes only its
+   * limits as no change.
    */
-  | { readonly change: "limits" };
+  | { readonly change: "limits"; readonly settings: readonly LimitSettingChange[] };
+
+/**
+ * One limit whose own setting at one place differs between two versions, with
+ * what it is there in each, as a send reads it ({@link limitStanding}), so an
+ * owner sees where it is set, what it was and what it becomes.
+ */
+export type LimitSettingChange = {
+  readonly place: LimitPlace;
+  readonly limit: LimitName;
+  readonly before: LimitStanding;
+  readonly after: LimitStanding;
+};
 
 /** One fault of a document by its code alone. */
 export type IssueCode = { readonly code: TopologyIssueCode };
@@ -1039,12 +1055,35 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
   // a refusal named before #207 took both; no refusal names either since.
   if (memberships(before) !== memberships(after)) changes.push({ change: "memberships" });
   if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) changes.push({ change: "roles" });
-  // Both normalised, so absent and in one order: a set of limits moved from a
-  // team to the top, or the reverse, is a change, as the send reads it otherwise.
-  const limitsOf = (document: NormalisedTopology): string =>
-    JSON.stringify([document.limits ?? null, document.teamLimits ?? null]);
-  if (limitsOf(before) !== limitsOf(after)) changes.push({ change: "limits" });
+  const settings = limitSettingChanges(before, after);
+  if (settings.length > 0) changes.push({ change: "limits", settings });
   return changes;
+}
+
+/**
+ * Each limit whose own setting differs, at the top level and then at each
+ * team either version sets limits in, by path, and in {@link LIMIT_NAMES}'
+ * order within a place. A setting moved from a team to the top level, or the
+ * reverse, differs at both places, as a send reads it otherwise; a change at
+ * one place that moves what a team below it holds is listed at that place
+ * alone, where the file changes.
+ */
+function limitSettingChanges(before: NormalisedTopology, after: NormalisedTopology): readonly LimitSettingChange[] {
+  const teams = [...new Set([...(before.teamLimits ?? []), ...(after.teamLimits ?? [])].map(({ team }) => team))];
+  const places: readonly LimitPlace[] = [
+    { kind: "topology" },
+    ...teams.sort(compareText).map((team): LimitPlace => ({ kind: "team", team })),
+  ];
+  return places.flatMap((place) =>
+    LIMIT_NAMES.filter((limit) => ownSetting(before, place, limit) !== ownSetting(after, place, limit)).map(
+      (limit) => ({
+        place,
+        limit,
+        before: limitStanding(before, place, limit),
+        after: limitStanding(after, place, limit),
+      }),
+    ),
+  );
 }
 
 /**

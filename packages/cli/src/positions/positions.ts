@@ -116,9 +116,9 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
 // shown, since they are text from the server; then its binding, whether it
 // drains and since when or retired in which version, presence
 // and when it was last heard from; then, for a session, how it may address
-// it, or for an owner whether its mail is read and, for a drain with no
-// session present, that an owner may end it; last, for an owner, the link
-// its session gave, where it gave one.
+// it, or for an owner how many deliveries it made in the last day, whether its
+// mail is read and, for a drain with no session present, that an owner may end
+// it; last, for an owner, the link its session gave, where it gave one.
 function lineOf(position: Position, now: number): string {
   const named = [position.key, `team ${position.team}`, `role ${position.role}`, `id ${position.id}`].map(visibleLine);
   const bound = position.generation === undefined ? "unbound" : `generation ${position.generation}`;
@@ -148,9 +148,21 @@ function lineOf(position: Position, now: number): string {
       : `last heard ${age(now - position.lastHeardAt)} ago at ${when(position.lastHeardAt)}`;
   const addressed = position.addressing === undefined ? [] : [addressingText(position.addressing)];
   const mail = position.mail === undefined ? [] : mailText(position, position.mail, now);
+  // The count its day's send limit judges, which only an owner is given, and a server before #381's step 4 gives none.
+  const sent = position.sentInDay === undefined ? [] : [sentText(position.sentInDay)];
   // The session's own web address, which only an owner is given: a session's text, so shown escaped (#309).
   const link = position.link === undefined ? [] : [`link ${visibleLine(position.link)}`];
-  return [...named, bound, ...draining, present, heard, ...addressed, ...mail, ...endable, ...link].join("  ");
+  return [...named, bound, ...draining, present, heard, ...addressed, ...sent, ...mail, ...endable, ...link].join("  ");
+}
+
+/**
+ * How many deliveries a position made to positions in the last 24 hours, as
+ * its day's send limit counts them, so an owner can see a slow ring of
+ * positions that no limit ends (#381).
+ */
+function sentText(count: number): string {
+  if (count === 0) return "no deliveries sent in the last day";
+  return `${count} ${count === 1 ? "delivery" : "deliveries"} sent in the last day`;
 }
 
 /**

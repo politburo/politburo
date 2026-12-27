@@ -112,3 +112,13 @@ describe("the commands a sentence names, in the form the CLI was run (#373)", ()
     expect(reportInAgainAs(NPX)).toBe(inCommandForm(REPORT_IN_AGAIN, NPX));
   });
 });
+
+describe("the sentence for a send refused at a limit", () => {
+  it("says the owners' own pair limits can refuse the message it tells the session to send them (#381, step 4)", () => {
+    const sentence = REFUSAL_SENTENCES.send_limit_reached;
+    expect(sentence).toContain(
+      "Mail to the owners is outside only this position's limits on what it sends to every position: its pair with the owners has pair_per_hour and pair_per_day of its own, which can refuse that message too, and then wait until its `nextAt`.",
+    );
+    expect(sentence).toContain("the line above gives it as a time and how long until it");
+  });
+});

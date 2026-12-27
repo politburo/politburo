@@ -151,9 +151,9 @@ politburo positions --as-person
 ```
 
 ```text
-app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  unbound  not present  never heard from  no unread mail  never asked for mail  not listening
-app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  unbound  not present  never heard from  no unread mail  never asked for mail  not listening
-app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  unbound  not present  never heard from  no unread mail  never asked for mail  not listening
+app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  unbound  not present  never heard from  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
+app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  unbound  not present  never heard from  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
+app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  unbound  not present  never heard from  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
 ```
 
 **What goes wrong.** `refused: caller_unidentified` means the server did not take the owner token: check that `POLITBURO_OWNER_TOKEN` holds the token you set as `OWNER_TOKEN`, with nothing added. A change to the file later is applied over this version with `--base-version 1`, and `politburo plan team.yaml` shows the change first, against the version applied.
@@ -232,9 +232,9 @@ politburo positions --as-person
 ```
 
 ```text
-app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.471Z  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.471Z  listening
-app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.525Z  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.525Z  listening
-app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  present  last heard 23s ago at 2026-12-25T12:33:10.985Z  no unread mail  never asked for mail  not listening
+app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.471Z  no deliveries sent in the last day  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.471Z  listening
+app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.525Z  no deliveries sent in the last day  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.525Z  listening
+app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  present  last heard 23s ago at 2026-12-25T12:33:10.985Z  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
 ```
 
 A cloud session's line ends with a link to that session. Here `workers-2` has joined but not yet armed its listener.
@@ -350,7 +350,7 @@ politburo positions --as-person --waiting
 ```
 
 ```text
-app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  not present  last heard 16m ago at 2026-12-25T12:34:54.831Z  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener: its session is not present, open it again
+app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  not present  last heard 16m ago at 2026-12-25T12:34:54.831Z  no deliveries sent in the last day  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener: its session is not present, open it again
 ```
 
 When nothing waits, it says so, and how long mail must wait before a position is listed:

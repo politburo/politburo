@@ -233,6 +233,27 @@ WHERE sender = ? AND minute >= ? GROUP BY minute HAVING SUM(deliveries) > 0 ORDE
   return { recipients: read, deliveries };
 }
 
+const dayRow = z.strictObject({ count: z.int().min(0) });
+
+/**
+ * How many deliveries `sender` made to positions in the 24 hours that end at
+ * `at`, counted as its day's limit counts them, directives and its own sends
+ * to itself included and mail to a person role left out: the rows of minutes
+ * still in the day, whose last instants are all within it, so this is the sum
+ * the judge makes of {@link SendCounts}' `deliveries`. An owner's list shows
+ * it (#381, step 4), so a person can see a slow ring that no bound ends.
+ */
+export async function readDeliveriesInDay(
+  tx: Pick<StorageTransaction, "query">,
+  query: { readonly sender: PositionId; readonly at: Instant },
+): Promise<number> {
+  const [row] = await tx.query(
+    "SELECT COALESCE(SUM(deliveries), 0) AS count FROM send_counts WHERE sender = ? AND minute >= ?",
+    [query.sender, firstMinuteOfDay(query.at)],
+  );
+  return dayRow.parse(row).count;
+}
+
 const versionRow = z.strictObject({ name: z.literal(NAME), version: z.int().min(1), rebuilt_at: storedInstant });
 
 /**

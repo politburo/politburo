@@ -172,6 +172,7 @@ describe("an owner lists a topology's positions", () => {
         role: key === "payments/lead" ? "lead" : "worker",
         present: false,
         mail: NO_MAIL,
+        sentInDay: 0,
       })),
     );
     expect(answer.positions.map((each) => each.key)).toEqual([
@@ -202,6 +203,7 @@ describe("an owner lists a topology's positions", () => {
       lastHeardAt: REPORTED_AT,
       present: true,
       mail: NO_MAIL,
+      sentInDay: 0,
     });
   });
 
@@ -628,6 +630,79 @@ describe("an owner is given the link of each position's session", () => {
 
     expect(answer.positions.find((each) => each.id === id)).toMatchObject({ addressing: "self" });
     expect(answer.positions.map((each) => Object.hasOwn(each, "link"))).toEqual(answer.positions.map(() => false));
+  });
+});
+
+describe("an owner is given how many deliveries each position made in the last day", () => {
+  /** Sent in the third minute, which starts at 120,000. */
+  const SENT_AT = 120_000;
+  /** The last instant whose day still holds the minute of {@link SENT_AT}: its last instant, 179,999, plus a day less one. */
+  const LAST_COUNTED = 179_999 + 86_400_000 - 1;
+
+  async function staffedLead(): Promise<{ readonly lead: string; readonly worker: string; readonly token: string }> {
+    const { positions } = await applied();
+    const [lead, worker] = positions.map((position) => position.id);
+    if (lead === undefined || worker === undefined) throw new Error("The apply made too few positions");
+    return { lead, worker, token: await reportIn(lead, "lead") };
+  }
+
+  async function send(token: string, body: object, commandId: string, now = SENT_AT): Promise<void> {
+    const answer = await world.post(
+      "send",
+      { commandId, topology: "build", body: "hello", ...body },
+      { authorization: `Bearer ${token}`, now },
+    );
+    sentAnswer.parse(resultOf(answer));
+  }
+
+  function direct(token: string, to: string, commandId: string, now = SENT_AT): Promise<void> {
+    return send(token, { to: { kind: "position", position: to }, kind: "direct" }, commandId, now);
+  }
+
+  it("counts each delivery a position made to a position, and gives none to a position that sent nothing", async () => {
+    const { lead, worker, token } = await staffedLead();
+    await direct(token, worker, "send-1");
+    await direct(token, worker, "send-2", SENT_AT + 60_000);
+    await direct(token, lead, "send-to-itself");
+
+    const answer = await listed(SENT_AT + 60_000);
+
+    expect(answer.positions.map((each) => each.sentInDay)).toEqual([3, 0, 0]);
+  });
+
+  it("leaves out mail to the owners, which no day's limit counts", async () => {
+    const { token } = await staffedLead();
+    await send(token, { to: { kind: "person_role", role: "owner" }, kind: "inform" }, "to-owners");
+
+    expect((await listed(SENT_AT)).positions.map((each) => each.sentInDay)).toEqual([0, 0, 0]);
+  });
+
+  it("counts a minute's deliveries until its last instant has left the day, and not after", async () => {
+    const { lead, worker, token } = await staffedLead();
+    await direct(token, worker, "send");
+
+    expect((await listedOne(lead, LAST_COUNTED)).sentInDay).toBe(1);
+    expect((await listedOne(lead, LAST_COUNTED + 1)).sentInDay).toBe(0);
+  });
+
+  it("is not given to a CLI released before it, which does not say it reads the charter header", async () => {
+    const { worker, token } = await staffedLead();
+    await direct(token, worker, "send");
+
+    const released = listedPositionsAnswer.parse(resultOf(await list({ ...ADA, now: SENT_AT })));
+
+    expect(released.positions.map((each) => Object.hasOwn(each, "sentInDay"))).toEqual([false, false, false]);
+  });
+
+  it("is not given to a session, which lists the positions it may send to", async () => {
+    const { worker, token } = await staffedLead();
+    await direct(token, worker, "send");
+
+    const answer = listedPositionsAnswer.parse(
+      resultOf(await list({ authorization: `Bearer ${token}`, now: SENT_AT, headers: READS_CHARTER })),
+    );
+
+    expect(answer.positions.map((each) => Object.hasOwn(each, "sentInDay"))).toEqual(answer.positions.map(() => false));
   });
 });
 

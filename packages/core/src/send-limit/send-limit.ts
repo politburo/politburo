@@ -6,8 +6,9 @@ import { addDuration, type Duration, duration, type Instant, instant } from "../
 import {
   LIMIT_NAMES,
   type LimitName,
-  type Limits,
+  type LimitValue,
   type NormalisedTopology,
+  type TeamLimits,
 } from "../topology-document/topology-document.ts";
 import type { TeamPath } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -57,28 +58,71 @@ const BOUND_OF: Readonly<Record<LimitName, Exclude<keyof SendLimits, "senderPerM
   mail_not_taken: "mailNotTaken",
 };
 
+/** Where a topology's file sets limits: its top level, or a team by its path. */
+export type LimitPlace = { readonly kind: "topology" } | { readonly kind: "team"; readonly team: TeamPath };
+
 /**
- * The bounds a session in `team` is held to by `document`: for each limit,
- * the nearest setting wins, the team's own, then each team above it, then
- * the document's top level, then {@link SEND_LIMITS} (#381, step 3). `none`
- * is no bound, which no count reaches. The minute's bound is never set, so it
- * is always the constant's. The caller chooses the document: for a draining
- * sender, that of the version it drains from, which holds its team.
+ * What one limit is at a place in one version of a topology, and what gives
+ * it: a setting at the place itself, the nearest team above that sets it, the
+ * top level, or, where nothing sets it, {@link SEND_LIMITS}.
  */
-export function limitsFor(document: Pick<NormalisedTopology, "limits" | "teamLimits">, team: TeamPath): SendLimits {
-  const byTeam = new Map((document.teamLimits ?? []).map((each): [string, Limits] => [each.team, each.limits]));
-  const parts = team.split("/");
-  // Nearest first: the team, each team above, then the top level.
-  const settings: Limits[] = [];
-  for (let length = parts.length; length > 0; length -= 1) {
-    const own = byTeam.get(parts.slice(0, length).join("/"));
-    if (own !== undefined) settings.push(own);
+export type LimitStanding =
+  | { readonly kind: "set"; readonly value: LimitValue }
+  | { readonly kind: "team"; readonly team: TeamPath; readonly value: LimitValue }
+  | { readonly kind: "topology"; readonly value: LimitValue }
+  | { readonly kind: "default"; readonly value: number };
+
+type LimitsDocument = Pick<NormalisedTopology, "limits" | "teamLimits">;
+
+/** The setting `document` makes of `name` at `place` itself, absent where it makes none there. */
+export function ownSetting(document: LimitsDocument, place: LimitPlace, name: LimitName): LimitValue | undefined {
+  switch (place.kind) {
+    case "topology":
+      return document.limits?.[name];
+    case "team":
+      return document.teamLimits?.find((each) => each.team === place.team)?.limits[name];
+    default:
+      return unreachable(place);
   }
-  if (document.limits !== undefined) settings.push(document.limits);
+}
+
+/**
+ * What `name` is at `place` by `document`: the nearest setting wins, the
+ * place's own, then each team above it, then the document's top level, then
+ * {@link SEND_LIMITS} (#381, step 3). The one rule both a send's bounds
+ * ({@link limitsFor}) and a plan's words for a change of limits read, so the
+ * two cannot disagree.
+ */
+export function limitStanding(document: LimitsDocument, place: LimitPlace, name: LimitName): LimitStanding {
+  const own = ownSetting(document, place, name);
+  if (own !== undefined) return { kind: "set", value: own };
+  if (place.kind === "team") {
+    // A longer path that is a prefix of the place's is a nearer team above it.
+    let nearest: TeamLimits | undefined;
+    for (const each of document.teamLimits ?? []) {
+      const sets = each.limits[name] !== undefined && place.team.startsWith(`${each.team}/`);
+      if (sets && (nearest === undefined || each.team.length > nearest.team.length)) nearest = each;
+    }
+    const value = nearest?.limits[name];
+    if (nearest !== undefined && value !== undefined) return { kind: "team", team: nearest.team, value };
+    const top = document.limits?.[name];
+    if (top !== undefined) return { kind: "topology", value: top };
+  }
+  return { kind: "default", value: SEND_LIMITS[BOUND_OF[name]] };
+}
+
+/**
+ * The bounds a session in `team` is held to by `document`, each limit as
+ * {@link limitStanding} finds it there. `none` is no bound, which no count
+ * reaches. The minute's bound is never set, so it is always the constant's.
+ * The caller chooses the document: for a draining sender, that of the version
+ * it drains from, which holds its team.
+ */
+export function limitsFor(document: LimitsDocument, team: TeamPath): SendLimits {
   const limits: { -readonly [Bound in keyof SendLimits]: number } = { ...SEND_LIMITS };
   for (const name of LIMIT_NAMES) {
-    const value = settings.find((each) => each[name] !== undefined)?.[name];
-    if (value !== undefined) limits[BOUND_OF[name]] = value === "none" ? Number.POSITIVE_INFINITY : value;
+    const { value } = limitStanding(document, { kind: "team", team }, name);
+    limits[BOUND_OF[name]] = value === "none" ? Number.POSITIVE_INFINITY : value;
   }
   return limits;
 }

@@ -1046,8 +1046,8 @@ describe("positions --as-person", () => {
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toBe(
       [
-        `payments/lead  team payments  role lead  id ${lead.position}  generation 1  present  last heard 90s ago at 2026-12-17T09:00:00.000Z  no unread mail  never asked for mail  not listening`,
-        `payments/worker  team payments  role worker  id ${positionOf("payments/worker")}  unbound  not present  never heard from  no unread mail  never asked for mail  not listening`,
+        `payments/lead  team payments  role lead  id ${lead.position}  generation 1  present  last heard 90s ago at 2026-12-17T09:00:00.000Z  no deliveries sent in the last day  no unread mail  never asked for mail  not listening`,
+        `payments/worker  team payments  role worker  id ${positionOf("payments/worker")}  unbound  not present  never heard from  no deliveries sent in the last day  no unread mail  never asked for mail  not listening`,
         "",
       ].join("\n"),
     );
@@ -1133,6 +1133,52 @@ describe("positions --as-person", () => {
     const old = await cli(home, ["enrol", "--json"], { env: env(first) });
 
     expect([old.exit, old.stderr]).toEqual([EXIT.stop, '{"error":{"code":"session_replaced","stop":true}}\n']);
+  });
+
+  it("says how many deliveries each position made in the last day, and none for one that sent nothing (#381)", async () => {
+    const { enrol, positionOf } = await workspace();
+    const lead = await enrol("payments/lead");
+    await enrol("payments/worker");
+    for (const body of ["one", "two"]) {
+      const sent = await cli(lead.home, ["send", "--to", "payments/worker", "--body", body]);
+      expect([sent.exit, sent.stderr]).toEqual([EXIT.ok, ""]);
+    }
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const [leadLine, workerLine] = ran.stdout.split("\n");
+    expect(leadLine).toContain(`id ${lead.position}  generation 1  present  last heard `);
+    expect(leadLine).toContain("  2 deliveries sent in the last day  no unread mail  ");
+    expect(workerLine).toContain(`id ${positionOf("payments/worker")}  generation 1  present  last heard `);
+    expect(workerLine).toContain("  no deliveries sent in the last day  2 unread, oldest ");
+  });
+
+  it("says one delivery in the singular, and nothing of a day's count a server before #381's step 4 does not give", async () => {
+    const listed = (sentInDay?: number) => ({
+      id: "p-1",
+      key: "a/b",
+      team: "a",
+      role: "b",
+      present: false,
+      ...(sentInDay === undefined ? {} : { sentInDay }),
+    });
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_positions")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { positions: [listed(1), listed()], next: 2, more: false } }),
+          }
+        : undefined,
+    );
+
+    const ran = await asAda(["positions", "--as-person"]);
+
+    expect(ran.stdout).toBe(
+      "a/b  team a  role b  id p-1  unbound  not present  never heard from  1 delivery sent in the last day\n" +
+        "a/b  team a  role b  id p-1  unbound  not present  never heard from\n",
+    );
   });
 
   it("shows the control characters in a session's link, which is its text", async () => {
@@ -1699,6 +1745,7 @@ describe("positions --as-person", () => {
           lastHeardAt: START,
           present: true,
           mail: { unread: 0, listening: false, unattended: false },
+          sentInDay: 0,
         },
         {
           id: positionOf("payments/worker"),
@@ -1707,6 +1754,7 @@ describe("positions --as-person", () => {
           role: "worker",
           present: false,
           mail: { unread: 0, listening: false, unattended: false },
+          sentInDay: 0,
         },
       ],
       next: expect.any(Number),

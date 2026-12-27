@@ -12,6 +12,7 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { POSITION_LIST_PAGE_MAX, type PositionListEntry, readPositionList } from "../position-list/position-list.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { readDeliveriesInDay } from "../send-counts/send-counts.ts";
 import type { SessionLink } from "../session-link/session-link.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
@@ -81,6 +82,12 @@ export type ListedPosition = {
    * none, though an earlier one did (see `recordContact`).
    */
   readonly link?: SessionLink;
+  /**
+   * How many deliveries the position made to positions in the last 24 hours, as its day's limit counts them,
+   * for an owner alone; absent for a session. Three positions with the same count and nothing to show for it are
+   * a slow ring, which no limit ends (#381, step 4; see `readDeliveriesInDay`).
+   */
+  readonly sentInDay?: number;
 };
 
 /**
@@ -291,6 +298,10 @@ export function listPositions(
       // session called: an owner is shown only the session bound now's.
       const link =
         caller.kind === "person" && heard !== undefined && heard.generation === generation ? heard.link : undefined;
+      // Counted by position, whatever session sent: a session that takes a position over is held to what the
+      // last one sent, and an owner is shown that.
+      const sentInDay =
+        caller.kind === "person" ? await readDeliveriesInDay(tx, { sender: entry.position, at: now }) : undefined;
       positions.push({
         id: entry.position,
         key: entry.key,
@@ -304,6 +315,7 @@ export function listPositions(
         ...(addressing === undefined ? {} : { addressing }),
         ...(mail === undefined ? {} : { mail }),
         ...(link === undefined ? {} : { link }),
+        ...(sentInDay === undefined ? {} : { sentInDay }),
       });
     }
     return ok({ positions, next: page.next, more: page.more });

@@ -385,6 +385,34 @@ describe("send", () => {
     );
   });
 
+  it("gives a refusal's nextAt as a time and how long from now, and no such line for a limit no time frees (#381, step 4)", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const refusals = [
+      { code: "send_limit_reached", limit: "pair_per_hour", bound: 120, nextAt: 10_000 + 750_000 },
+      { code: "send_limit_reached", limit: "mail_not_taken", bound: 50 },
+    ];
+    interceptions.push((seen) =>
+      seen.path.endsWith("/send")
+        ? { kind: "answer", status: 429, body: JSON.stringify({ error: refusals.shift() }) }
+        : undefined,
+    );
+
+    const rate = await lead.as(["send", "--to", worker.position, "--body", "Do this."]);
+    const taken = await lead.as(["send", "--to", worker.position, "--body", "Do this."]);
+
+    expect([rate.exit, taken.exit]).toEqual([EXIT.refused, EXIT.refused]);
+    expect(rate.stderr).toBe(
+      'politburo: refused: send_limit_reached {"limit":"pair_per_hour","bound":120,"nextAt":760000}\n' +
+        "The earliest it might pass: 1970-01-01T00:12:40.000Z, in 12m, which is no promise.\n" +
+        `${REFUSAL_SENTENCES.send_limit_reached}\n`,
+    );
+    expect(taken.stderr).toBe(
+      `politburo: refused: send_limit_reached {"limit":"mail_not_taken","bound":50}\n${REFUSAL_SENTENCES.send_limit_reached}\n`,
+    );
+  });
+
   it("is refused, with the code and a sentence, when the topology does not let the session send it", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
