@@ -66,6 +66,11 @@ import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index
  * so its marks stay as they are and no alarm comes until the opening, which
  * asks for one at once: each mark then runs once, as at any other call, and
  * mail nobody asked for is timed afresh from the opening (#455, part 2).
+ * It reads whether the workspace is closed once, with the page of marks, so
+ * a run already under way when a close commits finishes that page, up to
+ * `DUE_PAGE` marks, and may ask wake once more: that work was due before the
+ * close, as a call that read the workspace open just before it is ordered
+ * before it. The next run reads the close and runs nothing.
  */
 export async function runDue(
   host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,

@@ -35,7 +35,14 @@ export async function openTheWorkspace(
   call: { readonly command: OpenWorkspaceAgain; readonly context: CallContext },
 ): Promise<Result<WorkspaceOpenedAt, WorkspaceClosingError>> {
   const handled = await handle(host.storage, { handler: openWorkspaceAgain, ...call });
-  if (!handled.ok) return err(handled.error);
+  if (!handled.ok) {
+    // The opening commits before it asks wake, so an ask lost to a fault or a
+    // reset in between leaves the workspace open with no call asked for. An
+    // owner who opens it again under a new id is told it is open: the ask is
+    // made then too, so the marks held still run.
+    if (handled.error.code === "workspace_already_open") await host.wake.callAt(call.context.now);
+    return err(handled.error);
+  }
   const openedAt = onlyEvent(handled.value, "WorkspaceOpened").occurredAt;
   // The alarm ran nothing while the workspace was closed and asked for no
   // call, so the opening asks for one at once, which runs every mark held.

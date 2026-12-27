@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { personAuthorization } from "../../test-support/fake-identity.ts";
 import {
   type Answer,
   DOCUMENT,
   type HttpWorld,
   httpWorld,
+  ORIGIN,
   type PostOptions,
   resultOf,
 } from "../../test-support/http/http-world.ts";
@@ -145,6 +147,40 @@ describe("who may close and open a workspace", () => {
       lone.dispose();
     }
   });
+
+  it("refuses to close where the host's identity leaves the owner's check out, as one with no deployment owner does", async () => {
+    const answer = await world.core(async (core, host, context) => {
+      const served = await core.serveHttp({
+        request: new Request(`${ORIGIN}/v1/close_workspace`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: personAuthorization("owner-credential") },
+          body: JSON.stringify({ commandId: "close" }),
+        }),
+        // The fake's own identity with `ownsDeployment` left out.
+        host: { ...host, identity: { identify: (request) => host.identity.identify(request) } },
+        context,
+      });
+      return { status: served.response.status, body: await served.response.json() };
+    }, CLOSED_AT);
+
+    expect(answer).toEqual({ status: 403, body: { error: { code: "caller_not_allowed" } } });
+    expect((await world.log()).map((event) => event.type)).not.toContain("WorkspaceClosed");
+  });
+
+  it.each([
+    ["close", close],
+    ["open", open],
+  ] as const)(
+    "answers a %s from a person who holds no place here route_unknown, as their other calls are",
+    async (_, call) => {
+      world.host.identity.signIn("bea-credential", "bea");
+      world.host.identity.standing("bea-credential", { startsTopology: "no", makesWorkspaces: "no" });
+
+      const answer = await storingNothing(() => call({ person: "bea-credential" }));
+
+      expect(answered(answer)).toEqual({ status: 404, body: { error: { code: "route_unknown" } } });
+    },
+  );
 
   it("refuses a second close as already closed, and an opening of an open workspace as already open", async () => {
     expect(answered(await open(OWNER, "open-first"))).toEqual({

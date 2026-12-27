@@ -341,7 +341,7 @@ type OwnSentences<Name extends OperationName, Code extends string> = Readonly<
  */
 export const REPORT_IN_SENTENCES: OwnSentences<"report_in", "position_draining" | "workspace_closed"> = {
   workspace_closed:
-    "The deployment's owner has closed this workspace, so no session reports in to it until they open it again. Nothing was redeemed: once it is open, report in again with the same code or invite, or with a new one if it has expired by then.",
+    "The deployment's owner has closed this workspace, so no session reports in to it until they open it again. This call redeemed nothing: once it is open, a code or invite not used before still works if it has not expired, but a session that had already reported in with it keeps its stop, so it needs a new code or invite from an owner of the topology.",
   position_draining:
     "The position this code or invite names is draining, since an apply no longer holds it: its session is handing over, and no other session can take it. Once the drain ends the position is retired, so a code for it never reports in: ask an owner of the topology which position to take now.",
 };

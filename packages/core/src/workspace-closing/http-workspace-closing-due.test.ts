@@ -4,6 +4,7 @@ import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/htt
 import { made } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import { type DueKind, markDue } from "../due/due.ts";
+import { commandId } from "../event/event.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
@@ -125,6 +126,27 @@ describe("due work while the workspace is closed", () => {
     await open(OPENED_AT);
 
     expect(world.host.wake.asked.slice(asked)).toEqual([OPENED_AT]);
+  });
+
+  it("asks wake again at an opening refused as already open, so an ask the first opening lost is made", async () => {
+    await close(CLOSED_AT);
+    const lost = new Error("the ask was lost");
+    await expect(
+      world.core(
+        (core, host, context) =>
+          core.openTheWorkspace(
+            { storage: host.storage, wake: { callAt: () => Promise.reject(lost) } },
+            { command: { commandId: made(commandId("open-lost")), openedBy: { kind: "person", id: "olu" } }, context },
+          ),
+        OPENED_AT,
+      ),
+    ).rejects.toBe(lost);
+    const asked = world.host.wake.asked.length;
+
+    const again = await world.post("open_workspace", { commandId: "open-again" }, { ...OWNER, now: OPENED_AT + 1 });
+
+    expect(again.status).toBe(409);
+    expect(world.host.wake.asked.slice(asked)).toEqual([OPENED_AT + 1]);
   });
 });
 
