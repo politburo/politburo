@@ -474,11 +474,11 @@ export async function ackProcessing(
  *
  * A caller who loses its standing while a receive is handing over (a later
  * session binds the position, or the person's role is unbound) stops it at
- * the next handover: the receive returns the notices of the deliveries
- * handed over before it and the returns before it, with the cursor after the
- * last, as their handovers record. Refused before any delivery was handed
- * over, the receive is refused with that handover's error, whatever returns
- * came before it, which a receive from the same cursor gives again.
+ * the next handover: the receive returns the notices given before it, those
+ * the session already had among them, and the returns before it, with the
+ * cursor after the last. Refused before it recorded any handover, the
+ * receive is refused with that handover's error, whatever it gave before it,
+ * which a receive from the same cursor gives again (#417).
  */
 export async function receiveMail(
   host: MailboxHost,
@@ -525,10 +525,10 @@ export async function receiveMail(
         throw new Error(`Delivery ${notice.delivery} is in the inbox of a caller its delivery does not name`);
       }
       // The caller lost its standing since the read: a later session holds the
-      // position, or the person holds no role now. What was handed over is
-      // given, as its handovers record; a page that handed nothing over is
-      // refused, though it gave mail the caller already had, since the stop
-      // is in hand and the caller is told it now.
+      // position, or the person holds no role now. What was given before it
+      // is returned, mail the caller already had included; a page that
+      // handed nothing over is refused, though it gave mail the caller
+      // already had, since the stop is in hand and the caller is told it now.
       if (!notices.some((each) => page.value.adding.has(each.delivery))) return err(handed.error);
       return ok({ notices, returns: given, next });
     }
@@ -593,9 +593,12 @@ async function readReceivePage(
  * the rest waits.
  *
  * A session that loses its standing partway (a later session binds the
- * position) stops it as it stops a receive: the answer holds the notices
- * handed over before, with the cursor after the last, or 0 when none, and
- * `more` is true. The session learns it was replaced at its next call.
+ * position) stops it: the answer holds the notices given before the refused
+ * handover, those the session already had among them, with the cursor after
+ * the last, or 0 when none, and `more` is true. The session learns it was
+ * replaced at its next call. A receive ends otherwise: one refused before it
+ * recorded any handover is refused, since the stop is in hand and the caller
+ * is told it now, where a report-in's binding has already committed.
  *
  * With `returns` given, the mailbox's returns are read in the same
  * transaction, a page and a look at whether one more follows it, and listed

@@ -934,9 +934,13 @@ const MAILBOXES: readonly Mailbox[] = [
  * handed over, from the session of generation 1 or 2, and when it was 1, a
  * later session's receipt after it, then a processing ack when it was acked,
  * then one more handover when it was handed over at all, which a later
- * receive or fetch makes. A position's delivery no receipt was acked for may
- * instead be returned, which ends it. Each later step only where the one
- * before it came, as the delivery decides.
+ * receive or fetch made before #417 and now makes only for a later session,
+ * drawn to the last session that acked receipt where one did, since a
+ * replaced session is refused one. Handovers that only logs from before #417
+ * hold, such as a second to the same session or one after a processing ack,
+ * are drawn too, since those logs are kept. A position's delivery no receipt
+ * was acked for may instead be returned, which ends it. Each later step
+ * only where the one before it came, as the delivery decides.
  */
 const lifecycle = fc
   .tuple(
@@ -1029,15 +1033,15 @@ function laterEvents(
     occurredAt: made(instant(6_000)),
     commandId: command(`${step}-${id}`),
   });
-  const handover = (index: number): DeliveryEvent => ({
+  const handover = (index: number, to: { readonly generation?: number }): DeliveryEvent => ({
     ...envelope(`receive-${index}`),
     type: "DeliveryHandedOver",
     v: 1,
     assertedBy: { kind: "control_plane" },
-    payload: { route: "receive", ...session },
+    payload: { route: "receive", ...to },
   });
   return [
-    ...Array.from({ length: steps.handovers }, (_, index) => handover(index)),
+    ...Array.from({ length: steps.handovers }, (_, index) => handover(index, session)),
     ...(steps.receipt
       ? [{ ...envelope("receipt"), type: "ReceiptAcked", v: 1, assertedBy: asserter, payload: receiptSession } as const]
       : []),
@@ -1063,7 +1067,9 @@ function laterEvents(
           } as const,
         ]
       : []),
-    ...(steps.again ? [handover(steps.handovers)] : []),
+    // The later handover goes to the last session that acked receipt, when one did: an earlier session is replaced
+    // by then and refused its handover, so no log holds one to it after a later session's receipt (#266).
+    ...(steps.again ? [handover(steps.handovers, steps.receipt ? lastSession : session)] : []),
     ...(recipient.kind === "position" && steps.returned
       ? [returnEvent({ id, position: recipient.position, envelope: envelope("return") })]
       : []),
