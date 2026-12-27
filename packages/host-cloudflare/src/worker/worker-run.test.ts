@@ -225,9 +225,12 @@ describe("one run through the Worker", () => {
       body: { error: { code: "session_replaced", stop: true } },
     });
 
-    // A session token of this workspace is refused in another, which the owner opened.
+    // A session token of this workspace is refused in another, where the owner applied a topology.
     const elsewhere = "run-elsewhere";
-    await post({ workspace: elsewhere, authorization: AS_OWNER }, { operation: "no_such_operation", body: {} });
+    await post(
+      { workspace: elsewhere, authorization: AS_OWNER },
+      { operation: "apply_topology", body: { commandId: "apply", topology: "build", baseVersion: 0, document: TEAM } },
+    );
     const refused = await post(
       { workspace: elsewhere, authorization: `Bearer ${worker.token}` },
       { operation: "receive", body: { topology: "build", after: 0 } },

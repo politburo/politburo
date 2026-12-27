@@ -58,9 +58,6 @@ describe("reading a request's body once", () => {
   it("leaves a body past the bound for the core to refuse, through the Worker", async () => {
     const workspace = "body-alpha";
     const owner = { authorization: `Owner ${env.OWNER_TOKEN ?? ""}`, "content-type": "application/json" };
-    await exports.default.fetch(
-      new Request(`${ORIGIN}/w/${workspace}/v1/no_such_operation`, { method: "POST", headers: owner, body: "{}" }),
-    );
     const { request, seen } = endless(new Uint8Array(64 * 1024).fill(32));
 
     const response = await exports.default.fetch(
@@ -81,9 +78,6 @@ describe("reading a request's body once", () => {
   it("leaves a body past the bound with its Content-Length for the core to refuse, through the Worker", async () => {
     const workspace = "body-beta";
     const owner = { authorization: `Owner ${env.OWNER_TOKEN ?? ""}`, "content-type": "application/json" };
-    await exports.default.fetch(
-      new Request(`${ORIGIN}/w/${workspace}/v1/no_such_operation`, { method: "POST", headers: owner, body: "{}" }),
-    );
     const size = REQUEST_BODY_MAX_BYTES + 5_000;
 
     const response = await exports.default.fetch(

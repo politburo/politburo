@@ -28,7 +28,7 @@ export const FETCH_RETURN_OPTIONS: Options = OPTIONS;
  * to check it.
  */
 export const FETCH_RETURN_ROUTE_UNKNOWN =
-  "This server has no route for returns: either it runs a version of Politburo from before them, which returns no mail, so there is none to fetch from it, or POLITBURO_URL or --url does not name a Politburo server: check it.";
+  "This server has no route for returns: check the workspace's name and, for a person, that something is applied there and that you hold a role there, since a server answers so for a workspace it does not show you. Otherwise it runs a version of Politburo from before returns, which returns no mail, so there is none to fetch from it, or POLITBURO_URL or --url does not name a Politburo server: check it.";
 
 /**
  * Every delivery that is not a return in the caller's own mailbox is refused

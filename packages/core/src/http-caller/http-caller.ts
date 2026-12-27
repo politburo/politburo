@@ -19,6 +19,7 @@ import {
 } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
+import { holdsARoleHere } from "../role-bindings/role-holder.ts";
 import { Secret } from "../secret/secret.ts";
 import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
@@ -57,7 +58,26 @@ export type CallerUnidentified = { readonly code: "caller_unidentified" };
 /** A caller was worked out, but of a kind the route does not take: an agent on a person's route, or the reverse. */
 export type CallerNotAllowed = { readonly code: "caller_not_allowed" };
 
-export type CallerRefusal = CallerUnidentified | CallerNotAllowed | SessionTokenError | SessionPositionDraining;
+/**
+ * A person the host identified who holds no role in any topology of this
+ * workspace and may neither make a workspace nor start a topology here
+ * (#420 part 3c). They are answered as a workspace nobody opened answers
+ * anyone, `route_unknown`, so what such a person learns of a well-formed call
+ * to a workspace they hold no place in is the same whether a topology was
+ * applied there or not. The route answers so where it serves a person: a
+ * command this person sent before, whose outcome is stored under its id, goes
+ * on to its operation, so a retry is answered as on any other call (see
+ * {@link Resolved}). A route for sessions alone serves no person's command, so
+ * {@link SESSION} answers so itself.
+ */
+export type PersonUnknownHere = { readonly code: "route_unknown" };
+
+export type CallerRefusal =
+  | CallerUnidentified
+  | CallerNotAllowed
+  | SessionTokenError
+  | SessionPositionDraining
+  | PersonUnknownHere;
 
 /**
  * What a route does with the token of a session whose position drains:
@@ -103,9 +123,11 @@ export interface CallerRule<C, R extends DomainError> {
  * The caller a rule worked out, and whether it is a session whose position
  * drains, served because the route allows a drain. The route tells such a
  * session to hand over when its client asks to hear it, and by when, where the
- * drain's apply gave a limit (25 Dec 2026, #362).
+ * drain's apply gave a limit (25 Dec 2026, #362). `unknownHere` marks a
+ * person who holds no place in this workspace, whom the route answers as
+ * {@link PersonUnknownHere} says.
  */
-export type Resolved<C> = { readonly caller: C; readonly draining?: Draining };
+export type Resolved<C> = { readonly caller: C; readonly draining?: Draining; readonly unknownHere?: true };
 
 /** A drain a session is served under: the last instant it may run, where its apply gave a limit. */
 export type Draining = { readonly drainEndsBy?: Instant };
@@ -122,19 +144,26 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   async resolve(call) {
     const caller = await callerOf(call);
     if (!caller.ok) return caller;
-    const { caller: found } = caller.value;
-    return found.kind === "person" ? ok({ caller: found }) : err({ code: "caller_not_allowed" });
+    const { caller: found, unknownHere } = caller.value;
+    if (found.kind !== "person") return err({ code: "caller_not_allowed" });
+    return ok(unknownHere === undefined ? { caller: found } : { caller: found, unknownHere });
   },
 };
 
-/** A position's session only. A person the host identified is `caller_not_allowed`. */
+/**
+ * A position's session only. A person the host identified is
+ * `caller_not_allowed`, but for one who holds no place in this workspace,
+ * who is answered as {@link PersonUnknownHere} says, since no session-only
+ * route serves a person's retry and a 403 here would say the workspace is there.
+ */
 export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
   name: "session",
   async resolve(call) {
     const caller = await callerOf(call);
     if (!caller.ok) return caller;
-    const { caller: found, draining } = caller.value;
-    if (found.kind !== "position") return err({ code: "caller_not_allowed" });
+    const { caller: found, draining, unknownHere } = caller.value;
+    if (found.kind !== "position")
+      return err(unknownHere === true ? { code: "route_unknown" } : { code: "caller_not_allowed" });
     return ok(draining === undefined ? { caller: found } : { caller: found, draining });
   },
 };
@@ -366,7 +395,9 @@ async function resolvedPerson(
   host: Host,
 ): Promise<Result<Resolved<PersonCaller>, CallerUnidentified>> {
   const person = await personOf(request, host);
-  return person.ok ? ok({ caller: person.value }) : person;
+  if (!person.ok) return person;
+  const known = await knownHere(host, person.value);
+  return ok(known ? { caller: person.value } : { caller: person.value, unknownHere: true });
 }
 
 /** The person the host's identity names for a request that carries no bearer token. */
@@ -382,6 +413,16 @@ async function personOf(request: Request, host: Host): Promise<Result<PersonCall
     default:
       return unreachable(caller);
   }
+}
+
+// A person is known here who may make a workspace, who may start a topology
+// here or whom the host cannot yet tell of, whose apply the core answers as a
+// wait, or who holds a role in one of its topologies. A host that gives no
+// standing, as one with no people but its owner, is answered as before.
+async function knownHere(host: Host, person: PersonCaller): Promise<boolean> {
+  const { standing } = person;
+  if (standing === undefined || standing.makesWorkspaces === "yes" || standing.startsTopology !== "no") return true;
+  return host.storage.transaction((tx) => holdsARoleHere(tx, person.id));
 }
 
 // Copied field by field, the standing too (#420), so nothing else the host's

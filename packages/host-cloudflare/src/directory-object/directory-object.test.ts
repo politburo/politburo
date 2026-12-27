@@ -130,10 +130,10 @@ describe("the deployment's directory", () => {
     const stub = newDirectory();
 
     expect(await stub.workspace("build-ws")).toBeUndefined();
-    await stub.noteWorkspace("build-ws");
-    await stub.noteWorkspace("build-ws");
+    await stub.noteWorkspace("build-ws", "none");
+    await stub.noteWorkspace("build-ws", "none");
     await sql(stub, "INSERT INTO workspaces (name, maker) VALUES ('made-ws', 'p-ben')");
-    await stub.noteWorkspace("made-ws");
+    await stub.noteWorkspace("made-ws", "none");
     await evictDurableObject(stub);
 
     expect(await stub.workspace("build-ws")).toEqual({ opened: false });
@@ -152,13 +152,57 @@ describe("the deployment's directory", () => {
     await sql(stub, "INSERT INTO workspaces (name, maker) VALUES ('made-ws', 'p-ben')");
     await stub.noteOpened("made-ws");
     await stub.noteOpened("made-ws");
-    await stub.noteWorkspace("made-ws");
-    await stub.noteWorkspace("noted-ws");
+    await stub.noteWorkspace("made-ws", "none");
+    await stub.noteWorkspace("noted-ws", "none");
     await evictDurableObject(stub);
 
     expect(await stub.workspace("first-ws")).toEqual({ opened: true });
     expect(await stub.workspace("made-ws")).toEqual({ maker: "p-ben", opened: true });
     expect(await stub.workspace("noted-ws")).toEqual({ opened: false });
+  });
+
+  it("marks a workspace opened by a note that says a topology is applied there, which a later note does not take back", async () => {
+    const stub = newDirectory();
+
+    await stub.noteWorkspace("noted-ws", "none");
+    await stub.noteWorkspace("noted-ws", "applied");
+    await stub.noteWorkspace("noted-ws", "none");
+    await stub.noteWorkspace("new-ws", "applied");
+    await sql(stub, "INSERT INTO workspaces (name, maker) VALUES ('made-ws', 'p-ben')");
+    await stub.noteWorkspace("made-ws", "applied");
+
+    expect(await stub.workspace("noted-ws")).toEqual({ opened: true });
+    expect(await stub.workspace("new-ws")).toEqual({ opened: true });
+    expect(await stub.workspace("made-ws")).toEqual({ maker: "p-ben", opened: true });
+  });
+
+  it("takes a note of the name alone, as a workspace object from before #420 part 3c sends it, and leaves the mark as it is", async () => {
+    const stub = newDirectory();
+    // Over RPC, as host-v0.1.1's workspace object calls it while a deploy settles.
+    const older = (instance: DirectoryObject, name: string): Promise<void> =>
+      Reflect.apply(instance.noteWorkspace, instance, [name]);
+
+    await runInDurableObject(stub, (instance: DirectoryObject) => older(instance, "old-ws"));
+    await stub.noteWorkspace("opened-ws", "applied");
+    await runInDurableObject(stub, (instance: DirectoryObject) => older(instance, "opened-ws"));
+
+    expect(await stub.workspace("old-ws")).toEqual({ opened: false });
+    expect(await stub.workspace("opened-ws")).toEqual({ opened: true });
+
+    await stub.noteWorkspace("old-ws", "applied");
+    expect(await stub.workspace("old-ws")).toEqual({ opened: true });
+  });
+
+  it("refuses a note that names neither a topology applied nor none, and writes nothing", async () => {
+    const stub = newDirectory();
+
+    await expect(
+      runInDurableObject(stub, (instance: DirectoryObject) =>
+        // Over RPC a caller may send what the types refuse, as JSON would carry it.
+        instance.noteWorkspace("build-ws", JSON.parse('"opened"')),
+      ),
+    ).rejects.toThrow();
+    expect(await stub.workspace("build-ws")).toBeUndefined();
   });
 
   it("notes no workspace under an empty name or one that is not well formed", async () => {
@@ -167,7 +211,7 @@ describe("the deployment's directory", () => {
 
     for (const name of ["", "ws-\uD800"]) {
       await expect(
-        runInDurableObject(stub, (instance: DirectoryObject) => instance.noteWorkspace(name)),
+        runInDurableObject(stub, (instance: DirectoryObject) => instance.noteWorkspace(name, "none")),
       ).rejects.toThrow("well formed");
       await expect(runInDurableObject(stub, (instance: DirectoryObject) => instance.noteOpened(name))).rejects.toThrow(
         "well formed",

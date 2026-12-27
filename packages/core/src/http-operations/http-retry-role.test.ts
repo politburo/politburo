@@ -183,54 +183,130 @@ describe("the class of each route for a person's command sent again", () => {
 const REPLAYING: readonly Replaying[] = Object.keys(SCENARIOS).filter((name): name is Replaying =>
   Object.hasOwn(SCENARIOS, name),
 );
+/**
+ * The scenarios a person with no role left here meets, once where the host
+ * gives no standing, as a host with no people but its owner does, and once
+ * where it says bea may neither make a workspace nor start a topology, as a
+ * person token's does (#420 part 3c). A person with no role here is answered
+ * as one unknown here but for a command whose outcome is stored under its id,
+ * which goes on to be judged as on any other call.
+ */
+function retries(): void {
+  describe.each(REPLAYING)("%s sent again under its command id", (route) => {
+    const scenario = SCENARIOS[route];
 
-describe.each(REPLAYING)("%s sent again under its command id", (route) => {
-  const scenario = SCENARIOS[route];
+    it("gives back the first answer while the person still holds the role", async () => {
+      await scenario.before?.();
+      const body = await scenario.body();
+      const first = await world.post(route, body, BEA);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      const log = await world.log();
 
-  it("gives back the first answer while the person still holds the role", async () => {
-    await scenario.before?.();
-    const body = await scenario.body();
-    const first = await world.post(route, body, BEA);
-    expect(first.status, JSON.stringify(first.body)).toBe(200);
+      expect(await world.post(route, body, BEA)).toEqual(first);
+      expect(await world.log()).toEqual(log);
+    });
+
+    it("is refused once the person no longer holds it, appending nothing", async () => {
+      await scenario.before?.();
+      const body = await scenario.body();
+      const first = await world.post(route, body, BEA);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      await ownerBinding("unbind_role", "bea", "unbind-bea");
+      const log = await world.log();
+
+      expect(codeOf(await world.post(route, body, BEA))).toEqual({
+        status: scenario.refused.status,
+        code: scenario.refused.code,
+      });
+      expect(await world.log()).toEqual(log);
+    });
+  });
+
+  describe("a person's send sent again once their role is gone", () => {
+    // A first call cut off after its commit and before it asked wake left its
+    // mark with no alarm called for; the retry's refusal gives nothing of the
+    // outcome, and still asks wake again for that mark.
+    it("asks wake again for the mark its first call made", async () => {
+      const body = await SCENARIOS.send.body();
+      const first = await world.post("send", body, BEA);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      const due = world.host.wake.asked.at(-1);
+      expect(due).toBeDefined();
+      await ownerBinding("unbind_role", "bea", "unbind-bea");
+      const asked = world.host.wake.asked.length;
+
+      expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 403, code: "send_not_authorised" });
+      expect(world.host.wake.asked.slice(asked)).toEqual([due]);
+    });
+  });
+
+  describe("an owner's unbinding of their own role sent again under its id", () => {
+    it("gives back the first answer, though the command it repeats took the role away", async () => {
+      const body = { commandId: "unbind-self", topology: "build", person: "bea", role: "owner" };
+      const first = await world.post("unbind_role", body, BEA);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      const log = await world.log();
+
+      expect(await world.post("unbind_role", body, BEA)).toEqual(first);
+      expect(await world.log()).toEqual(log);
+    });
+
+    it("is refused once the command it repeats took away the role of someone else", async () => {
+      await ownerBinding("bind_role", "cy", "bind-cy");
+      const body = { commandId: "unbind-cy", topology: "build", person: "cy", role: "owner" };
+      const first = await world.post("unbind_role", body, BEA);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      await ownerBinding("unbind_role", "bea", "unbind-bea");
+
+      expect(codeOf(await world.post("unbind_role", body, BEA))).toEqual({
+        status: 403,
+        code: "role_binding_not_owner",
+      });
+    });
+  });
+}
+
+describe("where the host gives no standing", () => {
+  retries();
+});
+
+describe("where bea may neither make a workspace nor start a topology (#420 part 3c)", () => {
+  beforeEach(() => {
+    world.host.identity.standing("bea-credential", { startsTopology: "no", makesWorkspaces: "no" });
+  });
+
+  retries();
+
+  it("answers a call bea never made, once her role is gone, as from a workspace she holds no place in", async () => {
+    await ownerBinding("unbind_role", "bea", "unbind-bea");
+    const body = { commandId: "never-sent", topology: "build", person: "cy", role: "owner" };
     const log = await world.log();
 
-    expect(await world.post(route, body, BEA)).toEqual(first);
+    expect(codeOf(await world.post("bind_role", body, BEA))).toEqual({ status: 404, code: "route_unknown" });
+    expect(codeOf(await world.post("bind_role", { not: "a command" }, BEA))).toEqual({
+      status: 404,
+      code: "route_unknown",
+    });
+    expect(codeOf(await world.post("bind_role", undefined, { ...BEA, text: "not json" }))).toEqual({
+      status: 404,
+      code: "route_unknown",
+    });
+    expect(codeOf(await world.post("list_positions", {}, BEA))).toEqual({ status: 404, code: "route_unknown" });
     expect(await world.log()).toEqual(log);
   });
 
-  it("is refused once the person no longer holds it, appending nothing", async () => {
-    await scenario.before?.();
-    const body = await scenario.body();
-    const first = await world.post(route, body, BEA);
-    expect(first.status, JSON.stringify(first.body)).toBe(200);
+  it("asks wake for nothing for a send refused as unknown here, nor for it sent again", async () => {
     await ownerBinding("unbind_role", "bea", "unbind-bea");
-    const log = await world.log();
+    const body = await SCENARIOS.send.body();
+    const asked = world.host.wake.asked.length;
 
-    expect(codeOf(await world.post(route, body, BEA))).toEqual({
-      status: scenario.refused.status,
-      code: scenario.refused.code,
-    });
-    expect(await world.log()).toEqual(log);
+    expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 404, code: "route_unknown" });
+    expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 404, code: "route_unknown" });
+    expect(world.host.wake.asked.slice(asked)).toEqual([]);
   });
 });
 
-describe("a person's send sent again once their role is gone", () => {
-  // A first call cut off after its commit and before it asked wake left its
-  // mark with no alarm called for; the retry's refusal gives nothing of the
-  // outcome, and still asks wake again for that mark.
-  it("asks wake again for the mark its first call made", async () => {
-    const body = await SCENARIOS.send.body();
-    const first = await world.post("send", body, BEA);
-    expect(first.status, JSON.stringify(first.body)).toBe(200);
-    const due = world.host.wake.asked.at(-1);
-    expect(due).toBeDefined();
-    await ownerBinding("unbind_role", "bea", "unbind-bea");
-    const asked = world.host.wake.asked.length;
-
-    expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 403, code: "send_not_authorised" });
-    expect(world.host.wake.asked.slice(asked)).toEqual([due]);
-  });
-
+describe("a person's send refused, and sent again", () => {
   it("asks wake for nothing when the first send was refused too", async () => {
     await ownerBinding("unbind_role", "bea", "unbind-bea");
     const body = await SCENARIOS.send.body();
@@ -348,31 +424,6 @@ describe("a command sent again under its id, naming another topology than the fi
 
     expect(await world.post("issue_enrolment_code", body, BEA)).toEqual(first);
     expect(await world.log()).toEqual(log);
-  });
-});
-
-describe("an owner's unbinding of their own role sent again under its id", () => {
-  it("gives back the first answer, though the command it repeats took the role away", async () => {
-    const body = { commandId: "unbind-self", topology: "build", person: "bea", role: "owner" };
-    const first = await world.post("unbind_role", body, BEA);
-    expect(first.status, JSON.stringify(first.body)).toBe(200);
-    const log = await world.log();
-
-    expect(await world.post("unbind_role", body, BEA)).toEqual(first);
-    expect(await world.log()).toEqual(log);
-  });
-
-  it("is refused once the command it repeats took away the role of someone else", async () => {
-    await ownerBinding("bind_role", "cy", "bind-cy");
-    const body = { commandId: "unbind-cy", topology: "build", person: "cy", role: "owner" };
-    const first = await world.post("unbind_role", body, BEA);
-    expect(first.status, JSON.stringify(first.body)).toBe(200);
-    await ownerBinding("unbind_role", "bea", "unbind-bea");
-
-    expect(codeOf(await world.post("unbind_role", body, BEA))).toEqual({
-      status: 403,
-      code: "role_binding_not_owner",
-    });
   });
 });
 

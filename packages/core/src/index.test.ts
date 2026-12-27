@@ -171,6 +171,7 @@ const VALUES = [
   "sessionLink",
   "silentNotify",
   "silentTellPeople",
+  "topologyApplied",
   "topologyName",
   "topologyPlanAnswer",
   "unavailableRunner",

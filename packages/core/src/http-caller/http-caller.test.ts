@@ -147,6 +147,111 @@ describe("a route that takes a person", () => {
   });
 });
 
+describe("a person who holds no role here (#420 part 3c)", () => {
+  const NEITHER = { startsTopology: "no", makesWorkspaces: "no" } as const;
+  const BEA = "Person bea-credential";
+
+  beforeEach(() => {
+    world.host.identity.signIn("bea-credential", "bea");
+    world.host.identity.standing("bea-credential", NEITHER);
+  });
+
+  function applyAs(person: string, topology: string, commandId: string) {
+    return world.post(
+      "apply_topology",
+      { commandId, topology, baseVersion: 0, document: { ...DOCUMENT, topology } },
+      { person },
+    );
+  }
+
+  function bind(person: string, commandId: string, topology = "build") {
+    return world.post("bind_role", { commandId, topology, person, role: "owner" }, { person: "ada-credential" });
+  }
+
+  it.each(["PERSON", "PERSON_OR_SESSION", "RECEIVER", "SESSION"] as const)(
+    "is answered route_unknown on a route by the %s rule, as a workspace nobody opened answers",
+    async (rule) => {
+      await applyAs("ada-credential", "build", "a");
+
+      expect(await ask({ rule, authorization: BEA })).toMatchObject({
+        status: 404,
+        body: { error: { code: "route_unknown" } },
+      });
+    },
+  );
+
+  it("is answered route_unknown in a workspace where no topology was applied, and nothing is written", async () => {
+    const answer = await world.post("list_positions", { topology: "build", after: 0 }, { person: "bea-credential" });
+
+    expect(answer).toMatchObject({ status: 404, body: { error: { code: "route_unknown" } } });
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("is answered alike whether a topology was applied or not", async () => {
+    const before = await world.post("list_positions", { topology: "build", after: 0 }, { person: "bea-credential" });
+    await applyAs("ada-credential", "build", "a");
+    const after = await world.post("list_positions", { topology: "build", after: 0 }, { person: "bea-credential" });
+
+    expect({ status: after.status, body: after.body }).toEqual({ status: before.status, body: before.body });
+  });
+
+  it("is served once bound to a role, and answered route_unknown again once unbound", async () => {
+    await applyAs("ada-credential", "build", "a");
+    expect(resultOf(await bind("bea", "bind"))).toBeDefined();
+
+    expect(await ask({ rule: "PERSON", authorization: BEA })).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "person", id: "bea", standing: NEITHER } } },
+    });
+
+    resultOf(
+      await world.post(
+        "unbind_role",
+        { commandId: "unbind", topology: "build", person: "bea", role: "owner" },
+        { person: "ada-credential" },
+      ),
+    );
+    expect(await ask({ rule: "PERSON", authorization: BEA })).toMatchObject({
+      status: 404,
+      body: { error: { code: "route_unknown" } },
+    });
+  });
+
+  it("is served when the role is held in any topology of the workspace, not only the first", async () => {
+    await applyAs("ada-credential", "build", "a");
+    await applyAs("ada-credential", "other", "b");
+    resultOf(await bind("bea", "bind", "other"));
+
+    expect(await ask({ rule: "PERSON", authorization: BEA })).toMatchObject({ status: 200 });
+  });
+
+  it("is not answered as holding a role another person holds", async () => {
+    await applyAs("ada-credential", "build", "a");
+
+    expect((await ask({ rule: "PERSON", authorization: "Person ada-credential" })).status).toBe(200);
+    expect((await ask({ rule: "PERSON", authorization: BEA })).status).toBe(404);
+  });
+
+  it.each([
+    ["may make workspaces", { startsTopology: "no", makesWorkspaces: "yes" }],
+    ["may start a topology here", { startsTopology: "yes", makesWorkspaces: "no" }],
+    ["the host cannot yet tell of", { startsTopology: "unknown", makesWorkspaces: "no" }],
+  ] as const)("is served, holding no role, when the host says they %s", async (_name, standing) => {
+    world.host.identity.standing("bea-credential", standing);
+
+    expect(await ask({ rule: "PERSON", authorization: BEA })).toMatchObject({
+      status: 200,
+      body: { result: { caller: { kind: "person", id: "bea", standing } } },
+    });
+  });
+
+  it("is served, holding no role, by a host that gives no standing", async () => {
+    world.host.identity.signIn("cy-credential", "cy");
+
+    expect((await ask({ rule: "PERSON", authorization: "Person cy-credential" })).status).toBe(200);
+  });
+});
+
 describe("a route that takes a session", () => {
   it("is given the position and generation the token proves, without asking identity", async () => {
     const token = await sessionToken();

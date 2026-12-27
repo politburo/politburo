@@ -38,7 +38,7 @@ import {
   sessionOwnerOf,
   storedCommandId,
 } from "../http-caller/http-caller.ts";
-import { type MailWait, type Route, route } from "../http-route/http-route.ts";
+import { type CommandCall, type MailWait, type Route, route } from "../http-route/http-route.ts";
 import { ID_MAX_LENGTH, type Id, type IdConstructor } from "../id/id.ts";
 import {
   type Addressing,
@@ -238,13 +238,24 @@ export const appliedTopologyAnswer: z.ZodType<AppliedTopologyAnswer> = answerObj
   unreturned: z.int().min(0).exactOptional(),
 });
 
+// The person, or for a session the position without its generation, as for
+// every command below but where one says otherwise.
+const byOwner = ({
+  operation,
+  caller,
+  input,
+}: CommandCall<PersonCaller | SessionCaller, { readonly commandId: CommandId }>): Promise<CommandId> =>
+  storedCommandId({ operation, owner: ownerOf(caller), given: input.commandId });
+
 const applyTopologyRoute: Route<CallerRefusal | ApplyRefusal> = route({
   caller: PERSON,
   input: applyTopologyRequest,
-  run: async (host, { operation, caller, input, context, readsCharter }) => {
+  command: byOwner,
+  run: async (host, call) => {
+    const { caller, input, context, readsCharter } = call;
     const applied = await applyTopology(host, {
       command: {
-        commandId: await storedCommandId({ operation, owner: ownerOf(caller), given: input.commandId }),
+        commandId: await byOwner(call),
         topology: input.topology,
         baseVersion: input.baseVersion,
         document: input.document,
@@ -325,9 +336,11 @@ export const issuedEnrolmentCodeAnswer: z.ZodType<IssuedEnrolmentCodeAnswer> = a
 const issueEnrolmentCodeRoute: Route<CallerRefusal | EnrolmentCodeError> = route({
   caller: PERSON,
   input: issueEnrolmentCodeRequest,
-  run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, lifetime, ...named } = input;
-    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+  command: byOwner,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, lifetime, ...named } = input;
+    const stored = await byOwner(call);
     const command = { commandId: stored, ...named, issuedBy: caller };
     return issueEnrolmentCode(host, {
       command: lifetime === undefined ? command : { ...command, lifetime },
@@ -405,9 +418,11 @@ export const issuedRoleInviteAnswer: z.ZodType<IssuedRoleInviteAnswer> = answerO
 const issueRoleInviteRoute: Route<CallerRefusal | RoleInviteIssueError> = route({
   caller: PERSON,
   input: issueRoleInviteRequest,
-  run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, uses, lifetime, ...named } = input;
-    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+  command: byOwner,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, uses, lifetime, ...named } = input;
+    const stored = await byOwner(call);
     return issueRoleInvite(host, {
       command: {
         commandId: stored,
@@ -648,10 +663,12 @@ export const roleBindingAnswer: z.ZodType<RoleBindingAnswer> = answerObject({
 const bindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
   caller: PERSON,
   input: bindRoleRequest,
-  run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, ...named } = input;
+  command: byOwner,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, ...named } = input;
     // The person alone: `bindRole` replays by command id and checks nothing against the stored outcome.
-    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+    const stored = await byOwner(call);
     return handle(host.storage, {
       handler: bindRole,
       command: { commandId: stored, ...named, boundBy: caller },
@@ -664,9 +681,11 @@ const bindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
 const unbindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
   caller: PERSON,
   input: unbindRoleRequest,
-  run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, ...named } = input;
-    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+  command: byOwner,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, ...named } = input;
+    const stored = await byOwner(call);
     return handle(host.storage, {
       handler: unbindRole,
       command: { commandId: stored, ...named, unboundBy: caller },
@@ -737,13 +756,12 @@ export type MessageSenderEarlierSession = { readonly code: "message_sender_earli
 const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> = route({
   caller: PERSON_OR_SESSION,
   input: sendRequest,
-  run: async (
-    host,
-    { operation, caller, input, context },
-  ): Promise<Result<SentMessage, SendError | MessageSenderEarlierSession>> => {
-    const { commandId: given, reference, ...named } = input;
-    // A position without its generation, so a later session's retry returns the first answer.
-    const stored = await storedCommandId({ operation, owner: ownerOf(caller), given });
+  // A position without its generation, so a later session's retry returns the first answer.
+  command: byOwner,
+  run: async (host, call): Promise<Result<SentMessage, SendError | MessageSenderEarlierSession>> => {
+    const { caller, input, context } = call;
+    const { commandId: _given, reference, ...named } = input;
+    const stored = await byOwner(call);
     const command = { commandId: stored, ...named, sender: senderOf(caller) };
     const sent = await sendMessage(host, {
       command: reference === undefined ? command : { ...command, reference },
@@ -1327,26 +1345,48 @@ export type AckedAnswer = Readonly<Record<string, never>>;
 
 export const ackedAnswer: z.ZodType<AckedAnswer> = answerObject({});
 
+// The session with its generation, and the delivery: a stored ack is checked against both on a retry.
+const receiptAckCommand = ({
+  operation,
+  caller,
+  input,
+}: CommandCall<PersonCaller | SessionCaller, AckReceiptRequest>): Promise<CommandId> =>
+  storedCommandId({ operation, owner: sessionOwnerOf(caller), given: input.commandId, about: [input.delivery] });
+
 const ackReceiptRoute: Route<CallerRefusal | ReceiptAckError> = route({
   caller: PERSON_OR_SESSION,
   input: ackReceiptRequest,
-  run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, ...named } = input;
-    // The session with its generation, and the delivery: a stored ack is checked against both on a retry.
-    const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given, about: [named.delivery] });
+  command: receiptAckCommand,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, ...named } = input;
+    const stored = await receiptAckCommand(call);
     return ackReceipt(host, { command: { commandId: stored, ...named, caller: mailboxCallerOf(caller) }, context });
   },
   answer: () => ({}),
 });
 
+// The outcome scopes the id and goes no further: the core records none (#296).
+const processingAckCommand = ({
+  operation,
+  caller,
+  input,
+}: CommandCall<PersonCaller | SessionCaller, AckProcessingRequest>): Promise<CommandId> =>
+  storedCommandId({
+    operation,
+    owner: sessionOwnerOf(caller),
+    given: input.commandId,
+    about: [input.delivery, input.outcome ?? PROCESSING_ACK_SCOPE],
+  });
+
 const ackProcessingRoute: Route<CallerRefusal | ProcessingAckError> = route({
   caller: PERSON_OR_SESSION,
   input: ackProcessingRequest,
-  run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, outcome, ...named } = input;
-    // The outcome scopes the id and goes no further: the core records none (#296).
-    const about = [named.delivery, outcome ?? PROCESSING_ACK_SCOPE];
-    const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given, about });
+  command: processingAckCommand,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, outcome: _outcome, ...named } = input;
+    const stored = await processingAckCommand(call);
     return ackProcessing(host, { command: { commandId: stored, ...named, caller: mailboxCallerOf(caller) }, context });
   },
   answer: () => ({}),
@@ -1889,19 +1929,28 @@ export const drainEndedAnswer: z.ZodType<DrainEndedAnswer> = answerObject({
   retiredIn: z.int(),
 });
 
+// The person and the position: `endDrain` throws when a stored outcome is for another. The topology too, since
+// the owner is judged against it, so an id reused for another topology is judged again, not replayed.
+const endDrainCommand = ({
+  operation,
+  caller,
+  input,
+}: CommandCall<PersonCaller, EndDrainRequest>): Promise<CommandId> =>
+  storedCommandId({
+    operation,
+    owner: ownerOf(caller),
+    given: input.commandId,
+    about: [input.topology, input.position],
+  });
+
 const endDrainRoute: Route<CallerRefusal | EndDrainRefusal> = route({
   caller: PERSON,
   input: endDrainRequest,
-  run: async (host, { operation, caller, input, context }) => {
-    const { commandId: given, ...named } = input;
-    // The person and the position: `endDrain` throws when a stored outcome is for another. The topology too, since
-    // the owner is judged against it, so an id reused for another topology is judged again, not replayed.
-    const stored = await storedCommandId({
-      operation,
-      owner: ownerOf(caller),
-      given,
-      about: [named.topology, named.position],
-    });
+  command: endDrainCommand,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, ...named } = input;
+    const stored = await endDrainCommand(call);
     return endDrain(host, { command: { commandId: stored, ...named, endedBy: caller }, context });
   },
   answer: (ended: DrainEnded) => ({ position: ended.position, retiredIn: ended.retiredIn }),

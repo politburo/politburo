@@ -564,4 +564,4 @@ export {
 export { TELL_AFTER } from "./unattended/unattended.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
 export { noWake, type Wake } from "./wake/wake.ts";
-export { openWorkspace } from "./workspace/workspace.ts";
+export { openWorkspace, topologyApplied } from "./workspace/workspace.ts";

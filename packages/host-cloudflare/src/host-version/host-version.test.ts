@@ -37,7 +37,7 @@ async function versionTold(path: string, authorization?: string): Promise<readon
 afterEach(() => vi.restoreAllMocks());
 
 describe("the host's version", () => {
-  it("is told to the owner, on an answer from the core and on one the Worker gives itself", async () => {
+  it("is told to the owner, on an answer from the workspace object and on one the Worker gives itself", async () => {
     expect(await versionTold("/w/version-alpha/v1/no_such_operation", `Owner ${ownerToken()}`)).toEqual([
       404,
       "0.9.1-test.1",
@@ -47,9 +47,6 @@ describe("the host's version", () => {
 
   it("is told to nobody else: a wrong token, the token as a bearer token, a session's token, or no credential", async () => {
     const path = "/w/version-beta/v1/no_such_operation";
-    // The owner opens the workspace, so the others meet the core and not a workspace never opened.
-    await versionTold(path, `Owner ${ownerToken()}`);
-
     const told = [
       await versionTold(path, `Owner ${ownerToken().slice(0, -1)}x`),
       await versionTold(path, `Bearer ${ownerToken()}`),

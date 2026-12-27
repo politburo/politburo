@@ -39,15 +39,25 @@ function setting(value: string | undefined, name: string): string {
 
 const AS_OWNER = `Owner ${setting(env.OWNER_TOKEN, "OWNER_TOKEN")}`;
 
-/** Opens `workspace` by an owner's call, which no route takes. */
+/**
+ * Opens `workspace` by the owner's apply of a topology of its own, `opened`:
+ * where the deployment has a directory, a workspace is there only once a
+ * topology was applied in it (#420 part 3c).
+ */
 async function open(workspace: string): Promise<void> {
   const response = await exports.default.fetch(
-    new Request(`${ORIGIN}/w/${workspace}/v1/no_such_operation`, {
+    new Request(`${ORIGIN}/w/${workspace}/v1/apply_topology`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: AS_OWNER },
-      body: "{}",
+      body: JSON.stringify({
+        commandId: "open",
+        topology: "opened",
+        baseVersion: 0,
+        document: { topology: "opened", teams: { core: { lead: { role: "lead" } } } },
+      }),
     }),
   );
+  if (response.status !== 200) throw new Error(`The apply that opens the workspace was answered ${response.status}`);
   await response.body?.cancel();
 }
 

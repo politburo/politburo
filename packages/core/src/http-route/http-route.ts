@@ -1,7 +1,9 @@
 import type { z } from "zod";
+import type { CommandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
+import { readOutcome } from "../handler/command-outcome.ts";
 import type { Host } from "../host/host.ts";
-import type { CallerName, CallerRule, DrainingSessionCall } from "../http-caller/http-caller.ts";
+import type { CallerName, CallerRule, DrainingSessionCall, PersonUnknownHere } from "../http-caller/http-caller.ts";
 import type { JsonObject } from "../json/json.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
@@ -36,7 +38,9 @@ export type RouteRefusal =
   /** The body is not UTF-8 JSON text. */
   | { readonly code: "request_body_not_json" }
   /** The body is JSON, but not the operation's input: `path` says where the first fault is. */
-  | { readonly code: "request_invalid"; readonly path: InputPath };
+  | { readonly code: "request_invalid"; readonly path: InputPath }
+  /** A person who holds no place in this workspace, on a call that is not a retry of theirs: see {@link PersonUnknownHere}. */
+  | PersonUnknownHere;
 
 /**
  * A wait the host is to hold, beside an answer that found nothing: until the
@@ -221,6 +225,13 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
   readonly input: z.ZodType<I>;
   readonly run: (host: Host, call: RouteCall<C, I>) => Promise<Result<O, E>>;
   readonly answer: (value: O) => JsonObject;
+  /**
+   * The id the route stores its command under, for a route that changes
+   * something: the one its `run` uses. Only a call that a person unknown here
+   * sent before, whose outcome is stored under this id, goes on to `run`
+   * (#420 part 3c), so a retry is judged as the operation judges any.
+   */
+  readonly command?: (call: CommandCall<C, I>) => Promise<CommandId>;
   /** The wait the host is to hold before answering, when the value calls for one. */
   readonly wait?: (value: O) => MailWait | undefined;
   /** Whether the value tells the calling session its charter changed. */
@@ -237,9 +248,22 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const caller = await definition.caller.resolve({ request, host, context, drainingSession });
       if (!caller.ok) return caller;
       const body = await readJson(request);
-      if (!body.ok) return body;
+      const unknownHere = caller.value.unknownHere === true;
+      // A person unknown here learns nothing from how the body is wrong.
+      if (!body.ok) return unknownHere ? err({ code: "route_unknown" }) : body;
       const input = definition.input.safeParse(body.value);
-      if (!input.success) return err({ code: "request_invalid", path: firstPath(input.error) });
+      if (!input.success)
+        return unknownHere
+          ? err({ code: "route_unknown" })
+          : err({ code: "request_invalid", path: firstPath(input.error) });
+      if (unknownHere) {
+        const sentBefore = await storedBefore(host, definition.command, {
+          operation,
+          caller: caller.value.caller,
+          input: input.data,
+        });
+        if (!sentBefore) return err({ code: "route_unknown" });
+      }
       const readsCharter = request.headers.get(CHARTER_HEADER) === CHARTER_READS;
       const readsReturns = request.headers.get(RETURNS_HEADER) === RETURNS_READS;
       const readsNames = request.headers.get(NAMES_HEADER) === NAMES_READS;
@@ -272,6 +296,22 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       return ok(wait === undefined ? { result, ...told, ...drain } : { result, wait, ...told, ...drain });
     },
   };
+}
+
+/** What a route's `command` reads of its call. */
+export type CommandCall<C, I> = Pick<RouteCall<C, I>, "operation" | "caller" | "input">;
+
+// Whether the route's command, as this call names it, has an outcome stored: a
+// call to a route that stores none has none.
+async function storedBefore<C, I>(
+  host: Host,
+  command: ((call: CommandCall<C, I>) => Promise<CommandId>) | undefined,
+  call: CommandCall<C, I>,
+): Promise<boolean> {
+  if (command === undefined) return false;
+  const id = await command(call);
+  const stored = await host.storage.transaction((tx) => readOutcome(tx, id));
+  return stored !== undefined;
 }
 
 // The caller rule expires a drain whose limit passed before the call, so a drain still served has

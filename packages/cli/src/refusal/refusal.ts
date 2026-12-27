@@ -123,7 +123,7 @@ export function inCommandForm(text: string, cli: string): string {
 /** One sentence for each code, without its code, ending with a full stop. */
 export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   route_unknown:
-    "The server has no such route: check that POLITBURO_URL is the server's base URL, without /w/<workspace>, and that the server runs a version of Politburo with this command.",
+    "The server has no such route: check the workspace's name, that something is applied there and that you hold a role there, since a server answers so for a workspace it does not show you, then that POLITBURO_URL is the server's base URL, without /w/<workspace>, and that the server runs a version of Politburo with this command.",
   method_not_allowed: "The server refused the call's method, which this CLI does not choose: report it as a bug.",
   request_content_type_unsupported:
     "The server refused the call's content type, which this CLI does not choose: report it as a bug.",

@@ -162,8 +162,9 @@ describe("the rows a call writes", () => {
   it("is, for each kind of call, as the design's measurement says", async () => {
     const workspace = "rows-calls";
     const post = poster(workspace);
-    // The owner's first call opens the workspace, so every call measured meets it at the current schema.
-    await post(AS_OWNER, "no_such_operation", {});
+    // An apply the core refuses opens the workspace, so every call measured meets it at the current schema,
+    // and applies no topology, so the apply measured is the workspace's first.
+    await post(AS_OWNER, "apply_topology", { commandId: "too-far", topology: "build", baseVersion: 3, document: TEAM });
     const count = await countRows(workspace);
     const measured: Record<string, number> = {};
     const measure = async (name: string, call: () => Promise<Answer>): Promise<Answer> => {

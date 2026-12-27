@@ -129,6 +129,8 @@ export type PostOptions = {
   readonly now?: number;
   /** More request headers, such as one that says the client reads the charter header. */
   readonly headers?: Readonly<Record<string, string>>;
+  /** The body as sent, in place of `body` as JSON, for one that is not JSON. */
+  readonly text?: string;
 };
 
 /** Where requests are sent. The host routes by workspace, so the core reads only the path. */
@@ -189,7 +191,9 @@ export function httpWorld(): HttpWorld {
         new Request(`${ORIGIN}/v1/${operation}`, {
           method: options.method ?? "POST",
           headers,
-          ...(options.method === "GET" || options.method === "HEAD" ? {} : { body: JSON.stringify(body) }),
+          ...(options.method === "GET" || options.method === "HEAD"
+            ? {}
+            : { body: options.text ?? JSON.stringify(body) }),
         }),
       options.now,
     );
