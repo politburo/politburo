@@ -379,10 +379,14 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
       standing: { startsTopology, makesWorkspaces: "yes" },
     });
 
-    expect(await standing({}, {})).toEqual(starts("yes"));
-    expect(await standing({ [BEN]: { generation: 1, removed: false } }, { maker: BEN })).toEqual(starts("no"));
-    expect(await standing({ [BEN]: { generation: 2, removed: true } }, { maker: BEN })).toEqual(starts("yes"));
-    expect(await standing({}, { maker: BEN })).toEqual(starts("yes"));
+    expect(await standing({}, { opened: true })).toEqual(starts("yes"));
+    expect(await standing({ [BEN]: { generation: 1, removed: false } }, { maker: BEN, opened: true })).toEqual(
+      starts("no"),
+    );
+    expect(await standing({ [BEN]: { generation: 2, removed: true } }, { maker: BEN, opened: true })).toEqual(
+      starts("yes"),
+    );
+    expect(await standing({}, { maker: BEN, opened: true })).toEqual(starts("yes"));
   });
 
   it("gives the owner's apply an unknown standing while the directory is down, and makes a bind or unbind wait", async () => {
@@ -418,8 +422,8 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
 
   it("lets a person start a topology only in a workspace they made, and asks about the workspace only on an apply", async () => {
     const people = { [ALICE]: { generation: 1, removed: false } };
-    const theirs = directoryOf(people, { [WORKSPACE]: { maker: ALICE } });
-    const others = directoryOf(people, { [WORKSPACE]: {} });
+    const theirs = directoryOf(people, { [WORKSPACE]: { maker: ALICE, opened: true } });
+    const others = directoryOf(people, { [WORKSPACE]: { opened: true } });
 
     expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "apply_topology"))).toEqual({
       kind: "person",

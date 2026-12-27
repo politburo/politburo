@@ -96,27 +96,38 @@ export class WorkspaceObject extends DurableObject {
    * directory, so no person token reaches the directory for a workspace that
    * is not there.
    *
-   * Once the core has answered a call on one of the {@link NOTED_ROUTES}
-   * with 200, the workspace is noted in the directory (#420 part 3b), so
-   * removal can find every workspace a person may hold a role in: a 200
-   * there means a topology is applied. The note comes after the answer, so a
-   * crash between the two loses it, and the next such call notes it again;
-   * a directory that cannot note it now is logged as a notice and the answer
-   * still goes out, which an owner's apply while the directory is down
-   * meets, and the next call notes it. An owner's bind or unbind waited for
-   * the directory before the core was called, so a role is bound only where
-   * the directory answered a moment before.
+   * A call on one of the {@link NOTED_ROUTES} to a workspace opened before
+   * it notes the workspace in the directory (#420 part 3b) before the core
+   * is called, so removal can find every workspace a person may hold a role
+   * in: those routes are the only ways to gain one, and a note missed is the
+   * unsafe side, since a removal would never look there, while a note left by
+   * a call then refused costs one look (the lead's ruling on PR #439). A bind
+   * or unbind whose note cannot be written waits, answered 503 as when the
+   * directory cannot read the owner's standing. An apply goes through,
+   * logged as a notice: an apply while the directory is down gives no role,
+   * since only a topology's first apply binds one, to the person applying,
+   * and a person token waits for the directory, while the owner's first
+   * apply waits on the standing it cannot read. A workspace opened by this
+   * call has no topology a bind could reach, so it is noted only after a 200
+   * apply, which also marks it opened, the fact a stranger will be answered
+   * by: only an apply answered 200 says a topology is there. A mark that
+   * cannot be written then is logged as a notice and the answer still goes
+   * out, and the next apply answered 200 writes it.
    */
   override async fetch(request: Request): Promise<Response> {
     try {
       const host = this.#hostFor(this.#workspace());
       // Read first, so a bad value from the Worker faults before any work.
       const spent = waitSpent(request.headers);
-      if (!(await this.#opened()) && (await this.#owner().identify(request)).kind !== "person") {
+      const opened = await this.#opened();
+      if (!opened && (await this.#owner().identify(request)).kind !== "person") {
         return routeUnknown();
       }
       await openWorkspace(this.storage, { at: callContext().now });
       const route = routeOf(request);
+      if (opened && route !== undefined && NOTED_ROUTES.has(route)) {
+        await this.#note(this.#workspace(), route === "apply_topology" ? "goes_on" : "waits");
+      }
       const response = await holdReceive({
         ask: await askFor(request, host),
         holds: this.holds,
@@ -124,8 +135,8 @@ export class WorkspaceObject extends DurableObject {
         spent,
         signal: request.signal,
       });
-      if (route !== undefined && NOTED_ROUTES.has(route) && response.status === 200) {
-        await this.#note(this.#workspace());
+      if (route === "apply_topology" && response.status === 200) {
+        await this.#markOpened(this.#workspace());
       }
       return response;
     } catch (error) {
@@ -216,18 +227,39 @@ export class WorkspaceObject extends DurableObject {
     return tables.length > 0;
   }
 
-  // Notes the workspace in the directory, where the deployment has one. A
-  // note it cannot write now is told as a notice, not a fault: the core's
-  // answer stands, and the next call on a noted route writes it.
-  async #note(workspace: WorkspaceId): Promise<void> {
+  // Notes the workspace in the directory, where the deployment has one,
+  // before the core is called. A note it cannot write makes a bind or unbind
+  // wait, as the directory's not answering does, and lets an apply go on,
+  // told as a notice, since an apply then gives no role.
+  async #note(workspace: WorkspaceId, failing: "waits" | "goes_on"): Promise<void> {
     const { DIRECTORY } = this.env;
     if (DIRECTORY === undefined) return;
     try {
       await DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)).noteWorkspace(workspace);
     } catch (error) {
+      if (failing === "waits") throw new DirectoryUnavailable(error);
       logNotice({
         where: "the workspace object",
-        what: "the deployment's directory could not note this workspace; the next apply, bind or unbind notes it",
+        what: "the deployment's directory could not note this workspace before an apply; the next apply, bind or unbind notes it",
+        error,
+        ending: "plain",
+      });
+    }
+  }
+
+  // Marks the workspace opened in the directory, where the deployment has
+  // one, once an apply there was answered 200. A mark it cannot write now is
+  // told as a notice, not a fault: the core's answer stands, and the next
+  // apply answered 200 writes it.
+  async #markOpened(workspace: WorkspaceId): Promise<void> {
+    const { DIRECTORY } = this.env;
+    if (DIRECTORY === undefined) return;
+    try {
+      await DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)).noteOpened(workspace);
+    } catch (error) {
+      logNotice({
+        where: "the workspace object",
+        what: "the deployment's directory could not mark this workspace opened; the next apply answered 200 marks it",
         error,
         ending: "plain",
       });

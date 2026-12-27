@@ -11,12 +11,16 @@ export type DirectoryPerson = { readonly generation: number; readonly removed: b
 
 /**
  * A workspace the directory has noted: who made it, where that is someone
- * other than the deployment's owner. Absent means the owner, the only one who
- * can make a workspace until the step with who may make a workspace, and so
- * the maker of every workspace made before the note existed (the owners'
- * ruling on PR #409).
+ * other than the deployment's owner, and whether a topology was applied
+ * there. An absent maker means the owner, the only one who can make a
+ * workspace until the step with who may make a workspace, and so the maker of
+ * every workspace made before the note existed (the owners' ruling on PR
+ * #409). `opened` is set only once an apply there was answered 200: the note
+ * is written before an apply, bind or unbind reaches the core, so a refused
+ * call can leave one, and only the mark says a topology is there (the lead's
+ * ruling on PR #439).
  */
-export type DirectoryWorkspace = { readonly maker?: string };
+export type DirectoryWorkspace = { readonly maker?: string; readonly opened: boolean };
 
 /** A person just added: the id the directory made, and the generation their first token names. */
 export type AddedPerson = { readonly id: string; readonly generation: number };
@@ -39,7 +43,8 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
   [
     `CREATE TABLE workspaces (
       name TEXT PRIMARY KEY,
-      maker TEXT CHECK (maker IS NULL OR length(maker) > 0)
+      maker TEXT CHECK (maker IS NULL OR length(maker) > 0),
+      opened INTEGER NOT NULL DEFAULT 0 CHECK (opened IN (0, 1))
     ) STRICT`,
   ],
 ];
@@ -84,7 +89,7 @@ export class DirectoryObject extends DurableObject {
   /** The workspace the directory noted under `name`, or absent for one it never noted. */
   async workspace(name: string): Promise<DirectoryWorkspace | undefined> {
     return this.#open(async (tx) => {
-      const [row] = await tx.query("SELECT maker FROM workspaces WHERE name = ?", [name]);
+      const [row] = await tx.query("SELECT maker, opened FROM workspaces WHERE name = ?", [name]);
       return row === undefined ? undefined : workspaceOf(row);
     });
   }
@@ -93,13 +98,25 @@ export class DirectoryObject extends DurableObject {
    * Notes the workspace `name`, made by the deployment's owner, unless it is
    * noted already, whose maker it keeps: who made a workspace is a fact, and
    * a second note changes nothing. Safe to call again, which is how a note
-   * that a crash lost is written by the next call that notes.
+   * an apply could not write is written by the next call that notes.
    */
   async noteWorkspace(name: string): Promise<void> {
-    if (name.length === 0 || !name.isWellFormed()) {
-      throw new Error("A workspace is noted only under a name that is not empty and is well formed");
-    }
+    checkWorkspaceName(name);
     await this.#open((tx) => tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]));
+  }
+
+  /**
+   * Marks the workspace `name` opened, noting it first where it is not noted,
+   * as {@link noteWorkspace} would: called only once an apply there was
+   * answered 200, so the mark says a topology is there. Safe to call again.
+   */
+  async noteOpened(name: string): Promise<void> {
+    checkWorkspaceName(name);
+    await this.#open((tx) =>
+      tx.exec("INSERT INTO workspaces (name, opened) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET opened = 1", [
+        name,
+      ]),
+    );
   }
 
   /**
@@ -166,10 +183,21 @@ function personOf(row: StorageRow): DirectoryPerson {
 }
 
 function workspaceOf(row: StorageRow): DirectoryWorkspace {
-  const { maker } = row;
-  if (maker === null) return {};
+  const { maker, opened } = row;
+  if (opened !== 0 && opened !== 1) {
+    throw new Error("A workspace's row in the directory holds an opened mark that is not one");
+  }
+  if (maker === null) return { opened: opened === 1 };
   if (typeof maker !== "string" || maker.length === 0) {
     throw new Error("A workspace's row in the directory holds a maker that is not one");
   }
-  return { maker };
+  return { maker, opened: opened === 1 };
+}
+
+// SQLite would keep a name that is not well formed as U+FFFD, and so note
+// another workspace than the one named.
+function checkWorkspaceName(name: string): void {
+  if (name.length === 0 || !name.isWellFormed()) {
+    throw new Error("A workspace is noted only under a name that is not empty and is well formed");
+  }
 }
