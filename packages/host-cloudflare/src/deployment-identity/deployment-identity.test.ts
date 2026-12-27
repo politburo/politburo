@@ -23,6 +23,9 @@ const ALICE_CALLER: Caller = {
 
 const WORKSPACE = "build-ws";
 
+// What a person the owner added and allowed nothing holds: no workspaces to make, and no yes to raising the limits.
+const NO_ALLOWANCE = { workspaces: 0, raisesLimits: "no" } as const;
+
 // A directory of the test's own, which counts what it is asked and told: the
 // people in `asked`, the workspaces in `askedWorkspaces`, and the workspaces
 // noted in `noted`.
@@ -131,7 +134,7 @@ async function tokenOf(person: string, generation: number): Promise<string> {
 const aliceToken = await tokenOf(ALICE, 1);
 
 describeIdentityContract("the deployment's people", () => ({
-  identity: identityWith(directoryOf({ [ALICE]: { generation: 1, removed: false } })),
+  identity: identityWith(directoryOf({ [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } })),
   signedIn: {
     request: () => requestWith(`Person ${aliceToken}`),
     personId: ALICE,
@@ -165,7 +168,7 @@ describe("the deployment's identity", () => {
   });
 
   it("gives a person the directory holds at the token's generation, standing neither to start a topology nor to make a workspace", async () => {
-    const directory = directoryOf({ [ALICE]: { generation: 2, removed: false } });
+    const directory = directoryOf({ [ALICE]: { generation: 2, removed: false, ...NO_ALLOWANCE } });
 
     const caller = await identityWith(directory).identify(requestWith(`Person ${await tokenOf(ALICE, 2)}`));
 
@@ -174,7 +177,7 @@ describe("the deployment's identity", () => {
   });
 
   it("reads the scheme in any case, as the owner's is read", async () => {
-    const identity = identityWith(directoryOf({ [ALICE]: { generation: 1, removed: false } }));
+    const identity = identityWith(directoryOf({ [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } }));
 
     const callers = await Promise.all(
       [`person ${aliceToken}`, `PERSON   ${aliceToken}`].map((header) => identity.identify(requestWith(header))),
@@ -185,7 +188,10 @@ describe("the deployment's identity", () => {
 
   it("gives nobody for a token of an earlier generation, a later one, or a person removed", async () => {
     const identity = identityWith(
-      directoryOf({ [ALICE]: { generation: 2, removed: false }, "p-gone": { generation: 1, removed: true } }),
+      directoryOf({
+        [ALICE]: { generation: 2, removed: false, ...NO_ALLOWANCE },
+        "p-gone": { generation: 1, removed: true, ...NO_ALLOWANCE },
+      }),
     );
 
     const callers = [
@@ -205,7 +211,7 @@ describe("the deployment's identity", () => {
   });
 
   it("asks the directory nothing for a token nobody signed, a session's token, or no credential", async () => {
-    const directory = directoryOf({ [ALICE]: { generation: 1, removed: false } });
+    const directory = directoryOf({ [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } });
     const identity = identityWith(directory);
 
     const callers = [
@@ -227,7 +233,10 @@ describe("the deployment's identity", () => {
 
   it("asks a new stub once more after a reset, telling the reset first, and gives the person it answers", async () => {
     const reset = stubError("Durable Object reset because its code was updated.", { retryable: true });
-    const stubs = stubsInTurn([failingWith(reset), directoryOf({ [ALICE]: { generation: 1, removed: false } })]);
+    const stubs = stubsInTurn([
+      failingWith(reset),
+      directoryOf({ [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } }),
+    ]);
     const told: unknown[] = [];
 
     expect(await identityMaking(stubs.make, told).identify(requestWith(`Person ${aliceToken}`))).toEqual(ALICE_CALLER);
@@ -270,7 +279,7 @@ describe("the deployment's identity", () => {
   it("throws DirectoryUnavailable for an error the platform marks overloaded, asking no second stub", async () => {
     const stubs = stubsInTurn([
       failingWith(stubError("Durable Object is overloaded.", { retryable: true, overloaded: true })),
-      directoryOf({ [ALICE]: { generation: 1, removed: false } }),
+      directoryOf({ [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } }),
     ]);
     const told: unknown[] = [];
     const met = await identityMaking(stubs.make, told)
@@ -306,7 +315,7 @@ describe("the deployment's identity", () => {
       owner: new OwnerIdentity({ token: new Secret("too-short"), personId: "owner" }),
       ownerPersonId: "owner",
       deploymentSecret: SECRET,
-      directory: () => directoryOf({ [ALICE]: { generation: 1, removed: false } }),
+      directory: () => directoryOf({ [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } }),
       askingAgain: () => undefined,
       noteMissed: () => undefined,
       standingUnknown: () => undefined,
@@ -320,8 +329,8 @@ describe("the deployment's identity", () => {
 
   it("gives nobody for a person token whose person is the owner's id, though the directory holds that id", async () => {
     const directory = directoryOf({
-      owner: { generation: 1, removed: false },
-      [ALICE]: { generation: 1, removed: false },
+      owner: { generation: 1, removed: false, ...NO_ALLOWANCE },
+      [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE },
     });
     const identity = identityWith(directory);
 
@@ -353,8 +362,8 @@ describe("the deployment's identity", () => {
 describe("whether a person can still sign in (#462 part 4)", () => {
   it("says the owner signs in without asking, a person held signs in until removed, and an id never given is nobody's", async () => {
     const directory = directoryOf({
-      [ALICE]: { generation: 2, removed: false },
-      "p-gone": { generation: 1, removed: true },
+      [ALICE]: { generation: 2, removed: false, ...NO_ALLOWANCE },
+      "p-gone": { generation: 1, removed: true, ...NO_ALLOWANCE },
     });
     const identity = identityWith(directory);
 
@@ -445,12 +454,12 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
     });
 
     expect(await standing({}, { opened: true })).toEqual(starts("yes"));
-    expect(await standing({ [BEN]: { generation: 1, removed: false } }, { maker: BEN, opened: true })).toEqual(
-      starts("no"),
-    );
-    expect(await standing({ [BEN]: { generation: 2, removed: true } }, { maker: BEN, opened: true })).toEqual(
-      starts("yes"),
-    );
+    expect(
+      await standing({ [BEN]: { generation: 1, removed: false, ...NO_ALLOWANCE } }, { maker: BEN, opened: true }),
+    ).toEqual(starts("no"));
+    expect(
+      await standing({ [BEN]: { generation: 2, removed: true, ...NO_ALLOWANCE } }, { maker: BEN, opened: true }),
+    ).toEqual(starts("yes"));
     expect(await standing({}, { maker: BEN, opened: true })).toEqual(starts("yes"));
   });
 
@@ -509,7 +518,7 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
   });
 
   it("lets a person start a topology only in a workspace they made, and asks about the workspace only on a plan or an apply", async () => {
-    const people = { [ALICE]: { generation: 1, removed: false } };
+    const people = { [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } };
     const theirs = directoryOf(people, { [WORKSPACE]: { maker: ALICE, opened: true } });
 
     expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "apply_topology"))).toEqual({
@@ -530,8 +539,14 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
 // raise the limits on sending above their defaults (#470).
 describe("whether a plan or an apply may raise the limits (#470)", () => {
   const BEN = "p-1b6d3c1e-7a2f-4e9b-8c5d-1f2e3a4b5c6d";
-  const HELD = { [ALICE]: { generation: 1, removed: false }, [BEN]: { generation: 1, removed: false } };
-  const BEN_REMOVED = { [ALICE]: { generation: 1, removed: false }, [BEN]: { generation: 2, removed: true } };
+  const HELD = {
+    [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE },
+    [BEN]: { generation: 1, removed: false, ...NO_ALLOWANCE },
+  };
+  const BEN_REMOVED = {
+    [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE },
+    [BEN]: { generation: 2, removed: true, ...NO_ALLOWANCE },
+  };
   const raises = async (
     who: "owner" | "alice",
     route: string,
@@ -568,6 +583,18 @@ describe("whether a plan or an apply may raise the limits (#470)", () => {
     }
   });
 
+  it("lets anyone who may apply there raise them in a workspace whose maker the owner gave a yes, and nobody once that maker is removed but the owner (#470 part 4)", async () => {
+    const yes = { generation: 1, removed: false, workspaces: 0, raisesLimits: "yes" } as const;
+    const allowed = { [ALICE]: HELD[ALICE], [BEN]: yes };
+    const removed = { [ALICE]: HELD[ALICE], [BEN]: { ...yes, generation: 2, removed: true } };
+    for (const route of ["plan_topology", "apply_topology"]) {
+      expect(await raises("owner", route, allowed, { maker: BEN, opened: true })).toBe("yes");
+      expect(await raises("alice", route, allowed, { maker: BEN, opened: true })).toBe("yes");
+      expect(await raises("owner", route, removed, { maker: BEN, opened: true })).toBe("yes");
+      expect(await raises("alice", route, removed, { maker: BEN, opened: true })).toBe("no");
+    }
+  });
+
   it("says nothing new off a plan or an apply: the owner may, a person may not, and the directory is not asked", async () => {
     const directory = directoryOf(HELD, { [WORKSPACE]: { maker: BEN, opened: true } });
     expect(await identityWith(directory).identify(requestWith(`Owner ${OWNER_TOKEN}`, "send"))).toEqual(OWNER);
@@ -581,6 +608,37 @@ describe("whether a plan or an apply may raise the limits (#470)", () => {
         DirectoryUnavailable,
       );
     }
+  });
+});
+
+describe("a person's standing to make workspaces, from their number (#470 part 4)", () => {
+  const standingOf = async (workspaces: number, route: string) => {
+    const caller = await identityWith(
+      directoryOf({ [ALICE]: { generation: 1, removed: false, workspaces, raisesLimits: "no" } }),
+    ).identify(requestWith(`Person ${aliceToken}`, route));
+    return caller.kind === "person" ? caller.standing?.makesWorkspaces : undefined;
+  };
+
+  it("is yes for a number above 0 and no for 0, on every route", async () => {
+    for (const route of ["send", "apply_topology", "plan_topology", "bind_role"]) {
+      expect(await standingOf(0, route)).toBe("no");
+      expect(await standingOf(1, route)).toBe("yes");
+      expect(await standingOf(100, route)).toBe("yes");
+    }
+  });
+
+  it("gives no standing to start a topology in a workspace someone else made, whatever the number", async () => {
+    const caller = await identityWith(
+      directoryOf(
+        { [ALICE]: { generation: 1, removed: false, workspaces: 5, raisesLimits: "yes" } },
+        { [WORKSPACE]: { opened: true } },
+      ),
+    ).identify(requestWith(`Person ${aliceToken}`, "apply_topology"));
+    expect(caller).toEqual({
+      kind: "person",
+      id: ALICE,
+      standing: { startsTopology: "no", makesWorkspaces: "yes", raisesLimits: "yes" },
+    });
   });
 });
 
@@ -612,7 +670,7 @@ function identityTelling(directory: () => PeopleDirectory, told: Told) {
 }
 
 describe("the note of each workspace, written by identity before the core (#420 part 3b)", () => {
-  const people = { [ALICE]: { generation: 1, removed: false } };
+  const people = { [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } };
   const unsigned = `Person ${aliceToken.slice(0, -1)}${aliceToken.endsWith("A") ? "B" : "A"}`;
 
   it("notes the workspace for the owner and for a person the directory holds on the noted routes alone", async () => {
@@ -649,7 +707,7 @@ describe("the note of each workspace, written by identity before the core (#420 
     const gone = "p-gone";
     const token = await tokenOf(gone, 1);
     for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
-      const directory = directoryOf({ ...people, [gone]: { generation: 1, removed: true } });
+      const directory = directoryOf({ ...people, [gone]: { generation: 1, removed: true, ...NO_ALLOWANCE } });
 
       expect(await identityWith(directory).identify(requestWith(`Person ${token}`, route))).toEqual(NOBODY);
       expect({ route, noted: directory.noted, asked: directory.asked }).toEqual({ route, noted: [], asked: [gone] });

@@ -200,13 +200,24 @@ export class DeploymentIdentity implements Identity {
     const held = await this.#ask((asked) => asked.person(subject.person));
     if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
     await this.#note(route, "person");
+    // A number above 0 gives the standing to make workspaces (#470 part 4),
+    // which lets the core answer such a person as one who may be here. It
+    // makes no workspace by itself: a name no topology was applied in is
+    // answered `route_unknown` by the workspace's object before identity is
+    // asked, for every caller but the deployment's owner, until the claim
+    // of part 5 lets a person's first apply through.
+    const makesWorkspaces = held.workspaces > 0 ? "yes" : "no";
     if (route === undefined || !BOUNDED_ROUTES.has(route)) {
-      return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+      return { kind: "person", id: subject.person, standing: { ...PERSON_STANDING, makesWorkspaces } };
     }
     const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
     const startsTopology = route === "apply_topology" && maker === subject.person ? "yes" : "no";
     const raisesLimits = await this.#raisesLimits(maker);
-    return { kind: "person", id: subject.person, standing: { ...PERSON_STANDING, startsTopology, raisesLimits } };
+    return {
+      kind: "person",
+      id: subject.person,
+      standing: { ...PERSON_STANDING, makesWorkspaces, startsTopology, raisesLimits },
+    };
   }
 
   /**
@@ -236,8 +247,9 @@ export class DeploymentIdentity implements Identity {
       if (maker === undefined) return OWNER_STANDING;
       const held = await this.#ask((asked) => asked.person(maker));
       if (held === undefined || held.removed) return OWNER_STANDING;
-      // A maker held and not removed, so no one may raise the limits here.
-      return { ...OWNER_STANDING, startsTopology: "no", raisesLimits: "no" };
+      // A maker held and not removed: the workspace is theirs, and its
+      // limits are raised only as far as their allowance says.
+      return { ...OWNER_STANDING, startsTopology: "no", raisesLimits: held.raisesLimits };
     } catch (error) {
       if (error instanceof DirectoryUnavailable && route !== undefined && BOUNDED_ROUTES.has(route)) {
         this.#standingUnknown(error);
@@ -249,13 +261,16 @@ export class DeploymentIdentity implements Identity {
 
   // Whether a person's topology in this workspace may raise the limits
   // (#470): yes where it has no maker or one the directory never held, which
-  // is the deployment owner's, and no where its maker is held, since no
-  // person may raise them until the allowance gives one a yes, or was
-  // removed, since only the deployment's owner may then. The owner's own
-  // answer comes from #ownerStanding's read of the same rows.
+  // is the deployment owner's, the maker's own answer where they are held
+  // and not removed, which the deployment's owner sets with `person allow`,
+  // and no where they were removed, since only the deployment's owner may
+  // then. The owner's own answer comes from #ownerStanding's read of the
+  // same rows.
   async #raisesLimits(maker: string | undefined): Promise<"yes" | "no"> {
     if (maker === undefined) return "yes";
-    return (await this.#ask((asked) => asked.person(maker))) === undefined ? "yes" : "no";
+    const held = await this.#ask((asked) => asked.person(maker));
+    if (held === undefined) return "yes";
+    return held.removed ? "no" : held.raisesLimits;
   }
 
   // Notes the workspace before the core is called, on the noted routes alone

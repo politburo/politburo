@@ -1,5 +1,6 @@
 import {
   type AddedPersonAnswer,
+  type AllowanceAnswer,
   addPersonRequest,
   isDeploymentOperation,
   type ListedPeopleAnswer,
@@ -11,6 +12,7 @@ import {
   removePersonRequest,
   renewPersonRequest,
   Secret,
+  setAllowanceRequest,
   type TakeOver,
   type WorkspaceTakeOversAnswer,
 } from "@politburo/core";
@@ -22,6 +24,7 @@ import {
   type ListedPerson,
   type ListedWorkspace,
   type RenewedPerson,
+  type SetAllowance,
 } from "../directory-object/directory-object.ts";
 import { logFault, logNotice, routeUnknown } from "../host-answer/host-answer.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
@@ -73,6 +76,16 @@ export const USAGE_WAIT_MS = 5_000;
  * does, by the same command id on a retry. A person the directory does not
  * hold is 404 `person_unknown`, one removed 409 `person_removed`, and a
  * command id that renewed another person 409 `command_id_reused`.
+ *
+ * `set_allowance` (#470 part 4) sets how many workspaces the person may
+ * make, whether their topologies may raise the limits, or both, and answers
+ * the allowance as it then is; the same command id sent again gives back the
+ * allowance as it is now and changes nothing, so a late retry undoes no
+ * later change. Its refusals are `renew_person`'s. `add_person` takes the
+ * same two, kept with its command id, and a retry sent with another
+ * allowance is 409 `command_id_reused`. Neither lets a person make a
+ * workspace yet: a name no topology was applied in still answers every
+ * caller but the owner `route_unknown`, until the claim of part 5.
  */
 export async function serveDeployment(given: {
   readonly request: Request;
@@ -124,9 +137,16 @@ export async function serveDeployment(given: {
       const parsed = read.data;
       // The key first: a deployment with no secret to sign with stores no person whose token it cannot give.
       const key = await PersonTokenKey.derive(deploymentSecretOf(env));
+      const workspaces = parsed.workspaces ?? 0;
+      const raisesLimits = parsed.raisesLimits ?? "no";
       const added = await ask((directory) =>
-        directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId }),
+        directory.addPerson({ name: parsed.name, workspaces, raisesLimits, commandId: parsed.commandId }),
       );
+      // A retry is compared with the allowance its add was sent with, kept beside its id, so an add run again
+      // after a `person allow` still finds its person, and one sent with another allowance changes nothing.
+      if (added.sentWith.workspaces !== workspaces || added.sentWith.raisesLimits !== raisesLimits) {
+        return refusal(409, "command_id_reused");
+      }
       // A retry for a person removed since gives no token: it would read as nobody.
       if (added.removed) return refusal(409, "person_removed");
       const token = await key.sign({ person: added.id, generation: added.generation });
@@ -144,6 +164,21 @@ export async function serveDeployment(given: {
       const token = await key.sign({ person: renewed.id, generation: renewed.generation });
       return answered({ person: renewed.id, name: renewed.name, token: token.reveal() } satisfies AddedPersonAnswer);
     }
+    case "set_allowance": {
+      const read = setAllowanceRequest.safeParse(body.value);
+      if (!read.success) return refusal(400, "request_invalid");
+      const { person, workspaces, raisesLimits, commandId } = read.data;
+      const set = await ask<SetAllowance>((directory) =>
+        directory.setAllowance({
+          person,
+          commandId,
+          ...(workspaces === undefined ? {} : { workspaces }),
+          ...(raisesLimits === undefined ? {} : { raisesLimits }),
+        }),
+      );
+      if (set.kind === "refused") return refusal(set.code === "person_unknown" ? 404 : 409, set.code);
+      return answered({ person: set.id, name: set.name, ...set.allowance } satisfies AllowanceAnswer);
+    }
     case "list_people": {
       if (!listPeopleRequest.safeParse(body.value).success) return refusal(400, "request_invalid");
       const people = await ask((directory) => directory.people());
@@ -156,7 +191,12 @@ export async function serveDeployment(given: {
         ),
       );
       return answered({
-        people: people.map((person) => ({ person: person.id, name: person.name, removed: person.removed })),
+        people: people.map((person) => ({
+          person: person.id,
+          name: person.name,
+          removed: person.removed,
+          ...person.allowance,
+        })),
         // Every workspace is named; only the first are asked what they use.
         workspaces: workspaces.map((workspace, index) => listedOf(workspace, usages[index])),
         ...(workspaces.length > asked.length ? { stoppedShort: { asked: asked.length, of: workspaces.length } } : {}),
@@ -214,7 +254,7 @@ function unreachableOperation(operation: never): never {
  * that sorts before `after` waits for a run from the start.
  */
 export async function removalOf(given: {
-  readonly person: ListedPerson;
+  readonly person: Pick<ListedPerson, "id" | "name">;
   readonly workspaces: readonly string[];
   readonly after?: string;
   readonly ask: (workspace: string) => Promise<readonly TakeOver[]>;
@@ -353,7 +393,7 @@ function refusal(
   });
 }
 
-function answered(body: AddedPersonAnswer | ListedPeopleAnswer | RemovalAnswer): Response {
+function answered(body: AddedPersonAnswer | AllowanceAnswer | ListedPeopleAnswer | RemovalAnswer): Response {
   // Under `result`, as the core's boundary answers, so the CLI reads both alike.
   return new Response(JSON.stringify({ result: body }), {
     status: 200,

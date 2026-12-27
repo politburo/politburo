@@ -16,6 +16,7 @@ export const DEPLOYMENT_OPERATIONS = [
   "preview_removal",
   "remove_person",
   "renew_person",
+  "set_allowance",
 ] as const;
 
 /** One of {@link DEPLOYMENT_OPERATIONS}. */
@@ -63,12 +64,75 @@ const personTokenText = z
   .string()
   .regex(new RegExp(`^${PERSON_TOKEN_PREFIX}\\.p-[0-9a-f-]{36}\\.[1-9][0-9]{0,15}\\.[0-9a-f]{64}$`));
 
-export type AddPersonRequest = { readonly name: string; readonly commandId: string };
+/** The most workspaces the deployment's owner may let one person make (#470). */
+export const PERSON_WORKSPACES_MAX = 100;
 
-/** `add_person`'s request: the name to add the person under, and the command's id, which makes a retry give back the same person. */
+/** The deployment owner's answer to whether a person's topologies may raise the limits on sending above their defaults (#470). */
+export type RaisesLimits = "yes" | "no";
+
+const workspacesAllowed = z.int().min(0).max(PERSON_WORKSPACES_MAX);
+const raisesLimitsText = z.enum(["yes", "no"]);
+
+export type AddPersonRequest = {
+  readonly name: string;
+  readonly commandId: string;
+  readonly workspaces?: number;
+  readonly raisesLimits?: RaisesLimits;
+};
+
+/**
+ * `add_person`'s request: the name to add the person under, the command's
+ * id, which makes a retry give back the same person, and what the person is
+ * allowed (#470 part 4): how many workspaces they may make, 0 where absent,
+ * and whether their topologies may raise the limits, no where absent. A
+ * retry under the same id with another allowance is `command_id_reused`.
+ */
 export const addPersonRequest: z.ZodType<AddPersonRequest> = z.strictObject({
   name: z.string().refine(isPersonName),
   commandId: z.string().refine((text) => commandId(text).ok),
+  workspaces: workspacesAllowed.exactOptional(),
+  raisesLimits: raisesLimitsText.exactOptional(),
+});
+
+export type SetAllowanceRequest = {
+  readonly person: string;
+  readonly commandId: string;
+  readonly workspaces?: number;
+  readonly raisesLimits?: RaisesLimits;
+};
+
+/**
+ * `set_allowance`'s request (#470 part 4): the person, the command's id,
+ * which keeps the change's outcome so a late retry undoes no later change,
+ * and the number of workspaces, whether their topologies may raise the
+ * limits, or both; what is absent stays as it is.
+ */
+export const setAllowanceRequest: z.ZodType<SetAllowanceRequest> = z
+  .strictObject({
+    person: personIdText,
+    commandId: z.string().refine((text) => commandId(text).ok),
+    workspaces: workspacesAllowed.exactOptional(),
+    raisesLimits: raisesLimitsText.exactOptional(),
+  })
+  .refine((request) => request.workspaces !== undefined || request.raisesLimits !== undefined);
+
+export type AllowanceAnswer = {
+  readonly person: string;
+  readonly name: string;
+  readonly workspaces: number;
+  readonly raisesLimits: RaisesLimits;
+};
+
+/**
+ * `set_allowance`'s answer: the person, the name the directory keeps, and
+ * their allowance as it now is, which a retry under the same id gives back
+ * as it is then.
+ */
+export const allowanceAnswer: z.ZodType<AllowanceAnswer> = z.object({
+  person: personIdText,
+  name: z.string(),
+  workspaces: workspacesAllowed,
+  raisesLimits: raisesLimitsText,
 });
 
 export type RenewPersonRequest = { readonly person: string; readonly commandId: string };
@@ -107,7 +171,17 @@ export const addedPersonAnswer: z.ZodType<AddedPersonAnswer> = z.object({
  */
 export const renewedPersonAnswer: z.ZodType<AddedPersonAnswer> = addedPersonAnswer;
 
-export type ListedPersonAnswer = { readonly person: string; readonly name: string; readonly removed: boolean };
+/**
+ * A person as `list_people` shows them. A host from before #470 part 4 sends
+ * no allowance, which a client reads as one it was not told.
+ */
+export type ListedPersonAnswer = {
+  readonly person: string;
+  readonly name: string;
+  readonly removed: boolean;
+  readonly workspaces?: number;
+  readonly raisesLimits?: RaisesLimits;
+};
 
 export type WorkspaceUsageAnswer = { readonly positionsHeard: number; readonly writtenInDay: number };
 
@@ -135,7 +209,15 @@ const count = z.int().nonnegative();
 
 /** `list_people`'s answer. */
 export const listedPeopleAnswer: z.ZodType<ListedPeopleAnswer> = z.object({
-  people: z.array(z.object({ person: personIdText, name: z.string(), removed: z.boolean() })),
+  people: z.array(
+    z.object({
+      person: personIdText,
+      name: z.string(),
+      removed: z.boolean(),
+      workspaces: workspacesAllowed.exactOptional(),
+      raisesLimits: raisesLimitsText.exactOptional(),
+    }),
+  ),
   workspaces: z.array(
     z.object({
       workspace: z.string(),
