@@ -187,6 +187,8 @@ const VALUES = [
   "sessionLink",
   "silentNotify",
   "silentTellPeople",
+  "takeOver",
+  "takeOversNeeded",
   "topologyApplied",
   "topologyName",
   "topologyPlanAnswer",

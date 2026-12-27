@@ -15,7 +15,10 @@ import {
   type Storage,
   type StorageTransaction,
   serveHttp,
+  type TakeOver,
   type TellPeople,
+  takeOver,
+  takeOversNeeded,
   topologyApplied,
   unavailableRunner,
 } from "@politburo/core";
@@ -179,6 +182,42 @@ export class WorkspaceObject extends DurableObject {
         : 0;
       return { positionsHeard, writtenInDay };
     });
+  }
+
+  /**
+   * The topologies of this workspace in which no owner can still sign in,
+   * whose bindings a removal would give the deployment's owner (#462 part
+   * 4), judged and not taken. A workspace where no topology was applied has
+   * none, and is asked nothing. It writes nothing. Throws
+   * {@link DirectoryUnavailable} while the directory cannot answer.
+   */
+  async previewTakeOver(): Promise<readonly TakeOver[]> {
+    if (!(await topologyApplied(this.storage))) return [];
+    return takeOversNeeded(this.#hostFor(this.#workspace(), "applied"), this.#deploymentOwner());
+  }
+
+  /**
+   * Makes the deployment's owner an owner of each topology of this workspace
+   * in which no owner can still sign in, and answers the takeovers made (#462
+   * part 4). A removal calls it in each workspace the directory noted, once
+   * the person is marked removed, so they no longer count. Run again, it
+   * makes none it made before. Throws {@link DirectoryUnavailable} while the
+   * directory cannot answer, having made only the takeovers judged before.
+   */
+  async takeOver(): Promise<readonly TakeOver[]> {
+    if (!(await topologyApplied(this.storage))) return [];
+    const context = callContext();
+    await openWorkspace(this.storage, { at: context.now });
+    return takeOver(this.#hostFor(this.#workspace(), "applied"), { to: this.#deploymentOwner(), context });
+  }
+
+  // The person a takeover binds: the deployment's owner, whose id is a
+  // setting. A removal reaches a workspace only where the deployment has a
+  // directory and its owner set up, so an absent id here is a fault.
+  #deploymentOwner(): string {
+    const { OWNER_PERSON_ID } = this.env;
+    if (OWNER_PERSON_ID === undefined) throw new Error("A takeover needs OWNER_PERSON_ID, the deployment owner's id");
+    return OWNER_PERSON_ID;
   }
 
   /**

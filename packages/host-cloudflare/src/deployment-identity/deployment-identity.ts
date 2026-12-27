@@ -22,6 +22,9 @@ export interface PeopleDirectory {
  * part 3b): a person comes to hold a role in a topology only through one of
  * them, so a workspace noted before each is one removal can find. Every other
  * route of the owner's, and every session's, never reaches the directory.
+ * A takeover is the fourth way to come to hold a role (#462 part 4), and it
+ * needs no note: it makes the deployment's owner an owner, whom removal
+ * never looks for, and runs only in a workspace removal found noted.
  */
 export const NOTED_ROUTES: ReadonlySet<string> = new Set(["apply_topology", "bind_role", "unbind_role"]);
 

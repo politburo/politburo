@@ -546,6 +546,7 @@ export {
   type StorageRow,
   type StorageTransaction,
 } from "./storage/storage.ts";
+export { type TakeOver, takeOver, takeOversNeeded } from "./takeover/takeover.ts";
 export {
   type LapseTelling,
   type SendLimitTelling,
