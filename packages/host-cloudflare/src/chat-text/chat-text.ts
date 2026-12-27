@@ -85,11 +85,11 @@ function positionLine(position: ToldPosition, now: number): string {
       ? "Not heard from yet; it may be waiting for you"
       : `Last heard from ${timeInWords(now - position.lastHeardAt)} ago; it may be waiting for you`;
   const link = position.link === undefined ? undefined : chatLink(position.link, "open it");
-  return `• *${escaped(position.key)}*: ${mail}. ${session}${link === undefined ? "" : `: ${link}`}`;
+  return `• *${named(position.key)}*: ${mail}. ${session}${link === undefined ? "" : `: ${link}`}`;
 }
 
 function limitLines(telling: SendLimitTelling): readonly string[] {
-  const sender = escaped(telling.sender.key);
+  const sender = named(telling.sender.key);
   const minute = telling.refusals.find((refusal) => refusal.limit === "sender_per_minute");
   const others = telling.refusals.filter((refusal) => refusal.limit !== "sender_per_minute");
   const listed = atMost(others.map((refusal) => `• ${refusalWords(refusal)}`));
@@ -132,7 +132,7 @@ function refusalWords(refusal: ToldRefusal): string {
 function addresseeWords(to: ToldAddressee): string {
   switch (to.kind) {
     case "position":
-      return escaped(to.key);
+      return named(to.key);
     case "person_role":
       return `the ${escaped(to.role)}s`;
     case "positions":
@@ -158,6 +158,17 @@ function count(value: number): string {
  * and `&gt;`, the three a chat service reads as a link, a mention or an
  * escape, so no value can make one.
  */
+/**
+ * A position's key as the chat text writes it. A key cannot hold a mark of
+ * chat text but `_`, which may follow a `-` (`payments/lead-_x_`) and there
+ * open italics, on Slack as on a service that reads Markdown. Neither has a
+ * way to escape `_`, but neither formats inside code, and a key cannot hold
+ * a backtick, so a key that holds `_` is written as code.
+ */
+export function named(key: string): string {
+  return key.includes("_") ? `\`${escaped(key)}\`` : escaped(key);
+}
+
 export function escaped(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }

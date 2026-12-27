@@ -15,7 +15,15 @@ import {
 import { sampleTelling } from "@politburo/core/contract/tell-people";
 import { describe, expect, it } from "vitest";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
-import { CHAT_LINES_NAMED, CHAT_LINK_MAX_LENGTH, chatLink, chatText, escaped, timeInWords } from "./chat-text.ts";
+import {
+  CHAT_LINES_NAMED,
+  CHAT_LINK_MAX_LENGTH,
+  chatLink,
+  chatText,
+  escaped,
+  named,
+  timeInWords,
+} from "./chat-text.ts";
 
 // Each telling is pinned whole, as a chat channel would be posted it, for the
 // workspace `acme` and the topology `build`.
@@ -327,12 +335,50 @@ describe("what a team chose, in the chat text", () => {
     }
   });
 
-  it("may hold _, but never at a name's start, so it cannot open italics", () => {
-    expect(topologyName("build_x").ok).toBe(true);
-    expect(topologyName("_build").ok).toBe(false);
-    expect(workspaceId("_acme").ok).toBe(false);
-    expect(parsePositionKey("_payments/lead").ok).toBe(false);
-    expect(parsePositionKey("payments/_lead").ok).toBe(false);
+  it("may hold _ after a -, where it could open italics", () => {
+    expect(topologyName("build-_x_").ok).toBe(true);
+    expect(workspaceId("acme-_x_").ok).toBe(true);
+    expect(parsePositionKey("payments/lead-_x_").ok).toBe(true);
+    expect(parsePositionKey("payments/a-_b_").ok).toBe(true);
+  });
+
+  it("writes a key that holds _ as code, where no mark formats, and any other as it is", () => {
+    expect(named("payments/lead-_x_")).toBe("`payments/lead-_x_`");
+    expect(named("payments/lead")).toBe("payments/lead");
+  });
+
+  it("cannot put italics in the sender's key, in a recipient's or in a lapsed position's", () => {
+    const sent = chatText(
+      {
+        ...limits("lead-_x_", [
+          refusal("pair_per_hour", 120, {
+            kind: "position",
+            position: parsed(positionId("id-ab")),
+            key: key("payments/a-_b_"),
+          }),
+        ]),
+      },
+      at,
+    );
+    const lapsed = chatText(lapse([told("a-_b_", { unread: 1, present: true, unreadSince: ago(20 * MINUTE) })]), at);
+
+    expect(sent.split("\n").slice(0, 2)).toEqual([
+      "⚠️ *`payments/lead-_x_` reached a limit on sending*",
+      "• 120 messages to `payments/a-_b_` in an hour",
+    ]);
+    expect(lapsed.split("\n")[1]).toMatch(/^• \*`payments\/a-_b_`\*: /);
+  });
+
+  it("writes a topology that holds _ in the last line's code", () => {
+    const text = chatText(
+      {
+        ...limits("lead", [refusal("sender_per_minute", 30, TO_POSITIONS)]),
+        topology: parsed(topologyName("build-_x_")),
+      },
+      at,
+    );
+
+    expect(text.split("\n").at(-1)).toBe("`acme / build-_x_`");
   });
 });
 
