@@ -42,11 +42,26 @@ describe("a mark the alarm's run passed over", () => {
     expect(lines.mock.calls).toEqual([
       [
         "Politburo: the webhook did not take a telling, at the alarm's work due of kind tell for builders-1: The webhook answered 503.",
-        "The telling's marks are moved a minute on, and the alarm's next run tells again the positions still to be told then; other work due still runs.",
+        "The telling's marks are moved a minute on, and the alarm's next run tells again what is still to be told then; other work due still runs.",
         "If every telling fails like this, check the TELL_WEBHOOK_URL secret and the service behind it.",
       ],
     ]);
     expect(JSON.stringify(lines.mock.calls)).not.toContain("secret-path");
+    expect(JSON.stringify(lines.mock.calls)).not.toContain(FAULT_POINTER);
+  });
+
+  it("logs a limit's telling the webhook did not take as the same line, naming its kind", async () => {
+    const lines = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    logPassedOver({ kind: "limit_tell", position: position(), error: await refusedTelling() });
+
+    expect(lines.mock.calls).toEqual([
+      [
+        "Politburo: the webhook did not take a telling, at the alarm's work due of kind limit_tell for builders-1: The webhook answered 503.",
+        "The telling's marks are moved a minute on, and the alarm's next run tells again what is still to be told then; other work due still runs.",
+        "If every telling fails like this, check the TELL_WEBHOOK_URL secret and the service behind it.",
+      ],
+    ]);
     expect(JSON.stringify(lines.mock.calls)).not.toContain(FAULT_POINTER);
   });
 

@@ -10,10 +10,17 @@ import {
 import type { Addressee } from "../message-party/message-party.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { SEND_LIMITS } from "../send-limit/send-limit.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
 import type { SendLimitTelling, ToldRefusal } from "../tell-people/tell-people.ts";
 import { instant } from "../time/time.ts";
 import { parsePositionKey, topologyName } from "../topology-document/topology-names.ts";
-import { keepLimitReached, LIMIT_LINE_NAMED, limitTellingText } from "./send-limit-told.ts";
+import {
+  keepLimitReached,
+  LIMIT_LINE_NAMED,
+  LIMIT_TELL_GATHER,
+  limitTellingText,
+  tellLimitsReached,
+} from "./send-limit-told.ts";
 
 // Given a session whose sends reach a limit on sending, when a send is
 // refused, then the first refusal in a day for what the limit counts marks a
@@ -162,7 +169,7 @@ async function keptRows(): Promise<readonly unknown[]> {
   return world.core((_core, host) =>
     host.storage.transaction((tx) =>
       tx.query(
-        "SELECT sender, addressee_kind, addressee, refused_at, limit_name, bound, told FROM send_limit_told ORDER BY addressee_kind",
+        "SELECT sender, addressee_kind, addressee, refused_at, limit_name, bound, told FROM send_limit_told ORDER BY addressee_kind, addressee, sender",
         [],
       ),
     ),
@@ -170,9 +177,11 @@ async function keptRows(): Promise<readonly unknown[]> {
 }
 
 const REFUSED = START + 60 * MINUTE;
+/** When a refusal at `at` is told: its mark waits {@link LIMIT_TELL_GATHER} for others to gather. */
+const toldAt = (at: number): number => at + LIMIT_TELL_GATHER;
 
 describe("a session refused at a limit for the first time in a day", () => {
-  it("keeps the refusal, marks its telling due at once and asks wake for it", async () => {
+  it("keeps the refusal, marks its telling due a gathering later and asks wake for it", async () => {
     await fiftyToTheLead();
     const asked = world.host.wake.asked.length;
 
@@ -190,8 +199,8 @@ describe("a session refused at a limit for the first time in a day", () => {
         told: 0,
       },
     ]);
-    expect(await limitTellMark()).toEqual([{ stream_id: worker.position, due_at: REFUSED }]);
-    expect(world.host.wake.asked.slice(asked)).toContain(REFUSED);
+    expect(await limitTellMark()).toEqual([{ stream_id: worker.position, due_at: toldAt(REFUSED) }]);
+    expect(world.host.wake.asked.slice(asked)).toContain(toldAt(REFUSED));
   });
 
   it("is told to the host once, by the sender's key and whom it wrote to, and the mark goes", async () => {
@@ -301,11 +310,11 @@ describe("a later refusal for what one limit counts", () => {
   it("under a day after the last writes nothing and tells no one", async () => {
     await fiftyToTheLead();
     await send(worker, toPosition(lead), [REFUSED]);
-    await alarm(REFUSED);
+    await alarm(toldAt(REFUSED));
     const before = await keptRows();
 
     await send(worker, toPosition(lead), [REFUSED + DAY - 1]);
-    await alarm(REFUSED + DAY - 1);
+    await alarm(toldAt(REFUSED + DAY - 1));
 
     expect(await keptRows()).toEqual(before);
     expect(await limitTellMark()).toEqual([]);
@@ -315,13 +324,13 @@ describe("a later refusal for what one limit counts", () => {
   it("a day after the last is kept anew and told again", async () => {
     await fiftyToTheLead();
     await send(worker, toPosition(lead), [REFUSED]);
-    await alarm(REFUSED);
+    await alarm(toldAt(REFUSED));
 
     await send(worker, toPosition(lead), [REFUSED + DAY]);
     const mark = await limitTellMark();
-    await alarm(REFUSED + DAY);
+    await alarm(toldAt(REFUSED + DAY));
 
-    expect(mark).toEqual([{ stream_id: worker.position, due_at: REFUSED + DAY }]);
+    expect(mark).toEqual([{ stream_id: worker.position, due_at: toldAt(REFUSED + DAY) }]);
     expect(limitTellings().map((telling) => telling.refusals.map((each) => each.refusedAt))).toEqual([
       [REFUSED],
       [REFUSED + DAY],
@@ -332,10 +341,10 @@ describe("a later refusal for what one limit counts", () => {
     await fiftyToTheLead();
     await send(worker, toPosition(lead), [REFUSED]);
     world.host.tellPeople.failNext();
-    await expect(alarm(REFUSED)).rejects.toThrow();
+    await expect(alarm(toldAt(REFUSED))).rejects.toThrow();
 
     await send(worker, toPosition(lead), [REFUSED + DAY]);
-    await alarm(REFUSED + DAY);
+    await alarm(toldAt(REFUSED + DAY));
 
     expect(limitTellings().map((telling) => telling.refusals.map((each) => each.refusedAt))).toEqual([[REFUSED + DAY]]);
   });
@@ -345,11 +354,11 @@ describe("a retry of a stored refusal", () => {
   it("a day later writes no mark and tells no one", async () => {
     await fiftyToTheLead();
     await send(worker, toPosition(lead), [REFUSED], "retried");
-    await alarm(REFUSED);
+    await alarm(toldAt(REFUSED));
     const before = await keptRows();
 
     const [retried] = await send(worker, toPosition(lead), [REFUSED + DAY], "retried");
-    await alarm(REFUSED + DAY);
+    await alarm(toldAt(REFUSED + DAY));
 
     expect(retried).toEqual({ ok: false, limit: "mail_not_taken" });
     expect(await keptRows()).toEqual(before);
@@ -375,7 +384,7 @@ describe("a second sender at the same pair", () => {
   it("is kept and told on its own, though the pair has been told today", async () => {
     await fiftyToTheLead();
     await send(worker, toPosition(lead), [REFUSED]);
-    await alarm(REFUSED);
+    await alarm(toldAt(REFUSED));
     await send(
       lead,
       toPosition(worker),
@@ -425,18 +434,18 @@ VALUES ('gone', 'positions', '', ?, 'sender_per_hour', 300, 0)`,
     );
     const passed: { readonly kind: string; readonly position: string }[] = [];
 
-    world.host.wake.fire(made(instant(REFUSED)));
+    world.host.wake.fire(made(instant(toldAt(REFUSED))));
     await world.core(
       (core, host, context) =>
         core.runDue(host, {
           context,
           passedOver: (mark) => passed.push({ kind: mark.kind, position: mark.position }),
         }),
-      REFUSED,
+      toldAt(REFUSED),
     );
 
     expect(passed).toEqual([{ kind: "limit_tell", position: "gone" }]);
-    expect(await limitTellMark()).toEqual([{ stream_id: "gone", due_at: REFUSED + MINUTE }]);
+    expect(await limitTellMark()).toEqual([{ stream_id: "gone", due_at: toldAt(REFUSED) + MINUTE }]);
     expect(limitTellings().map((telling) => telling.sender.key)).toEqual(["payments/worker"]);
   });
 });
@@ -447,15 +456,175 @@ describe("a telling the host refuses", () => {
     await send(worker, toPosition(lead), [REFUSED]);
     world.host.tellPeople.failNext();
 
-    await expect(alarm(REFUSED)).rejects.toThrow("A mark was passed over");
+    await expect(alarm(toldAt(REFUSED))).rejects.toThrow("A mark was passed over");
     const moved = await limitTellMark();
     const untold = await keptRows();
-    await alarm(REFUSED + MINUTE);
+    await alarm(toldAt(REFUSED) + MINUTE);
 
-    expect(moved).toEqual([{ stream_id: worker.position, due_at: REFUSED + MINUTE }]);
+    expect(moved).toEqual([{ stream_id: worker.position, due_at: toldAt(REFUSED) + MINUTE }]);
     expect(untold).toMatchObject([{ told: 0 }]);
     expect(limitTellings()).toHaveLength(1);
     expect(await limitTellMark()).toEqual([]);
+  });
+});
+
+describe("a channel that is down", () => {
+  it("is called once in a run, though two senders have a telling due, and the next run tries the other first", async () => {
+    await fiftyToTheLead();
+    await send(worker, toPosition(lead), [REFUSED]);
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) => {
+        const now = made(instant(REFUSED));
+        return keepLimitReached(tx, {
+          sender: made(positionId(lead.position)),
+          now,
+          refusal: {
+            code: "send_limit_reached",
+            limit: "sender_per_hour",
+            bound: SEND_LIMITS.senderPerHour,
+            nextAt: now,
+          },
+        });
+      }),
+    );
+    const tried: string[] = [];
+    const passed: string[] = [];
+    const run = (at: number) => {
+      world.host.wake.fire(made(instant(at)));
+      return world.core(
+        (core, host, context) =>
+          core.runDue(
+            {
+              ...host,
+              tellPeople: {
+                tell: async (telling) => {
+                  if (telling.kind !== "send_limit") throw new Error(`A telling of kind ${telling.kind} was made`);
+                  tried.push(telling.sender.position);
+                  throw new Error("the channel is down");
+                },
+              },
+            },
+            { context, passedOver: (mark) => passed.push(mark.kind) },
+          ),
+        at,
+      );
+    };
+    const [first, second] = [lead.position, worker.position].sort();
+    const at = toldAt(REFUSED);
+
+    await run(at);
+
+    expect(tried).toEqual([first]);
+    expect(passed).toEqual(["limit_tell"]);
+    expect(await limitTellMark()).toEqual([
+      { stream_id: first, due_at: at + MINUTE },
+      { stream_id: second, due_at: at + MINUTE - 1 },
+    ]);
+
+    await run(at + MINUTE - 1);
+
+    expect(tried).toEqual([first, second]);
+  });
+});
+
+describe("a refusal whose recipient does not read", () => {
+  it("is passed over once a run and left untold, and the rest are told, the marks kept for it", async () => {
+    await fiftyToTheLead();
+    await send(worker, toPosition(lead), [REFUSED]);
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec(
+          `INSERT INTO send_limit_told (sender, addressee_kind, addressee, refused_at, limit_name, bound, told)
+VALUES (?, 'position', 'gone', ?, 'pair_per_hour', 120, 0), (?, 'position', 'gone', ?, 'pair_per_hour', 120, 0)`,
+          [worker.position, REFUSED, lead.position, REFUSED],
+        ),
+      ),
+    );
+    // A second sender refused at the same recipient, whose telling meets it too.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('limit_tell', ?, ?)", [
+          lead.position,
+          toldAt(REFUSED),
+        ]),
+      ),
+    );
+    // A stream that holds only an event no server knows, as after a rollback, fails to load.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec(
+          `INSERT INTO events (sequence, stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at,
+             recorded_at, command_id, payload)
+           SELECT MAX(sequence) + 1, 'position', 'gone', 1, 'NotAnEvent', 1, '{"kind":"control_plane"}', 0, 0,
+             'unknown', '{}'
+           FROM events`,
+          [],
+        ),
+      ),
+    );
+    const at = toldAt(REFUSED);
+    const passed: { readonly kind: string; readonly position: string }[] = [];
+
+    world.host.wake.fire(made(instant(at)));
+    await world.core(
+      (core, host, context) =>
+        core.runDue(host, {
+          context,
+          passedOver: (mark) => passed.push({ kind: mark.kind, position: mark.position }),
+        }),
+      at,
+    );
+
+    expect(passed).toEqual([{ kind: "limit_tell", position: "gone" }]);
+    expect(limitTellings().map((telling) => telling.refusals.map((each) => each.to))).toEqual([
+      [{ kind: "position", position: lead.position, key: "payments/lead" }],
+    ]);
+    expect(await keptRows()).toMatchObject([
+      { sender: lead.position, addressee: "gone", told: 0 },
+      { sender: worker.position, addressee: "gone", told: 0 },
+      { sender: worker.position, addressee: lead.position, told: 1 },
+    ]);
+    expect(await limitTellMark()).toEqual(
+      [lead.position, worker.position].sort().map((stream) => ({ stream_id: stream, due_at: at + MINUTE })),
+    );
+  });
+});
+
+describe("storage refusing the read of a refusal's recipient", () => {
+  it("throws, passing nothing over and telling no one", async () => {
+    await fiftyToTheLead();
+    await send(worker, toPosition(lead), [REFUSED]);
+    const passed: unknown[] = [];
+
+    const thrown = await world.core(async (_core, host, context) => {
+      const refusing = {
+        ...host,
+        storage: {
+          transaction: <T>(work: (tx: StorageTransaction) => Promise<T>) =>
+            host.storage.transaction((tx) =>
+              work({
+                exec: (sql, params) => tx.exec(sql, params),
+                query: (sql, params) =>
+                  sql.includes("FROM events") && params.includes(lead.position)
+                    ? Promise.reject(new Error("storage refused"))
+                    : tx.query(sql, params),
+              }),
+            ),
+        },
+      };
+      return tellLimitsReached(refusing, {
+        position: made(positionId(worker.position)),
+        context,
+        passedOver: (mark) => passed.push(mark),
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    }, toldAt(REFUSED));
+
+    expect(String(thrown)).toBe("Error: storage refused");
+    expect(passed).toEqual([]);
+    expect(limitTellings()).toEqual([]);
   });
 });
 
@@ -521,13 +690,14 @@ describe("the telling's line", () => {
       line([
         { limit: "mail_not_taken", bound: 50, to, refusedAt: at },
         { limit: "pair_per_hour", bound: 120, to, refusedAt: at },
+        { limit: "pair_per_day", bound: 2_500, to, refusedAt: at },
         { limit: "pair_per_day", bound: 2_500, to: { kind: "person_role", role: "owner" }, refusedAt: at },
         { limit: "sender_per_minute", bound: 30, to: { kind: "positions" }, refusedAt: at },
         { limit: "sender_per_hour", bound: 300, to: { kind: "positions" }, refusedAt: at },
         { limit: "sender_per_day", bound: 4_000, to: { kind: "positions" }, refusedAt: at },
       ]),
     ).toBe(
-      "In build, payments/worker reached a limit on sending, and a send past it was refused: 50 of its messages to payments/lead not yet taken; 120 messages to payments/lead in an hour; 2500 messages with the owners in a day; 30 deliveries to positions in a minute; 300 deliveries to positions in an hour; 4000 deliveries to positions in a day.",
+      "In build, payments/worker reached a limit on sending, and a send past it was refused: 50 of its messages to payments/lead not yet taken; 120 messages to payments/lead in an hour; 2500 messages with payments/lead in a day; 2500 messages to the owners in a day; 30 deliveries to positions in a minute; 300 deliveries to positions in an hour; 4000 deliveries to positions in a day.",
     );
   });
 

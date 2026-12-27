@@ -107,7 +107,7 @@ const HELP: { readonly [Option in keyof typeof OPTIONS]: { readonly value?: stri
   },
   "tell-webhook-file": {
     value: "<path>",
-    line: "Set TELL_WEBHOOK_URL from this file, a chat webhook's https: address, to tell a person of mail nobody asks for.",
+    line: "Set TELL_WEBHOOK_URL from this file, a chat webhook's https: address, to tell a person of mail nobody asks for and of sends refused at a limit.",
   },
   "dry-run": { line: "Build the Worker without deploying it. Needs no account, and keeps nothing." },
   older: { line: "Deploy a version older than the one last deployed." },
@@ -428,10 +428,10 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       );
       io.out(
         webhook !== undefined
-          ? "TELL_WEBHOOK_URL is set to the address in the file given with --tell-webhook-file, so a person is told in its chat channel of mail that waits with no session asking for it."
+          ? "TELL_WEBHOOK_URL is set to the address in the file given with --tell-webhook-file, so a person is told in its chat channel of mail that waits with no session asking for it and of sends refused at a limit."
           : set.has("TELL_WEBHOOK_URL")
             ? "A person is told in a chat channel through the TELL_WEBHOOK_URL set before; --tell-webhook-file <path> replaces it."
-            : "A person can be told in a chat channel of mail that waits with no session asking for it: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
+            : "A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
       );
       return 0;
     } catch (error) {

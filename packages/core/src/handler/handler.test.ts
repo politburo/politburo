@@ -630,3 +630,67 @@ describe("handle: a handler's content", () => {
     expect(await world.query("SELECT name FROM sqlite_schema WHERE name = 'notes'")).toEqual([]);
   });
 });
+
+describe("handle: a refusal's rows", () => {
+  // A table that holds no fact of the log, as `send_limit_told` is for the send's refusals at a limit.
+  async function keepRefusal(tx: StorageTransaction, code: string, context: CallContext): Promise<void> {
+    await tx.exec("CREATE TABLE IF NOT EXISTS refusals (code TEXT NOT NULL, recorded_at INTEGER NOT NULL)", []);
+    await tx.exec("INSERT INTO refusals (code, recorded_at) VALUES (?, ?)", [code, context.now]);
+  }
+
+  let written: number;
+  beforeEach(() => {
+    written = 0;
+  });
+
+  function openFrontKeeping(
+    write: Handler<OpenDoor, DoorError>["writeRefusalIndexes"] = async (tx, { context, error }) => {
+      written += 1;
+      // The refusal's outcome is not stored yet: the rows are written before it, in the same transaction.
+      const [row] = await tx.query("SELECT COUNT(*) AS outcomes FROM command_outcomes", []);
+      await keepRefusal(tx, `${error.code} before ${String(row?.outcomes)} outcomes`, context);
+    },
+  ): Handler<OpenDoor, DoorError> {
+    return { ...openDoor, writeRefusalIndexes: write };
+  }
+
+  it("writes the refusal's rows before its outcome, in the same transaction", async () => {
+    const result = await world.when(() => openFrontKeeping(), OPEN_FRONT, at(5_000));
+
+    expect(result).toEqual(err({ code: "door_not_installed" }));
+    expect(await world.query("SELECT code, recorded_at FROM refusals")).toEqual([
+      { code: "door_not_installed before 0 outcomes", recorded_at: 5_000 },
+    ]);
+    expect(written).toBe(1);
+  });
+
+  it("writes nothing for a decision that succeeds", async () => {
+    await world.given(installed(FRONT));
+
+    const result = await world.when(() => openFrontKeeping(), OPEN_FRONT, at(5_000));
+
+    expect(result.ok).toBe(true);
+    expect(written).toBe(0);
+  });
+
+  it("writes once: a retry replays the refusal and writes nothing", async () => {
+    await world.when(() => openFrontKeeping(), OPEN_FRONT, at(5_000));
+
+    const again = await world.when(() => openFrontKeeping(), OPEN_FRONT, at(6_000));
+
+    expect(again).toEqual(err({ code: "door_not_installed" }));
+    expect(written).toBe(1);
+  });
+
+  it("keeps no outcome and no row when writing the rows throws", async () => {
+    const failing = openFrontKeeping(async (tx, { context }) => {
+      await keepRefusal(tx, "half", context);
+      throw new Error("The refusal's rows could not be written");
+    });
+
+    await expect(world.when(() => failing, OPEN_FRONT, at(5_000))).rejects.toThrow(/could not be written/);
+
+    expect(await world.query("SELECT * FROM command_outcomes")).toEqual([]);
+    expect(await world.query("SELECT name FROM sqlite_schema WHERE name = 'refusals'")).toEqual([]);
+  });
+});

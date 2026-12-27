@@ -52,7 +52,7 @@ When it finishes, it prints the Worker's address. Give that to [`@politburo/cli`
 
 ## Telling a person of mail nobody asks for
 
-The Worker can tell a person when a position's mail has waited with no session asking for it, by posting to a chat webhook. Each telling is a `POST` of JSON with one key, `text`, which incoming webhooks of the common chat services take as a message. The Worker tells no one until `TELL_WEBHOOK_URL` holds the webhook's `https://` address. The address is a credential, since anyone holding it can post to the channel, so put it in a file of its own, on one line, readable by you alone, and give the file to the command:
+The Worker can tell a person when a position's mail has waited with no session asking for it, and when a send is refused at a limit on sending, by posting to a chat webhook. Each telling is a `POST` of JSON with one key, `text`, which incoming webhooks of the common chat services take as a message. The Worker tells no one until `TELL_WEBHOOK_URL` holds the webhook's `https://` address. The address is a credential, since anyone holding it can post to the channel, so put it in a file of its own, on one line, readable by you alone, and give the file to the command:
 
 ```sh
 npx @politburo/host-cloudflare@latest deploy --name my-team --tell-webhook-file ~/my-team-webhook

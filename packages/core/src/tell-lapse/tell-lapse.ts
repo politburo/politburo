@@ -207,7 +207,7 @@ async function readMark(
 }
 
 // `tx` as a mark's reads are given it, which notes in `refused` each statement storage refused.
-function notingRefusals(tx: StorageTransaction, refused: { met: boolean }): StorageTransaction {
+export function notingRefusals(tx: StorageTransaction, refused: { met: boolean }): StorageTransaction {
   const noted = async <T>(call: () => Promise<T>): Promise<T> => {
     try {
       return await call();

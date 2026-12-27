@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clearDue, DUE_RETRY, dueAt, markDueUnlessMarked, postponeDue } from "../due/due.ts";
+import { clearDue, DUE_RETRY, dueAt, markDueUnlessMarked, postponeDue, readDueOf } from "../due/due.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
@@ -9,15 +9,16 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { storedPersonRole } from "../role-bindings/role-bindings.ts";
 import { LIMIT_DAY, type SendLimitReached } from "../send-limit/send-limit.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
+import { notingRefusals, type TellPassedOver } from "../tell-lapse/tell-lapse.ts";
 import type { SendLimitTelling, ToldAddressee, ToldRefusal } from "../tell-people/tell-people.ts";
-import { addDuration, type Instant, storedInstant } from "../time/time.ts";
+import { addDuration, type Duration, type Instant, instant, storedInstant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // A person is told when a position's send is refused at a limit on sending,
 // once a day for each thing a limit counts (#381, step 2). The refusal keeps
 // its first moment of the day in `send_limit_told`, written beside its stored
-// outcome, and marks the sender's `limit_tell` due at once; the alarm's run
+// outcome, and marks the sender's `limit_tell` due a gathering later; the alarm's run
 // gathers every refusal of the sender not yet told and gives the host one
 // telling for them all. The table holds no fact of the log, since a refusal
 // appends no event, and no rebuild makes it again: a workspace restored
@@ -29,6 +30,13 @@ import { unreachable } from "../unreachable/unreachable.ts";
  * a glance. The telling's `refusals` still lists every one.
  */
 export const LIMIT_LINE_NAMED = 20;
+
+/**
+ * How long a refusal's mark waits before the telling: a minute, a retry's
+ * time, so a sender refused at several recipients within it is told of them
+ * in one telling, as a lapse waits for its gathering.
+ */
+export const LIMIT_TELL_GATHER: Duration = DUE_RETRY;
 
 /** What one run of a `limit_tell` mark did: told the host of `refusals`, or found nothing to tell. */
 export type LimitTellRun = { readonly kind: "told"; readonly refusals: number } | { readonly kind: "none" };
@@ -119,7 +127,7 @@ function countedOf(row: ToldRow): Counted {
  * day is the 24 hours since the refusal last kept, not a day of the
  * calendar, so a person is told at most once in any 24 hours for each thing
  * a limit counts, wherever the day's line falls. A refusal kept marks the
- * sender's `limit_tell` due at once, where none is marked; one under a day
+ * sender's `limit_tell` due {@link LIMIT_TELL_GATHER} later, where none is marked; one under a day
  * after the last writes nothing.
  */
 export async function keepLimitReached(
@@ -154,7 +162,7 @@ ON CONFLICT (sender, addressee_kind, addressee) DO UPDATE SET
   refused_at = excluded.refused_at, limit_name = excluded.limit_name, bound = excluded.bound, told = 0`,
     [row.sender, row.addressee_kind, row.addressee, row.refused_at, row.limit_name, row.bound, row.told],
   );
-  await markDueUnlessMarked(tx, { kind: "limit_tell", position: sender, at: now });
+  await markDueUnlessMarked(tx, { kind: "limit_tell", position: sender, at: addDuration(now, LIMIT_TELL_GATHER) });
 }
 
 /** When `sender`'s `limit_tell` mark falls due, for the send to ask wake for it, or nothing when none is marked. */
@@ -172,60 +180,103 @@ type Gathered = {
  * Runs `sender`'s `limit_tell` mark, as the alarm finds it due. A read in a
  * transaction of its own gathers every refusal of the sender kept and not yet
  * told, with the sender's key and each position's it wrote to, as each
- * stands now; with none left, the mark goes in that read. The host is given
- * one telling for them all, outside any transaction. Once it has taken it,
- * each refusal it named is kept as told, unless a later refusal has been kept
- * in its place since, and the mark goes once none is left untold; when the
- * host fails, the mark is moved a retry on and its error thrown again, as
- * {@link tellLapsed} does, so a channel that is down ends no run. A run cut
- * off after the host took the telling and before the refusals were kept as
- * told tells them again at the next call, which the host's contract allows.
+ * stands now; with none left, the mark goes in that read. A mark another run
+ * moved a retry on is not due, and the run then does nothing. A refusal
+ * whose recipient's stream does not read is left untold and given to
+ * `passedOver`, and the rest are told. The host is given one telling for
+ * them all, outside any transaction. Once it has taken it, each refusal it
+ * named is kept as told, unless a later refusal has been kept in its place
+ * since; the mark goes once none is left untold, and is otherwise moved a
+ * retry on. When the host fails, every `limit_tell` mark due is moved a
+ * retry on, so a channel that is down is called once a run, the others a
+ * millisecond before the sender's own, so the next run tries another sender
+ * first and a telling the channel refuses for its own text holds back no
+ * other: `runDue` moves the mark that threw a retry on whatever this run
+ * set, and the marks are read earliest first, by stream id among equals. Its error is
+ * thrown again, as {@link tellLapsed} does, so a channel that is down ends no
+ * run. A run cut off after the host took the telling and before the
+ * refusals were kept as told tells them again at the next call, which the
+ * host's contract allows.
  */
 export async function tellLimitsReached(
   host: Pick<Host, "storage" | "tellPeople">,
-  call: { readonly position: PositionId; readonly context: CallContext },
+  call: {
+    readonly position: PositionId;
+    readonly context: CallContext;
+    readonly passedOver: (mark: TellPassedOver) => void;
+  },
 ): Promise<LimitTellRun> {
-  const { position: sender, context } = call;
+  const { position: sender, context, passedOver } = call;
   const now = context.now;
-  const gathered = await host.storage.transaction((tx) => gather(tx, sender));
+  const until = addDuration(now, DUE_RETRY);
+  const gathered = await host.storage.transaction((tx) => gather(tx, { sender, now, until, passedOver }));
   if (gathered === undefined) return { kind: "none" };
   try {
     await host.tellPeople.tell(gathered.telling);
   } catch (error) {
     try {
-      await host.storage.transaction((tx) =>
-        postponeDue(tx, {
-          due: { kind: "limit_tell", position: sender, at: now },
-          until: addDuration(now, DUE_RETRY),
-        }),
-      );
+      await host.storage.transaction(async (tx) => {
+        // One after another: calls on one storage transaction are never made together.
+        for (const due of await readDueOf(tx, "limit_tell")) {
+          if (due.at <= now) await postponeDue(tx, { due, until: due.position === sender ? until : before(until) });
+        }
+      });
     } catch (moveError) {
       const said = moveError instanceof Error ? moveError.message : typeof moveError;
       throw new AggregateError(
         [error, moveError],
-        `The host refused a telling, and moving its mark failed too: ${said}`,
+        `The host refused a telling, and moving its marks failed too: ${said}`,
         { cause: error },
       );
     }
     throw error;
   }
   await host.storage.transaction(async (tx) => {
-    // One after another: calls on one storage transaction are never made together.
     for (const row of gathered.rows) {
       await tx.exec(
         "UPDATE send_limit_told SET told = 1 WHERE sender = ? AND addressee_kind = ? AND addressee = ? AND refused_at = ?",
         [row.sender, row.addressee_kind, row.addressee, row.refused_at],
       );
     }
-    const [left] = await tx.query("SELECT 1 AS one FROM send_limit_told WHERE sender = ? AND told = 0 LIMIT 1", [
-      sender,
-    ]);
-    if (left === undefined) await clearDue(tx, { kind: "limit_tell", stream: sender });
+    await settleMark(tx, { sender, until });
   });
   return { kind: "told", refusals: gathered.rows.length };
 }
 
-async function gather(tx: StorageTransaction, sender: PositionId): Promise<Gathered | undefined> {
+// A millisecond before `at`, which is a retry after now and so later than
+// now: the senders not tried go before the one whose telling was refused.
+function before(at: Instant): Instant {
+  const made = instant(at - 1);
+  if (!made.ok) throw new Error("A retry after an instant is an instant");
+  return made.value;
+}
+
+// The mark goes once the sender has no refusal left untold; one left, kept
+// since the gathering or passed over in it, is told at a retry's time.
+async function settleMark(
+  tx: StorageTransaction,
+  settle: { readonly sender: PositionId; readonly until: Instant },
+): Promise<void> {
+  const { sender, until } = settle;
+  const [left] = await tx.query("SELECT 1 AS one FROM send_limit_told WHERE sender = ? AND told = 0 LIMIT 1", [sender]);
+  if (left === undefined) await clearDue(tx, { kind: "limit_tell", stream: sender });
+  else await postponeDue(tx, { due: { kind: "limit_tell", position: sender, at: until }, until });
+}
+
+async function gather(
+  tx: StorageTransaction,
+  run: {
+    readonly sender: PositionId;
+    readonly now: Instant;
+    readonly until: Instant;
+    readonly passedOver: (mark: TellPassedOver) => void;
+  },
+): Promise<Gathered | undefined> {
+  const { sender, now, until, passedOver } = run;
+  // A mark a refused telling moved a retry on is not due yet: the alarm's page was read before that move, and
+  // telling here would call the channel once for each sender.
+  const ownAt = await dueAt(tx, { kind: "limit_tell", stream: sender });
+  if (ownAt === undefined || ownAt > now) return undefined;
   const rows = (
     await tx.query(
       `SELECT sender, addressee_kind, addressee, refused_at, limit_name, bound, told FROM send_limit_told
@@ -238,15 +289,18 @@ WHERE sender = ? AND told = 0 ORDER BY refused_at, addressee_kind, addressee`,
     return undefined;
   }
   const from = await placed(tx, sender);
+  const told: ToldRow[] = [];
   const refusals: ToldRefusal[] = [];
   // One after another: calls on one storage transaction are never made together.
   for (const row of rows) {
-    refusals.push({
-      limit: row.limit_name,
-      bound: row.bound,
-      to: await toldAddressee(tx, countedOf(row)),
-      refusedAt: row.refused_at,
-    });
+    const to = await readAddressee(tx, { counted: countedOf(row), passedOver });
+    if (to === undefined) continue;
+    told.push(row);
+    refusals.push({ limit: row.limit_name, bound: row.bound, to, refusedAt: row.refused_at });
+  }
+  if (told.length === 0) {
+    await settleMark(tx, { sender, until });
+    return undefined;
   }
   const telling: SendLimitTelling = {
     kind: "send_limit",
@@ -255,7 +309,31 @@ WHERE sender = ? AND told = 0 ORDER BY refused_at, addressee_kind, addressee`,
     refusals,
     text: limitTellingText({ topology: from.topology, key: from.key, refusals }),
   };
-  return { topology: from.topology, telling, rows };
+  return { topology: from.topology, telling, rows: told };
+}
+
+// A recipient whose stream does not read, as after a rollback to a server
+// that cannot read a newer event, is given to `passedOver` and its refusal
+// left untold. Storage refusing a statement is not the stream's fault and
+// throws, as {@link tellLapsed} does, and so does a recipient with no stream,
+// which no refusal kept can name.
+async function readAddressee(
+  tx: StorageTransaction,
+  read: { readonly counted: Counted; readonly passedOver: (mark: TellPassedOver) => void },
+): Promise<ToldAddressee | undefined> {
+  const { counted, passedOver } = read;
+  if (counted.kind !== "position") return toldAddressee(tx, counted);
+  const refused = { met: false };
+  let state: Position["state"];
+  try {
+    ({ state } = (await load(notingRefusals(tx, refused), Position, counted.position)).model);
+  } catch (error) {
+    if (refused.met) throw error;
+    passedOver({ position: counted.position, error });
+    return undefined;
+  }
+  if (state.status === "absent") throw new Error(`A refusal kept names a position with no stream: ${counted.position}`);
+  return { kind: "position", position: counted.position, key: state.key };
 }
 
 async function placed(tx: StorageTransaction, position: PositionId) {
@@ -304,7 +382,8 @@ function refusalText(refusal: ToldRefusal): string {
     case "pair_per_hour":
       return `${refusal.bound} messages to ${to} in an hour`;
     case "pair_per_day":
-      return `${refusal.bound} messages with ${to} in a day`;
+      // A person role's day counts only what the position sent; a position's counts both ways.
+      return `${refusal.bound} messages ${refusal.to.kind === "person_role" ? "to" : "with"} ${to} in a day`;
     case "sender_per_minute":
       return `${refusal.bound} deliveries to positions in a minute`;
     case "sender_per_hour":
