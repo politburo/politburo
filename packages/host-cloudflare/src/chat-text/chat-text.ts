@@ -154,11 +154,6 @@ function count(value: number): string {
 }
 
 /**
- * A value as chat text holds it: `&`, `<` and `>` written as `&amp;`, `&lt;`
- * and `&gt;`, the three a chat service reads as a link, a mention or an
- * escape, so no value can make one.
- */
-/**
  * A position's key as the chat text writes it. A key cannot hold a mark of
  * chat text but `_`, which may follow a `-` (`payments/lead-_x_`) and there
  * open italics, on Slack as on a service that reads Markdown. Neither has a
@@ -169,6 +164,11 @@ export function named(key: string): string {
   return key.includes("_") ? `\`${escaped(key)}\`` : escaped(key);
 }
 
+/**
+ * A value as chat text holds it: `&`, `<` and `>` written as `&amp;`, `&lt;`
+ * and `&gt;`, the three a chat service reads as a link, a mention or an
+ * escape, so no value can make one.
+ */
 export function escaped(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
