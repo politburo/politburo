@@ -8,7 +8,7 @@ To run a Politburo of your own, with a lead and two workers in your own reposito
 
 ## Status
 
-Experimental. The numbers below are the work packages of [docs/plan.md](docs/plan.md#work-packages), each linked to its issue; the design is in [docs/design.md](docs/design.md), with the decisions taken so far, the options set aside and the tests still open.
+Experimental. The numbers below are the work packages of [docs/plan.md](docs/plan.md#work-packages), each linked to its issue; the design is in [docs/design.md](docs/design.md) and its files under [docs/design/](docs/design/), with the decisions taken so far, the options set aside and the tests still open.
 
 **Works today.** Mail with authority between sessions, shown between cloud sessions on two accounts on 19 Dec 2026.
 
@@ -46,7 +46,7 @@ Experimental. The numbers below are the work packages of [docs/plan.md](docs/pla
 | [packages/cli](packages/cli) | The command line |
 | [tools](tools) | The check command and ripgrep, for development only |
 | [enola-intent.yaml](enola-intent.yaml) | Architecture rules checked by enola |
-| [docs/design.md](docs/design.md) | The design document |
+| [docs/design.md](docs/design.md) | The design document's way in, with a line for each of its files under [docs/design/](docs/design/) |
 | [docs/session-kit.md](docs/session-kit.md) | The session kit: the Claude Code hooks that make a session report in, arm its listener and stay present, and what a deployment sets for a cloud session |
 | [AGENTS.md](AGENTS.md) | Rules for people and agents changing this repository, with each package's own in an `AGENTS.md` in its folder. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 | [LICENSE](LICENSE) | Apache License 2.0 |
