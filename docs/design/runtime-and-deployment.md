@@ -6,7 +6,7 @@ The workspace is the unit of deployment and isolation: one writer and one SQLite
 
 ## Cloudflare first, portable by construction
 
-Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The core holds every rule in this document: grants, mailboxes, acks, topology plan and apply, tokens, the outbox and migrations. The host supplies what the platform provides. Only the Cloudflare host is built. Vercel and other function platforms are not a target.
+Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The core holds every rule in the design: grants, mailboxes, acks, topology plan and apply, tokens, the outbox and migrations. The host supplies what the platform provides. Only the Cloudflare host is built. Vercel and other function platforms are not a target.
 
 **What the host supplies to the core**
 
@@ -147,7 +147,7 @@ One writer per workspace and routing by workspace id belong to the host. The lay
 Six points hold whatever the host.
 
 - **Open source.** The workspace runtime and the CLI are published as open source under Apache 2.0, as the Politburo project.
-- **Small-team deployment.** One deploy, three secrets (an encryption key, a credential key and an OAuth app for sign-in), then the setup workflow above.
+- **Small-team deployment.** One deploy, three secrets (an encryption key, a credential key and an OAuth app for sign-in), then [the setup workflow](common-workflows.md#set-up-a-workspace).
 - **A thin layer above workspaces.** Users and membership, routing by the workspace id carried in every token and URL, and a registry of workspaces for migration sweeps.
 - **Credentials the control plane holds are encrypted** with a key held outside the workspace's storage. Credentials it issues to agents are computed with the credential key, also held outside it, and never stored.
 - **Schema migrations run when a workspace is opened,** in one transaction, with every step kept and changes made expand-then-contract Each step that runs is recorded in a table with its statements and the time (decided 12 Dec 2026). Opening again changes nothing. A recorded step that differs from the step the code holds stops the open, and so does a recorded step the code does not hold, since a released step is never edited. Step 1 is the events table, and step 2 the table of command outcomes.

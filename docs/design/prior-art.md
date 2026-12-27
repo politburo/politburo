@@ -16,7 +16,7 @@ No existing project meets the requirements, so this is a small service to build,
 
 ## Feature comparison
 
-The table compares each project on the things Politburo is built around. Cells come from each project's README, docs and licence file as read on 11 Dec 2026. The Politburo row describes the design in this document, which is not built yet.
+The table compares each project on the things Politburo is built around. Cells come from each project's README, docs and licence file as read on 11 Dec 2026. The Politburo row describes the design, which is not built yet.
 
 | Project | Mailbox with acks | Across machines and accounts | Per-agent identity | Authority policy | Wakes an idle agent | Claims on work | People take part | Structure as a file | Self-host and licence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
