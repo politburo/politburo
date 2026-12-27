@@ -458,8 +458,16 @@ describe("refusals", () => {
   });
 
   it("answers who may not start a topology as the host says of them: 403 refused, 503 while it cannot tell", async () => {
-    world.host.identity.standing("bea-credential", { startsTopology: "no", makesWorkspaces: "yes" });
-    world.host.identity.standing("ada-credential", { startsTopology: "unknown", makesWorkspaces: "no" });
+    world.host.identity.standing("bea-credential", {
+      startsTopology: "no",
+      makesWorkspaces: "yes",
+      raisesLimits: "yes",
+    });
+    world.host.identity.standing("ada-credential", {
+      startsTopology: "unknown",
+      makesWorkspaces: "no",
+      raisesLimits: "yes",
+    });
 
     expect(refusal(await apply(BEA, { commandId: "bea" }))).toEqual({
       status: 403,
@@ -635,6 +643,8 @@ describe("refusals", () => {
       | "topology_plan_not_owner"
       | "topology_terminate_not_removed"
       | "topology_drain_limit_unused"
+      | "limit_not_yours_to_raise"
+      | "limit_raise_unknown"
       | "enrolment_code_not_owner"
       | "position_unknown"
       | "position_retired"

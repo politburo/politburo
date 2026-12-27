@@ -1138,7 +1138,9 @@ describe("apply", () => {
     // is answered topology_name_taken for a name never used as for one taken,
     // so the sentence may say neither.
     await applied();
-    server.world("acme").host.identity.standing(BEA_TOKEN, { startsTopology: "no", makesWorkspaces: "yes" });
+    server
+      .world("acme")
+      .host.identity.standing(BEA_TOKEN, { startsTopology: "no", makesWorkspaces: "yes", raisesLimits: "yes" });
     const asBea = { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } };
 
     const taken = await cli(["apply", file("team.yaml", YAML_TEAM), "--base-version", "1"], asBea);

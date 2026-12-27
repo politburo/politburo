@@ -121,20 +121,28 @@ describe("a route that takes a person", () => {
 
   it("passes on the standing the identity gave, field by field", async () => {
     world.host.identity.signIn("ada-credential", "ada");
-    world.host.identity.standing("ada-credential", { startsTopology: "unknown", makesWorkspaces: "yes" });
+    world.host.identity.standing("ada-credential", {
+      startsTopology: "unknown",
+      makesWorkspaces: "yes",
+      raisesLimits: "yes",
+    });
 
     expect((await ask({ rule: "PERSON", authorization: "Person ada-credential" })).body).toEqual({
       result: {
-        caller: { kind: "person", id: "ada", standing: { startsTopology: "unknown", makesWorkspaces: "yes" } },
+        caller: {
+          kind: "person",
+          id: "ada",
+          standing: { startsTopology: "unknown", makesWorkspaces: "yes", raisesLimits: "yes" },
+        },
       },
     });
   });
 
   it.each([
-    ["a start the contract does not name", { startsTopology: "maybe", makesWorkspaces: "no" }],
+    ["a start the contract does not name", { startsTopology: "maybe", makesWorkspaces: "no", raisesLimits: "yes" }],
     ["a making the contract does not name", { startsTopology: "yes", makesWorkspaces: "unknown" }],
     // `Object.hasOwn` reads a key as text, so a list of one named value would pass a lookup alone.
-    ["a start given as a list", { startsTopology: ["yes"], makesWorkspaces: "no" }],
+    ["a start given as a list", { startsTopology: ["yes"], makesWorkspaces: "no", raisesLimits: "yes" }],
     ["a making given as a list", { startsTopology: "yes", makesWorkspaces: ["yes"] }],
   ])("treats a standing with %s as a fault in the host", async (_name, standing) => {
     world.host.identity.signIn("broken-credential", "ada");
@@ -148,7 +156,7 @@ describe("a route that takes a person", () => {
 });
 
 describe("a person who holds no role here (#420 part 3c)", () => {
-  const NEITHER = { startsTopology: "no", makesWorkspaces: "no" } as const;
+  const NEITHER = { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "yes" } as const;
   const BEA = "Person bea-credential";
 
   beforeEach(() => {
@@ -233,9 +241,9 @@ describe("a person who holds no role here (#420 part 3c)", () => {
   });
 
   it.each([
-    ["may make workspaces", { startsTopology: "no", makesWorkspaces: "yes" }],
-    ["may start a topology here", { startsTopology: "yes", makesWorkspaces: "no" }],
-    ["the host cannot yet tell of", { startsTopology: "unknown", makesWorkspaces: "no" }],
+    ["may make workspaces", { startsTopology: "no", makesWorkspaces: "yes", raisesLimits: "yes" }],
+    ["may start a topology here", { startsTopology: "yes", makesWorkspaces: "no", raisesLimits: "yes" }],
+    ["the host cannot yet tell of", { startsTopology: "unknown", makesWorkspaces: "no", raisesLimits: "yes" }],
   ] as const)("is served, holding no role, when the host says they %s", async (_name, standing) => {
     world.host.identity.standing("bea-credential", standing);
 

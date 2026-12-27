@@ -179,7 +179,11 @@ describe("who may close and open a workspace", () => {
     "answers a %s from a person who holds no place here route_unknown, as their other calls are",
     async (_, call) => {
       world.host.identity.signIn("bea-credential", "bea");
-      world.host.identity.standing("bea-credential", { startsTopology: "no", makesWorkspaces: "no" });
+      world.host.identity.standing("bea-credential", {
+        startsTopology: "no",
+        makesWorkspaces: "no",
+        raisesLimits: "yes",
+      });
 
       const answer = await storingNothing(() => call({ person: "bea-credential" }));
 

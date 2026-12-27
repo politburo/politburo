@@ -434,7 +434,7 @@ describe("the topology moving between the apply's look and its command", () => {
         }),
       REAPPLIED_AT,
     );
-    const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no" } as const;
+    const UNKNOWN = { startsTopology: "unknown", makesWorkspaces: "no", raisesLimits: "yes" } as const;
 
     const { answer, transactions } = await race(
       { baseVersion: 1, document: builders(2), standing: UNKNOWN },

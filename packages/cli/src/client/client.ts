@@ -108,14 +108,18 @@ const answered = z.object({ result: z.unknown() });
 // refusal, so the tables of refusals do not hold it.
 const HOST_UNAVAILABLE = "host_unavailable";
 const HOST_UNAVAILABLE_SENTENCE = "which the server gives while it restarts; asking again shortly is expected to work";
-// The core's 503 for an apply by anyone but an owner of the topology, whether it was applied or not, while the host
-// cannot judge who may start one (#420): it stores nothing, so the same command asked again goes through once the
-// host can tell, and a new one is no second apply.
-const TOPOLOGY_START_UNKNOWN = "topology_start_unknown";
-const TOPOLOGY_START_UNKNOWN_SENTENCE = "which the server gives while it cannot tell whether you may start a topology";
+// The core's 503s that store nothing, each while the host cannot judge a standing: an apply by anyone but an owner
+// of the topology, whether it was applied or not, while it cannot tell who may start one (#420), and a plan or an
+// apply that raises a limit on sending while it cannot tell whether this workspace may (#470). The same command
+// asked again goes through once the host can tell, and a new one is no second apply.
+const PASSING: Readonly<Record<string, string>> = {
+  topology_start_unknown: "which the server gives while it cannot tell whether you may start a topology",
+  limit_raise_unknown:
+    "which the server gives while it cannot tell whether this workspace may raise a limit on sending above its default, as the file does; a file that raises none goes on meanwhile",
+};
 // Said only of a fault whose every try was so answered: after a try whose answer was lost, that try may have been
 // handled, and asking again may meet what it did.
-const STORED_NOTHING_SENTENCE = "this answer stored nothing, and asking again shortly is expected to work";
+const STORED_NOTHING_TAIL = "; this answer stored nothing, and asking again shortly is expected to work";
 
 /**
  * POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, or to
@@ -200,11 +204,11 @@ export async function call<T>(request: {
   }
   const { code, stop, ...fields } = refused.data.error;
   if (status >= 500) {
-    return code === TOPOLOGY_START_UNKNOWN
+    return Object.hasOwn(PASSING, code)
       ? {
           kind: "fault",
           status,
-          reason: `${faultReason(status, code)}; ${STORED_NOTHING_SENTENCE}`,
+          reason: `${faultReason(status, code)}${STORED_NOTHING_TAIL}`,
           storedNothing: true,
         }
       : { kind: "fault", status, reason: faultReason(status, code) };
@@ -234,15 +238,11 @@ function milliseconds(value: string | null): number | undefined {
 }
 
 // A server's failure in words: its status and code, and for the host's
-// `host_unavailable` and the core's `topology_start_unknown`, that it is passing.
+// `host_unavailable` and each of the core's `PASSING`, that it is passing.
 function faultReason(status: number, code: string): string {
-  const passing =
-    code === HOST_UNAVAILABLE
-      ? `, ${HOST_UNAVAILABLE_SENTENCE}`
-      : code === TOPOLOGY_START_UNKNOWN
-        ? `, ${TOPOLOGY_START_UNKNOWN_SENTENCE}`
-        : "";
-  return `the server answered ${status} ${code}${passing}`;
+  const sentence =
+    code === HOST_UNAVAILABLE ? HOST_UNAVAILABLE_SENTENCE : Object.hasOwn(PASSING, code) ? PASSING[code] : undefined;
+  return `the server answered ${status} ${code}${sentence === undefined ? "" : `, ${sentence}`}`;
 }
 
 // What went wrong on the way, from the error's name or its cause's code:
@@ -285,7 +285,7 @@ export async function callRetrying<T>(
     storedNothing = storedNothing && storedNothingIn(result);
   }
   return result.kind === "fault" && result.storedNothing === true && !storedNothing
-    ? { kind: "fault", status: result.status, reason: faultReason(result.status, TOPOLOGY_START_UNKNOWN) }
+    ? { kind: "fault", status: result.status, reason: result.reason.slice(0, -STORED_NOTHING_TAIL.length) }
     : result;
 }
 

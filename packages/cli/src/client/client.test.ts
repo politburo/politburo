@@ -240,6 +240,18 @@ describe("the client", () => {
     });
   });
 
+  it("gives a fault for the core's 503 limit_raise_unknown, with its own sentence, that it stored nothing and is passing (#470)", async () => {
+    intercept = () => answerWith(503, JSON.stringify({ error: { code: "limit_raise_unknown" } }));
+
+    expect(await apply("c-1")).toEqual({
+      kind: "fault",
+      status: 503,
+      reason:
+        "the server answered 503 limit_raise_unknown, which the server gives while it cannot tell whether this workspace may raise a limit on sending above its default, as the file does; a file that raises none goes on meanwhile; this answer stored nothing, and asking again shortly is expected to work",
+      storedNothing: true,
+    });
+  });
+
   it("gives a fault for an answer the schemas do not read", async () => {
     const cases: readonly [Interception, string][] = [
       [
@@ -533,6 +545,23 @@ describe("retrying", () => {
         "the server answered 503 topology_start_unknown, which the server gives while it cannot tell whether you may start a topology",
     });
     expect(tries).toBe(3);
+  });
+
+  it("keeps each passing code's own sentence when it drops the word that nothing was stored", async () => {
+    let tries = 0;
+    intercept = () => {
+      tries += 1;
+      return tries === 1
+        ? { kind: "drop" }
+        : answerWith(503, JSON.stringify({ error: { code: "limit_raise_unknown" } }));
+    };
+
+    expect(await retried([])).toEqual({
+      kind: "fault",
+      status: 503,
+      reason:
+        "the server answered 503 limit_raise_unknown, which the server gives while it cannot tell whether this workspace may raise a limit on sending above its default, as the file does; a file that raises none goes on meanwhile",
+    });
   });
 
   it("drops the fault's word that nothing was stored when a later try's answer was lost", async () => {

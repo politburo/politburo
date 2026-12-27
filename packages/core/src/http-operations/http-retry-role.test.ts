@@ -280,7 +280,11 @@ describe("where the host gives no standing", () => {
 
 describe("where bea may neither make a workspace nor start a topology (#420 part 3c)", () => {
   beforeEach(() => {
-    world.host.identity.standing("bea-credential", { startsTopology: "no", makesWorkspaces: "no" });
+    world.host.identity.standing("bea-credential", {
+      startsTopology: "no",
+      makesWorkspaces: "no",
+      raisesLimits: "yes",
+    });
   });
 
   retries();

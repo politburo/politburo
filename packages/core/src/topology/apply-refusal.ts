@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { LimitRaiseRefusal } from "../send-limit/send-limit.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import { normaliseTopology, type TopologyIssue } from "../topology-document/topology-document.ts";
 import { type ApplyTopology, type IssueCode, issueCode, type TopologyError, topologyError } from "./topology.ts";
@@ -16,7 +17,9 @@ const digest = z.string().regex(/^[0-9a-f]{64}$/);
 export type ApplyRefusal =
   | TopologyError
   | { readonly code: "topology_invalid"; readonly issues: readonly [IssueCode, ...IssueCode[]] }
-  | { readonly code: "topology_terminate_not_removed" };
+  | { readonly code: "topology_terminate_not_removed" }
+  /** Judged before the command and stored nowhere (#470), so only a first try is answered it. */
+  | LimitRaiseRefusal;
 
 /**
  * `topology_invalid` as an apply keeps it since #413 (26 Dec 2026): each

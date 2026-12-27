@@ -10,6 +10,7 @@ import { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { type LimitRaiseRefusal, limitRaiseRefusal } from "../send-limit/send-limit.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
@@ -203,22 +204,37 @@ export async function applyTopology(
  * The ids the command removes and adds back, as the topology read now names
  * them; or the refusal of an apply by anyone but an owner, whether the
  * topology was applied or not, whose start the host cannot judge now, so the
- * wait says nothing of whether the name is used. It stores nothing, so the
- * same command id goes through once the host can (#420). It judges the
- * applier by the decision's own rule, first as the decision does, and gives
- * only that refusal, leaving the others to the decision.
+ * wait says nothing of whether the name is used (#420); or, for a caller the
+ * decision would admit, the refusal of a document that raises a limit the
+ * workspace's maker may not raise, or that waits while the host cannot tell
+ * whether they may (#470). Each stores nothing, so the same command id goes
+ * through once the host can, or once the owner allows it. It judges in the
+ * decision's order and gives only its own refusals, leaving the others to
+ * the decision: the applier first, then, for the limits, a base that is
+ * current and a document that reads and names this topology, so the
+ * decision's refusal of any of those comes first; the bound is the last
+ * check on the document, before those that need the positions it removes.
  */
 async function look(
   tx: StorageTransaction,
   command: Omit<ApplyTopology, "removing" | "addingBack">,
 ): Promise<
-  Result<Pick<ApplyTopology, "removing" | "addingBack">, Extract<ApplyRefusal, { code: "topology_start_unknown" }>>
+  Result<
+    Pick<ApplyTopology, "removing" | "addingBack">,
+    Extract<ApplyRefusal, { code: "topology_start_unknown" }> | LimitRaiseRefusal
+  >
 > {
   if ((await readOutcome(tx, command.commandId)) !== undefined) return ok({ removing: [], addingBack: [] });
   const { model: topology } = await load(tx, Topology, command.topology);
   const { model: bindings } = await load(tx, RoleBindings, command.topology);
   const admitted = topology.admits(bindings, command.appliedBy);
   if (!admitted.ok && admitted.error.code === "topology_start_unknown") return err(admitted.error);
+  const document = normaliseTopology(command.document);
+  const reads = document.ok && document.value.topology === command.topology;
+  if (admitted.ok && command.baseVersion === topology.version && document.ok && reads) {
+    const refused = limitRaiseRefusal(document.value, command.appliedBy.standing?.raisesLimits);
+    if (refused !== undefined) return err(refused);
+  }
   return ok({
     removing: topology.removedBy(command).map(({ id }) => id),
     addingBack: topology.addedBackBy(command).map(({ id }) => id),
