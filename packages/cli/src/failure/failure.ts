@@ -91,6 +91,10 @@ export function failCall(
      * `person add`'s is, since without one a re-run makes a new id and so a
      * second person: the id, which the JSON error carries, and the sentence
      * that tells a reader to run again with it, said in place of the rerun's.
+     * The sentence is printed as given, never put through `inCommandForm`: it
+     * names the command in `io.cli`'s form already, and a workspace or a name
+     * it quotes may hold `politburo ` before a word, which would be rewritten
+     * into a command that does not run (second review of PR #469).
      */
     readonly sameId?: { readonly commandId: string; readonly sentence: string };
     /** Who called, which no default chooses, so a command that forgets it does not compile. */
@@ -139,11 +143,13 @@ export function failCall(
       const storedNothing = failure.kind === "fault" && failure.storedNothing === true;
       // A fault that stored nothing is safe to run again under any id.
       const rerunSentence =
-        storedNothing || given.sameId === undefined ? RERUN[storedNothing ? "safe" : rerun] : given.sameId.sentence;
+        storedNothing || given.sameId === undefined
+          ? inCommandForm(RERUN[storedNothing ? "safe" : rerun], io.cli)
+          : given.sameId.sentence;
       io.stderr(
         json
           ? `${JSON.stringify({ ...timed, error: { ...(failure.kind === "fault" ? { code: "fault", status: failure.status, reason: failure.reason } : { code: "network", reason: failure.reason }), ...sameIdField, ...printed } })}\n`
-          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${inCommandForm(rerunSentence, io.cli)}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
+          : `${start}${failure.kind === "fault" ? "the server failed: " : ""}${failure.reason}. ${rerunSentence}${failure.kind === "fault" && caller === "person" ? ` ${FAULT_POINTER}` : ""}\n`,
       );
       return EXIT.fault;
     }

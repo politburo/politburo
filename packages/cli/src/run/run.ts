@@ -518,6 +518,16 @@ const PERSON_SECTIONS: readonly Section[] = [
             remove them only if it says yes. Their token stops at once.
             The owner token comes from POLITBURO_OWNER_TOKEN alone. Run
             again, it finishes a removal cut off, moving nothing twice.
+  person renew <person>
+            Print a new token for a person, as the deployment's owner,
+            once: every token of theirs from before then reads as
+            nobody, and their roles, mail and workspaces stay. Refused
+            for a person who was removed.
+              --workspace <name>   As for person add.
+              --command-id <id>    Run again with the same id, it renews
+                                   nothing more and prints their current
+                                   token. Default: a new id, which renews
+                                   again.
 `,
   },
   {
@@ -663,8 +673,10 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice, apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied, and person add, which adds a second person unless run again with
-the same name and the --command-id its failure names). 4 also ends every
+applied, person add, which adds a second person unless run again with
+the same name and the --command-id its failure names, and person renew,
+which renews again, ending the token the first run made, unless run again
+with the --command-id its failure names). 4 also ends every
 command that calls the server when a call that succeeded could not be
 written to standard output, and standard error then says what the call
 did, and what running it again does where that matters; issue-code has

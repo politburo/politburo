@@ -43,6 +43,14 @@ export type AddedPerson = {
   readonly removed: boolean;
 };
 
+/**
+ * What `renewPerson` gives: the person at their new generation, who is never
+ * one removed, or why nothing was renewed.
+ */
+export type RenewedPerson =
+  | { readonly kind: "renewed"; readonly id: string; readonly name: string; readonly generation: number }
+  | { readonly kind: "refused"; readonly code: "person_unknown" | "person_removed" | "command_id_reused" };
+
 /** A person as `person list` shows them: their id, the name shown, and whether they were removed. */
 export type ListedPerson = { readonly id: string; readonly name: string; readonly removed: boolean };
 
@@ -82,6 +90,17 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
       person TEXT NOT NULL REFERENCES people (id)
     ) STRICT`,
   ],
+  // Which command renewed which person's token (#462 part 3), so
+  // `renew_person` sent again after a lost answer gives back a token at the
+  // generation the directory records rather than raise it again and end the
+  // token the first call made. As for an add, no token is kept: it is
+  // computed.
+  [
+    `CREATE TABLE people_renewed (
+      command_id TEXT PRIMARY KEY CHECK (length(command_id) > 0),
+      person TEXT NOT NULL REFERENCES people (id)
+    ) STRICT`,
+  ],
 ];
 
 /**
@@ -92,7 +111,7 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
  * It holds each person the deployment's owner added: an id it makes and
  * never gives twice, and never one equal to `OWNER_PERSON_ID`, since the core
  * compares a person's id as text; the name shown; a generation, which removal
- * and renewal will raise so that every token issued before reads as nobody;
+ * and renewal raise so that every token issued before reads as nobody;
  * whether they were removed; and how many workspaces they may make. Nothing
  * secret: a person's token is computed from their id and generation, never
  * stored.
@@ -224,6 +243,45 @@ export class DirectoryObject extends DurableObject {
     });
   }
 
+  /**
+   * Raises a person's generation by one, so every token issued before reads
+   * as nobody, and gives back the person at the new generation, for the
+   * deployment owner's `renew_person`. A second call with the same command id
+   * raises nothing and gives back the person at the generation the directory
+   * records, as an add's retry does: the same token while nothing raised it
+   * since, and the newest if a later renewal did, so a retry never gives a
+   * token that reads as nobody; one whose command id renewed
+   * another person is `command_id_reused`. A person the directory does not
+   * hold is `person_unknown`, and one removed is `person_removed`, the retry
+   * of a renewal made before the removal included: renewing a removed
+   * person's id lets nobody back in, and the host reads a removed person's
+   * token as nobody whatever its generation.
+   */
+  async renewPerson(given: { readonly person: string; readonly commandId: string }): Promise<RenewedPerson> {
+    const { person, commandId } = given;
+    if (commandId.length === 0 || !commandId.isWellFormed()) {
+      throw new Error("A token is renewed only under a command id that is not empty and is well formed");
+    }
+    return this.#open(async (tx) => {
+      const [row] = await tx.query("SELECT id, name, generation, removed FROM people WHERE id = ?", [person]);
+      if (row === undefined) return { kind: "refused", code: "person_unknown" };
+      const held = personOf(row);
+      if (held.removed) return { kind: "refused", code: "person_removed" };
+      const { id, name } = addedOf(row);
+      const [earlier] = await tx.query("SELECT person FROM people_renewed WHERE command_id = ?", [commandId]);
+      if (earlier !== undefined) {
+        if (earlier.person !== id) return { kind: "refused", code: "command_id_reused" };
+        // The current generation, not the one this renewal made: a later
+        // renewal may have raised it since, and a token at an earlier
+        // generation would read as nobody.
+        return { kind: "renewed", id, name, generation: held.generation };
+      }
+      const generation = await this.#raiseGeneration(tx, { id, generation: held.generation });
+      await tx.exec("INSERT INTO people_renewed (command_id, person) VALUES (?, ?)", [commandId, id]);
+      return { kind: "renewed", id, name, generation };
+    });
+  }
+
   /** Every person the directory holds, removed ones included, in the order they were added. */
   async people(): Promise<readonly ListedPerson[]> {
     return this.#open(async (tx) => {
@@ -233,15 +291,24 @@ export class DirectoryObject extends DurableObject {
   }
 
   /**
-   * Marks the person `id` removed, so that from then on no token of theirs
-   * reads as them and no topology counts them as an owner (#462 part 4), and
-   * answers them as `person list` shows them; absent for an id the directory
-   * never gave, which changes nothing. Marking one removed already changes
-   * nothing, so a removal cut off and sent again finds them as it left them.
+   * Marks the person `id` removed and raises their generation, so that from
+   * then on no token of theirs reads as them and no topology counts them as
+   * an owner (#462 part 4), and answers them as `person list` shows them;
+   * absent for an id the directory never gave, which changes nothing.
+   * Marking one removed already changes nothing, the generation included,
+   * so a removal cut off and sent again finds them as it left them. The mark
+   * is what refuses a removed person: one removed before removal raised the
+   * generation (#462 part 3) keeps the generation they had, and removing
+   * them again skips them, so for them only the mark holds.
    */
   async removePerson(id: string): Promise<ListedPerson | undefined> {
     return this.#open(async (tx) => {
-      await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
+      const [held] = await tx.query("SELECT generation, removed FROM people WHERE id = ?", [id]);
+      const person = held === undefined ? undefined : personOf(held);
+      if (person !== undefined && !person.removed) {
+        await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
+        await this.#raiseGeneration(tx, { id, generation: person.generation });
+      }
       const [row] = await tx.query("SELECT id, name, removed FROM people WHERE id = ?", [id]);
       return row === undefined ? undefined : listedPersonOf(row);
     });
@@ -282,6 +349,20 @@ export class DirectoryObject extends DurableObject {
         return { name, ...workspaceOf(row) };
       });
     });
+  }
+
+  /**
+   * Raises the person's generation by one and gives the new one: every token
+   * signed at an earlier generation then reads as nobody. Renewal and removal
+   * both raise it here, each in the transaction that decides to.
+   */
+  async #raiseGeneration(
+    tx: StorageTransaction,
+    person: { readonly id: string; readonly generation: number },
+  ): Promise<number> {
+    const generation = person.generation + 1;
+    await tx.exec("UPDATE people SET generation = ? WHERE id = ?", [generation, person.id]);
+    return generation;
   }
 
   // Brings the schema up to date in the same transaction as the work.

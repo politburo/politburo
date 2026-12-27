@@ -9,6 +9,8 @@ import {
   previewRemovalRequest,
   type RemovalAnswer,
   removalAnswer,
+  renewedPersonAnswer,
+  renewPersonRequest,
   Secret,
 } from "@politburo/core";
 import type { z } from "zod";
@@ -23,15 +25,17 @@ import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { givenCommandId, openOwner } from "./owner.ts";
 
-// `politburo person add <name>` and `politburo person list`: the deployment's
-// owner adds a person to the deployment's directory, and lists who is in it
-// and the workspaces others made (#462 part 2). Both go to the deployment's
-// own routes, `/d/v1/add_person` and `/d/v1/list_people`, which belong to no
+// `politburo person add <name>`, `politburo person list` and `politburo
+// person renew <person>`: the deployment's owner adds a person to the
+// deployment's directory, lists who is in it and the workspaces others made
+// (#462 part 2), and renews a person's token (part 3). They go to the
+// deployment's own routes, `/d/v1/add_person`, `/d/v1/list_people` and
+// `/d/v1/renew_person`, which belong to no
 // workspace and which the host serves to the owner token alone. `person add`
-// prints the person's token on standard output, with what to hand over
-// beside it: nothing keeps the token, so only a run under the same command id
-// shows it again. It is the second secret the CLI prints, after
-// `issue-code`'s invite. `person remove <person>` shows what removing a
+// and `person renew` print the person's token on standard output, with what
+// to hand over beside it: nothing keeps the token, so only a run under the
+// same command id shows it again. It is the second secret the CLI prints,
+// after `issue-code`'s invite. `person remove <person>` shows what removing a
 // person would move, asks for a yes on standard input, then removes them
 // (#462 part 4).
 
@@ -45,7 +49,8 @@ const OPTIONS = {
 /** The options the command parses, which its help is made from. */
 export const PERSON_OPTIONS: Options = OPTIONS;
 
-const SUBCOMMANDS = "Name what to do: person add <name>, person list, or person remove <person>.";
+const SUBCOMMANDS =
+  "Name what to do: person add <name>, person list, person renew <person>, or person remove <person>.";
 
 /**
  * What the command says of a refusal its routes mean in their own way. A
@@ -58,18 +63,21 @@ export const PEOPLE_SENTENCES: Readonly<Record<string, string>> = {
     "Only the deployment's owner token reaches its people, and the server answers any other token so, as it does a server that runs a version of Politburo without them: check POLITBURO_OWNER_TOKEN, then that POLITBURO_URL is the server's base URL.",
   directory_missing:
     "This deployment has no directory of its people, so no one but its owner can be added yet: the server's message above says what its configuration needs.",
-  person_unknown: "The deployment's directory never gave that person id: person list names everyone it did.",
+  person_unknown: "The directory holds no person by that id: person list shows the ids it holds.",
   person_removed:
-    "The person this command id added was removed since, so no token is given for them: add them again under a new command id.",
+    "That person was removed, so no token is given for them, since a removed person's token reads as nobody: to let them back in, add them again under a new command id.",
+  command_id_reused:
+    "That --command-id renewed another person's token, so it renews nothing here: run again without --command-id, or with the one that renewal printed for this person.",
 };
 
-/** `person add`, `person list` or `person remove`, by the first argument. */
+/** `person add`, `person list`, `person renew` or `person remove`, by the first argument. */
 export async function person(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
   const json = args.includes("--json");
   if (which === "add") return addPerson(io, rest);
   if (which === "list") return listPeople(io, rest);
   if (which === "remove") return removePerson(io, rest);
+  if (which === "renew") return renewPerson(io, rest);
   // What was given is not repeated: it may be a secret pasted in the wrong place.
   return failUsage(io, { json, message: SUBCOMMANDS });
 }
@@ -78,6 +86,10 @@ export async function person(io: PrintingIo, args: readonly string[]): Promise<E
 type Added = Omit<AddedPersonAnswer, "token"> & { readonly token: Secret<string> };
 
 const added: z.ZodType<Added, unknown> = addedPersonAnswer.transform(
+  ({ token, ...rest }): Added => ({ ...rest, token: new Secret(token) }),
+);
+
+const renewed: z.ZodType<Added, unknown> = renewedPersonAnswer.transform(
   ({ token, ...rest }): Added => ({ ...rest, token: new Secret(token) }),
 );
 
@@ -108,6 +120,7 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
   const { server, credential } = owner.value;
 
   const commandId = given.value ?? io.newCommandId();
+  const where = { workspace: server.workspace, ...(values.url === undefined ? {} : { url: server.base }) };
   const result = await callRetrying(
     { server, operation: "add_person", body: { name, commandId }, credential, answer: added },
     io.sleep,
@@ -118,22 +131,22 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
       failure: result,
       caller: "person",
       sentences: PEOPLE_SENTENCES,
+      // Named as this run was given it, which a name the core accepts prints
+      // as it is, so the command runs as printed whatever workspace the next
+      // shell's POLITBURO_WORKSPACE names, and whatever server its
+      // POLITBURO_URL names where this run was given --url; a run that took
+      // its server from POLITBURO_URL prints none, so the next goes where
+      // that shell's variable points.
       sameId: {
         commandId,
-        sentence: `The person may have been added: run politburo person add again with the same name and --command-id ${commandId}, which gives back that person if they were, since a run without it adds a second person.`,
+        sentence: `The person may have been added: run ${addAgainCommand({ cli: io.cli, name, commandId, ...where })}, which gives back that person if they were, since a run without the same --command-id adds a second person.`,
       },
     });
   }
   const person = result.value;
   // The command that shows the token again, under the name the directory
   // keeps, which a retry must send, and naming where this run reached.
-  const again = addAgainCommand({
-    cli: io.cli,
-    name: person.name,
-    commandId,
-    workspace: server.workspace,
-    ...(values.url === undefined ? {} : { url: server.base }),
-  });
+  const again = addAgainCommand({ cli: io.cli, name: person.name, commandId, ...where });
   // A used --command-id gives back the person it added; one added by another
   // name may be another person, whose token must not be handed to this one,
   // or the same one typed another way, who needs the name first given.
@@ -186,6 +199,102 @@ function addAgainCommand(given: {
   const where = `--workspace ${shellWord(workspace)}${url === undefined ? "" : ` --url ${shellWord(url)}`}`;
   // The name comes last, after `--`, so one that begins with a dash is read as the name, not as an option.
   return `${cli} person add --command-id ${shellWord(commandId)} ${where} -- ${shellWord(name)}`;
+}
+
+/**
+ * Renews a person's token under a command id, a new one each run unless
+ * `--command-id` names one, as `person add` does: the client sends the same
+ * id again after a lost answer, and the server raises nothing more and gives
+ * back the person's current token, so a lost answer never ends the token it
+ * carried. Run again without `--command-id`, it renews again, which ends the
+ * token the last run printed.
+ */
+async function renewPerson(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "the person's id" });
+  const json = options.ok ? options.value.values.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const { values, argument: person } = options.value;
+  const given = givenCommandId(values["command-id"]);
+  if (!given.ok) return failUsage(io, { json, message: given.error.message });
+  const commandId = given.value ?? io.newCommandId();
+  const request = renewPersonRequest.safeParse({ person, commandId });
+  // The id is not repeated: it was given as an argument, and may be a token pasted in the wrong place.
+  if (!request.success) {
+    return failUsage(io, { json, message: "A person's id is p- and a UUID, as person add and person list print it." });
+  }
+  const owner = await openOwner(io, values);
+  if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
+  const { server, credential } = owner.value;
+  // Run in the owner's shell, where POLITBURO_WORKSPACE and POLITBURO_URL may
+  // name others, so it names the workspace this run used and, where it was
+  // given --url, the server it reached, as person add's command does; without
+  // --url it goes where that shell's POLITBURO_URL points. Built
+  // before the call, since a lost answer needs it too.
+  const url = values.url === undefined ? "" : ` --url ${shellWord(server.base)}`;
+  const again = `${io.cli} person renew --command-id ${shellWord(commandId)} --workspace ${shellWord(server.workspace)}${url} ${request.data.person}`;
+
+  const result = await callRetrying(
+    { server, operation: "renew_person", body: request.data, credential, answer: renewed },
+    io.sleep,
+  );
+  if (result.kind !== "ok") {
+    return failCall(io, {
+      json,
+      failure: result,
+      caller: "person",
+      sentences: PEOPLE_SENTENCES,
+      // A plain run again renews once more: the owner who stops here may have
+      // ended the person's token without knowing, so it names the id that
+      // gives back the token a lost renewal made.
+      sameId: {
+        commandId,
+        sentence: `The token may have been renewed, which ends every earlier one of theirs: run ${again} to see the new one if it was, since a run without the same --command-id renews again.`,
+      },
+    });
+  }
+  const renewal = result.value;
+  const line = json
+    ? `${visibleJson({ ...renewal, token: renewal.token.reveal(), server: server.base, workspace: server.workspace, commandId })}\n`
+    : renewedText({ person: renewal, server, again });
+  const written = await io.print(line);
+  if (written !== "written") {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "not_printed", reason: written.unwritten, commandId } })}\n`
+        : `politburo: the token of person ${renewal.person} was renewed, but the new one could not be written to standard output (${written.unwritten}). Run ${visibleLine(again)} to see it.\n`,
+    );
+    return EXIT.fault;
+  }
+  return EXIT.ok;
+}
+
+/**
+ * What `person renew` prints: whose token was renewed, the new token, and
+ * that every earlier token now reads as nobody, with the three lines to hand
+ * over, since only the token changed.
+ */
+function renewedText(given: {
+  readonly person: Added;
+  readonly server: { readonly base: string; readonly workspace: string };
+  readonly again: string;
+}): string {
+  const { person, server, again } = given;
+  const { base, workspace } = server;
+  const name = visibleLine(person.name);
+  return [
+    `Renewed the token of ${name}, person ${person.person}. Every token of theirs from before now reads as nobody.`,
+    "",
+    `Their new token. Nothing keeps it: only ${visibleLine(again)} shows it again:`,
+    person.token.reveal(),
+    "",
+    `Hand ${name} the new token, by a way only they read, with where to use it, as before:`,
+    `  POLITBURO_URL=${shellWord(base)}`,
+    `  POLITBURO_WORKSPACE=${workspace}`,
+    "  POLITBURO_OWNER_TOKEN=<the token above>",
+    "",
+    "Their roles, mail and workspaces are as they were: only the token changed.",
+    "",
+  ].join("\n");
 }
 
 /**
@@ -374,7 +483,7 @@ async function removePerson(io: PrintingIo, args: readonly string[]): Promise<Ex
       sentences: PEOPLE_SENTENCES,
       sameId: {
         commandId,
-        sentence: `The person may have been removed: run politburo person remove again, which finishes a removal that was cut off and moves nothing twice.`,
+        sentence: `The person may have been removed: run ${io.cli} person remove again, which finishes a removal that was cut off and moves nothing twice.`,
       },
     });
   }

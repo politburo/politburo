@@ -9,6 +9,7 @@ import {
   REQUEST_BODY_MAX_BYTES,
   type RemovalAnswer,
   removePersonRequest,
+  renewPersonRequest,
   Secret,
   type TakeOver,
   type WorkspaceTakeOversAnswer,
@@ -20,6 +21,7 @@ import {
   type DirectoryObject,
   type ListedPerson,
   type ListedWorkspace,
+  type RenewedPerson,
 } from "../directory-object/directory-object.ts";
 import { logFault, logNotice, routeUnknown } from "../host-answer/host-answer.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
@@ -35,7 +37,7 @@ export const USAGE_WAIT_MS = 5_000;
 
 /**
  * Serves the deployment's own operations, the directory's (#462 part 2):
- * `add_person` and `list_people`. Only the deployment's owner reaches them:
+ * `add_person` and `list_people`, and `renew_person` (#462 part 3). Only the deployment's owner reaches them:
  * every other caller, a person's token or none, is answered 404
  * `route_unknown`, as a path the Worker does not serve, so a guest learns
  * nothing of the route. An unknown operation is answered the same, to the
@@ -65,6 +67,12 @@ export const USAGE_WAIT_MS = 5_000;
  * after the request's `after`, and names the last it asked as `next` where
  * more remain, so the caller pages through every noted workspace. A person the directory never gave is answered 404
  * `person_unknown`, the deployment's owner included, whom it does not hold.
+ *
+ * `renew_person` raises the person's generation, so every earlier token reads
+ * as nobody, and answers the token the new generation names, as `add_person`
+ * does, by the same command id on a retry. A person the directory does not
+ * hold is 404 `person_unknown`, one removed 409 `person_removed`, and a
+ * command id that renewed another person 409 `command_id_reused`.
  */
 export async function serveDeployment(given: {
   readonly request: Request;
@@ -124,6 +132,17 @@ export async function serveDeployment(given: {
       const token = await key.sign({ person: added.id, generation: added.generation });
       // The name is the directory's: a retry under the command id with another name finds the first person, by the first name.
       return answered({ person: added.id, name: added.name, token: token.reveal() } satisfies AddedPersonAnswer);
+    }
+    case "renew_person": {
+      const read = renewPersonRequest.safeParse(body.value);
+      if (!read.success) return refusal(400, "request_invalid");
+      const { person, commandId } = read.data;
+      // The key first: a deployment with no secret to sign with ends no token it cannot give one in place of.
+      const key = await PersonTokenKey.derive(deploymentSecretOf(env));
+      const renewed = await ask<RenewedPerson>((directory) => directory.renewPerson({ person, commandId }));
+      if (renewed.kind === "refused") return refusal(renewed.code === "person_unknown" ? 404 : 409, renewed.code);
+      const token = await key.sign({ person: renewed.id, generation: renewed.generation });
+      return answered({ person: renewed.id, name: renewed.name, token: token.reveal() } satisfies AddedPersonAnswer);
     }
     case "list_people": {
       if (!listPeopleRequest.safeParse(body.value).success) return refusal(400, "request_invalid");
