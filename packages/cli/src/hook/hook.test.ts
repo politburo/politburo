@@ -4399,11 +4399,14 @@ describe("a home that keeps several positions, none named", () => {
 
     const after = await toolUseAs(home, bashCall("session-a", "anything"));
 
-    const told = `${after.stdout}${after.stderr}`;
-    expect(told).toContain(`position ${worker.position} in this home is stopped`);
-    expect(told).toContain(`position ${tester.position} in this home is stopped`);
-    expect(told).not.toContain(`position ${lead.position} in this home is stopped`);
-    expect(told).not.toContain("closed with it");
+    // The whole of what the agent is told, so a false sentence in any words fails: a line for each position still
+    // closed, ending at its head, and none for the one taken back.
+    const closedLine = (position: string): string =>
+      `politburo: position ${position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${CLI} join --again --position ${position}, which comes back as it, with its mail.`;
+    expect([after.exit, after.stdout]).toEqual([HOOK_TELLS_AGENT, ""]);
+    expect(after.stderr.split("\n").sort()).toEqual(
+      ["", closedLine(worker.position), closedLine(tester.position)].sort(),
+    );
   });
 
   it("tells a session that lost one position that its listener for the other is gone, and still names that one as held (#255)", async () => {
