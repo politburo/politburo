@@ -190,9 +190,12 @@ type Gathered = {
  * retry on. When the host fails, every `limit_tell` mark due is moved a
  * retry on, so a channel that is down is called once a run, the others a
  * millisecond before the sender's own, so the next run tries another sender
- * first and a telling the channel refuses for its own text holds back no
- * other: `runDue` moves the mark that threw a retry on whatever this run
- * set, and the marks are read earliest first, by stream id among equals. Its error is
+ * first and one telling the channel refuses for its own text does not hold
+ * back the rest: `runDue` moves the mark that threw a retry on whatever this
+ * run set, and the marks are read earliest first, by stream id among equals.
+ * Two such tellings can: every mark but the one just tried moves to the same
+ * time, so the lower id of the two goes first again, the two take turns and a
+ * third sender is not tried while both are refused. Its error is
  * thrown again, as {@link tellLapsed} does, so a channel that is down ends no
  * run. A run cut off after the host took the telling and before the
  * refusals were kept as told tells them again at the next call, which the

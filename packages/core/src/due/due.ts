@@ -39,7 +39,8 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * mail left. `limit_tell`: a position's send was refused at a limit on
  * sending, the first such refusal for what the limit counts in a day, and a
  * person is to be told, as `tellLimitsReached` does (#381, step 2); the
- * refusal writes it, due at once, where none is marked, and the run takes it
+ * refusal writes it, due `LIMIT_TELL_GATHER`, a minute, after the refusal,
+ * where none is marked, and the run takes it
  * away once it finds nothing of the sender's left untold.
  */
 export type DueKind = "returns" | "drain" | "unasked" | "tell" | "session_returns" | "limit_tell";

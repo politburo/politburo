@@ -469,7 +469,7 @@ describe("a telling the host refuses", () => {
 });
 
 describe("a channel that is down", () => {
-  it("is called once in a run, though two senders have a telling due, and the next run tries the other first", async () => {
+  it("is called once in a run, though two senders have a telling due, and the next run tries the other first, leaving a mark not yet due", async () => {
     await fiftyToTheLead();
     await send(worker, toPosition(lead), [REFUSED]);
     await world.core((_core, host) =>
@@ -511,6 +511,13 @@ describe("a channel that is down", () => {
     };
     const [first, second] = [lead.position, worker.position].sort();
     const at = toldAt(REFUSED);
+    // A third sender still in its gathering minute, whose mark the refusal must leave where it is.
+    const later = "later";
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('limit_tell', ?, ?)", [later, at + 2 * MINUTE]),
+      ),
+    );
 
     await run(at);
 
@@ -519,6 +526,7 @@ describe("a channel that is down", () => {
     expect(await limitTellMark()).toEqual([
       { stream_id: first, due_at: at + MINUTE },
       { stream_id: second, due_at: at + MINUTE - 1 },
+      { stream_id: later, due_at: at + 2 * MINUTE },
     ]);
 
     await run(at + MINUTE - 1);
