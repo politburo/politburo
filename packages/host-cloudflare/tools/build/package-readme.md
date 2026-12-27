@@ -17,7 +17,7 @@ npx @politburo/host-cloudflare@latest deploy --name my-team --dry-run
 
 `npx @politburo/host-cloudflare@latest --help` lists every option with a line each.
 
-The first run of a version downloads a few hundred megabytes: the package, Wrangler, and the build tool and local runtime Wrangler brings for your platform. On a slow line that may take minutes, and npx prints nothing while it downloads. The command's first line appears as soon as it can, once npx starts it: it says what it is building or deploying, before Wrangler is asked anything. A later run of the same version takes what npm has kept in its cache.
+The first run of a version installs about 200 megabytes, the package, Wrangler, and the build tool and local runtime Wrangler brings for your platform, and npm's cache, which keeps the downloads as well, can grow by more than twice that. On a slow line that may take minutes, and npx prints nothing while it downloads. The command's first line appears as soon as it can, once npx starts it: it says what it is building or deploying, before Wrangler is asked anything. A later run of the same version takes what npm has kept in its cache.
 
 ## Deploy
 

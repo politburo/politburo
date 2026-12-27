@@ -37,16 +37,22 @@ const HOLD_LIMIT = 2_000;
  * command added to the page is either run or given a reason here.
  */
 const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
-  { starts: "mkdir -m 700 ~/politburo-deploy", why: "the deploy folder is the test's own temporary folder" },
-  { starts: "cp packages/host-cloudflare/", why: "deploying is the host's, which its own tests and smoke run cover" },
-  { starts: "# edit ", why: "a comment, for the person who deploys" },
   {
-    starts: "pnpm --dir packages/host-cloudflare run deploy-worker",
-    why: "deploying needs Cloudflare; the loopback server stands in for the Worker",
+    starts: "npx @politburo/host-cloudflare@",
+    why:
+      "deploying needs Cloudflare and the host's package, which the CLI does not depend on; the loopback server stands in " +
+      "for the Worker. The host's own tests run these lines and compare what they print with the page: the dry run on the " +
+      "package as built, in tools/build/build.test.ts, and each deploy with the pinned Wrangler against a local server, " +
+      "in tools/deploy/wrangler-answers.test.ts",
+  },
+  {
+    starts: "npx --package @politburo/host-cloudflare@",
+    why: "signing Wrangler in to Cloudflare is the person's, in a browser",
   },
   { starts: "npm install -g @politburo/cli@", why: "the test runs the CLI from source, at the version it reports" },
+  { starts: "mkdir -m 700 ~/politburo-invites", why: "the invites' folder is the test's own temporary folder" },
   {
-    starts: "cd ~/politburo-deploy",
+    starts: "cd ~/politburo-invites",
     why: "the test runs each block in the folder the page means, its own temporary one",
   },
 ];
@@ -218,10 +224,10 @@ describe("docs/your-own.md", () => {
     const pageUrl = /export POLITBURO_URL=(\S+)/.exec(page)?.[1];
     if (pageUrl === undefined) throw new Error("The page exports no POLITBURO_URL");
     const repo = join(root, "my-app");
-    const deploy = join(root, "politburo-deploy");
+    const invites = join(root, "politburo-invites");
     const team = join(root, "team");
     const stateFolder = join(root, "home", ".politburo");
-    for (const folder of [join(repo, ".git"), deploy, team]) mkdirSync(folder, { recursive: true });
+    for (const folder of [join(repo, ".git"), invites, team]) mkdirSync(folder, { recursive: true });
     const pageRepo = /wrote the session kit's hooks to (\S+)\/\.claude\/settings\.json/.exec(page)?.[1];
     if (pageRepo === undefined) throw new Error("The page shows no repository folder");
 
@@ -345,8 +351,14 @@ describe("docs/your-own.md", () => {
       return first.ran;
     };
 
-    // 1. Deploy: the loopback server stands in for the Worker, so the block is not run and its output not compared.
-    await runs(deploy);
+    // 1. Deploy: the loopback server stands in for the Worker, so no block is run here and no output compared; the host's
+    // own tests compare them (NOT_RUN says where). The dry run, the login, the deploy with a domain and the one without.
+    expect(await runs(invites)).toEqual([]);
+    take("text");
+    expect(await runs(invites)).toEqual([]);
+    expect(await runs(invites)).toEqual([]);
+    take("text");
+    expect(await runs(invites)).toEqual([]);
     take("text");
 
     // 2. Point the CLI at the server.
@@ -372,7 +384,7 @@ describe("docs/your-own.md", () => {
     shows(kit.stderr + kit.stdout);
 
     // 5. An invite for each position, each written to its file.
-    const issued = await runs(deploy);
+    const issued = await runs(invites);
     expect(issued.length).toBe(3);
     shows(issued[0]?.ran.stderr ?? "");
     const prompt = (file: string): string => {
@@ -497,7 +509,7 @@ describe("docs/your-own.md", () => {
     shows(refusal);
     expect(joined.join("\n\n")).toBe(late.slice(late.indexOf("\n") + 1));
     // A session gone for good: a new invite for workers-1, joined by a new session, which replaces the old one and ends its listener.
-    const again = await cli(["issue-code", workers1], { env: owner, cwd: deploy });
+    const again = await cli(["issue-code", workers1], { env: owner, cwd: invites });
     expect(again.exit, again.stderr).toBe(0);
     const rejoined = await cli(["join", "-"], {
       env: session,

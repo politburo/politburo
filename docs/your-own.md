@@ -23,7 +23,7 @@ The work itself stays where you keep it now, such as issues on GitHub. Politburo
 
 ## What you need, and what it costs
 
-You need a Cloudflare account, a domain in that account for the server's address, Node 22.21 or later in the 22 line, 24, or 26 and later, `git`, `pnpm`, `openssl` and Claude Code. For the deploy you also need a checkout of Politburo itself; nothing after the deploy does.
+You need a Cloudflare account, Node 22.21 or later in the 22 line, 24, or 26 and later, and Claude Code. A domain in that account is optional: without one the server answers at the account's `workers.dev` address, as step 1 shows. You need no checkout of Politburo, and no `git`, `pnpm` or `openssl` for it: the server comes from npm, and its deploy command makes both of its secrets. Your own repository, which step 4 gives the session kit, is the only one you work in.
 
 **The plan.** Two of the free plan's daily allowances matter here: SQLite rows written, and the running time of Durable Objects.
 
@@ -37,43 +37,71 @@ If the dashboard shows you near either allowance, move to the paid plan and set 
 
 | Secret | Made by | Kept |
 | --- | --- | --- |
-| Your Cloudflare credential | `wrangler login` | Where Wrangler keeps it, in your home folder |
-| `DEPLOYMENT_SECRET` | `openssl`, piped straight into Cloudflare | Only in Cloudflare, as a secret of the Worker. Nobody needs a copy |
-| `OWNER_TOKEN` | `openssl`, into your password manager | In Cloudflare, and in your password manager. Every owner command needs it |
+| Your Cloudflare credential | Wrangler's `login`, in step 1 | Where Wrangler keeps it, in your home folder |
+| `DEPLOYMENT_SECRET` | The deploy command, from 32 random bytes, sent straight to Cloudflare | Only in Cloudflare, as a secret of the Worker. Nobody needs a copy |
+| `OWNER_TOKEN` | The deploy command | In Cloudflare, and in your password manager. The command keeps it in a file until you delete it. Every owner command needs it |
 | Each invite | `issue-code` | In the prompt you paste. It works once, for an hour |
 | Each session's tokens | `join` | In that session's state folder, `~/.politburo` by default, readable only by its user |
 
-Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The host's README writes the token to a file, `~/politburo-deploy/owner-token`, to set the secret, and its smoke run reads it there, so keep that order: copy the token into your password manager, set the secret, do the smoke run if you want it, and only then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied has to be made and set anew.
+Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The deploy command writes the token to a file, `~/.config/politburo/my-team/owner-token`, readable only by you, so keep this order: copy the token from that file into your password manager, and then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied is lost: then delete the secret from the Worker with the Wrangler the package brings, `npx --package @politburo/host-cloudflare@0.1.1 wrangler secret delete OWNER_TOKEN --name my-team`, from a folder outside any other project, since Wrangler reads a `wrangler.json` in the folder it runs in or in any folder above it, and a `.env` in the folder it runs in, and could take another project's account from either, and run the deploy of step 1 again, which makes a new token and sets it.
 
 ## 1. Deploy the server
 
-This is the hardest step, and the only one that needs a checkout of Politburo. [Deploying, in the host's README](../packages/host-cloudflare/README.md#deploying), is the whole procedure: clone the repository, run `pnpm install --frozen-lockfile`, copy the example configuration to a folder of your own and give it your Worker's name, your domain and an owner id, then deploy and set the two secrets. In short, from the root of the checkout:
+The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.1.1, so run that one. Try it first with a dry run, which builds the Worker and needs no account:
 
 ```bash
-mkdir -m 700 ~/politburo-deploy
-cp packages/host-cloudflare/wrangler.deploy.example.jsonc ~/politburo-deploy/politburo.jsonc
-# edit ~/politburo-deploy/politburo.jsonc: the name, the domain, OWNER_PERSON_ID
-pnpm --dir packages/host-cloudflare run deploy-worker ~/politburo-deploy/politburo.jsonc --dry-run
+npx @politburo/host-cloudflare@0.1.1 deploy --name my-team --dry-run
 ```
-
-The dry run needs no account. When it worked, it ends:
 
 ```text
-Your Worker has access to the following bindings:
-Binding                                          Resource                  
-env.WORKSPACE (WorkspaceObject)                  Durable Object            
-env.DIRECTORY (DirectoryObject)                  Durable Object            
-env.OWNER_PERSON_ID ("owner")                    Environment Variable      
-env.RECEIVE_HOLD_LIMIT_MS ("50000")              Environment Variable      
-
---dry-run: exiting now.
+Building @politburo/host-cloudflare 0.1.1 as my-team with Wrangler, without deploying it.
+Built @politburo/host-cloudflare 0.1.1 as my-team, without deploying it.
 ```
 
-Then run the same command without `--dry-run`, and set `DEPLOYMENT_SECRET` and then `OWNER_TOKEN` as the README shows. The README's smoke run checks the deployed server end to end, if you want to be sure before going on.
+`--name` is the Worker's name in your account. The first run installs about 200 megabytes, most of it the Workers runtime that Wrangler brings, and npx's cache, which keeps the downloads as well, can grow by more than twice that; npx prints nothing while it downloads, so on a slow line give it some minutes; npx may first ask whether to install the package, and the answer is yes. Then sign Wrangler in to your account, with the Wrangler the package brings, which opens a page in your browser:
 
-**What goes wrong.** The example serves the Worker on a custom domain, which must be a zone in the same Cloudflare account as the Worker. A relative path to the configuration is read from the package's folder, not from where you typed it, so give it as `~/...` or absolute.
+```bash
+npx --package @politburo/host-cloudflare@0.1.1 wrangler login
+```
 
-**What would take this step away.** Everything above exists to build one Worker from source. A built Worker published with each release, with a command that deploys it and sets both secrets, such as a `deploy` command in the CLI or a deploy button, would leave no checkout, no `pnpm` and no copied file, only a domain and an account. That command is being built as a package of the host's own ([#375](https://github.com/politburo/politburo/issues/375)); until a version of it is published, this step is the way.
+and deploy. With a domain of your own, a zone in the same account:
+
+```bash
+npx @politburo/host-cloudflare@0.1.1 deploy --name my-team --domain politburo.example.com
+```
+
+```text
+Deploying @politburo/host-cloudflare 0.1.1 as my-team: Wrangler is asked for the Worker's secrets first.
+Deployed @politburo/host-cloudflare 0.1.1 as my-team, at https://politburo.example.com.
+Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
+Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://politburo.example.com and POLITBURO_OWNER_TOKEN holding the token in that file.
+A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.
+```
+
+Or, without a domain, on the account's `workers.dev` address:
+
+```bash
+npx @politburo/host-cloudflare@0.1.1 deploy --name my-team
+```
+
+```text
+Deploying @politburo/host-cloudflare 0.1.1 as my-team: Wrangler is asked for the Worker's secrets first.
+Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.
+Deployed @politburo/host-cloudflare 0.1.1 as my-team, at https://my-team.example-account.workers.dev.
+Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
+Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://my-team.example-account.workers.dev and POLITBURO_OWNER_TOKEN holding the token in that file.
+A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.
+```
+
+Run one of the two, not both, and choose the address you mean to keep: it is part of every session's state, so moving the server later means every session reports in again. Your account's own subdomain stands where this shows `example-account`. Any warning Wrangler gave comes on standard error, between these lines. Now copy the owner token from the file the third line names into your password manager, and delete the file, as the secrets above say.
+
+**What goes wrong.** A domain must be a zone in the same Cloudflare account as the Worker. If Wrangler is not signed in, the command stops at its first step, saying it could not list the Worker's secrets, with Wrangler's own words after; sign in and run it again. A name that a Worker in the account already has is refused, since this machine keeps no deployment of it: choose another name, or give `--take-over` if that Worker is one you mean to replace. A run that stops partway says what it left, whether the settings are kept, the Worker deployed and each secret set, and the same command run again finishes it, never making a second secret.
+
+**What the command does.** It keeps the deployment's settings in `~/.config/politburo/my-team`, a folder only you can read, which holds no secret but the owner token's file. It deploys the Worker with Wrangler, run from an empty folder of its own, so no `wrangler.json` or `.env` near you changes it. It sets `DEPLOYMENT_SECRET` from 32 random bytes that nobody sees, and makes the owner token, writes it to its file and sets `OWNER_TOKEN` to it, each sent to Wrangler on its standard input, so neither is ever in a command line or the output. A secret already set is left as it is. [The package's readme](../packages/host-cloudflare/tools/build/package-readme.md) has the rest, every option included. [The host's README](../packages/host-cloudflare/README.md#deploying-from-a-checkout) keeps the way from a checkout of Politburo, for someone who changes the host.
+
+**To be told in a chat channel.** The server can post to a chat webhook when a position's mail has waited with no session asking for it, and when a send is refused at a limit on sending. Put the webhook's `https://` address on one line of a file only you can read, such as `~/my-team-webhook`, and run the deploy again with it: `npx @politburo/host-cloudflare@0.1.1 deploy --name my-team --tell-webhook-file ~/my-team-webhook`. The address is a credential, so the command sends it to Wrangler on standard input and keeps neither it nor the file's path, and its last line then says `TELL_WEBHOOK_URL is set`. Each run that gives the option sets it again; one without it leaves it as it is. Until you set it, step 8's list is where such positions show.
+
+**Upgrading.** Run the same command with a later version, `npx @politburo/host-cloudflare@<version> deploy --name my-team`, from the same machine and the same Cloudflare login. It uses again the settings it kept, a domain among them, and leaves both secrets as they are, so every session and invite keeps working. A server goes forward only: the command refuses a version older than the one it last deployed, since an earlier release cannot open what a later one wrote. With the owner token's file deleted, as above, each later run says that file holds no copy of the token, which is as it should be, and it then checks the version against what it last deployed from this machine alone, not against what the Worker says it runs.
 
 ## 2. Point the CLI at your server
 
@@ -87,7 +115,7 @@ export POLITBURO_TOPOLOGY=my-team
 read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
 ```
 
-npm says what it added, and `politburo --version` then prints `politburo 0.19.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.19.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
+npm says what it added, and `politburo --version` then prints `politburo 0.19.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.19.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `POLITBURO_URL` is the address step 1's deploy printed. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
 
 **What goes wrong.** These variables are for your own shell. Leave them out of the environment your sessions start in. The owner token above all: a session whose environment holds it can act as you, and the allow rules of step 4 let its commands run without anyone asking. A session needs none of them, since it joins from its invite, and a `POLITBURO_URL` that names another server makes `join` refuse.
 
@@ -150,7 +178,8 @@ Review `.claude/settings.json` and commit it. The hooks start nothing until a se
 ## 5. Issue an invite for each position
 
 ```bash
-cd ~/politburo-deploy
+mkdir -m 700 ~/politburo-invites
+cd ~/politburo-invites
 politburo issue-code app/lead > lead-prompt.txt
 politburo issue-code app/workers-1 > workers-1-prompt.txt
 politburo issue-code app/workers-2 > workers-2-prompt.txt
@@ -179,7 +208,7 @@ pb1.…
 INVITE
 ```
 
-The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in `~/politburo-deploy` and not in your repository, where they could be committed. That folder keeps them out of git, but not away from your sessions, which run as you and can read it: the lead could read a worker's invite while it is unused. Step 6 keeps that time short.
+The invite, the line that begins `pb1.`, is a secret: it lets one session take the position. That is why they go in a folder of their own, `~/politburo-invites`, and not in your repository, where they could be committed. That folder keeps them out of git, but not away from your sessions, which run as you and can read it: the lead could read a worker's invite while it is unused. Step 6 keeps that time short.
 
 **What goes wrong.** An invite lasts an hour and works once. If it runs out before a session joins, run `issue-code` again for a new one.
 
@@ -210,7 +239,7 @@ app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  g
 
 A cloud session's line ends with a link to that session. Here `workers-2` has joined but not yet armed its listener.
 
-**What goes wrong.** A cloud session whose network access is limited must be allowed your server's domain and the npm registry, or `npx` and `join` fail; [setting up a cloud session](session-kit.md#setting-up-a-cloud-session) lists what its environment needs. A careful session may ask you before it runs the prompt, which is why you say that you want it to join.
+**What goes wrong.** A cloud session whose network access is limited must be allowed your server's host, its domain or its `workers.dev` address, and the npm registry, or `npx` and `join` fail; [setting up a cloud session](session-kit.md#setting-up-a-cloud-session) lists what its environment needs. A careful session may ask you before it runs the prompt, which is why you say that you want it to join.
 
 ## 7. Send the first message
 
@@ -336,6 +365,7 @@ A position is listed once its mail has waited about 16 minutes and no listener h
 ## Where to read more
 
 - [The README](../README.md): every person's and session's command, and joining from any repository.
-- [The host's README](../packages/host-cloudflare/README.md): deploying, the secrets, the smoke run and the daily limits.
+- [The host package's readme](../packages/host-cloudflare/tools/build/package-readme.md): the deploy command, each of its options, and upgrading.
+- [The host's README](../packages/host-cloudflare/README.md): deploying from a checkout, the secrets, the smoke run and the daily limits.
 - [The session kit](session-kit.md): what the hooks do at each moment, and what a cloud session's environment needs.
 - [The design](design.md): why it works as it does.
