@@ -502,7 +502,8 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    new person, each run.
   person list
             List the deployment's people, and each workspace someone else
-            made, with its sessions and the events it wrote in a day.
+            made, with the positions it heard from and the events it wrote
+            in a day.
 `,
   },
   {
