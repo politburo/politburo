@@ -196,8 +196,8 @@ describe("a person token through the Worker", () => {
     // A reset is something the platform did, which the host answered as it should: never a fault line.
     expect(error).not.toHaveBeenCalled();
     expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
-      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person token's request; asking it once more",
-      "Politburo: a notice from the workspace object: the deployment's directory could not answer a person token's request",
+      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
+      "Politburo: a notice from the workspace object: the deployment's directory could not answer a person's request",
     ]);
     expect(await down.json()).toEqual({ error: { code: "host_unavailable" } });
     expect(owner.status).toBe(200);
@@ -228,7 +228,7 @@ describe("a person token through the Worker", () => {
 
     // The first reset leaves a line, though the second try answered.
     expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
-      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person token's request; asking it once more",
+      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
     ]);
     expect(error).not.toHaveBeenCalled();
     // A person, read as one, who holds no role there: not nobody, and not the 503.
@@ -279,8 +279,9 @@ describe("a person token through the Worker", () => {
   });
 });
 
-// The note of each workspace a person's request reaches (#420 part 3b),
-// written after the core's 200 on the routes a role is bound or a topology
+// The note of each workspace a role may be bound in (#420 part 3b), written
+// by identity once it knows the caller is the owner or a person the directory
+// holds, before the core decides, on the routes a role is bound or a topology
 // started through, so removal can find every workspace it must look in.
 describe("the directory's note of a workspace", () => {
   const owner = () => `Owner ${required(env.OWNER_TOKEN, "OWNER_TOKEN")}`;
@@ -342,30 +343,31 @@ describe("the directory's note of a workspace", () => {
     });
     expect(apply.status).not.toBe(200);
     expect(await directory().workspace(workspace)).toEqual({ opened: false });
-    // A name nobody opened: the owner's call opens it, and the bind it makes there can reach no topology.
+    // A name nobody opened: the owner's bind there reaches no topology, and is noted all the same, since a
+    // bind that waits while the workspace's first apply is answered would otherwise reach one unnoted.
     const never = await answer("/w/note-never/v1/bind_role", owner(), binding("bind-never", "p-anyone"));
     expect(never.status).not.toBe(200);
-    expect(await directory().workspace("note-never")).toBeUndefined();
+    expect(await directory().workspace("note-never")).toEqual({ opened: false });
   });
 
-  it("leaves the note of a bind whose directory fails once the core has read it", async () => {
+  it("notes a bind's workspace as the last thing it asks the directory before the core answers", async () => {
     const workspace = "note-lost";
     await openedBy(workspace);
     await forgetNote(workspace);
     const ben = await directory().addPerson({ name: "Ben", workspaces: 0 });
-    // The core reads the owner's standing from the directory; once it has, every note fails.
-    let read = false;
-    await giveDirectory(workspace, (id) => directory().person(id), {
-      workspace: (name) => {
-        read = true;
-        return directory().workspace(name);
+    // Once the note is written, every question to the directory fails: a bind that asked one after it would wait.
+    let noted = false;
+    const unlessNoted = <T>(asked: () => Promise<T>): Promise<T> => (noted ? resetError() : asked());
+    await giveDirectory(workspace, (id) => unlessNoted(() => directory().person(id)), {
+      workspace: (name) => unlessNoted(() => directory().workspace(name)),
+      noteWorkspace: async (name) => {
+        await directory().noteWorkspace(name);
+        noted = true;
       },
-      noteWorkspace: (name) => (read ? resetError() : directory().noteWorkspace(name)),
     });
-    vi.spyOn(console, "info").mockImplementation(() => {});
 
     expect((await answer(`/w/${workspace}/v1/bind_role`, owner(), binding("bind", ben.id))).status).toBe(200);
-    expect(read).toBe(true);
+    expect(noted).toBe(true);
     expect(await directory().workspace(workspace)).toEqual({ opened: false });
   });
 
@@ -425,8 +427,11 @@ describe("the directory's note of a workspace", () => {
     expect((await again("apply-down", 1)).status).toBe(200);
     expect(await directory().workspace(workspace)).toBeUndefined();
     expect(info.mock.calls.map((call) => String(call[0]))).toEqual([
-      "Politburo: a notice from the workspace object: the deployment's directory could not note this workspace before an apply; the next apply, bind or unbind notes it",
-      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person token's request; asking it once more",
+      // The owner's standing, then the note, then the opened mark, each asked once more after the first reset.
+      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
+      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
+      "Politburo: a notice from the workspace object: the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
+      "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
       "Politburo: a notice from the workspace object: the deployment's directory could not mark this workspace opened; the next apply answered 200 marks it",
     ]);
 
@@ -454,5 +459,137 @@ describe("the directory's note of a workspace", () => {
 
     expect(first).toEqual({ status: 503, body: { error: { code: "topology_start_unknown" } } });
     expect(await directory().workspace(workspace)).toBeUndefined();
+  });
+  // A directory that counts every call made to it and answers none, as one that is down.
+  async function countingDown(workspace: string): Promise<{ readonly calls: string[] }> {
+    const calls: string[] = [];
+    const down = (what: string) => () => {
+      calls.push(what);
+      return resetError();
+    };
+    await giveDirectory(workspace, down("person"), {
+      workspace: down("workspace"),
+      noteWorkspace: down("noteWorkspace"),
+      noteOpened: down("noteOpened"),
+    });
+    return { calls };
+  }
+
+  it("reaches the directory not at all for a caller with no credential, a session's token or a person token nobody signed, and answers each as before while it is down", async () => {
+    const workspace = "note-strangers";
+    await openedBy(workspace);
+    const { calls } = await countingDown(workspace);
+    const unsigned = await tokenFor("p-0b6d3c1e-7a2f-4e9b-8c5d-1f2e3a4b5c6d", 1);
+    const forged = `Person ${unsigned.slice(0, -1)}${unsigned.endsWith("A") ? "B" : "A"}`;
+    const strangers = [undefined, "Bearer s1.a-session-token-that-does-not-check", forged];
+
+    for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
+      for (const authorization of strangers) {
+        const answered = await answer(`/w/${workspace}/v1/${route}`, authorization, binding("stranger", "p-anyone"));
+        expect({ route, authorization, status: answered.status }).toEqual({ route, authorization, status: 401 });
+      }
+      const got = await exports.default.fetch(new Request(`https://politburo.invalid/w/${workspace}/v1/${route}`));
+      expect({ route, status: got.status }).toEqual({ route, status: 405 });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("notes a bind that waited while the workspace's first apply was answered without its note", async () => {
+    const workspace = "note-overlap";
+    const ben = await directory().addPerson({ name: "Ben", workspaces: 0 });
+    // The bind holds at its read of the owner's standing; the first apply runs while the directory refuses writes.
+    let refuseWrites = false;
+    let reached = (): void => undefined;
+    const atRead = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let bindsRead = 0;
+    await giveDirectory(workspace, (id) => directory().person(id), {
+      workspace: async (name) => {
+        bindsRead += 1;
+        if (bindsRead === 1) {
+          reached();
+          await held;
+        }
+        return directory().workspace(name);
+      },
+      noteWorkspace: (name) => (refuseWrites ? resetError() : directory().noteWorkspace(name)),
+      noteOpened: (name) => (refuseWrites ? resetError() : directory().noteOpened(name)),
+    });
+    vi.spyOn(console, "info").mockImplementation(() => {});
+
+    const bind = answer(`/w/${workspace}/v1/bind_role`, owner(), binding("bind", ben.id));
+    await atRead;
+    refuseWrites = true;
+    expect(
+      (
+        await answer(`/w/${workspace}/v1/apply_topology`, owner(), {
+          commandId: "apply",
+          topology: "build",
+          baseVersion: 0,
+          document: TEAM,
+        })
+      ).status,
+    ).toBe(200);
+    expect(await directory().workspace(workspace)).toBeUndefined();
+    refuseWrites = false;
+    release();
+
+    expect((await bind).status).toBe(200);
+    expect(await directory().workspace(workspace)).toEqual({ opened: false });
+  });
+
+  it("answers 500 with a fault line when the note meets an error the platform marks neither way", async () => {
+    const workspace = "note-fault";
+    await openedBy(workspace);
+    await forgetNote(workspace);
+    const before = await eventCount(workspace);
+    const fault = new Error("The directory's schema step 2 differs from the step recorded");
+    await giveDirectory(workspace, (id) => directory().person(id), { noteWorkspace: () => Promise.reject(fault) });
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ben = await directory().addPerson({ name: "Ben", workspaces: 0 });
+
+    for (const [route, body] of [
+      ["bind_role", binding("bind", ben.id)],
+      ["unbind_role", binding("unbind", ben.id)],
+      ["apply_topology", { commandId: "apply-fault", topology: "build", baseVersion: 1, document: TEAM }],
+    ] as const) {
+      expect({ route, status: (await answer(`/w/${workspace}/v1/${route}`, owner(), body)).status }).toEqual({
+        route,
+        status: 500,
+      });
+    }
+    expect(error.mock.calls.map((call) => String(call[0]))).toEqual([
+      "Politburo: a fault in the workspace object",
+      "Politburo: a fault in the workspace object",
+      "Politburo: a fault in the workspace object",
+    ]);
+    expect(info).not.toHaveBeenCalled();
+    expect(await eventCount(workspace)).toBe(before);
+  });
+
+  it("logs a fault when the opened mark meets an error the platform marks neither way, and keeps the apply's 200", async () => {
+    const workspace = "note-mark-fault";
+    const fault = new Error("The directory's schema step 2 differs from the step recorded");
+    await giveDirectory(workspace, (id) => directory().person(id), { noteOpened: () => Promise.reject(fault) });
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const applied = await answer(`/w/${workspace}/v1/apply_topology`, owner(), {
+      commandId: "apply",
+      topology: "build",
+      baseVersion: 0,
+      document: TEAM,
+    });
+
+    expect(applied.status).toBe(200);
+    expect(error.mock.calls.map((call) => String(call[0]))).toEqual(["Politburo: a fault in the workspace object"]);
+    expect(info).not.toHaveBeenCalled();
+    expect(await directory().workspace(workspace)).toEqual({ opened: false });
   });
 });

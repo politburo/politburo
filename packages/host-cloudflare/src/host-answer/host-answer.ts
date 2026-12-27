@@ -14,7 +14,7 @@ export function faultResponse(): Response {
 /**
  * The answer when the workspace's object was cut off by the platform twice
  * in one request, as a reset does, or the deployment's directory could not
- * answer a person token's request: 503 `host_unavailable`, with
+ * answer a person's request: 503 `host_unavailable`, with
  * `Retry-After: 1`. It is the host's code, as `fault` is, in the core's
  * error envelope, and like `fault` it carries no `stop`: asking again a
  * moment later is what the caller should do.

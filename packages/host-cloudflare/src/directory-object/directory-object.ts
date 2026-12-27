@@ -15,10 +15,13 @@ export type DirectoryPerson = { readonly generation: number; readonly removed: b
  * there. An absent maker means the owner, the only one who can make a
  * workspace until the step with who may make a workspace, and so the maker of
  * every workspace made before the note existed (the owners' ruling on PR
- * #409). `opened` is set only once an apply there was answered 200: the note
- * is written before an apply, bind or unbind reaches the core, so a refused
- * call can leave one, and only the mark says a topology is there (the lead's
- * ruling on PR #439).
+ * #409). `opened` is set only once an apply there was answered 200: identity
+ * writes the note before an apply, bind or unbind by the owner or a person
+ * the directory holds reaches the core, so a refused call can leave one, and
+ * only the mark says a topology is there (the lead's ruling on PR #439).
+ * `opened` false says only that no apply is known to have been answered 200
+ * there: a workspace applied to before the mark existed, or whose mark could
+ * not be written, reads false until its next apply answered 200.
  */
 export type DirectoryWorkspace = { readonly maker?: string; readonly opened: boolean };
 
@@ -38,8 +41,9 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
       workspaces INTEGER NOT NULL CHECK (workspaces >= 0)
     ) STRICT`,
   ],
-  // The note of each workspace a person's request reaches (#420 part 3b), so
-  // removal can find every workspace it must look in.
+  // The note of each workspace a role may be bound in (#420 part 3b), written
+  // before the owner's or a held person's apply, bind or unbind reaches the
+  // core, so removal can find every workspace it must look in.
   [
     `CREATE TABLE workspaces (
       name TEXT PRIMARY KEY,
@@ -98,7 +102,7 @@ export class DirectoryObject extends DurableObject {
    * Notes the workspace `name`, made by the deployment's owner, unless it is
    * noted already, whose maker it keeps: who made a workspace is a fact, and
    * a second note changes nothing. Safe to call again, which is how a note
-   * an apply could not write is written by the next call that notes.
+   * an owner's apply could not write is written by the next call that notes.
    */
   async noteWorkspace(name: string): Promise<void> {
     checkWorkspaceName(name);

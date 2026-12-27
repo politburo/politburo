@@ -15,17 +15,23 @@ const ALICE_CALLER: Caller = { kind: "person", id: ALICE, standing: { startsTopo
 
 const WORKSPACE = "build-ws";
 
-// A directory of the test's own, which counts what it is asked: the people
-// in `asked`, and the workspaces in `askedWorkspaces`.
+// A directory of the test's own, which counts what it is asked and told: the
+// people in `asked`, the workspaces in `askedWorkspaces`, and the workspaces
+// noted in `noted`.
 function directoryOf(
   people: Readonly<Record<string, DirectoryPerson>>,
   workspaces: Readonly<Record<string, DirectoryWorkspace>> = {},
-): PeopleDirectory & { readonly asked: string[]; readonly askedWorkspaces: string[] } {
+): PeopleDirectory & { readonly asked: string[]; readonly askedWorkspaces: string[]; readonly noted: string[] } {
   const asked: string[] = [];
   const askedWorkspaces: string[] = [];
+  const noted: string[] = [];
   return {
     asked,
     askedWorkspaces,
+    noted,
+    async noteWorkspace(name) {
+      noted.push(name);
+    },
     async person(id) {
       asked.push(id);
       return Object.hasOwn(people, id) ? people[id] : undefined;
@@ -43,7 +49,11 @@ function stubError(message: string, marks: { readonly retryable?: true; readonly
 }
 
 function failingWith(error: Error): PeopleDirectory {
-  return { person: () => Promise.reject(error), workspace: () => Promise.reject(error) };
+  return {
+    person: () => Promise.reject(error),
+    workspace: () => Promise.reject(error),
+    noteWorkspace: () => Promise.reject(error),
+  };
 }
 
 // Stubs made in turn, one for each try, the last made again once they run out.
@@ -68,6 +78,7 @@ function identityMaking(make: () => PeopleDirectory, told: unknown[]): Deploymen
     deploymentSecret: SECRET,
     directory: make,
     askingAgain: (first) => told.push(first),
+    noteMissed: () => undefined,
     workspace: WORKSPACE,
   });
 }
@@ -90,6 +101,7 @@ function identityOf(given: {
     deploymentSecret,
     directory: directory === undefined ? undefined : () => directory,
     askingAgain: () => undefined,
+    noteMissed: () => undefined,
     workspace: WORKSPACE,
   });
 }
@@ -284,6 +296,7 @@ describe("the deployment's identity", () => {
       deploymentSecret: SECRET,
       directory: () => directoryOf({ [ALICE]: { generation: 1, removed: false } }),
       askingAgain: () => undefined,
+      noteMissed: () => undefined,
       workspace: WORKSPACE,
     });
 
@@ -435,5 +448,110 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
     );
     expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "bind_role"))).toEqual(ALICE_CALLER);
     expect(theirs.askedWorkspaces).toEqual([WORKSPACE]);
+  });
+});
+
+// A directory that answers as `answering` does and whose note fails with `error`.
+function noteFailingWith(answering: PeopleDirectory, error: Error): PeopleDirectory {
+  return {
+    person: (id) => answering.person(id),
+    workspace: (name) => answering.workspace(name),
+    noteWorkspace: () => Promise.reject(error),
+  };
+}
+
+function identityTelling(directory: () => PeopleDirectory, told: { again: unknown[]; missed: unknown[] }) {
+  return new DeploymentIdentity({
+    owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
+    ownerPersonId: "owner",
+    deploymentSecret: SECRET,
+    directory,
+    askingAgain: (first) => told.again.push(first),
+    noteMissed: (error) => told.missed.push(error),
+    workspace: WORKSPACE,
+  });
+}
+
+describe("the note of each workspace, written by identity before the core (#420 part 3b)", () => {
+  const people = { [ALICE]: { generation: 1, removed: false } };
+  const unsigned = `Person ${aliceToken.slice(0, -1)}${aliceToken.endsWith("A") ? "B" : "A"}`;
+
+  it("notes the workspace for the owner and for a person the directory holds on the noted routes alone", async () => {
+    for (const route of ROUTES) {
+      const directory = directoryOf(people);
+      const identity = identityWith(directory);
+
+      expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
+      expect(await identity.identify(requestWith(`Person ${aliceToken}`, route))).toMatchObject({ id: ALICE });
+
+      const noted = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) === "asks";
+      expect({ route, noted: directory.noted }).toEqual({ route, noted: noted ? [WORKSPACE, WORKSPACE] : [] });
+    }
+  });
+
+  it("reaches the directory not at all for no credential, a session's token, a token nobody signed or a person it does not hold", async () => {
+    const removed = await tokenOf(ALICE, 2);
+    for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
+      for (const authorization of [undefined, `Bearer ${aliceToken}`, unsigned, `Person ${removed}`]) {
+        const directory = directoryOf(people);
+
+        expect(await identityWith(directory).identify(requestWith(authorization, route))).toEqual(NOBODY);
+        expect({ route, authorization, noted: directory.noted }).toEqual({ route, authorization, noted: [] });
+        if (authorization !== `Person ${removed}`) {
+          expect({ asked: directory.asked, workspaces: directory.askedWorkspaces }).toEqual({
+            asked: [],
+            workspaces: [],
+          });
+        }
+      }
+    }
+  });
+
+  it("asks a new stub once more when the note is cut off by a reset, telling it first", async () => {
+    const reset = stubError("Durable Object reset because its code was updated.", { retryable: true });
+    const answering = directoryOf(people);
+    // The owner's standing takes the first stub, the note the second, and the note's second try the third.
+    const stubs = stubsInTurn([answering, noteFailingWith(answering, reset), answering]);
+    const told = { again: [] as unknown[], missed: [] as unknown[] };
+
+    expect(await identityTelling(stubs.make, told).identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).toEqual(
+      OWNER,
+    );
+    expect(answering.noted).toEqual([WORKSPACE]);
+    expect(stubs.made).toBe(3);
+    expect(told).toEqual({ again: [reset], missed: [] });
+  });
+
+  it("makes a bind or an unbind, and any call of a person's, wait when the note cannot be written, and lets the owner's apply go on, telling why", async () => {
+    const down = stubError("Durable Object reset because its code was updated.", { retryable: true });
+    const told = { again: [] as unknown[], missed: [] as unknown[] };
+    const identity = identityTelling(() => noteFailingWith(directoryOf(people), down), told);
+
+    for (const route of ["bind_role", "unbind_role"]) {
+      await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).rejects.toBeInstanceOf(
+        DirectoryUnavailable,
+      );
+    }
+    for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
+      await expect(identity.identify(requestWith(`Person ${aliceToken}`, route))).rejects.toBeInstanceOf(
+        DirectoryUnavailable,
+      );
+    }
+    expect(told.missed).toEqual([]);
+
+    expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "apply_topology"))).toEqual(OWNER);
+    expect(told.missed).toHaveLength(1);
+    expect(told.missed[0]).toBeInstanceOf(DirectoryUnavailable);
+  });
+
+  it("keeps an error in the note the platform marks neither way a fault, for the owner's apply too", async () => {
+    const fault = new Error("The directory's schema step 2 differs from the step recorded");
+    const told = { again: [] as unknown[], missed: [] as unknown[] };
+    const identity = identityTelling(() => noteFailingWith(directoryOf(people), fault), told);
+
+    for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
+      await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).rejects.toBe(fault);
+    }
+    expect(told).toEqual({ again: [], missed: [] });
   });
 });
