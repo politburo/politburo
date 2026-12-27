@@ -81,6 +81,7 @@ const VALUES = [
   "buildCharter",
   "checkEnrolmentCode",
   "checkMailboxToken",
+  "closeTheWorkspace",
   "commandId",
   "deliveryId",
   "drainEndedAnswer",
@@ -139,6 +140,7 @@ const VALUES = [
   "ok",
   "openEventStore",
   "openProjections",
+  "openTheWorkspace",
   "openWorkspace",
   "parsePlainJson",
   "parsePlainJsonObject",
@@ -184,6 +186,9 @@ const VALUES = [
   "unbindRoleRequest",
   "unreachable",
   "wakeMethod",
+  "workspaceClosedAnswer",
+  "workspaceClosingRequest",
+  "workspaceOpenedAnswer",
 ];
 
 describe("the core's entry point", () => {

@@ -25,6 +25,11 @@ import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import {
+  closedNow,
+  WORKSPACE_CLOSED,
+  type WorkspaceClosedRefusal,
+} from "../workspace-closing/workspace-closed-refusal.ts";
 
 // Who is calling over HTTP, worked out once per request before any operation
 // runs. An agent presents the token the core issued it as a bearer token; a
@@ -77,7 +82,8 @@ export type CallerRefusal =
   | CallerNotAllowed
   | SessionTokenError
   | SessionPositionDraining
-  | PersonUnknownHere;
+  | PersonUnknownHere
+  | WorkspaceClosedRefusal;
 
 /**
  * What a route does with the token of a session whose position drains:
@@ -102,7 +108,13 @@ export type ListenerCaller = MailboxTokenCaller & { readonly validUntil: Instant
  * The name of each caller rule, as the table of operations shows it, so a
  * test that walks the table knows what credential each route takes.
  */
-export type CallerName = "person" | "session" | "person_or_session" | "receiver" | "credential_in_body";
+export type CallerName =
+  | "person"
+  | "deployment_owner"
+  | "session"
+  | "person_or_session"
+  | "receiver"
+  | "credential_in_body";
 
 /**
  * How a route works out its caller from a request, and what kind it takes.
@@ -151,6 +163,25 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
 };
 
 /**
+ * The deployment's owner only, as the host's identity says of the request
+ * (#455, part 2): a person the host does not say is the owner, a host that
+ * says of no one, and an agent's request are each `caller_not_allowed`, but
+ * for a person who holds no place here, who is answered `route_unknown` as
+ * {@link PersonUnknownHere} says. The owner is never one, since they may
+ * make workspaces.
+ */
+export const DEPLOYMENT_OWNER: CallerRule<PersonCaller, CallerRefusal> = {
+  name: "deployment_owner",
+  async resolve(call) {
+    const person = await PERSON.resolve(call);
+    if (!person.ok) return person;
+    if (person.value.unknownHere === true) return err({ code: "route_unknown" });
+    const owns = await call.host.identity.ownsDeployment?.(call.request);
+    return owns === true ? ok({ caller: person.value.caller }) : err({ code: "caller_not_allowed" });
+  },
+};
+
+/**
  * A position's session only. A person the host identified is
  * `caller_not_allowed`, but for one who holds no place in this workspace,
  * who is answered as {@link PersonUnknownHere} says, since no session-only
@@ -193,6 +224,8 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     if (!claimed.ok) return sessionOf({ request, host, token, context, kind: "other", drainingSession });
     const listener = await checkListenerToken(host, { token, now: context.now });
     if (!listener.ok) return listener;
+    // After the token checks, so the answer tells only a session of this workspace that it is closed.
+    if (await closedNow(host)) return err(WORKSPACE_CLOSED);
     const link = sessionLinkOf(request);
     await heardFrom(host, {
       session: listener.value.caller,
@@ -240,7 +273,10 @@ function bearerToken(request: Request): Secret<string> | undefined {
 async function callerOf(
   call: ResolveCall,
 ): Promise<
-  Result<Resolved<PersonCaller | SessionCaller>, CallerUnidentified | SessionTokenError | SessionPositionDraining>
+  Result<
+    Resolved<PersonCaller | SessionCaller>,
+    CallerUnidentified | SessionTokenError | SessionPositionDraining | WorkspaceClosedRefusal
+  >
 > {
   const { request, host, context, drainingSession } = call;
   const token = bearerToken(request);
@@ -261,10 +297,14 @@ async function sessionOf(checked: {
   readonly context: CallContext;
   readonly kind: Contact["kind"];
   readonly drainingSession: DrainingSessionCall;
-}): Promise<Result<Resolved<SessionCaller>, SessionTokenError | SessionPositionDraining>> {
+}): Promise<Result<Resolved<SessionCaller>, SessionTokenError | SessionPositionDraining | WorkspaceClosedRefusal>> {
   const { request, host, token, context, kind, drainingSession } = checked;
   const session = await checkSessionToken(host, token);
   if (!session.ok) return session;
+  // After the token checks, so only a session of this workspace is told it
+  // is closed, and before the contact is recorded, so the refusal stores
+  // nothing: no contact, no mark and no drain's end.
+  if (await closedNow(host)) return err(WORKSPACE_CLOSED);
   const link = sessionLinkOf(request);
   await heardFrom(host, {
     session: session.value.caller,

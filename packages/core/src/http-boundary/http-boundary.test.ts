@@ -626,6 +626,9 @@ describe("refusals", () => {
       | "topology_start_unknown"
       | "topology_version_conflict"
       | "topology_version_moved"
+      | "workspace_closed"
+      | "workspace_already_closed"
+      | "workspace_already_open"
       | "topology_reapply_not_supported"
       | "topology_name_mismatch"
       | "topology_plan_stale"
@@ -683,8 +686,9 @@ describe("refusals", () => {
       | "hand_over_session_not_current"
       | "drain_end_not_owner"
     >();
-    // The five codes that mean a later session holds the position, and the one that means its position retired, and
-    // no others, tell a session to stop.
+    // The five codes that mean a later session holds the position, the one that means its position retired, and the
+    // one that means the deployment's owner closed the workspace (the owners' ruling on #455, 27 Dec 2026), and no
+    // others, tell a session to stop.
     expect(Object.entries(REFUSALS).flatMap(([code, { stop }]) => (stop === true ? [code] : []))).toEqual([
       "session_replaced",
       "session_position_retired",
@@ -692,6 +696,7 @@ describe("refusals", () => {
       "message_sender_not_current",
       "charter_session_not_current",
       "mailbox_session_not_current",
+      "workspace_closed",
     ]);
   });
 });

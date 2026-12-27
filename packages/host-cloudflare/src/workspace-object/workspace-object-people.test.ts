@@ -39,6 +39,10 @@ const TAKES_PERSON: Readonly<Record<OperationName, "takes_person" | "takes_no_pe
   list_positions: "takes_person",
   hand_over: "takes_no_person",
   end_drain: "takes_person",
+  // The deployment owner's rule reads a person, but serves the owner token
+  // alone: a person token, even a current one, is refused (#455, part 2).
+  close_workspace: "takes_no_person",
+  open_workspace: "takes_no_person",
 };
 
 const PERSON_ROUTES = Object.entries(TAKES_PERSON)
@@ -368,6 +372,17 @@ describe("a person token through the Worker", () => {
       status: 401,
       body: { error: { code: "caller_unidentified" } },
     });
+  });
+
+  it("is not closed or opened into being by the owner, so a mistyped name closes nothing (#455, part 2)", async () => {
+    const workspace = "people-no-directory-closing";
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) => {
+      Object.defineProperty(instance, "env", { value: { ...env, DIRECTORY: undefined } });
+    });
+
+    expect(await answer(`/w/${workspace}/v1/close_workspace`, OWNER, { commandId: "close" })).toEqual(ROUTE_UNKNOWN);
+    expect(await answer(`/w/${workspace}/v1/open_workspace`, OWNER, { commandId: "open" })).toEqual(ROUTE_UNKNOWN);
+    expect(await tablesOf(workspace)).toEqual([]);
   });
 });
 

@@ -227,6 +227,12 @@ export {
   type TopologyPlanAnswer,
   topologyPlanAnswer,
   unbindRoleRequest,
+  type WorkspaceClosedAnswer,
+  type WorkspaceClosingRequest,
+  type WorkspaceOpenedAnswer,
+  workspaceClosedAnswer,
+  workspaceClosingRequest,
+  workspaceOpenedAnswer,
 } from "./http-operations/http-operations.ts";
 export {
   CHARTER_CHANGED,
@@ -595,3 +601,10 @@ export { TELL_AFTER } from "./unattended/unattended.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
 export { noWake, type Wake } from "./wake/wake.ts";
 export { openWorkspace, topologyApplied } from "./workspace/workspace.ts";
+export type { WorkspaceClosingError } from "./workspace-closing/workspace-closing.ts";
+export {
+  closeTheWorkspace,
+  openTheWorkspace,
+  type WorkspaceClosedAt,
+  type WorkspaceOpenedAt,
+} from "./workspace-closing/workspace-closing-operations.ts";

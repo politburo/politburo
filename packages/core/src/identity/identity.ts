@@ -80,4 +80,14 @@ export function isPersonId(id: string): boolean {
  */
 export interface Identity {
   identify(request: Request): Promise<Caller>;
+  /**
+   * Whether the request comes from the deployment's owner, by the credential
+   * only that owner holds, such as the owner token (#455, part 2). Asked
+   * only of a request {@link identify} gave a person for, and only on the
+   * routes that close and open a workspace, which no one else may call. A
+   * host with no deployment owner leaves it out, and nobody closes or opens
+   * a workspace there. It throws, as `identify` does, when the host cannot
+   * check.
+   */
+  ownsDeployment?(request: Request): Promise<boolean>;
 }

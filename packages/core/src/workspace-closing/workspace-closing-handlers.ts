@@ -12,8 +12,8 @@ import {
 // Each handler is thin: it declares the workspace's one stream, loads it and
 // asks it to decide, and writes the index of whether the workspace is closed
 // in the command's transaction, from the stream as the command left it.
-// Nothing calls them yet: the routes for the deployment owner's token come
-// with the second part of #455.
+// The routes `close_workspace` and `open_workspace` call them, through
+// `workspace-closing-operations.ts`, for the deployment owner's token alone.
 
 const THE_WORKSPACE: DeclaredStreams = { reads: [WorkspaceClosing.stream()], writes: [WorkspaceClosing.stream()] };
 

@@ -58,6 +58,8 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   plan_topology: "planTopology",
   hand_over: "handOver",
   end_drain: "endDrain",
+  close_workspace: "closeTheWorkspace",
+  open_workspace: "openTheWorkspace",
 };
 
 /**
@@ -176,6 +178,8 @@ describe("every route in the table", () => {
   beforeEach(async () => {
     world = httpWorld();
     world.host.identity.signIn("ada-credential", "ada");
+    world.host.identity.signIn("owner-credential", "olu");
+    world.host.identity.ownDeployment("owner-credential");
     const ada = { person: "ada-credential" };
     const applied = appliedTopologyAnswer.parse(
       resultOf(
@@ -195,6 +199,7 @@ describe("every route in the table", () => {
     );
     credential = {
       person: ada,
+      deployment_owner: { person: "owner-credential" },
       session: { authorization: `Bearer ${token}` },
       person_or_session: ada,
       receiver: ada,

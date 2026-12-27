@@ -4,6 +4,7 @@ import {
   type CallContext,
   DUE_RETRY,
   type Host,
+  type Identity,
   instant,
   noProviders,
   openWorkspace,
@@ -226,10 +227,12 @@ export class WorkspaceObject extends DurableObject {
   // only the owner's apply reaches it: every other request is unknown here,
   // the owner's on any other route included. Where it has none, a workspace
   // is there once its database holds a table, as before there was one, and
-  // until then only the owner's request reaches it, on any route.
+  // until then only the owner's request reaches it, on any route but a
+  // close or an open, so a mistyped name is not closed into being (#455).
   async #topology(request: Request, route: string | undefined): Promise<NotedTopology | "unknown_here"> {
     if (this.env.DIRECTORY === undefined) {
       if (await this.#opened()) return "none";
+      if (route === "close_workspace" || route === "open_workspace") return "unknown_here";
       return (await this.#owner().identify(request)).kind === "person" ? "none" : "unknown_here";
     }
     if (await topologyApplied(this.storage)) return "applied";
@@ -292,6 +295,18 @@ export class WorkspaceObject extends DurableObject {
     return new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID });
   }
 
+  // The deployment's identity, with the one question it does not answer:
+  // whether the request is the deployment owner's, by the owner token alone,
+  // which only the routes that close and open a workspace ask (#455, part 2).
+  // A person token #420 issued, even to the owner's person id, is not the
+  // owner token, so it is no.
+  #identityFor(deployment: DeploymentIdentity): Identity {
+    return {
+      identify: (request) => deployment.identify(request),
+      ownsDeployment: async (request) => (await this.#owner().identify(request)).kind === "person",
+    };
+  }
+
   // Made for each request from the deployment's settings, which hold nothing
   // of the workspace: the same on every request, and lost with nothing when
   // the object is evicted.
@@ -302,22 +317,24 @@ export class WorkspaceObject extends DurableObject {
       wake: this.#wake,
       notify: this.holds,
       tellPeople: this.#tellPeople(workspace),
-      identity: new DeploymentIdentity({
-        owner: this.#owner(),
-        ownerPersonId: this.env.OWNER_PERSON_ID,
-        deploymentSecret: secretOf(DEPLOYMENT_SECRET),
-        directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
-        askingAgain: (first) => this.#askingAgain(first),
-        noteMissed: (error) =>
-          logNotice({
-            where: "the workspace object",
-            what: "the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
-            error,
-            ending: "plain",
-          }),
-        workspace,
-        topology,
-      }),
+      identity: this.#identityFor(
+        new DeploymentIdentity({
+          owner: this.#owner(),
+          ownerPersonId: this.env.OWNER_PERSON_ID,
+          deploymentSecret: secretOf(DEPLOYMENT_SECRET),
+          directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+          askingAgain: (first) => this.#askingAgain(first),
+          noteMissed: (error) =>
+            logNotice({
+              where: "the workspace object",
+              what: "the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
+              error,
+              ending: "plain",
+            }),
+          workspace,
+          topology,
+        }),
+      ),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,
       providers: noProviders,
