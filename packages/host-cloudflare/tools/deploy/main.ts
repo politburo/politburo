@@ -12,8 +12,8 @@ import { runWrangler } from "./run-wrangler.ts";
 // whose version is the one deployed. Wrangler is the package's one
 // dependency, found as Node finds a dependency of the package, from its own
 // folder, and never by the PATH: a global install puts no Wrangler of the
-// package's on it, and the PATH may hold another, not the one the shrinkwrap
-// locks.
+// package's on it, and the PATH may hold another, not the one the package
+// pins.
 
 function packageFolder(): string {
   let folder = import.meta.dirname;

@@ -46,6 +46,8 @@ type Call = {
   readonly show: boolean;
   readonly kept: boolean;
   readonly token: boolean;
+  /** What the command had printed to standard output when it made the call. */
+  readonly printed: readonly string[];
 };
 
 /** Wrangler's answer as a test gives it: its standard output is the whole of `out` unless it says otherwise. */
@@ -118,6 +120,7 @@ async function run(options: {
         show,
         kept: existsSync(join(at.home, name, "deployment.json")),
         token: existsSync(join(at.home, name, "owner-token")),
+        printed: [...out],
       });
       const given = await answer(args);
       const run: WranglerRun = { code: given.code, out: given.out, stdout: given.stdout ?? given.out };
@@ -142,6 +145,19 @@ async function run(options: {
 const words = (call: Call) => call.args.slice(0, 2).join(" ");
 
 describe("the deploy command's first run", () => {
+  it("says what it is deploying before it first calls Wrangler, and not before a refusal of its own", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team"] });
+    const first =
+      "Deploying @politburo/host-cloudflare 1.2.0 as my-team: Wrangler is asked for the Worker's secrets first.";
+    expect(result.calls[0]?.printed).toEqual([first]);
+    expect(result.out[0]).toBe(first);
+    const refused = await run({
+      args: ["deploy", "--name", "my-team", "--owner-token-file", join(scratch, "none", "t")],
+    });
+    expect(refused.code).toBe(1);
+    expect(refused.out).toEqual([]);
+  });
+
   it("writes the file, deploys, and sets each secret from standard input, in that order", async () => {
     const result = await run({ args: ["deploy", "--name", "my-team"] });
     expect(result.code, result.err.join("\n")).toBe(0);
@@ -279,7 +295,7 @@ describe("the deploy command's first run", () => {
 
   it("says, without a domain, that moving the address later means reporting in again", async () => {
     const result = await run({ args: ["deploy", "--name", "my-team"] });
-    expect(result.out[0]).toContain("every session reports in again");
+    expect(result.out[1]).toContain("every session reports in again");
   });
 
   it("refuses a Worker of that name it keeps nothing of, and writes nothing", async () => {
@@ -1184,6 +1200,11 @@ describe("a dry run", () => {
     expect(result.code, result.err.join("\n")).toBe(0);
     expect(result.calls).toHaveLength(1);
     expect(result.calls[0]?.args.slice(0, 3)).toEqual(["deploy", "--dry-run", "--config"]);
+    // Its first line comes before Wrangler starts, and its last once Wrangler has built the Worker.
+    expect(result.calls[0]?.printed).toEqual([
+      "Building @politburo/host-cloudflare 1.2.0 as my-team with Wrangler, without deploying it.",
+    ]);
+    expect(result.out.at(-1)).toBe("Built @politburo/host-cloudflare 1.2.0 as my-team, without deploying it.");
     expect(existsSync(result.at.home)).toBe(false);
   });
 });

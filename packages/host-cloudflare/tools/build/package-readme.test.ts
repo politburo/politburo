@@ -3,11 +3,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // The readme the package ships tells a reader to run Wrangler at the version
-// the package pins. Through `npx --package @politburo/host-cloudflare wrangler`
-// a package from the registry ends "wrangler: not found" for a reader with no
-// Wrangler of their own, since the shrinkwrap keeps Wrangler where npx does
-// not look, so the page names `wrangler@<version>`. This keeps that version
-// the one the package declares, so the two move together.
+// the package pins, as `wrangler@<version>`, which fetches Wrangler alone and
+// runs the one the package was tested with, whatever Wrangler the reader has.
+// This keeps that version the one the package declares, so the two move
+// together.
 
 const BUILD = import.meta.dirname;
 const readme = readFileSync(join(BUILD, "package-readme.md"), "utf8");
