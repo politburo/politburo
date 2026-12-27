@@ -120,6 +120,7 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
   const { server, credential } = owner.value;
 
   const commandId = given.value ?? io.newCommandId();
+  const where = { workspace: server.workspace, ...(values.url === undefined ? {} : { url: server.base }) };
   const result = await callRetrying(
     { server, operation: "add_person", body: { name, commandId }, credential, answer: added },
     io.sleep,
@@ -130,22 +131,19 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
       failure: result,
       caller: "person",
       sentences: PEOPLE_SENTENCES,
+      // Named as this run was given it, which a name the core accepts prints
+      // as it is, so the command runs as printed whatever the shell's
+      // POLITBURO_WORKSPACE and POLITBURO_URL name.
       sameId: {
         commandId,
-        sentence: `The person may have been added: run politburo person add again with the same name and --command-id ${commandId}, which gives back that person if they were, since a run without it adds a second person.`,
+        sentence: `The person may have been added: run ${addAgainCommand({ cli: io.cli, name, commandId, ...where })}, which gives back that person if they were, since a run without the same --command-id adds a second person.`,
       },
     });
   }
   const person = result.value;
   // The command that shows the token again, under the name the directory
   // keeps, which a retry must send, and naming where this run reached.
-  const again = addAgainCommand({
-    cli: io.cli,
-    name: person.name,
-    commandId,
-    workspace: server.workspace,
-    ...(values.url === undefined ? {} : { url: server.base }),
-  });
+  const again = addAgainCommand({ cli: io.cli, name: person.name, commandId, ...where });
   // A used --command-id gives back the person it added; one added by another
   // name may be another person, whose token must not be handed to this one,
   // or the same one typed another way, who needs the name first given.
@@ -224,6 +222,12 @@ async function renewPerson(io: PrintingIo, args: readonly string[]): Promise<Exi
   const owner = await openOwner(io, values);
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
   const { server, credential } = owner.value;
+  // Run in the owner's shell, where POLITBURO_WORKSPACE and POLITBURO_URL may
+  // name others, so it names the workspace this run used and, where it was
+  // given one, the server it reached, as person add's command does. Built
+  // before the call, since a lost answer needs it too.
+  const url = values.url === undefined ? "" : ` --url ${shellWord(server.base)}`;
+  const again = `${io.cli} person renew --command-id ${shellWord(commandId)} --workspace ${shellWord(server.workspace)}${url} ${request.data.person}`;
 
   const result = await callRetrying(
     { server, operation: "renew_person", body: request.data, credential, answer: renewed },
@@ -240,16 +244,11 @@ async function renewPerson(io: PrintingIo, args: readonly string[]): Promise<Exi
       // gives back the token a lost renewal made.
       sameId: {
         commandId,
-        sentence: `The token may have been renewed, which ends every earlier one of theirs: run politburo person renew --command-id ${commandId} ${request.data.person} to see the new one if it was, since a run without it renews again.`,
+        sentence: `The token may have been renewed, which ends every earlier one of theirs: run ${again} to see the new one if it was, since a run without the same --command-id renews again.`,
       },
     });
   }
   const renewal = result.value;
-  // Run in the owner's shell, where POLITBURO_WORKSPACE and POLITBURO_URL may
-  // name others, so it names the workspace this run used and, where it was
-  // given one, the server it reached, as person add's command does.
-  const url = values.url === undefined ? "" : ` --url ${shellWord(server.base)}`;
-  const again = `${io.cli} person renew --command-id ${shellWord(commandId)} --workspace ${shellWord(server.workspace)}${url} ${renewal.person}`;
   const line = json
     ? `${visibleJson({ ...renewal, token: renewal.token.reveal(), server: server.base, workspace: server.workspace, commandId })}\n`
     : renewedText({ person: renewal, server, again });

@@ -292,12 +292,14 @@ export class DirectoryObject extends DurableObject {
 
   /**
    * Marks the person `id` removed and raises their generation, so that from
-   * then on no token of theirs reads as them, whether the host reads the
-   * mark or the generation, and no topology counts them as an owner (#462
-   * part 4), and answers them as `person list` shows them; absent for an id
-   * the directory never gave, which changes nothing. Marking one removed
-   * already changes nothing, the generation included, so a removal cut off
-   * and sent again finds them as it left them.
+   * then on no token of theirs reads as them and no topology counts them as
+   * an owner (#462 part 4), and answers them as `person list` shows them;
+   * absent for an id the directory never gave, which changes nothing.
+   * Marking one removed already changes nothing, the generation included,
+   * so a removal cut off and sent again finds them as it left them. The mark
+   * is what refuses a removed person: one removed before removal raised the
+   * generation (#462 part 3) keeps the generation they had, and removing
+   * them again skips them, so for them only the mark holds.
    */
   async removePerson(id: string): Promise<ListedPerson | undefined> {
     return this.#open(async (tx) => {
@@ -349,7 +351,6 @@ export class DirectoryObject extends DurableObject {
     });
   }
 
-  // Brings the schema up to date in the same transaction as the work.
   /**
    * Raises the person's generation by one and gives the new one: every token
    * signed at an earlier generation then reads as nobody. Renewal and removal
@@ -364,6 +365,7 @@ export class DirectoryObject extends DurableObject {
     return generation;
   }
 
+  // Brings the schema up to date in the same transaction as the work.
   async #open<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
     return this.storage.transaction(async (tx) => {
       await tx.exec(
