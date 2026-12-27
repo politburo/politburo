@@ -40,6 +40,15 @@ export type Io = {
   /** Whether standard input is a terminal, which a person would have to end by hand. */
   readonly stdinIsTerminal: boolean;
   /**
+   * Asks a person at the terminal one question, on standard error, and gives
+   * the line they answer, or `undefined` when standard input ends or they
+   * interrupt first. Only a command that must be confirmed calls it, and only
+   * while `stdinIsTerminal`; where it is absent, as in a test that gives none
+   * or where standard error, which shows the question, is no terminal, the
+   * command takes the terminal for one it cannot ask.
+   */
+  readonly ask?: (question: string) => Promise<string | undefined>;
+  /**
    * Writes to standard output and returns at once. A command that also prints
    * through `print` must write nothing here: the entry point listens for the
    * stream's errors from the first `print` on, so text lost here would then be

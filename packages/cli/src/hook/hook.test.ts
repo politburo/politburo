@@ -1092,6 +1092,44 @@ describe("hook tool-use", () => {
     });
   });
 
+  // The one stop that ends: once the workspace is open, `join --again` takes the position back as this session (#455).
+  it("tells a session whose workspace is closed to stop while it is, and that join --again takes it back once open", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const quiet: Pick<Io, "stderr"> = {
+      stderr: (text) => {
+        throw new Error(`Nothing should be told: ${text}`);
+      },
+    };
+    await keepStopTold(quiet, {
+      home,
+      session: await sessionIn(home, position),
+      code: "workspace_closed",
+      json: false,
+    });
+
+    const told = await toolUse(home);
+    const started = await sessionStart(home);
+
+    const reason = `the deployment's owner closed the workspace of position ${nameOf(position)}, so no session works in it until they open it again`;
+    const again = `\`${CLI} join --again --position ${position}\``;
+    expect(told).toEqual({
+      exit: HOOK_TELLS_AGENT,
+      stdout: "",
+      stderr: `politburo: this session must stop (workspace_closed): ${reason}. Stop working as position ${nameOf(position)} while it is closed: send and ack nothing more as it, and do not arm its listener. A person will say when it is open again: then run ${again}.\n`,
+      calls: 0,
+      started: [],
+    });
+    expect(started).toEqual({
+      exit: EXIT.ok,
+      stdout: `Politburo: this session must stop (workspace_closed): ${reason}.\nStop working as position ${nameOf(position)} while it is closed: send and ack nothing more as it, do not arm its listener, and do not run its commands again. The closing itself takes nothing away. A person will say when it is open again: then run ${again}, which takes the position back as this session.\n`,
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
+  });
+
   it("tells the agent, with exit 2 after every tool call, a stop the heartbeat it started learned, and starts no more", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");
@@ -4271,6 +4309,104 @@ describe("a home that keeps several positions, none named", () => {
     const started = await start(home, "session-a");
 
     expect([started.exit, started.stdout]).toEqual([EXIT.ok, `${retiredLine(tester.position, ...held)}${joinedLine}`]);
+  });
+
+  it("never tells a session to join --again as a position another session took before the closing stopped it (#455)", async () => {
+    const { enrol } = await workspace(TRIO);
+    const home = join(root, "trio");
+    const joined: { readonly position: string; readonly stdout: string }[] = [];
+    for (const key of ["payments/lead", "payments/worker", "payments/tester"]) {
+      const each = await enrol(key, home);
+      expect((await toolUseAs(home, bashCall("session-a", each.stdout))).exit).toBe(EXIT.ok);
+      joined.push(each);
+      now += 1_000;
+    }
+    const tester = joined[2];
+    if (tester === undefined) throw new Error("Three positions");
+    const again = await cli(home, ["join", "--again", "--position", tester.position]);
+    expect((await toolUseAs(home, bashCall("session-b", again.stdout))).exit).toBe(EXIT.ok);
+    const before = await start(home, "session-a");
+    // The closing reaches session B, which holds the position now, and its stop is kept for that session.
+    const state = JSON.parse(readFileSync(join(home, "sessions", "acme", `${tester.position}.json`), "utf8"));
+    writeFileSync(
+      join(home, "sessions", "acme", `${tester.position}.stop.json`),
+      `${JSON.stringify({ format: state.format, server: state.server, workspace: state.workspace, position: state.position, generation: state.generation, code: "workspace_closed" })}\n`,
+    );
+
+    const started = await start(home, "session-a");
+
+    const binding = join(home, "sessions", "acme", `${tester.position}.binding-${state.generation}.json`);
+    expect(JSON.parse(readFileSync(binding, "utf8")).session).toBe("session-b");
+    expect(before.stdout).toContain(tester.position);
+    expect(started.exit).toBe(EXIT.ok);
+    expect(started.stdout).not.toContain("closed the workspace");
+    expect(started.stdout).not.toContain(`join --again --position ${tester.position}`);
+    expect(started.stdout).toBe(before.stdout);
+  });
+
+  it("tells a session that holds several positions and lost one the closing stopped to come back with join --again, not that it was replaced (#455)", async () => {
+    const { enrol } = await workspace(TRIO);
+    const home = join(root, "trio");
+    const joined: { readonly position: string; readonly stdout: string }[] = [];
+    for (const key of ["payments/lead", "payments/worker", "payments/tester"]) {
+      const each = await enrol(key, home);
+      expect((await toolUseAs(home, bashCall("session-a", each.stdout))).exit).toBe(EXIT.ok);
+      joined.push(each);
+      now += 1_000;
+    }
+    const [lead, worker, tester] = joined;
+    if (lead === undefined || worker === undefined || tester === undefined) throw new Error("Three positions");
+    await enrol("payments/tester", join(root, "later-tester"));
+    expect((await cli(home, ["heartbeat", "--position", tester.position])).exit).toBe(EXIT.stop);
+    const stopFile = join(home, "sessions", "acme", `${tester.position}.stop.json`);
+    writeFileSync(
+      stopFile,
+      `${JSON.stringify({ ...JSON.parse(readFileSync(stopFile, "utf8")), code: "workspace_closed" })}\n`,
+    );
+
+    const closedLine = `politburo: position ${tester.position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${CLI} join --again --position ${tester.position}, which comes back as it, with its mail.\n`;
+    const started = await start(home, "session-a");
+
+    expect(started.exit).toBe(EXIT.ok);
+    expect(started.stdout.slice(0, closedLine.length)).toBe(closedLine);
+    expect(started.stdout).not.toContain("replaced");
+  });
+
+  it("calls no position closed that join --again took back once the workspace opened (the second review of PR #468)", async () => {
+    const { enrol } = await workspace(TRIO);
+    const home = join(root, "trio");
+    const joined: { readonly position: string; readonly stdout: string }[] = [];
+    for (const key of ["payments/lead", "payments/worker", "payments/tester"]) {
+      const each = await enrol(key, home);
+      expect((await toolUseAs(home, bashCall("session-a", each.stdout))).exit).toBe(EXIT.ok);
+      joined.push(each);
+      now += 1_000;
+    }
+    const [lead, worker, tester] = joined;
+    if (lead === undefined || worker === undefined || tester === undefined) throw new Error("Three positions");
+    // The closing stopped all three; the server here was never closed, so it answers as one opened again.
+    for (const { position } of joined) {
+      const state = JSON.parse(readFileSync(join(home, "sessions", "acme", `${position}.json`), "utf8"));
+      writeFileSync(
+        join(home, "sessions", "acme", `${position}.stop.json`),
+        `${JSON.stringify({ format: state.format, server: state.server, workspace: state.workspace, position, generation: state.generation, code: "workspace_closed" })}\n`,
+      );
+    }
+    const again = await cli(home, ["join", "--again", "--position", lead.position]);
+    expect(again.exit).toBe(EXIT.ok);
+    await toolUseAs(home, bashCall("session-a", again.stdout));
+    now += 1_000;
+
+    const after = await toolUseAs(home, bashCall("session-a", "anything"));
+
+    // The whole of what the agent is told, so a false sentence in any words fails: a line for each position still
+    // closed, ending at its head, and none for the one taken back.
+    const closedLine = (position: string): string =>
+      `politburo: position ${position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${CLI} join --again --position ${position}, which comes back as it, with its mail.`;
+    expect([after.exit, after.stdout]).toEqual([HOOK_TELLS_AGENT, ""]);
+    expect(after.stderr.split("\n").sort()).toEqual(
+      ["", closedLine(worker.position), closedLine(tester.position)].sort(),
+    );
   });
 
   it("tells a session that lost one position that its listener for the other is gone, and still names that one as held (#255)", async () => {

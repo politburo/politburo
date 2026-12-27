@@ -8,6 +8,7 @@ import {
   REPORT_IN_AGAIN,
   REPORT_IN_SENTENCES,
   reportInAgainAs,
+  WORKSPACE_SENTENCES,
 } from "./refusal.ts";
 
 const AGAIN =
@@ -42,7 +43,13 @@ describe("the advice to report in again", () => {
 
 describe("the commands a sentence names, in the form the CLI was run (#373)", () => {
   const NPX = "npx -y @politburo/cli@1.2.3";
-  const TABLES = { REFUSAL_SENTENCES, PERSON_SENTENCES, REPORT_IN_SENTENCES, ISSUE_CODE_SENTENCES };
+  const TABLES = {
+    REFUSAL_SENTENCES,
+    PERSON_SENTENCES,
+    REPORT_IN_SENTENCES,
+    ISSUE_CODE_SENTENCES,
+    WORKSPACE_SENTENCES,
+  };
   const every = Object.entries(TABLES).flatMap(([table, sentences]) =>
     Object.entries(sentences).map(([code, sentence]) => ({ at: `${table}.${code}`, sentence })),
   );
@@ -124,10 +131,9 @@ describe("the sentence for a send refused at a limit", () => {
 });
 
 describe("the sentences for a closed workspace (#455)", () => {
-  // Each says only what holds for every client (the owners on PR #464): how a
-  // session comes back depends on its CLI, which part 3's `workspace open`
-  // will tell the owner, and a drain whose limit passed while closed still
-  // ends at the opening, so neither says a position or its mail is kept.
+  // Neither names a code or an invite: the closing takes nothing away, and a
+  // drain whose limit passed while closed still ends at the opening, so
+  // neither says a position or its mail is kept (the owners on PR #464).
   it.each([
     ["a session's call", REFUSAL_SENTENCES.workspace_closed],
     ["a report-in", REPORT_IN_SENTENCES.workspace_closed],
@@ -135,5 +141,15 @@ describe("the sentences for a closed workspace (#455)", () => {
     expect(sentence).toMatch(/the closing itself takes nothing away/i);
     expect(sentence).toContain("Do not run this again while it is closed.");
     expect(sentence).not.toMatch(/code|invite|kept/);
+  });
+
+  it("tells a session that a person says when to go on, and that join --again takes its position back", () => {
+    expect(REFUSAL_SENTENCES.workspace_closed).toContain(
+      "A person will say when it is open again: then run `politburo join --again`, with this session's `--position`",
+    );
+  });
+
+  it("names no join --again for a report-in, which holds no position to take back", () => {
+    expect(REPORT_IN_SENTENCES.workspace_closed).not.toContain("join --again");
   });
 });

@@ -47,6 +47,9 @@ type PersonOperation =
   | "unbind_role"
   | "list_positions"
   | "end_drain"
+  | "close_workspace"
+  | "open_workspace"
+  | "workspace_positions"
   | PersonMailOperation;
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
@@ -248,8 +251,13 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   role_invite_no_position:
     "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
+  workspace_already_closed:
+    "The workspace is closed already, so this changed nothing: `politburo workspace open` opens it again.",
+  workspace_already_open: "The workspace is open already, so this changed nothing.",
+  // The words of this CLI, which can end the stop: an earlier one cannot, and the server's own words say only
+  // what is true for every client (#455, the owners on PR #464).
   workspace_closed:
-    "The deployment's owner has closed this workspace, so no session works in it until they open it again. The closing itself takes nothing away. Do not run this again while it is closed.",
+    "The deployment's owner has closed this workspace, so no session works in it until they open it again. The closing itself takes nothing away. Do not run this again while it is closed. A person will say when it is open again: then run `politburo join --again`, with this session's `--position`, which takes the position back as this session.",
 };
 
 /** Who a command acts as: a session with its token, or a person with the owner token. */
@@ -344,6 +352,17 @@ export const REPORT_IN_SENTENCES: OwnSentences<"report_in", "position_draining" 
     "The deployment's owner has closed this workspace, so no session reports in to it until they open it again. This call redeemed nothing, and the closing itself takes nothing away. Do not run this again while it is closed.",
   position_draining:
     "The position this code or invite names is draining, since an apply no longer holds it: its session is handing over, and no other session can take it. Once the drain ends the position is retired, so a code for it never reports in: ask an owner of the topology which position to take now.",
+};
+
+/**
+ * What `workspace close` and `workspace open` say to a person who is not the
+ * deployment's owner, a topology's owner the likeliest, whom the routes refuse
+ * as a caller they do not take: no bug, and no version to check (the second
+ * review of PR #468).
+ */
+export const WORKSPACE_SENTENCES: OwnSentences<"close_workspace" | "open_workspace", "caller_not_allowed"> = {
+  caller_not_allowed:
+    "Only the deployment's owner closes or opens a workspace, with the deployment's owner token: a topology's owner, or any other person, cannot. Ask the deployment's owner to do it.",
 };
 
 /** What `issue-code` says of a position that drains. */

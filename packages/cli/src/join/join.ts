@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { type ParseArgsConfig, parseArgs } from "node:util";
-import { Secret } from "@politburo/core";
+import { heartbeatAnswer, Secret, unreachable } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
+import { call } from "../client/client.ts";
 import { ENV, linked, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
 import { claimLine, dropClaim, readEveryReturn, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { failUsage } from "../failure/failure.ts";
+import { failCall, failUsage } from "../failure/failure.ts";
 import { HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
 import {
   atWorkParagraph,
@@ -19,15 +20,16 @@ import {
   sessionCommand,
   sharedHomeLine,
   standingInstructions,
+  WORKSPACE_CLOSED,
 } from "../hook/standing-instructions.ts";
 import { INVITE_VERSION, type Invite, parseInvite } from "../invite/invite.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
-import { joinedHomeKept, openSession } from "../mail/session.ts";
+import { joinedHomeKept, openSession, type Session } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
 import { BINDING_CLAIM_LIFETIME_MS, claimWaits, keepBindingClaim, readBinding } from "../state/kept-binding.ts";
 import { charterText, readCharters } from "../state/kept-charter.ts";
-import { isFileSystemError, readStop } from "../state/kept-heartbeat.ts";
+import { dropStop, isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
@@ -40,7 +42,8 @@ import { visibleLine } from "../visible/visible.ts";
 // charter, and how to print all of it again, since a session that joined
 // without the kit's hooks is told nothing on its own after a compaction or a
 // restart. `join --again` is that reprint, from what was kept, without a
-// call. Nothing it prints holds the invite or any part of it, nor a token.
+// call but where this home kept the stop of a closed workspace, when it asks
+// the server once whether the workspace is open again (#455). Nothing it prints holds the invite or any part of it, nor a token.
 // Every command it prints names the session's position, since several
 // sessions of one workspace can be kept in one home, and a command that names
 // none would then not know which to act as.
@@ -287,7 +290,8 @@ function differs(name: string, what: string): string {
  * `join --again`: what join printed, from the state kept, for after a
  * compaction, a restart or a cleared context. It keeps a binding claim, as
  * join does, so the tool-use hook after it binds the position to the session
- * that ran it, with no call to the server and no new generation: a session
+ * that ran it, with no call to the server (but a heartbeat for a session
+ * whose workspace was closed, as askOpened says) and no new generation: a session
  * whose person cleared its context, or started another in the same folder,
  * takes its position back without a new invite (25 Dec 2026, #380). It takes
  * nothing from a session at work: a binding whose listener runs on this
@@ -313,6 +317,10 @@ async function printAgain(
   const session = await openSession(io, { position: given.position });
   if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
   const { server, home, state } = session.value;
+  if ((await readStop(home, state))?.code === WORKSPACE_CLOSED) {
+    const asked = await askOpened(io, session.value);
+    if (asked !== "asked") return asked;
+  }
   const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
   if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
   if (!given.take && (await listenerRuns(io, home, state))) {
@@ -350,6 +358,50 @@ async function printAgain(
 }
 
 /**
+ * For a session whose workspace was closed: asks the server once whether it
+ * is open again, by a heartbeat, which changes nothing but when the session
+ * was last heard from. Answered, the stop is taken away, and `join --again`
+ * goes on as for any session, binding the position to this one as itself,
+ * with its token, its cursor and its mail, since the opening unbinds nothing
+ * (#455, the owners on PR #464). Told a stop, it is kept, the closing's again
+ * or a later session's, and printed as the server said it, whether or not it
+ * could be kept. A stop that cannot be taken away ends with 4. Any other failure
+ * is said as the call's, and the stop stays kept, since whether the workspace
+ * is open is not known.
+ */
+async function askOpened(io: PrintingIo, session: Session): Promise<"asked" | ExitCode> {
+  const { server, credential, home, state } = session;
+  const result = await call({ server, operation: "heartbeat", body: {}, credential, answer: heartbeatAnswer });
+  switch (result.kind) {
+    case "ok":
+      try {
+        await dropStop({ home, session: state, code: WORKSPACE_CLOSED });
+      } catch (error) {
+        if (!isFileSystemError(error)) throw error;
+        // Kept, the stop would print the closing's lines again, though the server has just answered.
+        io.stderr(
+          `politburo: the workspace is open again, but the stop kept for its closing could not be taken away from ${stopFile(home, state)} (${errorCode(error)}), so it is still kept and this session's hooks still say the workspace is closed: remove it and run this again.\n`,
+        );
+        return EXIT.fault;
+      }
+      return "asked";
+    case "stop":
+      await keepStopTold(io, { home, session: state, code: result.code, json: false });
+      // The server's word, not the file's: a stop that could not be kept leaves the closing's on disk.
+      return printAnswer(io, {
+        text: [...replacedLines({ code: result.code, named: state, cli: io.cli }), ""].join("\n"),
+        json: false,
+      });
+    case "refused":
+    case "fault":
+    case "network":
+      return failCall(io, { json: false, failure: result, caller: "session" });
+    default:
+      return unreachable(result);
+  }
+}
+
+/**
  * What join prints, in order: the server's origin, the position with its
  * team and role, the listener to arm, the standing instructions, the mail
  * waiting at report-in, the charter or the line to read it, and the command
@@ -372,7 +424,7 @@ async function joinedText(
   const again = `After a compaction or a restart, run \`${command("join --again")}\` to print all of this again, or \`${command(`join --again --${TAKE}`)}\` while a monitor this session armed for the position still runs.\n`;
   const stop = await readStop(home, state);
   if (stop !== undefined) {
-    return [...replacedLines(stop.code, state), ""].join("\n");
+    return [...replacedLines({ code: stop.code, named: state, cli }), ""].join("\n");
   }
   const before = [
     visibleLine(

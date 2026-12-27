@@ -131,7 +131,7 @@ export function failCall(
       io.stderr(
         json
           ? `${JSON.stringify({ ...timed, error: { code: failure.code, stop: true, ...printed } })}\n`
-          : `${start}this session must stop (${failure.code}): ${stopSentence(failure.code, given.sentences)}\n`,
+          : `${start}this session must stop (${failure.code}): ${inCommandForm(stopSentence(failure.code, given.sentences), io.cli)}\n`,
       );
       return EXIT.stop;
     case "fault":

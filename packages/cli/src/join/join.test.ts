@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -2469,3 +2470,159 @@ function withoutClaim(stdout: string): string {
   );
   return rest.join("\n");
 }
+
+// The deployment's owner closes the workspace a session works in, and opens it
+// again: the session's stop is one of its own, which `join --again` ends once
+// a call succeeds, so the session comes back as itself, with its mail and no
+// new code (#455, the owners on PR #464).
+describe("join --again after the workspace was closed (#455)", () => {
+  const OWNER = { person: "owner-credential" } as const;
+  const stopFile = (position: string): string => join(home, "sessions", "acme", `${position}.stop.json`);
+
+  async function closedWorkspace() {
+    const made = await workspaceWithTopology();
+    const lead = made.positionOf("payments/lead");
+    expect((await cli(["join", await made.invite("payments/lead")])).exit).toBe(EXIT.ok);
+    made.world.host.identity.signIn(OWNER.person, "olu");
+    made.world.host.identity.ownDeployment(OWNER.person);
+    expect((await made.world.post("close_workspace", { commandId: commandId("close") }, OWNER)).status).toBe(200);
+    const open = async () =>
+      expect((await made.world.post("open_workspace", { commandId: commandId("open") }, OWNER)).status).toBe(200);
+    return { ...made, lead, open };
+  }
+
+  /** The lines a session whose workspace is closed is told to stop with, as the CLI was run. */
+  const closedLines = (position: string): string =>
+    [
+      `Politburo: this session must stop (workspace_closed): the deployment's owner closed the workspace of position ${nameOf(position)}, so no session works in it until they open it again.`,
+      `Stop working as position ${nameOf(position)} while it is closed: send and ack nothing more as it, do not arm its listener, and do not run its commands again. The closing itself takes nothing away. A person will say when it is open again: then run \`${CLI} join --again --position ${position}\`, which takes the position back as this session.`,
+      "",
+    ].join("\n");
+
+  it("comes back as the same session once open, from the listener's stop to the first message read", async () => {
+    const { world, lead, open } = await closedWorkspace();
+    const before = stateOf(lead);
+
+    const heard = await cli(["listen", "--position", lead]);
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.stop, ""]);
+    expect(heard.stderr).toBe(
+      `1970-01-01T00:00:10Z politburo: after 0 s, this session must stop (workspace_closed): ${REFUSAL_SENTENCES.workspace_closed.replace("`politburo ", `\`${CLI} `)}\n`,
+    );
+    expect(existsSync(stopFile(lead))).toBe(true);
+
+    const whileClosed = await cli(["join", "--again", "--position", lead]);
+    expect([whileClosed.exit, whileClosed.stdout, whileClosed.stderr]).toEqual([EXIT.ok, closedLines(lead), ""]);
+    expect(existsSync(stopFile(lead))).toBe(true);
+
+    await open();
+    const sent = await world.post(
+      "send",
+      {
+        commandId: commandId("send"),
+        topology: "build",
+        to: { kind: "position", position: lead },
+        kind: "direct",
+        body: "Open again.",
+      },
+      ADA,
+    );
+    expect(sent.status).toBe(200);
+    // After the claim the invite's join printed has lapsed, since no hook ran here to bind with it.
+    const again = await cli(["join", "--again", "--position", lead], { now: claimLapsed(1) });
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(existsSync(stopFile(lead))).toBe(false);
+    expect(withoutClaim(again.stdout)).toContain(standingInstructions(CLI, lead));
+    // The same session, with its token: nothing was redeemed again.
+    expect(stateOf(lead)).toMatchObject({
+      generation: before.generation,
+      sessionToken: before.sessionToken,
+      cursor: before.cursor,
+    });
+    const inbox = await cli(["inbox", "--position", lead]);
+    expect([inbox.exit, inbox.stderr]).toEqual([EXIT.ok, ""]);
+    const [delivery] = inbox.stdout.split(" ");
+    if (delivery === undefined) throw new Error("No delivery listed");
+    const read = await cli(["read", delivery, "--ack", "--position", lead]);
+    expect([read.exit, read.stderr]).toEqual([EXIT.ok, ""]);
+    expect(read.stdout).toContain("Open again.");
+  });
+
+  it("keeps the stop and says the call's failure when the server cannot be asked", async () => {
+    const { lead, open } = await closedWorkspace();
+    expect((await cli(["listen", "--position", lead])).exit).toBe(EXIT.stop);
+    await open();
+    interceptions.push((seen) => (seen.path.endsWith("/v1/heartbeat") ? { kind: "lose" } : undefined));
+
+    const again = await cli(["join", "--again", "--position", lead]);
+
+    expect(again.exit).toBe(EXIT.fault);
+    expect(again.stdout).toBe("");
+    expect(existsSync(stopFile(lead))).toBe(true);
+  });
+
+  it("keeps the later session's stop, and binds nothing, when one holds the position by the opening", async () => {
+    const { lead, invite, open } = await closedWorkspace();
+    expect((await cli(["listen", "--position", lead])).exit).toBe(EXIT.stop);
+    await open();
+    const other = join(root, "other-home");
+    const joined = await cli(["join", await invite("payments/lead")], { env: { POLITBURO_HOME: other } });
+    expect(joined.exit).toBe(EXIT.ok);
+
+    const again = await cli(["join", "--again", "--position", lead]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain("Politburo: this session was replaced (session_replaced)");
+    expect(JSON.parse(readFileSync(stopFile(lead), "utf8"))).toMatchObject({ code: "session_replaced" });
+  });
+
+  // Root writes through any mode, so only a run that is not root can see the folder refuse.
+  it.skipIf(process.getuid?.() === 0)(
+    "ends with 4 and keeps the stop when the closing's stop cannot be taken away (the second review of PR #468)",
+    async () => {
+      const { lead, open } = await closedWorkspace();
+      expect((await cli(["listen", "--position", lead])).exit).toBe(EXIT.stop);
+      await open();
+      const folder = join(home, "sessions", "acme");
+      chmodSync(folder, 0o555);
+      let again: Awaited<ReturnType<typeof cli>>;
+      try {
+        again = await cli(["join", "--again", "--position", lead]);
+      } finally {
+        chmodSync(folder, 0o755);
+      }
+
+      expect([again.exit, again.stdout]).toEqual([EXIT.fault, ""]);
+      expect(again.stderr).toBe(
+        `politburo: the workspace is open again, but the stop kept for its closing could not be taken away from ${stopFile(lead)} (EACCES), so it is still kept and this session's hooks still say the workspace is closed: remove it and run this again.\n`,
+      );
+      expect(existsSync(stopFile(lead))).toBe(true);
+    },
+  );
+
+  it("says the stop the server gave, not the file's, when that stop cannot be kept (the second review of PR #468)", async () => {
+    const { lead, invite, open } = await closedWorkspace();
+    expect((await cli(["listen", "--position", lead])).exit).toBe(EXIT.stop);
+    await open();
+    expect(
+      (await cli(["join", await invite("payments/lead")], { env: { POLITBURO_HOME: join(root, "other-home") } })).exit,
+    ).toBe(EXIT.ok);
+    // While the heartbeat is out, a folder takes the stop file's place, so the stop it answers cannot be kept there.
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/v1/heartbeat")) {
+        rmSync(stopFile(lead));
+        mkdirSync(join(stopFile(lead), "inside"), { recursive: true });
+      }
+      return undefined;
+    });
+
+    const again = await cli(["join", "--again", "--position", lead]);
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout).toContain("Politburo: this session was replaced (session_replaced)");
+    expect(again.stdout).not.toContain("this session joined workspace");
+    expect(again.stderr).toMatch(
+      /^politburo: the stop could not be kept for the next hook \((EISDIR|ENOTEMPTY|EEXIST)\)\.\n$/,
+    );
+  });
+});

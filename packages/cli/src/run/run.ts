@@ -23,6 +23,7 @@ import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
 import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
+import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
 
@@ -48,8 +49,11 @@ const SESSION_SECTIONS: readonly Section[] = [
             must name what the invite does. Afterwards a session's
             commands use where it joined for what the environment leaves
             unset.
-              --again            Print it all again, without a call. While
-                                 a listener for the position runs on this
+              --again            Print it all again, without a call but
+                                 where this home kept the stop of a
+                                 closed workspace, when it asks the
+                                 server once whether it is open again. While a
+                                 listener for the position runs on this
                                  machine, it prints one paragraph instead,
                                  binds nothing and ends with 1.
               --position <id>    With --again, the position whose session
@@ -288,7 +292,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             instructions and the listener to arm, or how to report in;
             tool-use starts a heartbeat at most once a minute, detached,
             tells the agent after every tool call once one learned the
-            session was replaced or its position retired, and tells it,
+            session was replaced, its position retired or its workspace
+            closed, and tells it,
             once a hook a minute and a half after the first still finds
             it so, then again each ten minutes, when its listener has
             not written when it said it would; prompt-submit tells only that
@@ -342,9 +347,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             can read.
             They never allow the commands that change the team, the
             deployment's people or settings: apply, plan, issue-code,
-            bind-role, unbind-role, end-drain, person and init. Rules an
-            earlier init wrote stay where this one writes none, to be
-            removed by hand.
+            bind-role, unbind-role, end-drain, person, workspace and init.
+            Rules an earlier init wrote stay where this one writes none, to
+            be removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
             and no rules for ./node_modules/.bin/politburo, and says
             what to add unless --hooks-only was given. --allow-bare
@@ -526,6 +531,21 @@ const PERSON_SECTIONS: readonly Section[] = [
               --position <key|id>  The draining position, or by its id
                                    one retired.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
+`,
+  },
+  {
+    commands: ["workspace"],
+    text: `  workspace close
+            Stop every session in the workspace, for the deployment's
+            owner token alone: each is refused, and told to stop, until
+            the workspace is opened. It takes nothing away, no binding,
+            code or mail. It lists first what it will stop, and closes
+            only when you type yes at the terminal or give --yes.
+              --yes                Close without asking.
+  workspace open
+            Let the sessions of a closed workspace come back. It wakes
+            nobody and changes no role: a stopped session comes back
+            when it runs join --again.
 `,
   },
   {
@@ -788,6 +808,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   positions: { calls: "server", run: positions, options: POSITIONS_OPTIONS, caller: "session" },
   "hand-over": { calls: "server", run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
   "end-drain": { calls: "server", run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
+  workspace: { calls: "server", run: workspace, options: WORKSPACE_OPTIONS, caller: "person" },
   hook: { calls: "nothing", run: hook, options: HOOK_OPTIONS, caller: "harness" },
   // init writes an allow rule for each session command, and names the person's it never allows, so it is given both from this table.
   init: {

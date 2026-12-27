@@ -272,6 +272,22 @@ export async function keepStop(given: {
 }
 
 /**
+ * Takes away the stop kept for this session, when it is one of `code` alone:
+ * the closing of a workspace is the one stop that ends, when `join --again`'s
+ * call succeeds after the opening (#455, the owners on PR #464). Any other stop kept since,
+ * a later session's included, is left as it is. Like keeping one, the look
+ * narrows the window to the moment between reading and removing, and is no lock.
+ */
+export async function dropStop(given: {
+  readonly home: string;
+  readonly session: Session;
+  readonly code: string;
+}): Promise<void> {
+  const { home, session, code } = given;
+  if ((await readStop(home, session))?.code === code) await rm(stopFile(home, session), { force: true });
+}
+
+/**
  * Keeps a stop the server told a session command, beside the state, for the
  * hooks to read. A heartbeat's was the only one kept, and the hooks start
  * none for a session bound to several positions, so a session told by its
