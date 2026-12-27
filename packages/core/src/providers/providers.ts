@@ -83,7 +83,8 @@ export type WakeAnswer =
  * throws, or does not settle within {@link WAKE_ANSWER_WAIT} by the signal
  * `within` gives, is one that may have been made, and is not made again: the
  * core stops waiting for it, and the request is recorded as expired once it
- * has waited that long. A target the host has no method for gets an empty
+ * has waited that long. An answer that settles after that is not kept, since
+ * nothing waits for it once the run has ended. A target the host has no method for gets an empty
  * list, and nothing is recorded. Both are called outside any storage
  * transaction. A method that does not apply is best left out of `offers`;
  * an adapter that finds so only when it is asked says it judged so itself,
@@ -100,10 +101,11 @@ export interface Providers {
   request(call: WakeCall): Promise<WakeAnswer>;
   /**
    * A signal that aborts once `wait` has passed, from when it is asked for.
-   * The core asks for one before each call to `offers` and `request`, and
-   * stops waiting for the call when it aborts, so a call that never settles
-   * holds back no other due work. Timers belong to the host, so the core
-   * cannot make one itself.
+   * The core asks for one in each alarm run, before that run's first call to
+   * `offers` or `request`, shares it among every call of the run, begins no
+   * call once it has aborted, and stops waiting for a call when it aborts, so
+   * calls that never settle hold back the run's other due work by one wait
+   * at most. Timers belong to the host, so the core cannot make one itself.
    */
   within(wait: Duration): AbortSignal;
 }

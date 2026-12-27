@@ -5,7 +5,7 @@ import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
 import type { Unread } from "../inbox/inbox.ts";
-import { type LastHeard, listeningOf, presenceOf } from "../last-heard/last-heard.ts";
+import { type LastHeard, listeningOf, presenceEnds, presenceOf } from "../last-heard/last-heard.ts";
 import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import {
@@ -272,6 +272,12 @@ export type WakeAcceptedPayload = {
  * {@link WakeRequested} says.
  */
 export type WakeAccepted = NewEvent<"WakeAccepted", 1, WakeAcceptedPayload>;
+
+/** Whether a wake is to be asked for a position now, as `Position.wakeJudgement` reads it. */
+export type WakeJudgement =
+  | { readonly kind: "ask"; readonly target: WakeTarget }
+  | { readonly kind: "wait"; readonly until: Instant }
+  | { readonly kind: "none" };
 
 /**
  * Why a wake request was refused: the method does not apply to the position,
@@ -1402,10 +1408,12 @@ export class Position {
 
   /**
    * Ask for a wake of the position whose asks lapsed with no session present
-   * (#14, step 3). A session holds it, bound or draining; its binding's lapse
-   * is recorded, with its session not present; the lapse still stands, as
-   * {@link lapseToTell} reads it; and no wake was asked for that lapse, which
-   * its generation and ask kept name. So a lapse gives at most one request,
+   * (#14, step 3). A session holds it bound, since a draining position takes
+   * no new session (`position_draining`); its binding's lapse is recorded,
+   * with its session not present; the lapse still stands, as
+   * {@link lapseToTell} reads it (`position_asked`); no session was heard
+   * from within the presence window (`position_present`); and no wake was
+   * asked for that lapse, which its generation and ask kept name. So a lapse gives at most one request,
    * however much mail waits. The event is recorded before the provider is
    * called.
    */
@@ -1436,19 +1444,41 @@ export class Position {
   }
 
   /**
-   * Where a wake is to be asked for the position, as {@link requestWake}
-   * judges it, the target to name to the host; or nothing. `heard` and `now`
-   * read the ask kept as {@link lapseToTell} reads it.
+   * Whether a wake is to be asked for the position now, as {@link requestWake}
+   * judges it: the target to name to the host; or, where the only reason
+   * against is a session heard from within the presence window since the
+   * lapse, the moment that window ends, when the lapse is judged again; or
+   * nothing. A heartbeat thus puts the wake off and never ends it: a session
+   * heard from once and then gone is still woken, and only an ask, a new
+   * binding or a retirement takes the wake away. `heard` and `now` read the
+   * ask kept as {@link lapseToTell} reads it.
    */
-  wakeTarget(seen: {
+  wakeJudgement(seen: {
     readonly position: PositionId;
     readonly heard?: LastHeard;
     readonly now: Instant;
-  }): WakeTarget | undefined {
+  }): WakeJudgement {
+    if (this.state.status !== "bound") return { kind: "none" };
     const wanted = this.#wakeWanted(seen);
-    if (!wanted.ok || this.state.status !== "bound") return undefined;
-    const { topology, key, team, role } = this.state;
-    return { position: seen.position, topology, key, team, role, generation: wanted.value.session.generation };
+    if (wanted.ok) {
+      const { topology, key, team, role } = this.state;
+      const target = {
+        position: seen.position,
+        topology,
+        key,
+        team,
+        role,
+        generation: wanted.value.session.generation,
+      };
+      return { kind: "ask", target };
+    }
+    // `position_present` is also the refusal for a lapse recorded with its session present, which no wait mends.
+    if (wanted.error.code !== "position_present" || this.state.session.askLapsed?.present !== false) {
+      return { kind: "none" };
+    }
+    const { lastHeardAt } = presenceOf({ generation: this.state.session.generation, heard: seen.heard, now: seen.now });
+    if (lastHeardAt === undefined) throw new Error(`Position ${seen.position} is present and was never heard from`);
+    return { kind: "wait", until: presenceEnds(lastHeardAt) };
   }
 
   // The session and lapse a wake is to be asked for, or why none is.
@@ -1480,11 +1510,12 @@ export class Position {
     if (lapse === undefined) return err({ code: "position_not_lapsed" });
     if (lapse.present) return err({ code: "position_present" });
     // A session that came back since the lapse is not woken: one that asked for its mail, or one heard from at all
-    // within the presence window, as a heartbeat is, since a session at work is never woken.
+    // within the presence window, as a heartbeat is, since a session at work is never woken. The ask is judged
+    // first, so `position_present` here says the lapse still stands.
     const contact = { generation: session.generation, heard: seen.heard, now: seen.now };
-    if (presenceOf(contact).present) return err({ code: "position_present" });
     const { lastAskedAt } = listeningOf(contact);
     if (!lapseTold(session, lastAskedAt)) return err({ code: "position_asked" });
+    if (presenceOf(contact).present) return err({ code: "position_present" });
     if (wake !== undefined && wake.generation === session.generation && wake.askedAt === lapse.askedAt) {
       return err({ code: "wake_requested" });
     }

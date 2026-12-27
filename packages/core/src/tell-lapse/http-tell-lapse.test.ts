@@ -889,21 +889,18 @@ describe("what a telling says of a wake asked for the lapse (#14, step 3)", () =
     );
   });
 
-  it("leaves a position whose wake is still to be asked for to its own telling, which names it", async () => {
-    world.host.providers.offer([METHOD]);
+  it("tells of a position whose wake is still to be asked for in the telling of a lapse before it, as before wake", async () => {
+    // No method is offered, as on every host today.
     await send(first);
     await send(second, NOW + 60_000);
     await alarm(MAIL_DUE);
     await alarm(MAIL_DUE);
 
-    // One late run records the second's lapse, marking its wake, and then runs the first's telling.
-    await alarm(TELL_DUE);
-
-    expect(told()).toEqual([["payments/worker-1"]]);
+    // One late run records the second's lapse, marking its wake, and then runs the first's telling, which takes both.
     await alarm(TELL_DUE);
     await alarm(TELL_DUE + TELL_GATHER);
-    expect(told()).toEqual([["payments/worker-1"], ["payments/worker-2"]]);
-    expect(lapseTellings()[1]?.positions[0]?.wake).toEqual({ requestedAt: TELL_DUE, kind: "accepted" });
+
+    expect(told()).toEqual([["payments/worker-1", "payments/worker-2"]]);
   });
 
   it("names a request with no answer as waiting until the alarm records it expired", async () => {

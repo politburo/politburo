@@ -18,6 +18,7 @@ import {
 } from "../providers/providers.ts";
 import { err } from "../result/result.ts";
 import { addDuration } from "../time/time.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 
 // Asking for a wake (#14, step 3). A lapse recorded with no session present
 // marks its position `wake`, due at once. The alarm's run of that mark asks
@@ -141,11 +142,34 @@ export type WakeRun =
   | { readonly kind: "none" };
 
 /**
+ * The one wait an alarm's run gives the providers' calls: a signal asked for
+ * from `Providers.within` at the run's first call and shared by every wake
+ * the run asks for, so however many wakes hang, the run waits at most
+ * {@link WAKE_ANSWER_WAIT} for them all, and a drain or a return due after
+ * them waits no longer than that. A call begun once the signal has aborted is
+ * not made.
+ */
+export type WakeWait = { readonly signal: () => AbortSignal };
+
+/** A run's {@link WakeWait}, which asks the host for its signal once, at its first use. */
+export function wakeWait(host: Pick<Host, "providers">): WakeWait {
+  let asked: AbortSignal | undefined;
+  return {
+    signal: () => {
+      asked ??= host.providers.within(WAKE_ANSWER_WAIT);
+      return asked;
+    },
+  };
+}
+
+/**
  * Run `position`'s `wake` mark, as the alarm finds it due. A read in a
- * transaction of its own judges, as `Position.requestWake` does, whether a
+ * transaction of its own judges, as `Position.wakeJudgement` does, whether a
  * wake is to be asked for: a lapse that still stands, recorded with no
  * session present, of a position that does not drain, with no wake asked for
- * it, and no session heard from since. Where none is, the mark goes.
+ * it, and no session heard from since. Where a session was heard from within
+ * the presence window and has not asked, the mark moves to the window's end,
+ * to be judged again then; where no wake is to be asked at all, the mark goes.
  * Otherwise the host is asked which methods it offers, outside any
  * transaction; none, as with `noProviders`, takes the mark away and records
  * nothing. The contact is read again after the offers, which may take long,
@@ -155,27 +179,31 @@ export type WakeRun =
  * recorded, which takes `wake_answer` away. A session heard from after the
  * second read may still be woken, which nothing before the call can help.
  *
- * Each call to the host's part is bounded by {@link WAKE_ANSWER_WAIT},
- * through the signal `Providers.within` gives, so a call that never settles
- * holds back no other due work. A call that throws or is not settled in time
- * is not made again: the error is thrown, for the alarm to pass over and the
- * host to log. Offers that fail leave the `wake` mark, tried again a minute
- * on; a request that fails expires at its `wake_answer` mark.
+ * Both calls wait only as long as the run's `wait` lasts, and neither is
+ * begun once it is spent; a request is not recorded then either, so no
+ * request goes out that nobody waits for. A call that throws or is not
+ * settled in time is not made again: the error is thrown, for the alarm to
+ * pass over and the host to log. Offers that fail leave the `wake` mark,
+ * which the alarm moves on past the wait (`runDue`); a request that fails
+ * expires at its `wake_answer` mark. An answer that comes after the wait is
+ * not kept: nothing is left waiting for it once the run ends, so the request
+ * is recorded as expired.
  */
 export async function askWake(
   host: Pick<Host, "storage" | "providers">,
-  call: { readonly position: PositionId; readonly context: CallContext },
+  call: { readonly position: PositionId; readonly context: CallContext; readonly wait: WakeWait },
 ): Promise<WakeRun> {
-  const { position, context } = call;
+  const { position, context, wait } = call;
   const judged = await judgeWake(host, call);
   if (judged === undefined) return { kind: "none" };
-  const [method] = await bounded(host, { work: host.providers.offers(judged.target), what: "offers" });
+  const [method] = await bounded(wait, { work: () => host.providers.offers(judged.target), what: "offers" });
   if (method === undefined) {
     await host.storage.transaction((tx) => clearDue(tx, { kind: "wake", stream: position }));
     return { kind: "none" };
   }
   const again = await judgeWake(host, call);
   if (again === undefined) return { kind: "none" };
+  if (wait.signal().aborted) throw spent("request");
   const { target, seen } = again;
   const request = newRequestId(context);
   const handled = await handle(host.storage, {
@@ -187,7 +215,10 @@ export async function askWake(
     await host.storage.transaction((tx) => clearDue(tx, { kind: "wake", stream: position }));
     return { kind: "none" };
   }
-  const answer = await bounded(host, { work: host.providers.request({ ...target, request, method }), what: "request" });
+  const answer = await bounded(wait, {
+    work: () => host.providers.request({ ...target, request, method }),
+    what: "request",
+  });
   const answered = await handle(host.storage, {
     handler: answerWakeHandler,
     command: { position, request, answer, commandId: newCommandId(context) },
@@ -201,7 +232,8 @@ export async function askWake(
 }
 
 // Whether a wake is to be asked for the position now, read in a transaction of
-// its own with the contact kept; where none is, the `wake` mark goes.
+// its own with the contact kept; where none is, the `wake` mark goes, and
+// where a session heard from puts it off, the mark moves to when it is not.
 async function judgeWake(
   host: Pick<Host, "storage">,
   call: { readonly position: PositionId; readonly context: CallContext },
@@ -211,29 +243,45 @@ async function judgeWake(
     const { model } = await load(tx, Position, position);
     const heard = await lastHeardFrom(tx, position);
     const seen = heard === undefined ? {} : { heard };
-    const target = model.wakeTarget({ position, ...seen, now: context.now });
-    if (target === undefined) await clearDue(tx, { kind: "wake", stream: position });
-    return target === undefined ? undefined : { target, seen };
+    const judged = model.wakeJudgement({ position, ...seen, now: context.now });
+    switch (judged.kind) {
+      case "ask":
+        return { target: judged.target, seen };
+      case "wait":
+        await postponeDue(tx, { due: { kind: "wake", position, at: context.now }, until: judged.until });
+        return undefined;
+      case "none":
+        await clearDue(tx, { kind: "wake", stream: position });
+        return undefined;
+      default:
+        return unreachable(judged);
+    }
   });
 }
 
-// The host's call, or a throw once the signal `within` gives aborts first.
+// The host's call, begun only once the run's signal is in hand and has not
+// aborted, or a throw once it aborts first.
 async function bounded<T>(
-  host: Pick<Host, "providers">,
-  call: { readonly work: Promise<T>; readonly what: string },
+  wait: WakeWait,
+  call: { readonly work: () => Promise<T>; readonly what: string },
 ): Promise<T> {
-  const signal = host.providers.within(WAKE_ANSWER_WAIT);
+  const signal = wait.signal();
+  if (signal.aborted) throw spent(call.what);
   let stop = (): void => {};
   const aborted = new Promise<never>((_resolve, reject) => {
-    stop = () => reject(new Error(`The providers' ${call.what} did not settle within ${WAKE_ANSWER_WAIT} ms`));
-    if (signal.aborted) stop();
-    else signal.addEventListener("abort", stop, { once: true });
+    stop = () =>
+      reject(new Error(`The providers' ${call.what} did not settle within the run's wait of ${WAKE_ANSWER_WAIT} ms`));
+    signal.addEventListener("abort", stop, { once: true });
   });
   try {
-    return await Promise.race([call.work, aborted]);
+    return await Promise.race([call.work(), aborted]);
   } finally {
     signal.removeEventListener("abort", stop);
   }
+}
+
+function spent(what: string): Error {
+  return new Error(`The run's wait of ${WAKE_ANSWER_WAIT} ms for the providers was spent before their ${what}`);
 }
 
 /** What one run of a `wake_answer` mark did: recorded the expiry, moved the mark to `until`, or took it away. */

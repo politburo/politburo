@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { made } from "../../test-support/topology/topology-world.ts";
-import { markDue } from "../due/due.ts";
+import { DUE_RETRY, markDue } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { Host } from "../host/host.ts";
 import {
@@ -11,13 +11,14 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
+import { CONTACT_GRANULARITY, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { noProviders, providerCode, WAKE_ANSWER_WAIT, wakeMethod } from "../providers/providers.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
-import { askWake, expireWakeAnswer } from "./wake-request.ts";
+import { askWake, expireWakeAnswer, wakeWait } from "./wake-request.ts";
 
 // Given a lead and a worker whose session reported in and was not heard from
 // again, when mail sent to the worker lies unattended until its asks lapse,
@@ -123,7 +124,9 @@ async function wakeEvents(): Promise<readonly StoredEvent[]> {
 
 const markRows = z.array(z.strictObject({ stream_id: z.string(), due_at: z.number() }));
 
-async function marks(kind: "wake" | "wake_answer"): Promise<readonly { stream_id: string; due_at: number }[]> {
+async function marks(
+  kind: "wake" | "wake_answer" | "drain",
+): Promise<readonly { stream_id: string; due_at: number }[]> {
   const rows = await world.core((_core, host) =>
     host.storage.transaction((tx) => tx.query("SELECT stream_id, due_at FROM due WHERE kind = ?", [kind])),
   );
@@ -311,10 +314,14 @@ describe("a session that came back", () => {
     expect(await marks("wake")).toEqual([]);
   });
 
-  it("is not woken when it was heard from while the offers were pending", async () => {
+  it("is not woken while it is present, heard from while the offers were pending, and is once it is not", async () => {
     await lapsed();
+    let heard = false;
     world.host.providers.offerWith(async () => {
-      resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, now: MAIL_DUE }));
+      if (!heard) {
+        heard = true;
+        resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, now: MAIL_DUE }));
+      }
       return [METHOD];
     });
 
@@ -322,7 +329,14 @@ describe("a session that came back", () => {
 
     expect(world.host.providers.requested).toEqual([]);
     expect(await wakeEvents()).toEqual([]);
-    expect(await marks("wake")).toEqual([]);
+    // A heartbeat puts the wake off to the end of the presence window; it does not end it.
+    const gone = MAIL_DUE + PRESENCE_WINDOW + CONTACT_GRANULARITY + 1;
+    expect(await marks("wake")).toEqual([{ stream_id: worker.position, due_at: gone }]);
+
+    expect(await alarm(gone - 1)).toEqual([]);
+    expect(world.host.providers.requested).toEqual([]);
+    expect(await alarm(gone)).toEqual([]);
+    expect((await wakeEvents()).map((event) => event.type)).toEqual(["WakeRequested", "WakeAccepted"]);
   });
 
   it("is not woken by the retry of a run cut off before its request, when it was heard from in between", async () => {
@@ -333,7 +347,7 @@ describe("a session that came back", () => {
         (_core, host, context) =>
           askWake(
             { ...host, storage: failingAt(host.storage, 2) },
-            { position: made(positionId(worker.position)), context },
+            { position: made(positionId(worker.position)), context, wait: wakeWait(host) },
           ),
         MAIL_DUE,
       ),
@@ -341,6 +355,30 @@ describe("a session that came back", () => {
     resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, now: MAIL_DUE + 1 }));
 
     await alarm(MAIL_DUE + 1);
+
+    expect(world.host.providers.requested).toEqual([]);
+    expect(await wakeEvents()).toEqual([]);
+    expect(await marks("wake")).toEqual([
+      { stream_id: worker.position, due_at: MAIL_DUE + 1 + PRESENCE_WINDOW + CONTACT_GRANULARITY + 1 },
+    ]);
+  });
+
+  it("is not woken once it asks for its mail, after a heartbeat put the wake off", async () => {
+    await lapsed();
+    world.host.providers.offer([METHOD]);
+    resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, now: MAIL_DUE }));
+    await alarm(MAIL_DUE);
+    const gone = MAIL_DUE + PRESENCE_WINDOW + CONTACT_GRANULARITY + 1;
+    expect(await marks("wake")).toEqual([{ stream_id: worker.position, due_at: gone }]);
+    resultOf(
+      await world.post(
+        "receive",
+        { topology: "build", after: 0 },
+        { authorization: `Bearer ${worker.mailboxToken}`, now: MAIL_DUE + 60_000 },
+      ),
+    );
+
+    await alarm(gone);
 
     expect(world.host.providers.requested).toEqual([]);
     expect(await wakeEvents()).toEqual([]);
@@ -372,7 +410,7 @@ describe("a position drained while its wake was judged", () => {
       (_core, host, context) =>
         askWake(
           { ...host, storage: afterAt(host.storage, { index: 1, run: drained }) },
-          { position: made(positionId(worker.position)), context },
+          { position: made(positionId(worker.position)), context, wait: wakeWait(host) },
         ),
       MAIL_DUE,
     );
@@ -381,6 +419,31 @@ describe("a position drained while its wake was judged", () => {
     expect(world.host.providers.requested).toEqual([]);
     expect(await wakeEvents()).toEqual([]);
     expect(await marks("wake")).toEqual([]);
+  });
+});
+
+describe("a run's wait for the providers", () => {
+  it("records no request once it is spent before the request, and leaves the wake mark to be tried again", async () => {
+    await lapsed();
+    world.host.providers.offer([METHOD]);
+
+    await expect(
+      world.core(
+        (_core, host, context) =>
+          askWake(
+            {
+              ...host,
+              storage: afterAt(host.storage, { index: 1, run: async () => world.host.providers.waitPassed() }),
+            },
+            { position: made(positionId(worker.position)), context, wait: wakeWait(host) },
+          ),
+        MAIL_DUE,
+      ),
+    ).rejects.toThrow("was spent before their request");
+
+    expect(world.host.providers.requested).toEqual([]);
+    expect(await wakeEvents()).toEqual([]);
+    expect(await marks("wake")).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
   });
 });
 
@@ -466,7 +529,8 @@ describe("a request with no answer", () => {
     expect(passed.map(({ kind, position }) => ({ kind, position }))).toEqual([
       { kind: "wake", position: worker.position },
     ]);
-    expect(world.host.providers.waits).toEqual([WAKE_ANSWER_WAIT, WAKE_ANSWER_WAIT]);
+    // One wait for the run, asked for before the offers and shared by the request.
+    expect(world.host.providers.waits).toEqual([WAKE_ANSWER_WAIT]);
     expect((await wakeEvents()).map((event) => event.type)).toEqual(["WakeRequested"]);
     expect(await marks("wake")).toEqual([]);
     expect(await marks("wake_answer")).toEqual([{ stream_id: worker.position, due_at: ANSWER_DUE }]);
@@ -492,11 +556,57 @@ describe("a request with no answer", () => {
     expect((await running).map(({ kind }) => kind)).toEqual(["wake"]);
     expect(await wakeEvents()).toEqual([]);
     const left = await marks("wake");
-    expect(left.map(({ stream_id }) => stream_id)).toEqual([worker.position]);
+    // Moved a retry past the wait, so a provider that hangs is not called again as soon as the run ends.
+    expect(left).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE + WAKE_ANSWER_WAIT + DUE_RETRY }]);
 
     world.host.providers.offerWith(() => Promise.resolve([METHOD]));
     expect(await alarm(left[0]?.due_at ?? MAIL_DUE)).toEqual([]);
     expect((await wakeEvents()).map((event) => event.type)).toEqual(["WakeRequested", "WakeAccepted"]);
+  });
+
+  it("holds back the work after several hanging wakes by one wait, and asks for them again past it", async () => {
+    await sendToWorker();
+    resultOf(
+      await world.post(
+        "send",
+        {
+          commandId: "to-lead",
+          topology: "build",
+          to: { kind: "position", position: lead.position },
+          kind: "inform",
+          body: "mail",
+        },
+        { authorization: `Bearer ${worker.token}`, now: NOW },
+      ),
+    );
+    expect(await alarm(MAIL_DUE)).toEqual([]);
+    // Due after both wakes, a drain's mark: it is the lead's, which does not drain, so its run only takes it away.
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        markDue(tx, { kind: "drain", position: made(positionId(lead.position)), at: made(instant(MAIL_DUE + 1)) }),
+      ),
+    );
+    const offered = new Promise<void>((resolve) => {
+      world.host.providers.offerWith(() => {
+        resolve();
+        return new Promise(() => {});
+      });
+    });
+
+    const running = alarm(MAIL_DUE + 1);
+    await offered;
+    world.host.providers.waitPassed();
+    const passed = await running;
+
+    // The second wake's offers are never begun, as the run's one wait is spent, and the drain runs in the same run.
+    expect(passed.map(({ kind }) => kind)).toEqual(["wake", "wake"]);
+    expect(world.host.providers.offered.length).toBe(1);
+    expect(world.host.providers.waits).toEqual([WAKE_ANSWER_WAIT]);
+    expect(await marks("drain")).toEqual([]);
+    const retry = MAIL_DUE + 1 + WAKE_ANSWER_WAIT + DUE_RETRY;
+    expect([...(await marks("wake"))].sort((a, b) => a.stream_id.localeCompare(b.stream_id))).toEqual(
+      [lead.position, worker.position].sort().map((stream_id) => ({ stream_id, due_at: retry })),
+    );
   });
 
   it("moves its mark to the wait, and asks the host to call then, when the mark is run early", async () => {
@@ -528,7 +638,7 @@ describe("a request with no answer", () => {
         (_core, host, context) =>
           askWake(
             { ...host, storage: failingAt(host.storage, 3) },
-            { position: made(positionId(worker.position)), context },
+            { position: made(positionId(worker.position)), context, wait: wakeWait(host) },
           ),
         MAIL_DUE,
       ),
@@ -551,7 +661,7 @@ describe("a request with no answer", () => {
         (_core, host, context) =>
           askWake(
             { ...host, storage: failingAt(host.storage, 2) },
-            { position: made(positionId(worker.position)), context },
+            { position: made(positionId(worker.position)), context, wait: wakeWait(host) },
           ),
         MAIL_DUE,
       ),

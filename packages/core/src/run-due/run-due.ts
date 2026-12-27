@@ -6,13 +6,14 @@ import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Notify } from "../notify/notify.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { WAKE_ANSWER_WAIT } from "../providers/providers.ts";
 import { tellLimitsReached } from "../send-limit-told/send-limit-told.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { tellLapsed } from "../tell-lapse/tell-lapse.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { Wake } from "../wake/wake.ts";
-import { askWake, expireWakeAnswer } from "../wake-request/wake-request.ts";
+import { askWake, expireWakeAnswer, type WakeWait, wakeWait } from "../wake-request/wake-request.ts";
 
 /**
  * The core's one entry for wake: the host calls it when the time it was asked
@@ -39,7 +40,8 @@ import { askWake, expireWakeAnswer } from "../wake-request/wake-request.ts";
  * A mark whose work throws is passed over, so it holds back none after it
  * (25 Dec 2026, the owners' ruling on #330): it is given to `passedOver`,
  * with what was thrown, for the host to log, since the core does not log,
- * and then moved a retry's time on, in a transaction of its own, so neither
+ * and then moved a retry's time on (a `wake` mark a retry past the
+ * providers' wait, {@link WAKE_ANSWER_WAIT}), in a transaction of its own, so neither
  * the call it asks for at once after a full page nor any other before then
  * meets it again. It is given before the move, so a move that fails, or a
  * later throw that ends the run, loses none. The telling of people failing
@@ -82,10 +84,13 @@ export async function runDue(
     }
     passedOver(mark);
   };
+  // Every wake of the run shares one wait for the providers, so hanging calls hold back the work after them by one
+  // wait at most.
+  const wait = wakeWait(host);
   for (const work of due) {
     const seen: HostFaults = { met: false };
     try {
-      await run(watched(host, seen), { work, context, passedOver: once });
+      await run(watched(host, seen), { work, context, passedOver: once, wait });
     } catch (error) {
       if (seen.met) {
         const moved = await postponeAfterHostFault(host, { work, context });
@@ -106,9 +111,17 @@ function postpone(
   host: Pick<Host, "storage">,
   task: { readonly work: Due; readonly context: CallContext },
 ): Promise<void> {
-  return host.storage.transaction((tx) =>
-    postponeDue(tx, { due: task.work, until: addDuration(task.context.now, DUE_RETRY) }),
-  );
+  return host.storage.transaction((tx) => postponeDue(tx, { due: task.work, until: retryAt(task) }));
+}
+
+// A retry on, but for a `wake` mark, whose providers' calls may have taken the
+// run's whole wait: due a retry on from the run's time, it would be due again
+// as the run ends, and a provider that hangs would be called at once for as
+// long as it hangs. It is moved a retry past the wait instead.
+function retryAt(task: { readonly work: Due; readonly context: CallContext }): Instant {
+  const { work, context } = task;
+  const from = work.kind === "wake" ? addDuration(context.now, WAKE_ANSWER_WAIT) : context.now;
+  return addDuration(from, DUE_RETRY);
 }
 
 // A host part failed the work: the mark is moved a retry on all the same, so
@@ -153,9 +166,14 @@ export type PassedOver = { readonly kind: DueKind; readonly position: PositionId
 
 async function run(
   host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
-  task: { readonly work: Due; readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
+  task: {
+    readonly work: Due;
+    readonly context: CallContext;
+    readonly passedOver: (mark: PassedOver) => void;
+    readonly wait: WakeWait;
+  },
 ): Promise<void> {
-  const { work, context, passedOver } = task;
+  const { work, context, passedOver, wait } = task;
   switch (work.kind) {
     case "returns":
       await returnUncollected(host, { position: work.position, context });
@@ -184,7 +202,7 @@ async function run(
       });
       return;
     case "wake":
-      await askWake(host, { position: work.position, context });
+      await askWake(host, { position: work.position, context, wait });
       return;
     case "wake_answer":
       await expireWakeAnswer(host, { position: work.position, context });

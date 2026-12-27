@@ -147,10 +147,6 @@ async function gather(
   const { topology } = model.state;
   const told: ToldPosition[] = [];
   for (const mark of await readDueOf(tx, "tell")) {
-    // Another position whose wake is still to be asked is left for its own telling, which runs after the wake: told
-    // here, its mark would go, and the wake's answer would reach no telling.
-    if (mark.position !== position && (await dueAt(tx, { kind: "wake", stream: mark.position })) !== undefined)
-      continue;
     const read = await readMark(tx, { position: mark.position, own: mark.position === position, now, passedOver });
     if (read.kind === "passed_over" || read.model.state.status === "absent") continue;
     if (read.model.state.topology !== topology) continue;
