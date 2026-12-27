@@ -101,9 +101,10 @@ const NOBODY: Caller = { kind: "none" };
  * note or maker means, or a person removed or never held, since the right
  * then passes to the owner (the owners' ruling on PR #409); a person may
  * when they are its maker. While the directory cannot answer, an owner's
- * apply is told the standing is `unknown`, which the core refuses as a wait
- * only where the owner holds no owner's role in the topology, so an owner
- * applies again to a topology that exists; an owner's bind or unbind, and
+ * plan or apply is told the standing is `unknown`, which the core refuses as
+ * a wait only where the owner holds no owner's role in the topology or the
+ * file raises a limit on sending, so an owner applies again to a topology
+ * that exists, at the limits' defaults; an owner's bind or unbind, and
  * every person token's request, throw {@link DirectoryUnavailable}, so a
  * role is bound or unbound only where the directory answered a moment
  * before. A workspace where no topology is applied answers such a call
