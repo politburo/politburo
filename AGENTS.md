@@ -260,6 +260,7 @@ Events are permanent, so these rules matter more than the rest.
 
 - **Tests come first for decisions.** A bug fix starts with the failing test that shows it.
 - **Fakes go through the host interfaces.** Never mock this project's own code.
+- **A fake of another tool's output is written from that tool's output.** The deploy command matched a code its own Wrangler never prints for a missing Worker, and its tests passed on a fake written from a guess, so no new name could deploy (#436). Run the pinned tool and copy what it says, as `wrangler-answers.test.ts` runs Wrangler against a local server and a refusing proxy; a fake whose words the code never reads says so beside it.
 - **Property-based tests cover the folds and the authority check.**
 - **Type-level tests cover branded ids and `Result`.**
 - **A guard, branch, bound or early return counts as tested only when a test fails with it inverted or removed.** This is the bar for grants and the authority check.
