@@ -636,6 +636,7 @@ describe("telling a person of a lapse", () => {
     await send(second, NOW + 60_000);
     await alarm(MAIL_DUE);
     await alarm(MAIL_DUE + 60_000);
+    await wakesRun(MAIL_DUE + 60_000);
     const passed: unknown[] = [];
 
     const thrown = await world.core(async (_core, host, context) => {
@@ -888,6 +889,23 @@ describe("what a telling says of a wake asked for the lapse (#14, step 3)", () =
     );
   });
 
+  it("leaves a position whose wake is still to be asked for to its own telling, which names it", async () => {
+    world.host.providers.offer([METHOD]);
+    await send(first);
+    await send(second, NOW + 60_000);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE);
+
+    // One late run records the second's lapse, marking its wake, and then runs the first's telling.
+    await alarm(TELL_DUE);
+
+    expect(told()).toEqual([["payments/worker-1"]]);
+    await alarm(TELL_DUE);
+    await alarm(TELL_DUE + TELL_GATHER);
+    expect(told()).toEqual([["payments/worker-1"], ["payments/worker-2"]]);
+    expect(lapseTellings()[1]?.positions[0]?.wake).toEqual({ requestedAt: TELL_DUE, kind: "accepted" });
+  });
+
   it("names a request with no answer as waiting until the alarm records it expired", async () => {
     world.host.providers.offer([METHOD]);
     world.host.providers.answerWith(() => Promise.reject(new Error("The provider is down")));
@@ -937,11 +955,11 @@ describe("the telling's line", () => {
       "; a wake was asked for 3m ago, and its provider took the request.",
     );
     expect(tail({ requestedAt, kind: "expired" })).toBe("; a wake was asked for 3m ago, and had no answer.");
-    expect(tail({ requestedAt, kind: "rejected", reason: made(providerCode("quota_reached")) })).toBe(
+    expect(tail({ requestedAt, kind: "rejected", code: made(providerCode("quota_reached")) })).toBe(
       "; a wake was asked for 3m ago, and its provider refused it: quota_reached.",
     );
-    expect(tail({ requestedAt, kind: "rejected", reason: "not_applicable" })).toBe(
-      "; a wake was asked for 3m ago, and its provider said it does not apply.",
+    expect(tail({ requestedAt, kind: "not_applicable" })).toBe(
+      "; a wake was asked for 3m ago, and its method does not apply to it.",
     );
   });
 

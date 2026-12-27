@@ -61,11 +61,13 @@ export type WakeCall = WakeTarget & { readonly request: WakeRequestId; readonly 
 /**
  * What a provider answered: it took the request, with the session it started
  * and that session's web address where it gives them; the method does not
- * apply to this target; or it refused, with its own code.
+ * apply to this target, judged by the provider when it was asked, or by the
+ * adapter without asking it, which the record of the answer keeps apart; or
+ * it refused, with its own code.
  */
 export type WakeAnswer =
   | { readonly kind: "accepted"; readonly session?: ProviderSessionId; readonly link?: SessionLink }
-  | { readonly kind: "not_applicable" }
+  | { readonly kind: "not_applicable"; readonly judgedBy: "provider" | "adapter" }
   | { readonly kind: "rejected"; readonly code: ProviderCode };
 
 /**
@@ -78,11 +80,14 @@ export type WakeAnswer =
  * wakes; `Providers` knows the methods and their answers.
  *
  * The core records the request before it calls `request`, so a call that
- * throws, or never resolves, is one that may have been made, and is not
- * made again: the request is recorded as expired after
- * {@link WAKE_ANSWER_WAIT}. A target the host has no method for gets an
- * empty list, and nothing is recorded. Both are called outside any storage
- * transaction.
+ * throws, or does not settle within {@link WAKE_ANSWER_WAIT} by the signal
+ * `within` gives, is one that may have been made, and is not made again: the
+ * core stops waiting for it, and the request is recorded as expired once it
+ * has waited that long. A target the host has no method for gets an empty
+ * list, and nothing is recorded. Both are called outside any storage
+ * transaction. A method that does not apply is best left out of `offers`;
+ * an adapter that finds so only when it is asked says it judged so itself,
+ * so the record never puts its judgement in the provider's mouth.
  *
  * `present: false` is not proof that nobody is there: a session may be open
  * and waiting for its person. An adapter must not assume the position is
@@ -93,6 +98,14 @@ export type WakeAnswer =
 export interface Providers {
   offers(target: WakeTarget): Promise<readonly WakeMethod[]>;
   request(call: WakeCall): Promise<WakeAnswer>;
+  /**
+   * A signal that aborts once `wait` has passed, from when it is asked for.
+   * The core asks for one before each call to `offers` and `request`, and
+   * stops waiting for the call when it aborts, so a call that never settles
+   * holds back no other due work. Timers belong to the host, so the core
+   * cannot make one itself.
+   */
+  within(wait: Duration): AbortSignal;
 }
 
 /**
@@ -103,4 +116,6 @@ export interface Providers {
 export const noProviders: Providers = {
   offers: () => Promise.resolve([]),
   request: (call) => Promise.reject(new Error(`No method is offered, and ${call.method} was asked for`)),
+  // Its calls settle at once, so the signal never needs to abort.
+  within: () => new AbortController().signal,
 };

@@ -274,14 +274,14 @@ describe("the chat text of a wake asked for a lapse (#14, step 3)", () => {
     );
   });
 
-  it("gives a provider's refusal by its code, and one that did not apply in words", () => {
+  it("gives a provider's refusal by its code, and a method that did not apply in words", () => {
     const code = parsed(providerCode("quota_reached"));
 
-    expect(lineOf({ requestedAt: asked, kind: "rejected", reason: code })).toContain(
+    expect(lineOf({ requestedAt: asked, kind: "rejected", code })).toContain(
       ". A wake was asked for 3 min ago, and its provider refused it: `quota_reached`",
     );
-    expect(lineOf({ requestedAt: asked, kind: "rejected", reason: "not_applicable" })).toContain(
-      ". A wake was asked for 3 min ago, and its provider said it does not apply",
+    expect(lineOf({ requestedAt: asked, kind: "not_applicable" })).toContain(
+      ". A wake was asked for 3 min ago, and its method does not apply to it",
     );
   });
 });

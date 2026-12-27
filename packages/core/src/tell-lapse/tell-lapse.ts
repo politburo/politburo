@@ -147,6 +147,10 @@ async function gather(
   const { topology } = model.state;
   const told: ToldPosition[] = [];
   for (const mark of await readDueOf(tx, "tell")) {
+    // Another position whose wake is still to be asked is left for its own telling, which runs after the wake: told
+    // here, its mark would go, and the wake's answer would reach no telling.
+    if (mark.position !== position && (await dueAt(tx, { kind: "wake", stream: mark.position })) !== undefined)
+      continue;
     const read = await readMark(tx, { position: mark.position, own: mark.position === position, now, passedOver });
     if (read.kind === "passed_over" || read.model.state.status === "absent") continue;
     if (read.model.state.topology !== topology) continue;
@@ -261,9 +265,10 @@ function toldWake(model: Position): ToldWake | undefined {
   const { requestedAt, answer } = wake;
   // An answer recorded after the expiry is the later fact, and the one told.
   if (answer !== undefined) {
-    return answer.kind === "accepted"
-      ? { requestedAt, kind: "accepted" }
-      : { requestedAt, kind: "rejected", reason: answer.reason };
+    if (answer.kind === "accepted") return { requestedAt, kind: "accepted" };
+    return answer.reason.kind === "not_applicable"
+      ? { requestedAt, kind: "not_applicable" }
+      : { requestedAt, kind: "rejected", code: answer.reason.code };
   }
   return wake.expiredAt === undefined ? { requestedAt, kind: "waiting" } : { requestedAt, kind: "expired" };
 }
@@ -315,10 +320,10 @@ function wakeWords(wake: ToldWake, now: Instant): string {
       return `${asked}, with no answer yet`;
     case "accepted":
       return `${asked}, and its provider took the request`;
+    case "not_applicable":
+      return `${asked}, and its method does not apply to it`;
     case "rejected":
-      return wake.reason === "not_applicable"
-        ? `${asked}, and its provider said it does not apply`
-        : `${asked}, and its provider refused it: ${wake.reason}`;
+      return `${asked}, and its provider refused it: ${wake.code}`;
     case "expired":
       return `${asked}, and had no answer`;
     default:

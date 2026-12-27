@@ -50,7 +50,8 @@ export type ToldPosition = {
 export type ToldWake = { readonly requestedAt: Instant } & (
   | { readonly kind: "waiting" }
   | { readonly kind: "accepted" }
-  | { readonly kind: "rejected"; readonly reason: ProviderCode | "not_applicable" }
+  | { readonly kind: "not_applicable" }
+  | { readonly kind: "rejected"; readonly code: ProviderCode }
   | { readonly kind: "expired" }
 );
 

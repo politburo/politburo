@@ -251,7 +251,9 @@ export type WakeRequestedPayload = {
  * off after it is one that may have been made, and is never made again. It
  * claims only that the request was made, never that a session started. One
  * lapse gives at most one. It records a fact about topology, never about
- * work.
+ * work. Its time, like its answer's and its expiry's, is the instant the
+ * alarm's run began, which the core is given, not the instant of the call:
+ * an answer occurs at its request's time however long the provider took.
  */
 export type WakeRequested = NewEvent<"WakeRequested", 1, WakeRequestedPayload>;
 
@@ -266,22 +268,40 @@ export type WakeAcceptedPayload = {
 /**
  * Asserted by the provider, the method named: it took a wake request. It
  * claims only the provider's answer, never that a session started or reported
- * in: a session that does reports in as any other.
+ * in: a session that does reports in as any other. Its time is its run's, as
+ * {@link WakeRequested} says.
  */
 export type WakeAccepted = NewEvent<"WakeAccepted", 1, WakeAcceptedPayload>;
 
+/**
+ * Why a wake request was refused: the method does not apply to the position,
+ * or the provider refused it with a code of its own. The two are apart, so a
+ * provider's code that reads `not_applicable` is still the provider's code.
+ */
+export type WakeRejectedReason =
+  | { readonly kind: "not_applicable" }
+  | { readonly kind: "refused"; readonly code: ProviderCode };
+
 export type WakeRejectedPayload = {
   readonly request: WakeRequestId;
-  /** `not_applicable`, where the method does not apply to the position, or the provider's own code. */
-  readonly reason: "not_applicable" | ProviderCode;
+  readonly reason: WakeRejectedReason;
 };
 
-/** Asserted by the provider, the method named: it refused a wake request, for `reason`. */
+/**
+ * A wake request was refused, for `reason`. It is asserted by whoever judged
+ * it: the provider its method names where the provider was asked, and the
+ * control plane where the host's adapter judged that the method does not
+ * apply without asking the provider.
+ */
 export type WakeRejected = NewEvent<"WakeRejected", 1, WakeRejectedPayload>;
 
 export type WakeExpiredPayload = {
   readonly request: WakeRequestId;
-  /** How long the request went unanswered: {@link WAKE_ANSWER_WAIT} or more, as the alarm ran it. */
+  /**
+   * How long the request went unanswered: {@link WAKE_ANSWER_WAIT} or more, as
+   * the alarm ran it, counted between the starts of the two runs, so it may
+   * hold time the first run spent before the call.
+   */
   readonly waited: Duration;
 };
 
@@ -473,7 +493,10 @@ const positionEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({
       request: storedWakeRequestId,
-      reason: z.union([z.literal("not_applicable"), storedProviderCode]),
+      reason: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("not_applicable") }),
+        z.strictObject({ kind: z.literal("refused"), code: storedProviderCode }),
+      ]),
     }),
   }),
   z.strictObject({
@@ -1423,7 +1446,7 @@ export class Position {
     readonly now: Instant;
   }): WakeTarget | undefined {
     const wanted = this.#wakeWanted(seen);
-    if (!wanted.ok || (this.state.status !== "bound" && this.state.status !== "draining")) return undefined;
+    if (!wanted.ok || this.state.status !== "bound") return undefined;
     const { topology, key, team, role } = this.state;
     return { position: seen.position, topology, key, team, role, generation: wanted.value.session.generation };
   }
@@ -1443,8 +1466,11 @@ export class Position {
         return err({ code: "position_session_not_bound" });
       case "retired":
         return err({ code: "position_retired" });
-      case "bound":
+      // No new session can take a draining position, so a wake would start one for nothing (the lead's ruling on
+      // PR #461): none is asked, and the telling reads as it did before.
       case "draining":
+        return err({ code: "position_draining" });
+      case "bound":
         break;
       default:
         return unreachable(this.state);
@@ -1453,7 +1479,11 @@ export class Position {
     const lapse = session.askLapsed;
     if (lapse === undefined) return err({ code: "position_not_lapsed" });
     if (lapse.present) return err({ code: "position_present" });
-    const { lastAskedAt } = listeningOf({ generation: session.generation, heard: seen.heard, now: seen.now });
+    // A session that came back since the lapse is not woken: one that asked for its mail, or one heard from at all
+    // within the presence window, as a heartbeat is, since a session at work is never woken.
+    const contact = { generation: session.generation, heard: seen.heard, now: seen.now };
+    if (presenceOf(contact).present) return err({ code: "position_present" });
+    const { lastAskedAt } = listeningOf(contact);
     if (!lapseTold(session, lastAskedAt)) return err({ code: "position_asked" });
     if (wake !== undefined && wake.generation === session.generation && wake.askedAt === lapse.askedAt) {
       return err({ code: "wake_requested" });
@@ -1487,11 +1517,15 @@ export class Position {
         };
         return ok([readBack({ ...base, type: "WakeAccepted", v: 1, payload }, "AnswerWake")]);
       }
-      case "not_applicable":
+      case "not_applicable": {
+        const payload: WakeRejectedPayload = { request: command.request, reason: { kind: "not_applicable" } };
+        const assertedBy = answer.judgedBy === "adapter" ? ({ kind: "control_plane" } as const) : base.assertedBy;
+        return ok([readBack({ ...base, assertedBy, type: "WakeRejected", v: 1, payload }, "AnswerWake")]);
+      }
       case "rejected": {
         const payload: WakeRejectedPayload = {
           request: command.request,
-          reason: answer.kind === "rejected" ? answer.code : "not_applicable",
+          reason: { kind: "refused", code: answer.code },
         };
         return ok([readBack({ ...base, type: "WakeRejected", v: 1, payload }, "AnswerWake")]);
       }
@@ -1827,8 +1861,8 @@ export class Position {
         return new Position({ ...this.state, session: { ...this.state.session, askLapsed } });
       }
       case "WakeRequested": {
-        // Only a lapse with no session present asks, once, for the binding bound.
-        if (this.state.status !== "bound" && this.state.status !== "draining") {
+        // Only a lapse with no session present asks, once, for the binding bound, of a position that does not drain.
+        if (this.state.status !== "bound") {
           throw new Error(`WakeRequested cannot follow a position that is ${this.state.status}, ${at}`);
         }
         const { generation, askedAt } = event.payload;
@@ -1836,6 +1870,7 @@ export class Position {
         if (generation !== this.state.session.generation || lapse === undefined || lapse.askedAt !== askedAt) {
           throw new Error(`WakeRequested names a lapse the position does not hold, ${at}`);
         }
+        if (lapse.present) throw new Error(`WakeRequested follows a lapse that found its session present, ${at}`);
         return new Position({ ...this.state, wake: { ...event.payload, requestedAt: event.occurredAt } });
       }
       case "WakeAccepted":

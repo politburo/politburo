@@ -4,12 +4,18 @@ import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
-import { lastHeardFrom } from "../last-heard/last-heard.ts";
+import { type LastHeard, lastHeardFrom } from "../last-heard/last-heard.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
 import { type AnswerWake, type ExpireWake, Position, type RequestWake } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
-import { WAKE_ANSWER_WAIT, type WakeMethod, type WakeRequestId, wakeRequestId } from "../providers/providers.ts";
+import {
+  WAKE_ANSWER_WAIT,
+  type WakeMethod,
+  type WakeRequestId,
+  type WakeTarget,
+  wakeRequestId,
+} from "../providers/providers.ts";
 import { err } from "../result/result.ts";
 import { addDuration } from "../time/time.ts";
 
@@ -29,6 +35,7 @@ type WakeRefusal =
   | { readonly code: "position_unknown" }
   | { readonly code: "position_session_not_bound" }
   | { readonly code: "position_retired" }
+  | { readonly code: "position_draining" }
   | { readonly code: "position_not_lapsed" }
   | { readonly code: "position_present" }
   | { readonly code: "position_asked" }
@@ -44,6 +51,7 @@ const WAKE_REFUSALS: { readonly [Code in WakeRefusal["code"]]: Code } = {
   position_unknown: "position_unknown",
   position_session_not_bound: "position_session_not_bound",
   position_retired: "position_retired",
+  position_draining: "position_draining",
   position_not_lapsed: "position_not_lapsed",
   position_present: "position_present",
   position_asked: "position_asked",
@@ -59,7 +67,12 @@ const wakeRefusal: z.ZodType<StoredWakeRefusal> = z.strictObject({
   position: storedPositionId,
 });
 
-function refusal(code: string, position: PositionId, decided: string): StoredWakeRefusal {
+function refusal(refused: {
+  readonly code: string;
+  readonly position: PositionId;
+  readonly decided: string;
+}): StoredWakeRefusal {
+  const { code, position, decided } = refused;
   const known = z.enum(WAKE_REFUSALS).safeParse(code);
   if (!known.success) throw new Error(`${decided} was refused as ${code} for ${position}`);
   return { code: known.data, position };
@@ -73,6 +86,8 @@ const requestWakeHandler: Handler<RequestWake, StoredWakeRefusal> = {
   // later run asks again for a request that may have been made.
   writeIndexes: async (tx, { command, context }) => {
     await clearDue(tx, { kind: "wake", stream: command.position });
+    // An earlier request's mark, left where a clock was set back, gives way to this request's.
+    await clearDue(tx, { kind: "wake_answer", stream: command.position });
     await markDue(tx, {
       kind: "wake_answer",
       position: command.position,
@@ -82,7 +97,9 @@ const requestWakeHandler: Handler<RequestWake, StoredWakeRefusal> = {
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.requestWake(command, context);
-    return decided.ok ? decided : err(refusal(decided.error.code, command.position, "A wake's request"));
+    return decided.ok
+      ? decided
+      : err(refusal({ code: decided.error.code, position: command.position, decided: "A wake's request" }));
   },
 };
 
@@ -96,7 +113,9 @@ const answerWakeHandler: Handler<AnswerWake, StoredWakeRefusal> = {
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.answerWake(command, context);
-    return decided.ok ? decided : err(refusal(decided.error.code, command.position, "A wake's answer"));
+    return decided.ok
+      ? decided
+      : err(refusal({ code: decided.error.code, position: command.position, decided: "A wake's answer" }));
   },
 };
 
@@ -110,7 +129,9 @@ const expireWakeHandler: Handler<ExpireWake, StoredWakeRefusal> = {
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.expireWake(command, context);
-    return decided.ok ? decided : err(refusal(decided.error.code, command.position, "A wake's expiry"));
+    return decided.ok
+      ? decided
+      : err(refusal({ code: decided.error.code, position: command.position, decided: "A wake's expiry" }));
   },
 };
 
@@ -123,42 +144,40 @@ export type WakeRun =
  * Run `position`'s `wake` mark, as the alarm finds it due. A read in a
  * transaction of its own judges, as `Position.requestWake` does, whether a
  * wake is to be asked for: a lapse that still stands, recorded with no
- * session present, with no wake asked for it. Where none is, the mark goes.
+ * session present, of a position that does not drain, with no wake asked for
+ * it, and no session heard from since. Where none is, the mark goes.
  * Otherwise the host is asked which methods it offers, outside any
  * transaction; none, as with `noProviders`, takes the mark away and records
- * nothing. The request for the first is a command of its own, which takes
- * the mark away and marks `wake_answer` in its transaction, and a refusal,
- * an ask or a binding between the read and the command, takes the mark away
- * too. Then the provider is called, outside any transaction, and its answer
- * recorded, which takes `wake_answer` away. A provider that throws is not
- * called again: the error is thrown, for the alarm to pass over and the host
- * to log, and the request expires at its `wake_answer` mark.
+ * nothing. The contact is read again after the offers, which may take long,
+ * and judged afresh; the request for the first method is a command of its
+ * own, which takes the mark away and marks `wake_answer` in its transaction.
+ * Then the provider is called, outside any transaction, and its answer
+ * recorded, which takes `wake_answer` away. A session heard from after the
+ * second read may still be woken, which nothing before the call can help.
+ *
+ * Each call to the host's part is bounded by {@link WAKE_ANSWER_WAIT},
+ * through the signal `Providers.within` gives, so a call that never settles
+ * holds back no other due work. A call that throws or is not settled in time
+ * is not made again: the error is thrown, for the alarm to pass over and the
+ * host to log. Offers that fail leave the `wake` mark, tried again a minute
+ * on; a request that fails expires at its `wake_answer` mark.
  */
 export async function askWake(
   host: Pick<Host, "storage" | "providers">,
   call: { readonly position: PositionId; readonly context: CallContext },
 ): Promise<WakeRun> {
   const { position, context } = call;
-  const now = context.now;
-  const read = await host.storage.transaction(async (tx) => {
-    const { model } = await load(tx, Position, position);
-    const heard = await lastHeardFrom(tx, position);
-    const seen = heard === undefined ? {} : { heard };
-    const wanted = model.wakeTarget({ position, ...seen, now });
-    if (wanted === undefined) await clearDue(tx, { kind: "wake", stream: position });
-    return wanted === undefined ? undefined : { target: wanted, seen };
-  });
-  if (read === undefined) return { kind: "none" };
-  const { target, seen } = read;
-  const [method] = await host.providers.offers(target);
+  const judged = await judgeWake(host, call);
+  if (judged === undefined) return { kind: "none" };
+  const [method] = await bounded(host, { work: host.providers.offers(judged.target), what: "offers" });
   if (method === undefined) {
     await host.storage.transaction((tx) => clearDue(tx, { kind: "wake", stream: position }));
     return { kind: "none" };
   }
+  const again = await judgeWake(host, call);
+  if (again === undefined) return { kind: "none" };
+  const { target, seen } = again;
   const request = newRequestId(context);
-  // The request decides again on the contact read with the target: a session
-  // heard from after that read is woken all the same, as one heard from just
-  // after the request would be.
   const handled = await handle(host.storage, {
     handler: requestWakeHandler,
     command: { position, request, method, ...seen, commandId: newCommandId(context) },
@@ -168,13 +187,53 @@ export async function askWake(
     await host.storage.transaction((tx) => clearDue(tx, { kind: "wake", stream: position }));
     return { kind: "none" };
   }
-  const answer = await host.providers.request({ ...target, request, method });
-  await handle(host.storage, {
+  const answer = await bounded(host, { work: host.providers.request({ ...target, request, method }), what: "request" });
+  const answered = await handle(host.storage, {
     handler: answerWakeHandler,
     command: { position, request, answer, commandId: newCommandId(context) },
     context,
   });
+  // Only this run asked, so its answer is the first; a refusal is a fault, and the answer it carries is logged.
+  if (!answered.ok) {
+    throw new Error(`The answer to wake request ${request} was refused as ${answered.error.code}`, { cause: answer });
+  }
   return { kind: "requested", request, method };
+}
+
+// Whether a wake is to be asked for the position now, read in a transaction of
+// its own with the contact kept; where none is, the `wake` mark goes.
+async function judgeWake(
+  host: Pick<Host, "storage">,
+  call: { readonly position: PositionId; readonly context: CallContext },
+): Promise<{ readonly target: WakeTarget; readonly seen: { readonly heard?: LastHeard } } | undefined> {
+  const { position, context } = call;
+  return host.storage.transaction(async (tx) => {
+    const { model } = await load(tx, Position, position);
+    const heard = await lastHeardFrom(tx, position);
+    const seen = heard === undefined ? {} : { heard };
+    const target = model.wakeTarget({ position, ...seen, now: context.now });
+    if (target === undefined) await clearDue(tx, { kind: "wake", stream: position });
+    return target === undefined ? undefined : { target, seen };
+  });
+}
+
+// The host's call, or a throw once the signal `within` gives aborts first.
+async function bounded<T>(
+  host: Pick<Host, "providers">,
+  call: { readonly work: Promise<T>; readonly what: string },
+): Promise<T> {
+  const signal = host.providers.within(WAKE_ANSWER_WAIT);
+  let stop = (): void => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    stop = () => reject(new Error(`The providers' ${call.what} did not settle within ${WAKE_ANSWER_WAIT} ms`));
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([call.work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
 }
 
 /** What one run of a `wake_answer` mark did: recorded the expiry, moved the mark to `until`, or took it away. */

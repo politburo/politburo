@@ -407,6 +407,15 @@ export {
   type SessionBoundPayload,
   type SessionSource,
   type SessionStanding,
+  type WakeAccepted,
+  type WakeAcceptedPayload,
+  type WakeExpired,
+  type WakeExpiredPayload,
+  type WakeRejected,
+  type WakeRejectedPayload,
+  type WakeRejectedReason,
+  type WakeRequested,
+  type WakeRequestedPayload,
 } from "./position/position.ts";
 export {
   authenticateSessionToken,

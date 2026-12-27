@@ -98,10 +98,10 @@ function wakeWords(wake: ToldWake, now: number): string {
       return `${asked}, with no answer yet`;
     case "accepted":
       return `${asked}, and its provider took the request`;
+    case "not_applicable":
+      return `${asked}, and its method does not apply to it`;
     case "rejected":
-      return wake.reason === "not_applicable"
-        ? `${asked}, and its provider said it does not apply`
-        : `${asked}, and its provider refused it: \`${wake.reason}\``;
+      return `${asked}, and its provider refused it: \`${wake.code}\``;
     case "expired":
       return `${asked}, and had no answer`;
     default:

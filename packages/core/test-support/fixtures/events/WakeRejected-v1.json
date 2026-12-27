@@ -16,6 +16,9 @@
   "commandId": "answer",
   "payload": {
     "request": "request-1",
-    "reason": "quota_reached"
+    "reason": {
+      "kind": "refused",
+      "code": "quota_reached"
+    }
   }
 }

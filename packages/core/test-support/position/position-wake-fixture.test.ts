@@ -23,7 +23,9 @@ import { at, command, made, type TopologyWorld, topologyWorld } from "../topolog
 // Position model decides it, for the session of a position its topology's
 // first apply created, whose asks lapsed with no session present, and stored
 // through the event store: the request, then an answer that took it, one that
-// refused it, or none, so it expired.
+// refused it, or none, so it expired. WakeRejected v1 was written again by the
+// code when its reason took a kind (the lead's ruling on PR #461), since no
+// deployment had written the version.
 
 const APPLIED_AT = 1_797_379_200_000;
 const BOUND_AT = APPLIED_AT + 60_000;
@@ -187,10 +189,10 @@ describe("the stored WakeRejected v1", () => {
     const fixture = readEventFixture("WakeRejected", 1);
     const position = await reopened(fixture);
 
-    expect(fixture.payload).toEqual({ request: "request-1", reason: "quota_reached" });
+    expect(fixture.payload).toEqual({ request: "request-1", reason: { kind: "refused", code: "quota_reached" } });
     expect(fixture.assertedBy).toEqual({ kind: "provider", id: METHOD });
     expect((await world.loadPosition(position)).model.state).toMatchObject({
-      wake: { answer: { kind: "rejected", at: ANSWERED_AT, reason: "quota_reached" } },
+      wake: { answer: { kind: "rejected", at: ANSWERED_AT, reason: { kind: "refused", code: "quota_reached" } } },
     });
   });
 });

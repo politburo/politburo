@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { at, command, made } from "../../test-support/topology/topology-world.ts";
 import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { StoredEvent } from "../event/event.ts";
-import type { LastHeard } from "../last-heard/last-heard.ts";
+import { CONTACT_GRANULARITY, type LastHeard, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
 import {
   providerCode,
@@ -168,11 +168,30 @@ describe("deciding a wake request", () => {
     );
   });
 
-  it("refuses a lapse the session's listener has asked past since", () => {
+  it("refuses a lapse the session's listener has asked past since, though it is not present now", () => {
     const listened: LastHeard = { position: POSITION, generation: 1, at: instant_(LAPSED), askedAt: instant_(LAPSED) };
+    const later = LAPSED + PRESENCE_WINDOW + CONTACT_GRANULARITY + 1;
 
-    expect(refusal(position(created(), bound(1), lapsed()).requestWake(request(listened), at(LAPSED)))).toBe(
+    expect(refusal(position(created(), bound(1), lapsed()).requestWake(request(listened), at(later)))).toBe(
       "position_asked",
+    );
+  });
+
+  it("refuses a session heard from since the lapse without asking, while it is present, and asks once it is not", () => {
+    // A heartbeat keeps the ask the lapse recorded, and only says the session is at work.
+    const heartbeat: LastHeard = { position: POSITION, generation: 1, at: instant_(LAPSED) };
+    const window = LAPSED + PRESENCE_WINDOW + CONTACT_GRANULARITY;
+    const model = position(created(), bound(1), lapsed());
+
+    expect(refusal(model.requestWake(request(heartbeat), at(window)))).toBe("position_present");
+    expect(model.requestWake(request(heartbeat), at(window + 1)).ok).toBe(true);
+  });
+
+  it("refuses a draining position, since no new session can take it", () => {
+    const drained = event("PositionDrainApplied", { topologyVersion: 2, generation: 1 }, 2);
+
+    expect(refusal(position(created(), bound(1), lapsed(), drained).requestWake(request(), at(LAPSED)))).toBe(
+      "position_draining",
     );
   });
 
@@ -217,16 +236,33 @@ describe("deciding a wake's answer", () => {
 
   it("records a refusal with the provider's code, and a method that did not apply as not applicable", () => {
     const rejected = asked().answerWake(
+      answer({ kind: "rejected", code: made(providerCode("not_applicable")) }),
+      at(LAPSED),
+    );
+    const notApplicable = asked().answerWake(answer({ kind: "not_applicable", judgedBy: "provider" }), at(LAPSED));
+
+    // A provider's own code that reads as the other kind stays its code.
+    expect(rejected.ok && rejected.value[0]?.payload).toEqual({
+      request: "request-1",
+      reason: { kind: "refused", code: "not_applicable" },
+    });
+    expect(notApplicable.ok && notApplicable.value[0]?.payload).toEqual({
+      request: "request-1",
+      reason: { kind: "not_applicable" },
+    });
+  });
+
+  it("asserts a refusal as the provider's where it judged, and as the control plane's where the adapter did", () => {
+    const byProvider = asked().answerWake(answer({ kind: "not_applicable", judgedBy: "provider" }), at(LAPSED));
+    const byAdapter = asked().answerWake(answer({ kind: "not_applicable", judgedBy: "adapter" }), at(LAPSED));
+    const refused = asked().answerWake(
       answer({ kind: "rejected", code: made(providerCode("quota_reached")) }),
       at(LAPSED),
     );
-    const notApplicable = asked().answerWake(answer({ kind: "not_applicable" }), at(LAPSED));
 
-    expect(rejected.ok && rejected.value[0]?.payload).toEqual({ request: "request-1", reason: "quota_reached" });
-    expect(notApplicable.ok && notApplicable.value[0]?.payload).toEqual({
-      request: "request-1",
-      reason: "not_applicable",
-    });
+    expect(byProvider.ok && byProvider.value[0]?.assertedBy).toEqual({ kind: "provider", id: "routine-builders" });
+    expect(byAdapter.ok && byAdapter.value[0]?.assertedBy).toEqual({ kind: "control_plane" });
+    expect(refused.ok && refused.value[0]?.assertedBy).toEqual({ kind: "provider", id: "routine-builders" });
   });
 
   it("records an answer that arrives after the expiry, or after the binding ended", () => {
@@ -330,6 +366,67 @@ describe("what became of the wake for a lapse", () => {
   it("is nothing for a later lapse than the one the request was for", () => {
     expect(
       position(created(), bound(1), lapsed(), requested(), lapsed({ askedAt: 9_000 })).wakeOfLapse(),
+    ).toBeUndefined();
+  });
+});
+
+describe("folding the wake events", () => {
+  it("throws on a request for a lapse the position does not hold", () => {
+    const fold =
+      (...events: readonly PositionEvent[]) =>
+      () =>
+        position(...events);
+
+    expect(fold(created(), bound(1), lapsed({ askedAt: 5_000 }), requested({ askedAt: 6_000 }))).toThrow(
+      "WakeRequested names a lapse the position does not hold",
+    );
+    expect(fold(created(), bound(1), lapsed(), requested({ generation: 2 }))).toThrow(
+      "WakeRequested names a lapse the position does not hold",
+    );
+    expect(fold(created(), bound(1), requested())).toThrow("WakeRequested names a lapse the position does not hold");
+  });
+
+  it("throws on a request for a lapse that found its session present, and on one while the position drains", () => {
+    const drained = event("PositionDrainApplied", { topologyVersion: 2, generation: 1 }, 2);
+
+    expect(() => position(created(), bound(1), lapsed({ present: true }), requested())).toThrow(
+      "WakeRequested follows a lapse that found its session present",
+    );
+    expect(() => position(created(), bound(1), lapsed(), drained, requested())).toThrow(
+      "WakeRequested cannot follow a position that is draining",
+    );
+  });
+
+  it("throws on an answer to another request, a second answer, and a second expiry", () => {
+    const once = [created(), bound(1), lapsed(), requested()];
+    const other = event("WakeAccepted", { request: "request-2" });
+
+    expect(() => position(...once, other)).toThrow("WakeAccepted names a request the position did not last make");
+    expect(() => position(...once, accepted(), accepted())).toThrow("WakeAccepted follows a request already answered");
+    expect(() => position(...once, expired(), expired())).toThrow("WakeExpired follows a request already expired");
+  });
+
+  it("keeps the request through a drain's end that retires the position, so a late answer is still recorded", () => {
+    const drained = event("PositionDrainApplied", { topologyVersion: 2, generation: 1 }, 2);
+    const ended = [
+      created(),
+      bound(1),
+      lapsed(),
+      requested(),
+      drained,
+      event("PositionHandOverDeclared", { generation: 1 }),
+      event("PositionRetired", { topologyVersion: 2 }),
+    ];
+
+    expect(position(...ended).state).toMatchObject({ status: "retired", wake: { request: REQUEST } });
+    expect(position(...ended).answerWake(answer({ kind: "accepted" }), at(LAPSED)).ok).toBe(true);
+  });
+});
+
+describe("what became of the wake for a later binding's lapse", () => {
+  it("is nothing for the lapse of a new binding, though both lapses kept no ask", () => {
+    expect(
+      position(created(), bound(1), lapsed(), requested(), bound(2), lapsed({ generation: 2 })).wakeOfLapse(),
     ).toBeUndefined();
   });
 });
