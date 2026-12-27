@@ -373,6 +373,17 @@ describe("a person token through the Worker", () => {
       body: { error: { code: "caller_unidentified" } },
     });
   });
+
+  it("is not closed or opened into being by the owner, so a mistyped name closes nothing (#455, part 2)", async () => {
+    const workspace = "people-no-directory-closing";
+    await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) => {
+      Object.defineProperty(instance, "env", { value: { ...env, DIRECTORY: undefined } });
+    });
+
+    expect(await answer(`/w/${workspace}/v1/close_workspace`, OWNER, { commandId: "close" })).toEqual(ROUTE_UNKNOWN);
+    expect(await answer(`/w/${workspace}/v1/open_workspace`, OWNER, { commandId: "open" })).toEqual(ROUTE_UNKNOWN);
+    expect(await tablesOf(workspace)).toEqual([]);
+  });
 });
 
 // The note of each workspace a role may be bound in (#420 part 3b), written

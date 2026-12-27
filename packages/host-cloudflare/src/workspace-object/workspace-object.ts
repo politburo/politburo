@@ -227,10 +227,12 @@ export class WorkspaceObject extends DurableObject {
   // only the owner's apply reaches it: every other request is unknown here,
   // the owner's on any other route included. Where it has none, a workspace
   // is there once its database holds a table, as before there was one, and
-  // until then only the owner's request reaches it, on any route.
+  // until then only the owner's request reaches it, on any route but a
+  // close or an open, so a mistyped name is not closed into being (#455).
   async #topology(request: Request, route: string | undefined): Promise<NotedTopology | "unknown_here"> {
     if (this.env.DIRECTORY === undefined) {
       if (await this.#opened()) return "none";
+      if (route === "close_workspace" || route === "open_workspace") return "unknown_here";
       return (await this.#owner().identify(request)).kind === "person" ? "none" : "unknown_here";
     }
     if (await topologyApplied(this.storage)) return "applied";
