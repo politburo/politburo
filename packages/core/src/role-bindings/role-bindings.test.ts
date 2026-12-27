@@ -16,19 +16,23 @@ import type { ApplyTopology } from "../topology/topology.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import {
   type BindRole,
+  type ReassignReason,
+  type ReassignRole,
   ROLE_BINDINGS_MAX,
   type RoleBinder,
   type RoleBinding,
   RoleBindings,
   type RoleBindingsEvent,
   type RoleBound,
+  type RoleReassigned,
   type RoleUnbound,
   type UnbindRole,
 } from "./role-bindings.ts";
 
-// Given events, when ApplyTopology, BindRole or UnbindRole, then events or an
-// error: the first apply binds its applier as the first owner, and from then
-// on owners bind and unbind people, keeping one owner at least.
+// Given events, when ApplyTopology, BindRole, UnbindRole or ReassignRole, then
+// events or an error: the first apply binds its applier as the first owner,
+// from then on owners bind and unbind people, keeping one owner at least, and
+// the control plane reassigns a lost owner's binding to the deployment's owner.
 
 let world: TopologyWorld;
 beforeEach(() => {
@@ -100,6 +104,34 @@ function unbound(person: string, by: RecordedPerson = ADA, commandId = `unbind-$
     occurredAt: made(instant(700)),
     commandId: command(commandId),
     payload: { person, role: "owner", unboundBy: by },
+  };
+}
+
+/** The deployment's owner, to whom a takeover reassigns a lost owner's binding. */
+const OWNER = "owner";
+
+function reassign(from: string, overrides: Partial<ReassignRole> = {}): ReassignRole {
+  return {
+    commandId: command("reassign"),
+    topology: BUILD,
+    role: "owner",
+    from,
+    to: OWNER,
+    reason: "removed",
+    ...overrides,
+  };
+}
+
+/** A RoleReassigned the control plane's earlier takeover would have recorded. */
+function reassigned(from: string, to = OWNER, commandId = `reassign-${from}`): RoleReassigned {
+  return {
+    type: "RoleReassigned",
+    v: 1,
+    stream: { kind: "role-bindings", id: "build" },
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(800)),
+    commandId: command(commandId),
+    payload: { role: "owner", from, to, reason: "removed" },
   };
 }
 
@@ -434,6 +466,107 @@ function stored(events: readonly RoleBindingsEvent[]): readonly StoredEvent<Role
   }));
 }
 
+describe("reassigning a lost owner's binding to the deployment's owner", () => {
+  it.each<ReassignReason>(["removed", "unknown"])(
+    "ends the binding and makes the deployment's owner an owner in one event, asserted by the control plane, for a reason %s",
+    async (reason) => {
+      await world.given(firstOwner(), bound("bea"));
+
+      const result = await world.reassign(reassign("ada", { reason }), noNewIds(5_000));
+
+      expect(
+        result.ok && result.value.map(({ type, v, assertedBy, payload }) => ({ type, v, assertedBy, payload })),
+      ).toEqual([
+        {
+          type: "RoleReassigned",
+          v: 1,
+          assertedBy: { kind: "control_plane" },
+          payload: { role: "owner", from: "ada", to: OWNER, reason },
+        },
+      ]);
+      const { model } = await world.loadRoleBindings(BUILD);
+      // The binding made now goes last, as one RoleBound made now would.
+      expect(model.state).toEqual(owners("bea", OWNER));
+    },
+  );
+
+  it("takes over the topology's only owner, so it holds an owner before and after", async () => {
+    await world.given(firstOwner());
+
+    expect((await world.reassign(reassign("ada"), noNewIds(5_000))).ok).toBe(true);
+
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners(OWNER));
+  });
+
+  it(`takes over in a topology that holds its ${ROLE_BINDINGS_MAX} bindings, which it keeps`, async () => {
+    const others = Array.from({ length: ROLE_BINDINGS_MAX - 1 }, (_unused, index) => bound(`person-${index}`));
+    await world.given(firstOwner(), ...others);
+
+    expect((await world.reassign(reassign("ada"), noNewIds(5_000))).ok).toBe(true);
+
+    const { model } = await world.loadRoleBindings(BUILD);
+    expect(model.state.status === "bound" && model.state.bindings).toHaveLength(ROLE_BINDINGS_MAX);
+    expect(model.holds("ada", "owner")).toBe(false);
+    expect(model.holds(OWNER, "owner")).toBe(true);
+  });
+
+  it("refuses a person who does not hold the role, so a takeover run again after it was taken changes nothing", async () => {
+    await world.given(firstOwner(), bound("bea"), reassigned("ada"));
+
+    const again = await world.reassign(reassign("ada", { commandId: command("again") }), noNewIds(5_000));
+    const never = await world.reassign(reassign("cal", { commandId: command("never") }), noNewIds(6_000));
+
+    expect(again).toEqual(err({ code: "role_binding_not_bound" }));
+    expect(never).toEqual(err({ code: "role_binding_not_bound" }));
+    expect(await world.log()).toHaveLength(3);
+  });
+
+  it("refuses in a topology never applied, appending nothing", async () => {
+    expect(await world.reassign(reassign("ada"), noNewIds(5_000))).toEqual(err({ code: "role_binding_not_bound" }));
+    expect(await world.log()).toHaveLength(0);
+  });
+
+  it("refuses when the deployment's owner holds the role already, who counts and leaves nothing to take over", async () => {
+    await world.given(firstOwner(), bound(OWNER));
+
+    expect(await world.reassign(reassign("ada"), noNewIds(5_000))).toEqual(err({ code: "role_binding_already_bound" }));
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("refuses a deployment's owner whose id no binding accepts, and reassigns to one whose id is the longest it accepts", async () => {
+    await world.given(firstOwner());
+    const refused = ["", "o".repeat(PERSON_ID_MAX_LENGTH + 1), "owner\uD800"];
+
+    for (const [index, to] of refused.entries()) {
+      const result = await world.reassign(reassign("ada", { to, commandId: command(`to-${index}`) }), noNewIds(5_000));
+      expect(result).toEqual(err({ code: "role_binding_person_invalid" }));
+    }
+    expect(await world.log()).toHaveLength(1);
+    const longest = "o".repeat(PERSON_ID_MAX_LENGTH);
+    expect((await world.reassign(reassign("ada", { to: longest }), noNewIds(6_000))).ok).toBe(true);
+  });
+
+  it("returns the first outcome when retried, reassigning once", async () => {
+    await world.given(firstOwner());
+    const first = await world.reassign(reassign("ada"), noNewIds(5_000));
+
+    const again = await world.reassign(reassign("ada"), noNewIds(6_000));
+
+    expect(again).toEqual(first);
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it("throws on its command id retried for another topology", async () => {
+    await world.given(firstOwner());
+    expect((await world.reassign(reassign("ada"), noNewIds(5_000))).ok).toBe(true);
+    const other = made(topologyName("other"));
+
+    await expect(world.reassign(reassign("ada", { topology: other }), noNewIds(6_000))).rejects.toThrow(
+      /Command id reassign was handled by ReassignRole for another command/,
+    );
+  });
+});
+
 describe("deciding a binding", () => {
   it("throws when it would record an event its own schema refuses, such as a role no person holds", () => {
     const bindings = RoleBindings.fromEvents(stored([firstOwner()]));
@@ -447,13 +580,14 @@ describe("deciding a binding", () => {
 });
 
 describe("one owner at least, after any sequence of commands", () => {
-  // Commands from a few people, each binding or unbinding one of them, each
-  // decided by the model and folded back in, refused or not. The decisions
+  // Commands from a few people, each binding or unbinding one of them, or the
+  // control plane's takeover of one's binding for another, each decided by
+  // the model and folded back in, refused or not. The decisions
   // are compared with what the rules say, from a plain list kept beside the
   // model; the folded state must equal that list, and hold an owner.
   const PEOPLE = ["ada", "bea", "cal", "dee"] as const;
   const step = fc.record({
-    kind: fc.constantFrom("bind", "unbind"),
+    kind: fc.constantFrom("bind", "unbind", "reassign"),
     by: fc.constantFrom(...PEOPLE),
     person: fc.constantFrom(...PEOPLE),
   });
@@ -467,26 +601,38 @@ describe("one owner at least, after any sequence of commands", () => {
           const bindings = RoleBindings.fromEvents(stored(events));
           const actor: RoleBinder = { kind: "person", id: by };
           const commandId = command(`step-${index}`);
+          const now = at(6_000 + index);
+          // A takeover goes from `person` to `by`, and asks no one's authority.
           const decided =
             kind === "bind"
-              ? bindings.bind(bind(person, actor, { commandId }), at(6_000 + index))
-              : bindings.unbind(unbind(person, actor, { commandId }), at(6_000 + index));
+              ? bindings.bind(bind(person, actor, { commandId }), now)
+              : kind === "unbind"
+                ? bindings.unbind(unbind(person, actor, { commandId }), now)
+                : bindings.reassign(reassign(person, { to: by, commandId }), now);
           const holds = expected.includes(person);
-          const rule = !expected.includes(by)
-            ? "role_binding_not_owner"
-            : kind === "bind"
-              ? holds
-                ? "role_binding_already_bound"
-                : "accepted"
-              : !holds
+          const rule =
+            kind === "reassign"
+              ? !holds
                 ? "role_binding_not_bound"
-                : expected.length === 1
-                  ? "role_binding_last_owner"
-                  : "accepted";
+                : expected.includes(by)
+                  ? "role_binding_already_bound"
+                  : "accepted"
+              : !expected.includes(by)
+                ? "role_binding_not_owner"
+                : kind === "bind"
+                  ? holds
+                    ? "role_binding_already_bound"
+                    : "accepted"
+                  : !holds
+                    ? "role_binding_not_bound"
+                    : expected.length === 1
+                      ? "role_binding_last_owner"
+                      : "accepted";
           expect(decided.ok ? "accepted" : decided.error.code).toBe(rule);
           if (!decided.ok) return;
           events = [...events, ...decided.value];
-          expected = kind === "bind" ? [...expected, person] : expected.filter((each) => each !== person);
+          const without = expected.filter((each) => each !== person);
+          expected = kind === "bind" ? [...expected, person] : kind === "unbind" ? without : [...without, by];
         });
         const { state } = RoleBindings.fromEvents(stored(events));
 
@@ -516,6 +662,18 @@ describe("replaying a topology's role bindings", () => {
     );
   });
 
+  it("throws on a RoleReassigned from a person who does not hold the role", () => {
+    expect(() => RoleBindings.fromEvents(stored([firstOwner(), reassigned("bea")]))).toThrow(
+      /RoleReassigned takes owner from a person who lacks it, in role-bindings\/build at stream version 2/,
+    );
+  });
+
+  it("throws on a RoleReassigned to a person who holds the role", () => {
+    expect(() => RoleBindings.fromEvents(stored([firstOwner(), bound("bea"), reassigned("ada", "bea")]))).toThrow(
+      /RoleReassigned gives owner to a person who holds it, in role-bindings\/build at stream version 3/,
+    );
+  });
+
   it(`throws on a RoleBound past ${ROLE_BINDINGS_MAX} bindings, and folds one at it`, () => {
     const others = Array.from({ length: ROLE_BINDINGS_MAX - 1 }, (_unused, index) => bound(`person-${index}`));
 
@@ -527,7 +685,7 @@ describe("replaying a topology's role bindings", () => {
     );
   });
 
-  it("throws on an event its schema refuses: an unknown key, role or binder, a person id no binding accepts, an unknown version", async () => {
+  it("throws on an event its schema refuses: an unknown key, role, binder or reason, a person id no binding accepts, an unknown version", async () => {
     const first = firstOwner();
     const later = unbound("bea");
     const refused = [
@@ -544,6 +702,15 @@ describe("replaying a topology's role bindings", () => {
       { ...later, payload: { ...later.payload, unboundBy: { kind: "control_plane" } } },
       { ...later, payload: { ...later.payload, boundBy: ADA } },
       { ...later, v: 2 },
+    ];
+    const takeover = reassigned("ada");
+    const refusedTakeover = [
+      { ...takeover, payload: { ...takeover.payload, reason: "left" } },
+      { ...takeover, payload: { ...takeover.payload, lost: "removed" } },
+      { ...takeover, payload: { ...takeover.payload, to: "" } },
+      { ...takeover, payload: { ...takeover.payload, from: "a".repeat(PERSON_ID_MAX_LENGTH + 1) } },
+      { ...takeover, payload: { ...takeover.payload, role: "admin" } },
+      { ...takeover, v: 2 },
     ];
     for (const raw of refused) {
       const each = topologyWorld();
@@ -562,6 +729,17 @@ describe("replaying a topology's role bindings", () => {
         await each.given(firstOwner(), bound("bea"), raw);
         await expect(each.loadRoleBindings(BUILD)).rejects.toThrow(
           /Event RoleUnbound v[12] in role-bindings\/build at stream version 3 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+    for (const raw of refusedTakeover) {
+      const each = topologyWorld();
+      try {
+        await each.given(firstOwner(), raw);
+        await expect(each.loadRoleBindings(BUILD)).rejects.toThrow(
+          /Event RoleReassigned v[12] in role-bindings\/build at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();

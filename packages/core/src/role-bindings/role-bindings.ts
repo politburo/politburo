@@ -12,6 +12,9 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // id is the topology's name. The first apply of the topology binds the person
 // who applied it as its first owner, through a policy; from then on an owner
 // binds and unbinds people, and the topology always keeps one owner at least.
+// When an owner no longer counts, because the person was removed or the id is
+// one nobody has, the control plane reassigns that owner's binding to the
+// deployment's owner in one event, so the count of bindings never rises.
 // A person is named by the id of the workspace user they sign in as, which
 // need not fit the id syntax, so it is in the payload and never in a stream id.
 
@@ -49,7 +52,31 @@ export type RoleUnboundPayload = RoleBinding & {
 
 /** Asserted by the person who unbound the role, recording their act. */
 export type RoleUnbound = NewEvent<"RoleUnbound", 1, RoleUnboundPayload>;
-export type RoleBindingsEvent = RoleBound | RoleUnbound;
+
+/**
+ * Why the owner whose binding a reassignment ends no longer counts: the
+ * person was removed from the deployment, or the id is one the deployment's
+ * directory does not hold. Decided by whoever issued the command, which asked
+ * identity, so replay never asks it again.
+ */
+export type ReassignReason = "removed" | "unknown";
+
+export type RoleReassignedPayload = {
+  readonly role: PersonRole;
+  /** The person whose binding ends. */
+  readonly from: string;
+  /** The person bound in their place: the deployment's owner. */
+  readonly to: string;
+  readonly reason: ReassignReason;
+};
+
+/**
+ * Asserted by the control plane, its own decision: one binding ends and
+ * another is made in its place, so the count of bindings never rises and the
+ * topology holds an owner before and after.
+ */
+export type RoleReassigned = NewEvent<"RoleReassigned", 1, RoleReassignedPayload>;
+export type RoleBindingsEvent = RoleBound | RoleUnbound | RoleReassigned;
 
 const storedPerson = z.string().refine(isPersonId, "not a person's id");
 /** A person role as an event records it. */
@@ -70,6 +97,16 @@ const roleBindingsEvents = z.discriminatedUnion("type", [
     type: z.literal("RoleUnbound"),
     v: z.literal(1),
     payload: z.strictObject({ person: storedPerson, role: storedPersonRole, unboundBy: storedBinder }),
+  }),
+  z.strictObject({
+    type: z.literal("RoleReassigned"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      role: storedPersonRole,
+      from: storedPerson,
+      to: storedPerson,
+      reason: z.enum(["removed", "unknown"]),
+    }),
   }),
 ]);
 
@@ -105,6 +142,18 @@ export const roleBindingsError: z.ZodType<RoleBindingsError> = z.discriminatedUn
   z.strictObject({ code: z.literal("role_binding_last_owner") }),
 ]);
 
+/** Why a binding cannot be reassigned. */
+export type ReassignError = Extract<
+  RoleBindingsError,
+  { readonly code: "role_binding_person_invalid" | "role_binding_not_bound" | "role_binding_already_bound" }
+>;
+
+export const reassignError: z.ZodType<ReassignError> = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("role_binding_person_invalid") }),
+  z.strictObject({ code: z.literal("role_binding_not_bound") }),
+  z.strictObject({ code: z.literal("role_binding_already_bound") }),
+]);
+
 /** Why the first owner cannot be bound: the stream is open already. Only a policy binds the first owner, so this is a bug where it is seen. */
 export type FirstOwnerError = { readonly code: "role_binding_already_opened" };
 
@@ -126,6 +175,20 @@ export type UnbindRole = Command & {
 
 /** Bind the person who first applied `topology` as its first owner. Issued by the topology's policy, never by a caller. */
 export type BindFirstOwner = Command & { readonly topology: TopologyName; readonly person: string };
+
+/**
+ * Reassign `from`'s `role` in `topology` to `to`, the deployment's owner, for
+ * `reason`. Issued by the control plane once it judged that `from` no
+ * longer counts and no other owner who counts remains, never by a caller: the
+ * model holds no fact of who counts, so it trusts that judgement.
+ */
+export type ReassignRole = Command & {
+  readonly topology: TopologyName;
+  readonly role: PersonRole;
+  readonly from: string;
+  readonly to: string;
+  readonly reason: ReassignReason;
+};
 
 type Decision<E extends DomainError> = Result<readonly RoleBindingsEvent[], E>;
 
@@ -246,6 +309,36 @@ export class RoleBindings {
     ]);
   }
 
+  /**
+   * End `from`'s binding and bind `to` in its place, in one event the control
+   * plane asserts. A topology at its most bindings takes it too, since the
+   * count does not rise. A `from` who no longer holds the role is refused, so
+   * a takeover run again after being cut off changes nothing; so is a `to` who
+   * holds it already, who counts and leaves nothing to take over.
+   */
+  reassign(command: ReassignRole, context: CallContext): Decision<ReassignError> {
+    if (!isPersonId(command.to)) return err({ code: "role_binding_person_invalid" });
+    if (!this.holds(command.from, command.role)) return err({ code: "role_binding_not_bound" });
+    if (this.holds(command.to, command.role)) return err({ code: "role_binding_already_bound" });
+    const payload: RoleReassignedPayload = {
+      role: command.role,
+      from: command.from,
+      to: command.to,
+      reason: command.reason,
+    };
+    return ok([
+      readBack(RoleBindings.events, {
+        type: "RoleReassigned",
+        v: 1,
+        stream: RoleBindings.stream(command.topology),
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+        commandId: command.commandId,
+        payload,
+      }),
+    ]);
+  }
+
   #bindings(): readonly RoleBinding[] {
     switch (this.state.status) {
       case "absent":
@@ -273,21 +366,33 @@ export class RoleBindings {
   // cannot follow the state is a bug or corruption, so it throws.
   #evolve(event: StoredEvent<RoleBindingsEvent>): RoleBindings {
     const at = `in role-bindings/${event.stream.id} at stream version ${event.streamVersion}`;
-    const { person, role } = event.payload;
     const before = this.state.status === "bound" ? this.state.bindings : [];
     let after: readonly RoleBinding[];
     switch (event.type) {
-      case "RoleBound":
+      case "RoleBound": {
+        const { person, role } = event.payload;
         if (this.holds(person, role)) throw new Error(`RoleBound binds ${role} to a person who holds it, ${at}`);
         if (before.length >= ROLE_BINDINGS_MAX) {
           throw new Error(`RoleBound would make more than ${ROLE_BINDINGS_MAX} bindings, ${at}`);
         }
         after = [...before, { person, role }];
         break;
-      case "RoleUnbound":
+      }
+      case "RoleUnbound": {
+        const { person, role } = event.payload;
         if (!this.holds(person, role)) throw new Error(`RoleUnbound unbinds ${role} from a person who lacks it, ${at}`);
         after = before.filter((binding) => binding.person !== person || binding.role !== role);
         break;
+      }
+      case "RoleReassigned": {
+        const { role, from, to } = event.payload;
+        if (!this.holds(from, role)) throw new Error(`RoleReassigned takes ${role} from a person who lacks it, ${at}`);
+        if (this.holds(to, role)) throw new Error(`RoleReassigned gives ${role} to a person who holds it, ${at}`);
+        // The new binding is made now, so it goes last, as a binding made now
+        // by RoleBound would.
+        after = [...before.filter((binding) => binding.person !== from || binding.role !== role), { person: to, role }];
+        break;
+      }
       default:
         return unreachable(event);
     }

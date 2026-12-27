@@ -442,6 +442,9 @@ export {
   type BindRole,
   type FirstOwnerError,
   type PersonRole,
+  type ReassignError,
+  type ReassignReason,
+  type ReassignRole,
   ROLE_BINDINGS_MAX,
   type RoleBinder,
   type RoleBinding,
@@ -451,11 +454,13 @@ export {
   type RoleBindingsState,
   type RoleBound,
   type RoleBoundPayload,
+  type RoleReassigned,
+  type RoleReassignedPayload,
   type RoleUnbound,
   type RoleUnboundPayload,
   type UnbindRole,
 } from "./role-bindings/role-bindings.ts";
-export { bindRole, unbindRole } from "./role-bindings/role-bindings-handlers.ts";
+export { bindRole, reassignRole, unbindRole } from "./role-bindings/role-bindings-handlers.ts";
 export type { RedeemRoleInviteError, RoleInviteIssueError } from "./role-invite/role-invite.ts";
 export {
   type IssuedRoleInvite,

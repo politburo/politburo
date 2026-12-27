@@ -154,6 +154,7 @@ const VALUES = [
   "readOpenDeliveries",
   "readPositionList",
   "readStream",
+  "reassignRole",
   "rebuildProjector",
   "receiveMail",
   "receiveRequest",

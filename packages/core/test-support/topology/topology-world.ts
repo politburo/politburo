@@ -9,6 +9,8 @@ import type { PositionId } from "../../src/position-id/position-id.ts";
 import type { Result } from "../../src/result/result.ts";
 import type {
   BindRole,
+  ReassignError,
+  ReassignRole,
   RoleBindings,
   RoleBindingsError,
   RoleBound,
@@ -48,6 +50,8 @@ export interface TopologyWorld {
   bind(command: BindRole, context: CallContext): Promise<Result<readonly StoredEvent[], RoleBindingsError>>;
   /** Handles one `UnbindRole` through the core's own handler. */
   unbind(command: UnbindRole, context: CallContext): Promise<Result<readonly StoredEvent[], RoleBindingsError>>;
+  /** Handles one `ReassignRole`, the control plane's takeover, through the core's own handler. */
+  reassign(command: ReassignRole, context: CallContext): Promise<Result<readonly StoredEvent[], ReassignError>>;
   /** Loads one topology's role bindings through the shared load function. */
   loadRoleBindings(topology: TopologyName): Promise<Loaded<RoleBindings>>;
   /** Loads one topology through the shared load function. */
@@ -119,6 +123,8 @@ export function topologyWorld(): TopologyWorld {
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.bindRole, command, context })),
     unbind: (command, context) =>
       call((loaded, storage) => loaded.handle(storage, { handler: loaded.unbindRole, command, context })),
+    reassign: (command, context) =>
+      call((loaded, storage) => loaded.handle(storage, { handler: loaded.reassignRole, command, context })),
     loadRoleBindings: (topology) =>
       call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.RoleBindings, topology))),
     load: (name) => call((loaded, storage) => storage.transaction((tx) => loaded.load(tx, loaded.Topology, name))),
