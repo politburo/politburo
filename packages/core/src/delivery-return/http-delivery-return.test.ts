@@ -176,6 +176,7 @@ async function leadMailReturned(ids: readonly string[]): Promise<readonly string
   ({ lead, worker } = built);
   const workers = [worker, ...built.others];
   const sent: string[] = [];
+  const lastSent = 10_000 + Math.floor(Math.max(ids.length - 1, 0) / 30) * 60_000;
   for (const [index, id] of ids.entries()) {
     const to = workers[index % workers.length];
     if (to === undefined) throw new Error("There are three workers");
@@ -190,7 +191,8 @@ async function leadMailReturned(ids: readonly string[]): Promise<readonly string
             kind: "direct",
             body: id,
           },
-          asSession(lead),
+          // Thirty sends a minute at most, the sender's bound.
+          { ...asSession(lead), now: 10_000 + Math.floor(index / 30) * 60_000 },
         ),
       ),
     );
@@ -198,7 +200,11 @@ async function leadMailReturned(ids: readonly string[]): Promise<readonly string
   }
   for (const each of workers) {
     expect(
-      await world.post("end_drain", { ...ending, commandId: `end-${each.position}`, position: each.position }, ADA),
+      await world.post(
+        "end_drain",
+        { ...ending, commandId: `end-${each.position}`, position: each.position },
+        { ...ADA, now: lastSent },
+      ),
     ).toMatchObject({ status: 200 });
   }
   return sent;

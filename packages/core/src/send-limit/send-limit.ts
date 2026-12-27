@@ -2,7 +2,7 @@ import type { MessageKind } from "../message-kind/message-kind.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { PersonRole } from "../role-bindings/role-bindings.ts";
-import { addDuration, type Duration, duration, type Instant } from "../time/time.ts";
+import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The limits on what a session sends (#25, #377, #381): whether one send
@@ -16,20 +16,30 @@ import { unreachable } from "../unreachable/unreachable.ts";
 
 /** The bounds a session's sends are held to: the core's constants, in one place. */
 export const SEND_LIMITS = {
+  /**
+   * Deliveries from the sender to positions in the clock's minute, directives
+   * included and nothing exempt: the first line of defence, which stops a
+   * runaway loop at once and clears by itself (the maintainer's ruling on
+   * #381, 26 Dec 2026). It is fixed: no topology overrides it.
+   */
+  senderPerMinute: 30,
   /** A pair's deliveries to a position with no receipt acked and not returned. */
   mailNotTaken: 50,
   /** Messages from the sender to one recipient in the last hour. */
-  pairPerHour: 60,
+  pairPerHour: 120,
   /** Messages between a sender and one recipient, either way, in the last day. */
-  pairPerDay: 300,
+  pairPerDay: 2_500,
   /** Deliveries from the sender to positions in the last hour. */
   senderPerHour: 300,
   /** Deliveries from the sender to positions in the last day, directives included (26 Dec 2026, #381). */
-  senderPerDay: 1_000,
+  senderPerDay: 4_000,
 } as const;
 
 /** The bounds, as {@link judgeSend} is given them: {@link SEND_LIMITS} but in tests. */
 export type SendLimits = { readonly [Bound in keyof typeof SEND_LIMITS]: number };
+
+/** The clock's minute the minute's bound counts in, and the stretch the counts are kept by. */
+export const LIMIT_MINUTE: Duration = fixed(duration(60 * 1_000));
 
 /** The hour the hour's bounds count over. */
 export const LIMIT_HOUR: Duration = fixed(duration(60 * 60 * 1_000));
@@ -119,7 +129,7 @@ export type SendLimitReached =
     }
   | {
       readonly code: "send_limit_reached";
-      readonly limit: "sender_per_hour" | "sender_per_day";
+      readonly limit: "sender_per_minute" | "sender_per_hour" | "sender_per_day";
       readonly bound: number;
       readonly nextAt: Instant;
     };
@@ -130,12 +140,32 @@ type RateReached = Exclude<SendLimitReached, { readonly limit: "mail_not_taken" 
 /** Mail not taken reached: the one refusal that gives no time. */
 type NotTakenReached = Extract<SendLimitReached, { readonly limit: "mail_not_taken" }>;
 
-/** What a send reaches, mail not taken apart, since no time frees it. */
-type Reached = { readonly notTaken: readonly NotTakenReached[]; readonly rates: readonly RateReached[] };
+/** The minute's bound reached, named before anything else the send reaches. */
+type MinuteReached = Exclude<SendLimitReached, { readonly recipient: LimitedAddressee }> & {
+  readonly limit: "sender_per_minute";
+};
 
 /**
- * Whether a session's send passes every bound. Mail not taken is reported
- * before any rate, since no time frees it. Of the rates reached, the one
+ * What a send reaches: the minute's bound apart, since it is named first, and
+ * mail not taken apart, since no time frees it.
+ */
+type Reached = {
+  readonly minute?: MinuteReached;
+  readonly notTaken: readonly NotTakenReached[];
+  readonly rates: readonly RateReached[];
+};
+
+/**
+ * Whether a session's send passes every bound. The minute's bound is reported
+ * before anything else, since it is the first line of defence and clears by
+ * itself; it names no recipient, since it counts what the sender sent to
+ * every position, so its time is the latest of the sender's own rates the
+ * send reached, the minute's included, the first time a send to any position
+ * might pass. A pair's rate is left out of it: one recipient's day would
+ * otherwise keep the sender from every other position for hours, and the
+ * same send may still be refused at that time for its pair, or for mail not
+ * taken, which no time frees. Mail not taken is reported next, before any other rate, since no
+ * time frees it. Of the rates reached, the one
  * whose time is latest is reported, so the time given is the earliest at
  * which every rate the send reached lets it through; between equal times,
  * the first in the order of the recipients and of the table in the design.
@@ -161,7 +191,14 @@ export function judgeSend(send: SendToJudge): Result<undefined, SendLimitReached
       throw new RangeError(`A count of ${String(counted.count)} sends is not one the index holds`);
     }
   }
-  const { notTaken, rates } = limitsReached(send);
+  const { minute, notTaken, rates } = limitsReached(send);
+  if (minute !== undefined) {
+    const nextAt = rates.reduce(
+      (kept, limit) => (limit.limit.startsWith("sender_") && limit.nextAt > kept ? limit.nextAt : kept),
+      minute.nextAt,
+    );
+    return err({ ...minute, nextAt });
+  }
   const told = notTaken[0];
   if (told !== undefined) return err(told);
   const first = rates[0];
@@ -170,7 +207,8 @@ export function judgeSend(send: SendToJudge): Result<undefined, SendLimitReached
   // A directive refused here is not exempt, so it would be refused as a
   // directive too: only an inform can learn that a directive passes. Mail not
   // taken does not depend on the kind, and none was reached, so only the
-  // rates are asked again.
+  // rates are asked again, and the minute's, which a directive reaches as an
+  // inform does, was not reached either.
   if (latest.limit === "pair_per_day" && limitsReached({ ...send, kind: "direct" }).rates.length === 0) {
     return err({ ...latest, directivePasses: true });
   }
@@ -246,7 +284,22 @@ function limitsReached(send: SendToJudge): Reached {
       }
     }
   }
+  let minute: MinuteReached | undefined;
   if (positions > 0) {
+    const minuteAt = minuteReached({
+      deliveries: send.deliveries,
+      adding: positions,
+      bound: limits.senderPerMinute,
+      at,
+    });
+    if (minuteAt !== undefined) {
+      minute = {
+        code: "send_limit_reached",
+        limit: "sender_per_minute",
+        bound: limits.senderPerMinute,
+        nextAt: minuteAt,
+      };
+    }
     const hour = rateReached({
       counted: send.deliveries,
       window: LIMIT_HOUR,
@@ -268,12 +321,38 @@ function limitsReached(send: SendToJudge): Reached {
       reached.push({ code: "send_limit_reached", limit: "sender_per_day", bound: limits.senderPerDay, nextAt: day });
     }
   }
-  return { notTaken, rates: reached };
+  return { ...(minute === undefined ? {} : { minute }), notTaken, rates: reached };
+}
+
+/**
+ * When the minute's bound is reached, the first instant of the next clock
+ * minute, when the minute's count starts again from nothing. It counts the
+ * deliveries whose time falls in the clock minute that holds `at`: the index
+ * keeps the sender's deliveries a row a clock minute, counted at the minute's
+ * last instant, so the minute's row is read whole and no row is added for
+ * it. A clock minute, not the last sixty seconds, so the bound never refuses
+ * a send for longer than a minute.
+ */
+function minuteReached(rate: {
+  readonly deliveries: readonly Counted[];
+  readonly adding: number;
+  readonly bound: number;
+  readonly at: Instant;
+}): Instant | undefined {
+  if (rate.adding > rate.bound) {
+    throw new RangeError(`A send of ${rate.adding} is more than the bound of ${rate.bound} allows`);
+  }
+  const minute = Math.floor(rate.at / LIMIT_MINUTE);
+  const total = rate.deliveries
+    .filter((counted) => Math.floor(counted.at / LIMIT_MINUTE) === minute)
+    .reduce((sum, counted) => sum + counted.count, 0);
+  if (total + rate.adding <= rate.bound) return undefined;
+  return addDuration(fixed(instant(minute * LIMIT_MINUTE)), LIMIT_MINUTE);
 }
 
 // A directive to a position the sender directs one way still counts towards
 // the pair's day, through the recipient's own counts, but is never refused
-// for it: otherwise a worker that had sent its 300 would stop its lead
+// for it: otherwise a worker that had sent its 2,500 would stop its lead
 // directing it for the rest of the day.
 function exemptFromPairDay(kind: MessageKind, recipient: RecipientCounts): boolean {
   return kind === "direct" && recipient.kind === "position" && recipient.directing === "directs_one_way";

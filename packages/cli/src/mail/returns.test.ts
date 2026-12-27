@@ -43,9 +43,12 @@ let root: string;
 let ids = 0;
 let codes = 0;
 let proxy: Proxy;
+/** The server's clock, which a test moves on a minute after each thirty sends, the bound on one sender's deliveries in a minute. */
+let serverNow = NOW;
 
 beforeEach(async () => {
-  server = await loopbackServer({ now: () => NOW });
+  serverNow = NOW;
+  server = await loopbackServer({ now: () => serverNow });
   server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   proxy = await proxyTo(server);
   root = mkdtempSync(join(tmpdir(), "politburo-returns-"));
@@ -208,6 +211,7 @@ async function returnedPastAPage(count: number): Promise<{ readonly lead: Enroll
     NOW,
   );
   for (let sent = 0; sent < count; sent += 1) {
+    if (sent > 0 && sent % 30 === 0) serverNow += 60_000;
     const to = workers[sent % workers.length];
     if (to === undefined) throw new Error("There are three workers");
     const ran = await cli(lead.home, ["send", "--to", to.position, "--body", `Message ${sent}.`]);
