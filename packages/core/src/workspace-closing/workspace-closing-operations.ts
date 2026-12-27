@@ -2,7 +2,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import { handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import { takeOver } from "../takeover/takeover.ts";
+import { type TakeOver, takeOver } from "../takeover/takeover.ts";
 import type { Instant } from "../time/time.ts";
 import type { CloseWorkspace, OpenWorkspaceAgain, WorkspaceClosingError } from "./workspace-closing.ts";
 import { closeWorkspace, openWorkspaceAgain } from "./workspace-closing-handlers.ts";
@@ -10,8 +10,22 @@ import { closeWorkspace, openWorkspaceAgain } from "./workspace-closing-handlers
 /** When the workspace was closed, read from the event the close appended, so a retry gives the first close's time. */
 export type WorkspaceClosedAt = { readonly closedAt: Instant };
 
-/** When the workspace was opened again, read from the event the opening appended, so a retry gives the first opening's time. */
-export type WorkspaceOpenedAt = { readonly openedAt: Instant };
+/**
+ * When the workspace was opened again, read from the event the opening
+ * appended, so a retry gives the first opening's time, and each topology the
+ * opening gave to the deployment's owner, in this call (#470 part 3).
+ */
+export type WorkspaceOpenedAt = { readonly openedAt: Instant; readonly takeOvers: readonly TakeOver[] };
+
+/**
+ * A refused opening: a workspace open already still has the takeovers it
+ * needed made, which the refusal names, so an opening is never silent about
+ * a topology it gave to the deployment's owner (the owners' ruling on PR
+ * #478, 27 Dec 2026).
+ */
+export type WorkspaceOpeningRefusal =
+  | Exclude<WorkspaceClosingError, { readonly code: "workspace_already_open" }>
+  | { readonly code: "workspace_already_open"; readonly takeOvers: readonly TakeOver[] };
 
 /**
  * Closes the workspace for whoever the command names. Who may close is
@@ -40,7 +54,7 @@ export async function closeTheWorkspace(
 export async function openTheWorkspace(
   host: Pick<Host, "storage" | "wake" | "identity">,
   call: { readonly command: OpenWorkspaceAgain; readonly context: CallContext },
-): Promise<Result<WorkspaceOpenedAt, WorkspaceClosingError>> {
+): Promise<Result<WorkspaceOpenedAt, WorkspaceOpeningRefusal>> {
   const { command, context } = call;
   const handled = await handle(host.storage, { handler: openWorkspaceAgain, ...call });
   if (!handled.ok) {
@@ -49,19 +63,18 @@ export async function openTheWorkspace(
     // owner who opens it again under a new id is told it is open: the ask is
     // made then too, so the marks held still run, and so are the takeovers,
     // so a run cut off between the opening and them finishes them.
-    if (handled.error.code === "workspace_already_open") {
-      await host.wake.callAt(context.now);
-      await takeOver(host, { to: command.openedBy.id, run: command.commandId, context });
-    }
-    return err(handled.error);
+    if (handled.error.code !== "workspace_already_open") return err(handled.error);
+    await host.wake.callAt(context.now);
+    const takeOvers = await takeOver(host, { to: command.openedBy.id, run: command.commandId, context });
+    return err({ code: "workspace_already_open", takeOvers });
   }
   const openedAt = onlyEvent(handled.value, "WorkspaceOpened").occurredAt;
   // The alarm ran nothing while the workspace was closed and asked for no
   // call, so the opening asks for one at once, which runs every mark held.
   // A retry under the same id asks again, which a late or second call allows.
   await host.wake.callAt(context.now);
-  await takeOver(host, { to: command.openedBy.id, run: command.commandId, context });
-  return ok({ openedAt });
+  const takeOvers = await takeOver(host, { to: command.openedBy.id, run: command.commandId, context });
+  return ok({ openedAt, takeOvers });
 }
 
 // Each decision appends one event of its kind, so anything else is a bug.

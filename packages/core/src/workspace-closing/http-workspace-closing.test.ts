@@ -97,14 +97,14 @@ describe("who may close and open a workspace", () => {
     });
   });
 
-  it("opens it again for the deployment's owner, answering when and nothing more", async () => {
+  it("opens it again for the deployment's owner, answering when, with no takeover where none was needed", async () => {
     await close();
 
     const answer = await open();
 
     expect(answered(answer)).toEqual({
       status: 200,
-      body: { result: { openedAt: OPENED_AT } },
+      body: { result: { openedAt: OPENED_AT, takeOvers: [] } },
     });
     expect((await world.log()).at(-1)).toMatchObject({
       type: "WorkspaceOpened",
@@ -194,7 +194,7 @@ describe("who may close and open a workspace", () => {
   it("refuses a second close as already closed, and an opening of an open workspace as already open", async () => {
     expect(answered(await open(OWNER, "open-first"))).toEqual({
       status: 409,
-      body: { error: { code: "workspace_already_open" } },
+      body: { error: { code: "workspace_already_open", takeOvers: [] } },
     });
     await close();
 

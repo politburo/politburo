@@ -259,6 +259,13 @@ export const removePersonRequest: z.ZodType<RemovePersonRequest> = z.strictObjec
 /** A topology whose binding the deployment's owner takes: from whom, and why that owner no longer counts. */
 export type TakeOverAnswer = { readonly topology: string; readonly from: string; readonly reason: ReassignReason };
 
+/** A takeover as an answer gives it: a removal's, and an opening's since the owners' ruling on PR #478. */
+export const takeOverAnswer: z.ZodType<TakeOverAnswer> = z.object({
+  topology: z.string(),
+  from: z.string(),
+  reason: z.enum(["removed", "unknown"]),
+});
+
 /**
  * A workspace that answered, with each takeover it judged or made, none
  * where nothing moves or where it closes; and, where the removal closes it
@@ -296,7 +303,7 @@ export const removalAnswer: z.ZodType<RemovalAnswer> = z.object({
   workspaces: z.array(
     z.object({
       workspace: z.string(),
-      takeOvers: z.array(z.object({ topology: z.string(), from: z.string(), reason: z.enum(["removed", "unknown"]) })),
+      takeOvers: z.array(takeOverAnswer),
       closes: z.object({ positionsHeard: count }).exactOptional(),
     }),
   ),

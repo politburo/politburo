@@ -255,8 +255,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   workspace_already_closed:
     "The workspace is closed already, so this changed nothing: `politburo workspace open` opens it again.",
-  workspace_already_open:
-    "The workspace is open already, so it stays open; only a topology there with no owner who can sign in now has the deployment's owner as one.",
+  workspace_already_open: "The workspace is open already, so it stays open.",
   // The words of this CLI, which can end the stop: an earlier one cannot, and the server's own words say only
   // what is true for every client (#455, the owners on PR #464).
   workspace_closed:

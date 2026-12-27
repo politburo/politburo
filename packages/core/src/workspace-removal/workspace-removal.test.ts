@@ -234,6 +234,59 @@ describe("opening a workspace a removal closed", () => {
     expect(await of("RoleReassigned")).toHaveLength(1);
   });
 
+  it("gives the deployment's owner only a topology no owner can manage, and names it in the answer", async () => {
+    await applied("build");
+    await applied("docs");
+    // bea, who can sign in, owns docs too, so docs keeps an owner who can manage it.
+    await bind("docs", "bea");
+    expect((await world.post("close_workspace", { commandId: "close" }, DEPLOYMENT_OWNER)).status).toBe(200);
+    world.host.identity.signsIn("ada", "removed");
+
+    const answer = await opened("open");
+
+    expect(answer.status).toBe(200);
+    expect(resultOf(answer)).toEqual({
+      openedAt: expect.any(Number),
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+    expect(await of("RoleReassigned")).toEqual([{ role: "owner", from: "ada", to: OWNER, reason: "removed" }]);
+  });
+
+  it("changes no role in a workspace never closed whose topology keeps an owner who can sign in", async () => {
+    await applied("build");
+    // ada is removed, but bea, who can sign in, owns build too.
+    await bind("build", "bea");
+    world.host.identity.signsIn("ada", "removed");
+
+    const answer = await opened("open");
+
+    expect({ status: answer.status, body: answer.body }).toEqual({
+      status: 409,
+      body: { error: { code: "workspace_already_open", takeOvers: [] } },
+    });
+    expect(await of("RoleReassigned")).toEqual([]);
+  });
+
+  it("names, on an open refused as already open in a workspace never closed, the takeovers it made there, and none when none was needed", async () => {
+    await applied("build");
+    world.host.identity.signsIn("ada", "removed");
+
+    const first = await opened("open-1");
+    const second = await opened("open-2");
+
+    expect({ status: first.status, body: first.body }).toEqual({
+      status: 409,
+      body: {
+        error: { code: "workspace_already_open", takeOvers: [{ topology: "build", from: "ada", reason: "removed" }] },
+      },
+    });
+    expect({ status: second.status, body: second.body }).toEqual({
+      status: 409,
+      body: { error: { code: "workspace_already_open", takeOvers: [] } },
+    });
+    expect(await of("RoleReassigned")).toEqual([{ role: "owner", from: "ada", to: OWNER, reason: "removed" }]);
+  });
+
   it("takes over nothing where every topology keeps an owner who can sign in", async () => {
     await applied("build");
     expect((await world.post("close_workspace", { commandId: "close" }, DEPLOYMENT_OWNER)).status).toBe(200);

@@ -82,6 +82,7 @@ export {
   type SetAllowanceRequest,
   setAllowanceRequest,
   type TakeOverAnswer,
+  takeOverAnswer,
   type WorkspaceTakeOversAnswer,
   type WorkspaceUsageAnswer,
 } from "./deployment-people/deployment-people.ts";
@@ -649,6 +650,7 @@ export {
   openTheWorkspace,
   type WorkspaceClosedAt,
   type WorkspaceOpenedAt,
+  type WorkspaceOpeningRefusal,
 } from "./workspace-closing/workspace-closing-operations.ts";
 export {
   listWorkspacePositions,

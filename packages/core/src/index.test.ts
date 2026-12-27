@@ -199,6 +199,7 @@ const VALUES = [
   "silentNotify",
   "silentTellPeople",
   "takeOver",
+  "takeOverAnswer",
   "takeOversNeeded",
   "topologyApplied",
   "topologyName",

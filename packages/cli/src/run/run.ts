@@ -573,8 +573,9 @@ const PERSON_SECTIONS: readonly Section[] = [
   workspace open
             Let the sessions of a closed workspace come back. It wakes
             nobody, and makes you an owner of each topology there with
-            no owner who can sign in, as after a removal closed it: a
-            stopped session comes back when it runs join --again.
+            no owner who can sign in, as after a removal closed it, and
+            names each one: a stopped session comes back when it runs
+            join --again.
 `,
   },
   {

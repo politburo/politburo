@@ -333,13 +333,14 @@ describe("workspace open", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: openedText({ cli: "politburo", workspace: "acme", openedAt: NOW }),
+      stdout: openedText({ cli: "politburo", workspace: "acme", openedAt: NOW, takeOvers: [] }),
       stderr: "",
       asked: [],
     });
     expect(ran.stdout).toBe(
       [
-        `Opened workspace acme at ${when(NOW)}. The opening wakes nobody, and changes no role but to make the deployment's owner an owner of each topology there with no owner who can sign in: run politburo positions --as-person --waiting for each topology to see whose mail waits with no session listening.`,
+        `Opened workspace acme at ${when(NOW)}. The opening wakes nobody: run politburo positions --as-person --waiting for each topology to see whose mail waits with no session listening.`,
+        "Every topology there has an owner who can sign in.",
         "A session on a CLI later than 0.21.0 comes back as itself, with its mail, when it runs join --again.",
         "A session on 0.21.0 or earlier keeps its stop, so it needs a new code from issue-code for its position, not a role's invite, which finds the position still bound, or binds a free one and leaves the old mail unread.",
         "",
@@ -353,7 +354,42 @@ describe("workspace open", () => {
 
     const ran = await cli(["workspace", "open", "--json"]);
 
-    expect([ran.exit, JSON.parse(ran.stdout), ran.stderr]).toEqual([EXIT.ok, { openedAt: NOW }, ""]);
+    expect([ran.exit, JSON.parse(ran.stdout), ran.stderr]).toEqual([EXIT.ok, { openedAt: NOW, takeOvers: [] }, ""]);
+  });
+
+  it("names each topology the opening gave to the deployment's owner, as no owner of it could sign in", async () => {
+    expect((await cli(["workspace", "close", "--yes"])).exit).toBe(EXIT.ok);
+    server.world("acme").host.identity.signsIn("ada", "removed");
+
+    const ran = await cli(["workspace", "open"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      "It made the deployment's owner an owner of these topologies, as no owner of theirs could sign in:\n  topology build: from ada, who is removed\n",
+    );
+    expect(ran.stdout).not.toContain("Every topology there has an owner who can sign in.");
+  });
+
+  it("names them too on an open refused as open already, which still makes them", async () => {
+    server.world("acme").host.identity.signsIn("ada", "never_held");
+
+    const ran = await cli(["workspace", "open"]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain(REFUSAL_SENTENCES.workspace_already_open);
+    expect(ran.stderr).toContain("  topology build: from ada, whom the directory never gave\n");
+  });
+
+  it("says, on an open refused as open already that made none, that every topology has an owner who can sign in", async () => {
+    const ran = await cli(["workspace", "open"]);
+
+    expect(ran.stderr).toContain("Every topology there has an owner who can sign in.\n");
+  });
+
+  it("says it cannot tell whether a role changed when the server names no takeovers", () => {
+    expect(openedText({ cli: "politburo", workspace: "acme", openedAt: NOW })).toContain(
+      "This server does not say whether the opening changed a role.\n",
+    );
   });
 
   it("tells a person who does not own the deployment that only its owner opens a workspace, and opens nothing", async () => {
