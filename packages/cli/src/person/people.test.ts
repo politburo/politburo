@@ -604,6 +604,20 @@ describe("person remove", () => {
     ]);
   });
 
+  it("removes a person kept under a name person add now refuses, and prints that name escaped", async () => {
+    // A name kept before the check, or by another client: the removal must still reach the person.
+    const name = "Rae\u200b\u202e";
+    expect(isPersonName(name)).toBe(false);
+    const world = removals({ moves: { ...MOVES, name } });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes\n" });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(world.removed()).toBe(true);
+    expect(ran.stdout).not.toContain("\u202e");
+    expect(ran.stdout).toContain(`Removed Rae\\u200b\\u202e (${RAE}): their token no longer works.`);
+  });
+
   it.each([
     ["y", "y\n"],
     ["no", "no\n"],

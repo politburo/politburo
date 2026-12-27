@@ -156,7 +156,13 @@ describe("who may close and open a workspace", () => {
           body: JSON.stringify({ commandId: "close" }),
         }),
         // The fake's own identity with `ownsDeployment` left out.
-        host: { ...host, identity: { identify: (request) => host.identity.identify(request) } },
+        host: {
+          ...host,
+          identity: {
+            identify: (request) => host.identity.identify(request),
+            canSignIn: (person) => host.identity.canSignIn(person),
+          },
+        },
         context,
       });
       return { status: served.response.status, body: await served.response.json() };

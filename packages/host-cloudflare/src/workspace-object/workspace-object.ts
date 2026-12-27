@@ -375,6 +375,7 @@ export class WorkspaceObject extends DurableObject {
     return {
       identify: (request) => deployment.identify(request),
       ownsDeployment: async (request) => (await this.#owner().identify(request)).kind === "person",
+      canSignIn: (person) => deployment.canSignIn(person),
     };
   }
 
