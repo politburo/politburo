@@ -1,12 +1,12 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { listedPeopleAnswer, PERSON_NAME_MAX_LENGTH, Secret } from "@politburo/core";
+import { listedPeopleAnswer, PERSON_NAME_MAX_LENGTH, REQUEST_BODY_MAX_BYTES, Secret } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
 import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { worker } from "../worker/worker.ts";
-import type { WorkspaceUsage } from "../workspace-object/workspace-object.ts";
+import { USAGE_DAY, type WorkspaceObject, type WorkspaceUsage } from "../workspace-object/workspace-object.ts";
 import { USAGE_ASKED_MAX, type UsageSource, usageOf } from "./deployment-routes.ts";
 
 // The deployment's own operations (#462 part 2), served by the Worker at
@@ -111,6 +111,30 @@ describe("add_person", () => {
     expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Someone Else'")).toEqual([{ n: 0 }]);
   });
 
+  it("sent again with the same command id, signs the generation the directory holds now, not the first", async () => {
+    const first = addedOf(await addPerson("Gen", "add-gen"));
+    await sql("UPDATE people SET generation = 2 WHERE id = ?", [first.person]);
+
+    const again = addedOf(await addPerson("Gen", "add-gen"));
+
+    expect(await (await keyOf()).verify(new Secret(again.token))).toEqual({ person: first.person, generation: 2 });
+  });
+
+  it("with no DEPLOYMENT_SECRET, stores nobody, and answers the fault logged as the Worker's others are", async () => {
+    const { DEPLOYMENT_SECRET: _secret, ...withoutSecret } = env;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const answer = await call(
+      { path: "/d/v1/add_person", authorization: AS_OWNER, body: { name: "Nil", commandId: "add-nil" } },
+      withoutSecret,
+    );
+
+    expect(answer).toEqual({ status: 500, body: { error: { code: "fault" } } });
+    expect(String(logged.mock.calls[0]?.[0])).toContain("the deployment's routes");
+    expect(await sql("SELECT count(*) AS n FROM people_added WHERE command_id = 'add-nil'")).toEqual([{ n: 0 }]);
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Nil'")).toEqual([{ n: 0 }]);
+  });
+
   it("run a second time, with a new command id, adds a second person with a token of their own", async () => {
     const first = addedOf(await addPerson("Cyd", "add-cyd-1"));
     const second = addedOf(await addPerson("Cyd", "add-cyd-2"));
@@ -197,7 +221,7 @@ describe("list_people", () => {
     expect(JSON.stringify(listed.body)).not.toContain(kept.token);
   });
 
-  it("shows a workspace someone else made with its maker, whether open, its sessions and a day's writes, and not the owner's own", async () => {
+  it("shows a workspace someone else made with its maker, whether open, its positions heard from and a day's writes, and not the owner's own", async () => {
     const maker = addedOf(await addPerson("Ivy", "add-ivy"));
     const applied = await call({
       path: "/w/ivy-made/v1/apply_topology",
@@ -228,7 +252,7 @@ describe("list_people", () => {
         workspace: "ivy-made",
         maker: maker.person,
         opened: true,
-        usage: { sessions: 0, writtenInDay: expect.any(Number) },
+        usage: { positionsHeard: 0, writtenInDay: expect.any(Number) },
       },
     ]);
     const read = listedPeopleAnswer.parse(body);
@@ -237,7 +261,7 @@ describe("list_people", () => {
     expect(body).not.toHaveProperty("stoppedShort");
   });
 
-  it(`asks at most ${USAGE_ASKED_MAX} workspaces, and says it stopped short of the rest`, async () => {
+  it(`names every workspace, asks at most ${USAGE_ASKED_MAX} what they use, and says it stopped short of the rest`, async () => {
     const maker = addedOf(await addPerson("Jo", "add-jo"));
     await sql("DELETE FROM workspaces WHERE maker IS NOT NULL");
     for (let index = 0; index < USAGE_ASKED_MAX; index++) {
@@ -253,7 +277,10 @@ describe("list_people", () => {
 
     await sql("INSERT INTO workspaces (name, maker) VALUES ('jo-zzz', ?)", [maker.person]);
     const pastBound = await call({ path: "/d/v1/list_people", authorization: AS_OWNER });
-    expect(Reflect.get(Object(pastBound.body), "workspaces")).toHaveLength(USAGE_ASKED_MAX);
+    const past = listedPeopleAnswer.parse(pastBound.body).workspaces;
+    expect(past).toHaveLength(USAGE_ASKED_MAX + 1);
+    expect(past.filter((each) => each.usage !== undefined)).toHaveLength(USAGE_ASKED_MAX);
+    expect(past.at(-1)).toEqual({ workspace: "jo-zzz", maker: maker.person, opened: false });
     expect(pastBound.body).toMatchObject({ stoppedShort: { asked: USAGE_ASKED_MAX, of: USAGE_ASKED_MAX + 1 } });
     await sql("DELETE FROM workspaces WHERE maker IS NOT NULL");
   });
@@ -266,8 +293,49 @@ describe("list_people", () => {
   });
 });
 
+describe("a workspace's usage", () => {
+  function workspace(name: string): DurableObjectStub<WorkspaceObject> {
+    return env.WORKSPACE.getByName(name);
+  }
+
+  it("counts the positions it heard from, one row of last_heard each", async () => {
+    await call({
+      path: "/w/heard-from/v1/apply_topology",
+      authorization: AS_OWNER,
+      body: { commandId: "apply", topology: "h", baseVersion: 0, document: { topology: "h", teams: {} } },
+    });
+    await runInDurableObject(workspace("heard-from"), (instance: WorkspaceObject) =>
+      instance.storage.transaction(async (tx) => {
+        await tx.query(
+          "INSERT INTO last_heard (position_id, generation, heard_at) VALUES ('a', 1, 0), ('b', 1, 0)",
+          [],
+        );
+      }),
+    );
+
+    expect((await workspace("heard-from").usage(Date.now())).positionsHeard).toBe(2);
+  });
+
+  it("counts an event written within the day before the time asked, and not one written a day or more before", async () => {
+    await call({
+      path: "/w/day-old/v1/apply_topology",
+      authorization: AS_OWNER,
+      body: { commandId: "apply", topology: "d", baseVersion: 0, document: { topology: "d", teams: {} } },
+    });
+    const rows = await runInDurableObject(workspace("day-old"), (instance: WorkspaceObject) =>
+      instance.storage.transaction((tx) => tx.query("SELECT count(*) AS n, max(recorded_at) AS last FROM events", [])),
+    );
+    const n = Number(rows[0]?.n);
+    const last = Number(rows[0]?.last);
+
+    expect((await workspace("day-old").usage(last + USAGE_DAY - 1)).writtenInDay).toBeGreaterThan(0);
+    expect((await workspace("day-old").usage(last + USAGE_DAY - 1)).writtenInDay).toBeLessThanOrEqual(n);
+    expect((await workspace("day-old").usage(last + USAGE_DAY)).writtenInDay).toBe(0);
+  });
+});
+
 describe("usageOf", () => {
-  const USAGE: WorkspaceUsage = { sessions: 2, writtenInDay: 9 };
+  const USAGE: WorkspaceUsage = { positionsHeard: 2, writtenInDay: 9 };
 
   function answeringAfter(ms: number): UsageSource {
     return {
@@ -332,6 +400,46 @@ describe("who reaches the deployment's routes", () => {
       status: 405,
       body: { error: { code: "method_not_allowed" } },
     });
+    const response = await worker.fetch(
+      request({ path: "/d/v1/list_people", authorization: AS_OWNER, method: "GET" }),
+      env,
+    );
+    expect(response.headers.get("allow")).toBe("POST");
+  });
+
+  it("takes a JSON content type with parameters, in any case, and refuses any other", async () => {
+    const asked = (contentType: string): Promise<Response> =>
+      worker.fetch(
+        new Request(`${ORIGIN}/d/v1/list_people`, {
+          method: "POST",
+          headers: { "content-type": contentType, authorization: AS_OWNER },
+          body: "{}",
+        }),
+        env,
+      );
+
+    expect((await asked("Application/JSON; charset=utf-8")).status).toBe(200);
+    const refused = await asked("text/plain");
+    expect([refused.status, await refused.json()]).toEqual([
+      415,
+      { error: { code: "request_content_type_unsupported" } },
+    ]);
+  });
+
+  it(`takes a body of ${REQUEST_BODY_MAX_BYTES} bytes, and refuses one a byte longer`, async () => {
+    const padded = (bytes: number): Promise<Response> =>
+      worker.fetch(
+        new Request(`${ORIGIN}/d/v1/list_people`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: AS_OWNER },
+          body: `{}${" ".repeat(bytes - 2)}`,
+        }),
+        env,
+      );
+
+    expect((await padded(REQUEST_BODY_MAX_BYTES)).status).toBe(200);
+    const past = await padded(REQUEST_BODY_MAX_BYTES + 1);
+    expect([past.status, await past.json()]).toEqual([413, { error: { code: "request_body_too_large" } }]);
   });
 
   it("refuses the owner, on a deployment with no directory, with the words the smoke run says", async () => {

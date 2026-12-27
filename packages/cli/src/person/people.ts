@@ -23,9 +23,10 @@ import { givenCommandId, openOwner } from "./owner.ts";
 // and the workspaces others made (#462 part 2). Both go to the deployment's
 // own routes, `/d/v1/add_person` and `/d/v1/list_people`, which belong to no
 // workspace and which the host serves to the owner token alone. `person add`
-// prints the person's token once, on standard output, with what to hand
-// over beside it: nothing keeps the token, so this is the one place it is
-// shown, and the second secret the CLI prints, after `issue-code`'s invite.
+// prints the person's token on standard output, with what to hand over
+// beside it: nothing keeps the token, so only a run under the same command id
+// shows it again. It is the second secret the CLI prints, after
+// `issue-code`'s invite.
 
 const OPTIONS = {
   url: { type: "string" },
@@ -101,12 +102,37 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
     io.sleep,
   );
   if (result.kind !== "ok") {
-    return failCall(io, { json, failure: result, caller: "person", sentences: PEOPLE_SENTENCES });
+    return failCall(io, {
+      json,
+      failure: result,
+      caller: "person",
+      sentences: PEOPLE_SENTENCES,
+      sameId: {
+        commandId,
+        sentence: `The person may have been added: run politburo person add again with --command-id ${commandId}, which gives back that person if they were, since a run without it adds a second person.`,
+      },
+    });
   }
   const person = result.value;
+  // A used --command-id gives back the person it added; one added by another
+  // name is not this person, and their token must not be handed to this one.
+  if (person.name !== name) {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "command_id_reused", person: person.person } })}\n`
+        : `politburo: refused: command_id_reused\nThat --command-id added person ${person.person} by another name, so it added no one now and prints no token: run person add again without --command-id to add this person.\n`,
+    );
+    return EXIT.refused;
+  }
   const line = json
-    ? `${visibleJson({ ...person, token: person.token.reveal(), server: server.base, workspace: server.workspace })}\n`
-    : handOver({ person, base: server.base, workspace: server.workspace });
+    ? `${visibleJson({ ...person, token: person.token.reveal(), server: server.base, workspace: server.workspace, commandId })}\n`
+    : handOver({
+        person,
+        server,
+        commandId,
+        cli: io.cli,
+        ...(values.url === undefined ? {} : { urlGiven: true }),
+      });
   // The token is the command's whole point: if it never left the process, say how to see it.
   const written = await io.print(line);
   if (written !== "written") {
@@ -126,13 +152,23 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
  * says where the person reaches the deployment and what they can do there,
  * which is nothing until an owner of a topology binds a role to their id.
  */
-function handOver(given: { readonly person: Added; readonly base: string; readonly workspace: string }): string {
-  const { person, base, workspace } = given;
+function handOver(given: {
+  readonly person: Added;
+  readonly server: { readonly base: string; readonly workspace: string };
+  readonly commandId: string;
+  readonly cli: string;
+  readonly urlGiven?: true;
+}): string {
+  const { person, server, commandId, cli } = given;
+  const { base, workspace } = server;
   const name = visibleLine(person.name);
+  // The line is run in the owner's shell, where POLITBURO_WORKSPACE may name
+  // another workspace, so it names this one, and the server where it was given.
+  const where = `--workspace ${workspace}${given.urlGiven === true ? ` --url ${base}` : ""}`;
   return [
     `Added ${name} as person ${person.person}.`,
     "",
-    "Their token, shown this once. Nothing keeps it, so it cannot be shown again:",
+    `Their token. Nothing keeps it: only ${cli} person add --command-id ${commandId} shows it again:`,
     person.token.reveal(),
     "",
     `Hand ${name} the token, by a way only they read, with where to use it:`,
@@ -141,7 +177,7 @@ function handOver(given: { readonly person: Added; readonly base: string; readon
     "  POLITBURO_OWNER_TOKEN=<the token above>",
     "",
     "Until an owner of a topology binds a role to their id, they can do nothing there, and every call of theirs is answered as if the workspace were not there:",
-    `  politburo bind-role --person ${person.person} --topology <topology>`,
+    `  ${cli} bind-role ${where} --person ${person.person} --topology <topology>`,
     "",
     "Politburo's page for a guest, docs/guest.md in its repository, says what you can see of their work. Pass it on with the token.",
     "",
@@ -150,7 +186,7 @@ function handOver(given: { readonly person: Added; readonly base: string; readon
 
 /**
  * Lists the deployment's people, removed ones marked, and each workspace
- * someone other than the owner made, with what it costs: its sessions and
+ * someone other than the owner made, with what it costs: the positions it heard from and
  * how many events it wrote in a day, where it answered in time.
  */
 async function listPeople(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
@@ -181,7 +217,11 @@ function listed(answer: ListedPeopleAnswer): string {
       ? ["No one but you has been added."]
       : answer.people.map((each) => `${each.person} ${visibleLine(each.name)}${each.removed ? " (removed)" : ""}`);
   const workspaces =
-    answer.workspaces.length === 0 ? ["No one else has made a workspace."] : answer.workspaces.map(workspaceLine);
+    answer.workspaces.length === 0
+      ? ["No one else has made a workspace."]
+      : answer.workspaces.map((workspace, index) =>
+          workspaceLine(workspace, answer.stoppedShort !== undefined && index >= answer.stoppedShort.asked),
+        );
   const short =
     answer.stoppedShort === undefined
       ? []
@@ -191,11 +231,13 @@ function listed(answer: ListedPeopleAnswer): string {
   return [...people, "", "Workspaces others made:", ...workspaces, ...short, ""].join("\n");
 }
 
-function workspaceLine(workspace: ListedWorkspaceAnswer): string {
+function workspaceLine(workspace: ListedWorkspaceAnswer, notAsked: boolean): string {
   const usage =
     workspace.usage === undefined
-      ? "did not answer in time"
-      : `${count(workspace.usage.sessions, "session")}, ${count(workspace.usage.writtenInDay, "event")} written in the last day`;
+      ? notAsked
+        ? "not asked"
+        : "did not answer"
+      : `${count(workspace.usage.positionsHeard, "position")} heard from, ${count(workspace.usage.writtenInDay, "event")} written in the last day`;
   return `  ${visibleLine(workspace.workspace)} made by ${workspace.maker}, ${workspace.opened ? "open" : "not open"}: ${usage}`;
 }
 

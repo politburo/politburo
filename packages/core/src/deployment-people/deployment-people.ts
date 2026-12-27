@@ -71,12 +71,12 @@ export const addedPersonAnswer: z.ZodType<AddedPersonAnswer> = z.object({
 
 export type ListedPersonAnswer = { readonly person: string; readonly name: string; readonly removed: boolean };
 
-export type WorkspaceUsageAnswer = { readonly sessions: number; readonly writtenInDay: number };
+export type WorkspaceUsageAnswer = { readonly positionsHeard: number; readonly writtenInDay: number };
 
 /**
  * A workspace someone other than the owner made, as `list_people` shows it:
  * its maker, whether it is open, and, where it answered in time, its count of
- * sessions and how many events its log took in the day before. Never its
+ * positions heard from and how many events its log took in the day before. Never its
  * topologies' names.
  */
 export type ListedWorkspaceAnswer = {
@@ -103,7 +103,7 @@ export const listedPeopleAnswer: z.ZodType<ListedPeopleAnswer> = z.object({
       workspace: z.string(),
       maker: personIdText,
       opened: z.boolean(),
-      usage: z.object({ sessions: count, writtenInDay: count }).exactOptional(),
+      usage: z.object({ positionsHeard: count, writtenInDay: count }).exactOptional(),
     }),
   ),
   stoppedShort: z.object({ asked: count, of: count }).exactOptional(),

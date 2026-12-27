@@ -34,7 +34,6 @@ export type DirectoryWorkspace = { readonly maker?: string; readonly opened: boo
  */
 export type NotedTopology = "applied" | "none";
 
-/** A person just added: the id the directory made, and the generation their first token names. */
 /** A person `addPerson` made, or found under the command id: the name is the one the directory keeps, which a retry under another name does not change. */
 export type AddedPerson = { readonly id: string; readonly name: string; readonly generation: number };
 

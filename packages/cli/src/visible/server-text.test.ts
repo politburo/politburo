@@ -93,7 +93,7 @@ function deploymentAnswer(path: string): Interception | undefined {
             workspace: "bea-work",
             maker: "p-00000000-0000-4000-8000-000000000001",
             opened: true,
-            usage: { sessions: 1, writtenInDay: 3 },
+            usage: { positionsHeard: 1, writtenInDay: 3 },
           },
         ],
       },

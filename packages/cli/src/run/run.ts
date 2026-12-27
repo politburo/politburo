@@ -340,9 +340,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             file it can read, so keep both kinds out of the environment of
             a session that runs under these rules, and out of any file it
             can read.
-            They never allow the commands that change the team or write
-            settings: apply, plan, issue-code, bind-role, unbind-role,
-            end-drain and init. Rules an earlier init wrote stay where
+            They never allow the commands that change the team, the
+            deployment's people or settings: apply, plan, issue-code,
+            bind-role, unbind-role, end-drain, person and init. Rules an earlier init wrote stay where
             this one writes none, to be removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
             and no rules for ./node_modules/.bin/politburo, and says
@@ -491,14 +491,15 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["person"],
     text: `  person add <name>
             Add a person to the deployment, as its owner, and print their
-            token once, with what to hand them: the server, a workspace
-            and the bind-role line that gives them a role. Nothing keeps
-            the token, so it is never shown again.
+            token, with what to hand them: the server, a workspace and
+            the bind-role line that gives them a role. Nothing keeps the
+            token: only a run with the command id it prints shows it again.
               --workspace <name>   The workspace the hand-over names.
                                    Default: POLITBURO_WORKSPACE.
               --command-id <id>    Run again with the same id, it prints
-                                   the same person and token. Default: a
-                                   new id, and a new person, each run.
+                                   the same person and token, and refuses
+                                   another name. Default: a new id, and a
+                                   new person, each run.
   person list
             List the deployment's people, and each workspace someone else
             made, with its sessions and the events it wrote in a day.
@@ -630,9 +631,10 @@ const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
 ${SESSION_LINK_TEXT}
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
-send, which may then send the message twice, and apply --fresh, a new
+send, which may then send the message twice, apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied). 4 also ends every command that calls the server when a call that
+applied, and person add, which adds a second person unless run again with
+the --command-id its failure names). 4 also ends every command that calls the server when a call that
 succeeded could not be written to standard output, and standard error then
 says what the call did, and what running it again does where that matters;
 issue-code has then issued a code no one saw, which lapses unused unless it

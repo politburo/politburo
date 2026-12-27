@@ -48,7 +48,7 @@ export async function serveDeployment(given: {
   const { request, env, operation } = given;
   if (!(await isOwnerRequest({ request, env }))) return routeUnknown();
   if (!isDeploymentOperation(operation)) return routeUnknown();
-  if (request.method !== "POST") return refusal(405, "method_not_allowed");
+  if (request.method !== "POST") return refusal(405, "method_not_allowed", undefined, { allow: "POST" });
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
     return refusal(415, "request_content_type_unsupported");
   }
@@ -62,8 +62,9 @@ export async function serveDeployment(given: {
       const read = addPersonRequest.safeParse(body.value);
       if (!read.success) return refusal(400, "request_invalid");
       const parsed = read.data;
-      const added = await directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId });
+      // The key first: a deployment with no secret to sign with stores no person whose token it cannot give.
       const key = await PersonTokenKey.derive(deploymentSecretOf(env));
+      const added = await directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId });
       const token = await key.sign({ person: added.id, generation: added.generation });
       // The name is the directory's: a retry under the command id with another name finds the first person, by the first name.
       return answered({ person: added.id, name: added.name, token: token.reveal() } satisfies AddedPersonAnswer);
@@ -81,7 +82,8 @@ export async function serveDeployment(given: {
       );
       return answered({
         people: people.map((person) => ({ person: person.id, name: person.name, removed: person.removed })),
-        workspaces: asked.map((workspace, index) => listedOf(workspace, usages[index])),
+        // Every workspace is named; only the first are asked what they use.
+        workspaces: workspaces.map((workspace, index) => listedOf(workspace, usages[index])),
         ...(workspaces.length > asked.length ? { stoppedShort: { asked: asked.length, of: workspaces.length } } : {}),
       } satisfies ListedPeopleAnswer);
     }
@@ -134,7 +136,9 @@ function listedOf(workspace: ListedWorkspace, usage: WorkspaceUsage | undefined)
     workspace: workspace.name,
     maker: workspace.maker,
     opened: workspace.opened,
-    ...(usage === undefined ? {} : { usage: { sessions: usage.sessions, writtenInDay: usage.writtenInDay } }),
+    ...(usage === undefined
+      ? {}
+      : { usage: { positionsHeard: usage.positionsHeard, writtenInDay: usage.writtenInDay } }),
   };
 }
 
@@ -164,10 +168,15 @@ async function readJson(
   }
 }
 
-function refusal(status: number, code: string, message?: string): Response {
+function refusal(
+  status: number,
+  code: string,
+  message?: string,
+  headers: Readonly<Record<string, string>> = {},
+): Response {
   return new Response(JSON.stringify({ error: { code, ...(message === undefined ? {} : { message }) } }), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 

@@ -166,7 +166,7 @@ describe("person add", () => {
       [
         `Added Bea Smith as person ${made?.person}.`,
         "",
-        "Their token, shown this once. Nothing keeps it, so it cannot be shown again:",
+        `Their token. Nothing keeps it: only politburo person add --command-id command-${ids} shows it again:`,
         token,
         "",
         "Hand Bea Smith the token, by a way only they read, with where to use it:",
@@ -175,7 +175,7 @@ describe("person add", () => {
         "  POLITBURO_OWNER_TOKEN=<the token above>",
         "",
         "Until an owner of a topology binds a role to their id, they can do nothing there, and every call of theirs is answered as if the workspace were not there:",
-        `  politburo bind-role --person ${made?.person} --topology <topology>`,
+        `  politburo bind-role --workspace acme --person ${made?.person} --topology <topology>`,
         "",
         "Politburo's page for a guest, docs/guest.md in its repository, says what you can see of their work. Pass it on with the token.",
         "",
@@ -186,6 +186,66 @@ describe("person add", () => {
       name: "Bea Smith",
       commandId: `command-${ids}`,
     });
+  });
+
+  it("names the workspace it was given, and the server where one was given, in the bind-role line, whatever the shell names", async () => {
+    const { people } = directory();
+
+    const ran = await cli(["person", "add", "Bea", "--workspace", "guests", "--url", server.url], {
+      env: { POLITBURO_WORKSPACE: "acme", POLITBURO_URL: "http://127.0.0.1:1" },
+    });
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const made = [...people.values()][0];
+    expect(ran.stdout).toContain("  POLITBURO_WORKSPACE=guests\n");
+    expect(ran.stdout).toContain(
+      `  politburo bind-role --workspace guests --url ${server.url} --person ${made?.person} --topology <topology>\n`,
+    );
+  });
+
+  it("names the command id to run again with when every answer was lost, and a run with it adds no second person", async () => {
+    const { people } = directory();
+    let lose = true;
+    interceptions.unshift((seen) => {
+      if (seen.path !== "/d/v1/add_person" || !lose) return undefined;
+      const request = addPersonRequest.parse(JSON.parse(seen.body));
+      if (!people.has(request.commandId)) people.set(request.commandId, personNumbered(people.size + 1, request.name));
+      return { kind: "drop" };
+    });
+
+    const lost = await cli(["person", "add", "Bea"]);
+    const lostJson = await cli(["person", "add", "Cy", "--json"]);
+
+    expect([lost.exit, lost.stdout]).toEqual([EXIT.fault, ""]);
+    const first = `command-${ids - 1}`;
+    expect(lost.stderr).toContain(
+      `The person may have been added: run politburo person add again with --command-id ${first}, which gives back that person if they were, since a run without it adds a second person.`,
+    );
+    expect(lost.stderr).not.toContain("Running the command again is safe");
+    expect(JSON.parse(lostJson.stderr).error).toMatchObject({ code: "network", commandId: `command-${ids}` });
+
+    lose = false;
+    const again = await cli(["person", "add", "Bea", "--command-id", first]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(people.size).toBe(2);
+    expect(again.stdout).toContain(`\n${people.get(first)?.token}\n`);
+  });
+
+  it("refuses, printing no token, a used --command-id that added someone by another name", async () => {
+    const { people } = directory();
+    await cli(["person", "add", "Bea", "--command-id", "one"]);
+
+    const text = await cli(["person", "add", "Cy", "--command-id", "one"]);
+    const json = await cli(["person", "add", "Cy", "--command-id", "one", "--json"]);
+
+    const bea = people.get("one");
+    expect(people.size).toBe(1);
+    expect([text.exit, text.stdout, json.exit, json.stdout]).toEqual([EXIT.refused, "", EXIT.refused, ""]);
+    expect(text.stderr).toBe(
+      `politburo: refused: command_id_reused\nThat --command-id added person ${bea?.person} by another name, so it added no one now and prints no token: run person add again without --command-id to add this person.\n`,
+    );
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "command_id_reused", person: bea?.person } });
   });
 
   it("gives a working token after the first answer was lost, since the retry carries the same command id", async () => {
@@ -240,7 +300,7 @@ describe("person add", () => {
         : undefined,
     );
 
-    const ran = await cli(["person", "add", "Bea"]);
+    const ran = await cli(["person", "add", "Bea\u202e"]);
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).not.toContain("\u202e");
@@ -248,14 +308,19 @@ describe("person add", () => {
     expect(ran.stdout).toContain("Hand Bea\\u202e the token");
   });
 
-  it("prints the token in --json with the person, the server and the workspace", async () => {
+  it("prints the token in --json with the person, the server, the workspace and the command id that shows it again", async () => {
     const { people } = directory();
 
     const ran = await cli(["person", "add", "Bea", "--json"]);
 
     expect(ran.exit).toBe(EXIT.ok);
     const made = [...people.values()][0];
-    expect(JSON.parse(ran.stdout)).toEqual({ ...made, server: server.url, workspace: "acme" });
+    expect(JSON.parse(ran.stdout)).toEqual({
+      ...made,
+      server: server.url,
+      workspace: "acme",
+      commandId: `command-${ids}`,
+    });
   });
 
   it("refuses a name it cannot send before any call, without repeating it", async () => {
@@ -322,11 +387,12 @@ describe("person list", () => {
                   workspace: "bea-work",
                   maker: "p-00000000-0000-4000-8000-000000000001",
                   opened: true,
-                  usage: { sessions: 1, writtenInDay: 12 },
+                  usage: { positionsHeard: 1, writtenInDay: 12 },
                 },
+                { workspace: "bea-slow", maker: "p-00000000-0000-4000-8000-000000000001", opened: true },
                 { workspace: "bea-old", maker: "p-00000000-0000-4000-8000-000000000001", opened: false },
               ],
-              stoppedShort: { asked: 50, of: 51 },
+              stoppedShort: { asked: 2, of: 3 },
             },
           })
         : undefined,
@@ -341,9 +407,10 @@ describe("person list", () => {
         "p-00000000-0000-4000-8000-000000000002 Cy (removed)",
         "",
         "Workspaces others made:",
-        "  bea-work made by p-00000000-0000-4000-8000-000000000001, open: 1 session, 12 events written in the last day",
-        "  bea-old made by p-00000000-0000-4000-8000-000000000001, not open: did not answer in time",
-        "Only the first 50 of 51 workspaces were asked what they use.",
+        "  bea-work made by p-00000000-0000-4000-8000-000000000001, open: 1 position heard from, 12 events written in the last day",
+        "  bea-slow made by p-00000000-0000-4000-8000-000000000001, open: did not answer",
+        "  bea-old made by p-00000000-0000-4000-8000-000000000001, not open: not asked",
+        "Only the first 2 of 3 workspaces were asked what they use.",
         "",
       ].join("\n"),
     );

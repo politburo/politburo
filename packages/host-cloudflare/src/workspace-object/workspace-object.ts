@@ -157,6 +157,31 @@ export class WorkspaceObject extends DurableObject {
   }
 
   /**
+   * What this workspace costs the deployment, as `person list` shows it for
+   * a workspace someone other than the owner made (#462 part 2): how many
+   * positions it has heard from, one row of `last_heard` each, and how many
+   * events its log took in the day before `now`. A workspace never opened
+   * holds neither table, and reads as none of either. It writes nothing and
+   * opens nothing, so asking costs the workspace no schema.
+   */
+  async usage(now: number): Promise<WorkspaceUsage> {
+    if (!Number.isSafeInteger(now)) throw new Error("A workspace's usage is read only at a time in milliseconds");
+    if (!(await this.#opened())) return { positionsHeard: 0, writtenInDay: 0 };
+    return this.storage.transaction(async (tx) => {
+      const tables = await tx.query(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('events', 'last_heard')",
+        [],
+      );
+      const has = (name: string): boolean => tables.some((row) => row.name === name);
+      const positionsHeard = has("last_heard") ? await countOf(tx, "SELECT count(*) AS n FROM last_heard", []) : 0;
+      const writtenInDay = has("events")
+        ? await countOf(tx, "SELECT count(*) AS n FROM events WHERE recorded_at > ?", [now - USAGE_DAY])
+        : 0;
+      return { positionsHeard, writtenInDay };
+    });
+  }
+
+  /**
    * The platform's alarm, set by wake from the earliest time the core asked
    * for. Once that time is due it spends it and calls the core's `runDue`,
    * which does what has fallen due and asks wake for the next time (#297). It
@@ -171,31 +196,6 @@ export class WorkspaceObject extends DurableObject {
    * whose work threw, which `runDue` passes over and gives it (#330), is
    * logged with its position and not thrown, since the marks after it ran.
    */
-  /**
-   * What this workspace costs the deployment, as `person list` shows it for
-   * a workspace someone other than the owner made (#462 part 2): how many
-   * sessions it has heard from, one row of `last_heard` each, and how many
-   * events its log took in the day before `now`. A workspace never opened
-   * holds neither table, and reads as none of either. It writes nothing and
-   * opens nothing, so asking costs the workspace no schema.
-   */
-  async usage(now: number): Promise<WorkspaceUsage> {
-    if (!Number.isSafeInteger(now)) throw new Error("A workspace's usage is read only at a time in milliseconds");
-    if (!(await this.#opened())) return { sessions: 0, writtenInDay: 0 };
-    return this.storage.transaction(async (tx) => {
-      const tables = await tx.query(
-        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('events', 'last_heard')",
-        [],
-      );
-      const has = (name: string): boolean => tables.some((row) => row.name === name);
-      const sessions = has("last_heard") ? await countOf(tx, "SELECT count(*) AS n FROM last_heard", []) : 0;
-      const writtenInDay = has("events")
-        ? await countOf(tx, "SELECT count(*) AS n FROM events WHERE recorded_at > ?", [now - USAGE_DAY])
-        : 0;
-      return { sessions, writtenInDay };
-    });
-  }
-
   override async alarm(): Promise<void> {
     try {
       const context = callContext();
@@ -373,11 +373,11 @@ export class WorkspaceObject extends DurableObject {
   }
 }
 
-/** A workspace's sessions heard from, and the events its log took in a day. */
-export type WorkspaceUsage = { readonly sessions: number; readonly writtenInDay: number };
+/** The positions a workspace heard from, and the events its log took in a day. */
+export type WorkspaceUsage = { readonly positionsHeard: number; readonly writtenInDay: number };
 
 // The day `usage` counts writes over, in milliseconds.
-const USAGE_DAY = 86_400_000;
+export const USAGE_DAY = 86_400_000;
 
 async function countOf(tx: StorageTransaction, sql: string, params: readonly SqlValue[]): Promise<number> {
   const [row] = await tx.query(sql, params);

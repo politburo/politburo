@@ -64,7 +64,7 @@ describe("the answers", () => {
       listedPeopleAnswer.safeParse({
         people: [{ person: PERSON, name: "Ada", removed: false }],
         workspaces: [
-          { workspace: "w1", maker: PERSON, opened: true, usage: { sessions: 2, writtenInDay: 40 } },
+          { workspace: "w1", maker: PERSON, opened: true, usage: { positionsHeard: 2, writtenInDay: 40 } },
           { workspace: "w2", maker: PERSON, opened: false },
         ],
         stoppedShort: { asked: 50, of: 51 },
@@ -73,7 +73,7 @@ describe("the answers", () => {
     expect(
       listedPeopleAnswer.safeParse({
         people: [],
-        workspaces: [{ workspace: "w1", maker: PERSON, opened: true, usage: { sessions: -1, writtenInDay: 0 } }],
+        workspaces: [{ workspace: "w1", maker: PERSON, opened: true, usage: { positionsHeard: -1, writtenInDay: 0 } }],
       }).success,
     ).toBe(false);
   });

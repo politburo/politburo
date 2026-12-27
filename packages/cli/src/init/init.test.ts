@@ -2105,7 +2105,17 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
   });
 
   it("allows no command a person runs, nor the hooks", () => {
-    for (const person of ["apply", "plan", "issue-code", "bind-role", "unbind-role", "end-drain", "init", "hook"]) {
+    for (const person of [
+      "apply",
+      "plan",
+      "issue-code",
+      "bind-role",
+      "unbind-role",
+      "end-drain",
+      "person",
+      "init",
+      "hook",
+    ]) {
       expect(SESSION_COMMANDS).not.toContain(person);
     }
   });

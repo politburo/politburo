@@ -59,7 +59,15 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
 async function route(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
   const deployment = DEPLOYMENT_PATH.exec(url.pathname)?.groups?.operation;
-  if (deployment !== undefined) return serveDeployment({ request, env, operation: deployment });
+  if (deployment !== undefined) {
+    // A fault here is the Worker's own, logged and answered as one met before a workspace's object is.
+    try {
+      return await serveDeployment({ request, env, operation: deployment });
+    } catch (error) {
+      logFault("the deployment's routes", error);
+      return faultResponse();
+    }
+  }
   const routed = PATH.exec(url.pathname)?.groups;
   const workspace = routed?.workspace === undefined ? undefined : workspaceId(routed.workspace);
   if (routed?.core === undefined || workspace === undefined || !workspace.ok) return routeUnknown();
