@@ -7,6 +7,10 @@ Rules for changing the Cloudflare host (`@politburo/host-cloudflare`), beyond th
 - **A host's tests reuse the core's contract tests through those exports, which [packages/core/AGENTS.md](../core/AGENTS.md) lists, and only from `*.test.ts` files.** Lint bans the host's other source from importing them or any `test-support` path, and enola's `test-support-is-for-tests` refuses the edge too, since enola sees a helper that is not a test file. A contract test must run in the Workers runtime as well as in Node: no Node module, and behaviour one implementation alone has goes in that implementation's own test file.
 - **The host's tests reach a Durable Object through the pool's `cloudflare:test` helpers.** `runInDurableObject(stub, (instance) => ...)` runs a callback inside the object, in the test's own isolate, and `evictDurableObject(stub)` drops the instance while keeping its storage, which is how the host shows nothing is kept in memory between calls. Each test takes a new object from `newUniqueId()`, so tests share no storage.
 
+## Tests
+
+- **A fake of another tool's output is written from that tool's output.** The deploy command matched a code its own Wrangler never prints for a missing Worker, and its tests passed on a fake written from a guess, so no new name could deploy (#436). Run the pinned tool and copy what it says, as `wrangler-answers.test.ts` runs Wrangler against a local server and a refusing proxy; a fake whose words the code never reads says so beside it.
+
 ## Tooling
 
 - **The Workers test pool is `@cloudflare/vitest-plugin`,** used as a Vite plugin (`cloudflareTest`) in the host's `vitest.config.ts`. The older `@cloudflare/vitest-pool-workers` stopped at Vitest 4 and does not run with the locked Vitest 5. The plugin reads `wrangler.jsonc` itself.
