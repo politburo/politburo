@@ -79,6 +79,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "instant",
   "isMessageReference",
   "isPersonId",
+  "isPersonName",
   "measureBody",
   "messageId",
   "parsePlainJson",
@@ -90,6 +91,8 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "sessionLink",
   "topologyName",
   "wakeMethod",
+  // The deployment's own operations, which a host serves apart from a workspace's routes.
+  "isDeploymentOperation",
   // `Result` and exhaustiveness helpers.
   "err",
   "ok",

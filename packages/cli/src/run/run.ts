@@ -20,6 +20,7 @@ import { SENT_OPTIONS, sent } from "../mail/sent.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, endDrain } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
+import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
@@ -487,6 +488,23 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["person"],
+    text: `  person add <name>
+            Add a person to the deployment, as its owner, and print their
+            token once, with what to hand them: the server, a workspace
+            and the bind-role line that gives them a role. Nothing keeps
+            the token, so it is never shown again.
+              --workspace <name>   The workspace the hand-over names.
+                                   Default: POLITBURO_WORKSPACE.
+              --command-id <id>    Run again with the same id, it prints
+                                   the same person and token. Default: a
+                                   new id, and a new person, each run.
+  person list
+            List the deployment's people, and each workspace someone else
+            made, with its sessions and the events it wrote in a day.
+`,
+  },
+  {
     commands: ["end-drain"],
     text: `  end-drain End the drain of a position, whatever its session has done,
             which retires it: for a session that will not hand over.
@@ -749,6 +767,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   "issue-code": { calls: "server", run: issueCode, options: ISSUE_CODE_OPTIONS, caller: "person" },
   "bind-role": { calls: "server", run: bindRole, options: ROLE_OPTIONS, caller: "person" },
   "unbind-role": { calls: "server", run: unbindRole, options: ROLE_OPTIONS, caller: "person" },
+  person: { calls: "server", run: person, options: PERSON_OPTIONS, caller: "person" },
   heartbeat: { calls: "server", run: heartbeat, options: HEARTBEAT_OPTIONS, caller: "session" },
   charter: { calls: "nothing", run: charter, options: CHARTER_OPTIONS, caller: "session" },
   "fetch-charter": { calls: "server", run: fetchCharter, options: FETCH_CHARTER_OPTIONS, caller: "session" },

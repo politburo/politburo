@@ -1,5 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
+import {
+  addedPersonAnswer,
+  type DeploymentOperationName,
+  isDeploymentOperation,
+  listedPeopleAnswer,
+} from "../../src/deployment-people/deployment-people.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { Host } from "../../src/host/host.ts";
@@ -349,8 +355,8 @@ export function hostileAnswer(given: {
     }
     return { body: copy, tainted };
   }
-  if (!isOperation(operation) || !("result" in copy)) return { body, tainted: 0 };
-  const schema = ANSWERS[operation];
+  const schema = answerSchema(operation);
+  if (schema === undefined || !("result" in copy)) return { body, tainted: 0 };
   let tainted = 0;
   for (const place of stringsIn(copy.result, [])) {
     if (left(place)) continue;
@@ -405,6 +411,19 @@ function stringsIn(value: unknown, path: readonly (string | number)[]): readonly
 
 function isOperation(name: string): name is OperationName {
   return Object.hasOwn(ANSWERS, name);
+}
+
+// The deployment's own operations, which no workspace serves: a test that
+// answers them itself, as the CLI's walk of a server's text does, taints
+// their answers by these schemas as it does a workspace's.
+const DEPLOYMENT_ANSWERS: { readonly [Name in DeploymentOperationName]: z.ZodType } = {
+  add_person: addedPersonAnswer,
+  list_people: listedPeopleAnswer,
+};
+
+function answerSchema(name: string): z.ZodType | undefined {
+  if (isOperation(name)) return ANSWERS[name];
+  return isDeploymentOperation(name) ? DEPLOYMENT_ANSWERS[name] : undefined;
 }
 
 /** A topology document with one team, `payments`, holding one lead. */

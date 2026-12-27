@@ -1,0 +1,25 @@
+# A guest on someone else's Politburo
+
+This page is for a person whom a deployment's owner added with `person add`: you hold a token of your own on a server someone else runs. It says what that token lets you do, and what the person who runs the server can see. Read the second part before you put anything there you would not show them.
+
+## What you were given
+
+The deployment's owner handed you three lines:
+
+```
+POLITBURO_URL=<the server>
+POLITBURO_WORKSPACE=<a workspace>
+POLITBURO_OWNER_TOKEN=<your token, which begins pbp1.>
+```
+
+Set them in the shell you run `politburo` from. The variable is named for the owner token, and the CLI reads both kinds from it: it sends a token that begins `pbp1.` as yours, never as the owner's. Keep the token as you would a password. Nobody keeps a copy of it, the server included, so if you lose it or think someone else has seen it, tell the deployment's owner.
+
+Until an owner of a topology binds a role to your person id, which the deployment's owner was shown beside your token, your token reaches nothing. Every call you make is answered as if the workspace were not there, `route_unknown`, whether or not it is. That is on purpose: a person who holds no place in a workspace learns nothing of it, not even that it exists. Once you hold a role, you act where it lets you, as any person does: [docs/your-own.md](your-own.md) shows the commands.
+
+## What the deployment's owner can see
+
+Everything. The person who runs the server holds the cloud account it runs on. They can deploy code that reads any workspace's storage, message bodies included, and the key behind every session's credentials comes from a secret they set, so they can make any session's token. Nothing Politburo does can stop that.
+
+Through Politburo's own commands they see less: only what a role gives them, and they hold no role in your topologies unless you bind one to them, or, once removing a person is built, you are removed and a topology of yours is left with no other owner, which then passes to them. Of a workspace you made, `person list` shows them who made it, whether it is open, how many sessions it has heard from and how many events it wrote in the last day, since that is what it costs them, and not the names of its topologies. That is a courtesy between people who trust each other, not a protection.
+
+If you need protection from the person who runs the server, run your own: [docs/your-own.md](your-own.md) goes from a cloud account to a lead and two workers sending mail.

@@ -1,3 +1,4 @@
+import { serveDeployment } from "../deployment-routes/deployment-routes.ts";
 import { directoryMissingFor, withDirectoryMissing } from "../directory-told/directory-told.ts";
 import { faultResponse, logFault, routeUnknown } from "../host-answer/host-answer.ts";
 import { hostVersionFor, withHostVersion } from "../host-version/host-version.ts";
@@ -7,6 +8,10 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 // The workspace, then the core's own path, which starts at /v1/. What follows
 // /v1/ is the core's to judge, so an unknown operation is answered by the core.
 const PATH = /^\/w\/(?<workspace>[^/]+)(?<core>\/v1\/.*)$/;
+
+// The deployment's own operations, the directory's (#462 part 2), which the
+// Worker serves itself, since they belong to no workspace.
+const DEPLOYMENT_PATH = /^\/d\/v1\/(?<operation>[^/]+)$/;
 
 /**
  * The Worker: routes `/w/<workspace>/v1/<operation>` to the Durable Object
@@ -25,6 +30,9 @@ const PATH = /^\/w\/(?<workspace>[^/]+)(?<core>\/v1\/.*)$/;
  * stub, telling the object how much of the caller's wait has gone, and is
  * 503 `host_unavailable` if cut off again; any other is answered 500 here
  * (see `callObject`).
+ *
+ * `/d/v1/<operation>` is the deployment's own, the directory's operations,
+ * which the Worker serves itself for the owner alone (`serveDeployment`).
  *
  * An answer to the owner says which version of the host gave it, when the
  * deployment names one (`hostVersionFor`). That is judged before the object
@@ -50,6 +58,8 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
 
 async function route(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
+  const deployment = DEPLOYMENT_PATH.exec(url.pathname)?.groups?.operation;
+  if (deployment !== undefined) return serveDeployment({ request, env, operation: deployment });
   const routed = PATH.exec(url.pathname)?.groups;
   const workspace = routed?.workspace === undefined ? undefined : workspaceId(routed.workspace);
   if (routed?.core === undefined || workspace === undefined || !workspace.ok) return routeUnknown();

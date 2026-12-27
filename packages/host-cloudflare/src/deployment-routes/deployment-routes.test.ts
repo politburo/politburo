@@ -1,0 +1,349 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { listedPeopleAnswer, PERSON_NAME_MAX_LENGTH, Secret } from "@politburo/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
+import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
+import { PersonTokenKey } from "../person-token/person-token.ts";
+import { worker } from "../worker/worker.ts";
+import type { WorkspaceUsage } from "../workspace-object/workspace-object.ts";
+import { USAGE_ASKED_MAX, type UsageSource, usageOf } from "./deployment-routes.ts";
+
+// The deployment's own operations (#462 part 2), served by the Worker at
+// `/d/v1/<operation>` for its owner alone, through the Worker's own fetch.
+
+const ORIGIN = "https://politburo.invalid";
+const { DIRECTORY: _directory, ...withoutDirectory } = env;
+
+function ownerToken(): string {
+  if (env.OWNER_TOKEN === undefined) throw new Error("The test configuration sets OWNER_TOKEN");
+  return env.OWNER_TOKEN;
+}
+
+const AS_OWNER = `Owner ${ownerToken()}`;
+
+function request(given: {
+  readonly path: string;
+  readonly authorization?: string;
+  readonly body?: unknown;
+  readonly method?: string;
+}): Request {
+  const { path, authorization, body = {}, method = "POST" } = given;
+  return new Request(`${ORIGIN}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(authorization === undefined ? {} : { authorization }) },
+    ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+type Answer = { readonly status: number; readonly body: unknown };
+
+async function call(given: Parameters<typeof request>[0], withEnv: Cloudflare.Env = env): Promise<Answer> {
+  const response = await worker.fetch(request(given), withEnv);
+  const body: unknown = await response.json();
+  // A result comes under `result`, as the core's boundary answers; a refusal under `error`.
+  const result: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "result") : undefined;
+  return { status: response.status, body: response.status === 200 ? result : body };
+}
+
+function addPerson(name: string, commandId: string, authorization: string = AS_OWNER): Promise<Answer> {
+  return call({ path: "/d/v1/add_person", authorization, body: { name, commandId: commandId } });
+}
+
+function directory(): DurableObjectStub<DirectoryObject> {
+  if (env.DIRECTORY === undefined) throw new Error("The test configuration has the directory");
+  return env.DIRECTORY.get(env.DIRECTORY.idFromName(DIRECTORY_NAME));
+}
+
+async function sql(statement: string, params: readonly (string | number)[] = []): Promise<unknown> {
+  return runInDurableObject(directory(), (instance: DirectoryObject) =>
+    instance.storage.transaction((tx) => tx.query(statement, params)),
+  );
+}
+
+async function keyOf(): Promise<PersonTokenKey> {
+  if (env.DEPLOYMENT_SECRET === undefined) throw new Error("The test configuration sets DEPLOYMENT_SECRET");
+  return PersonTokenKey.derive(new Secret(env.DEPLOYMENT_SECRET));
+}
+
+type Added = { readonly person: string; readonly name: string; readonly token: string };
+
+function addedOf(answer: Answer): Added {
+  expect(answer.status).toBe(200);
+  const { body } = answer;
+  if (typeof body !== "object" || body === null) throw new Error("add_person answered no object");
+  const person: unknown = Reflect.get(body, "person");
+  const name: unknown = Reflect.get(body, "name");
+  const token: unknown = Reflect.get(body, "token");
+  if (typeof person !== "string" || typeof name !== "string" || typeof token !== "string") {
+    throw new Error("add_person answered no person, name and token");
+  }
+  return { person, name, token };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("add_person", () => {
+  it("adds a person and answers a token that names them at their first generation", async () => {
+    const added = addedOf(await addPerson("Ada", "add-ada"));
+
+    expect(added.name).toBe("Ada");
+    expect(added.person).toMatch(/^p-/);
+    expect(await (await keyOf()).verify(new Secret(added.token))).toEqual({
+      person: added.person,
+      generation: 1,
+    });
+  });
+
+  it("sent again with the same command id, adds nobody and answers the same token", async () => {
+    const first = addedOf(await addPerson("Brook", "add-brook"));
+    const again = addedOf(await addPerson("Brook", "add-brook"));
+
+    expect(again).toEqual(first);
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Brook'")).toEqual([{ n: 1 }]);
+  });
+
+  it("sent again with the same command id and another name, answers the person the first call made, by the first name", async () => {
+    const first = addedOf(await addPerson("Bryn", "add-bryn"));
+    const again = addedOf(await addPerson("Someone Else", "add-bryn"));
+
+    expect(again).toEqual(first);
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Someone Else'")).toEqual([{ n: 0 }]);
+  });
+
+  it("run a second time, with a new command id, adds a second person with a token of their own", async () => {
+    const first = addedOf(await addPerson("Cyd", "add-cyd-1"));
+    const second = addedOf(await addPerson("Cyd", "add-cyd-2"));
+
+    expect(second.person).not.toBe(first.person);
+    expect(second.token).not.toBe(first.token);
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Cyd'")).toEqual([{ n: 2 }]);
+  });
+
+  it("keeps the token nowhere: no row of the directory and no log holds it", async () => {
+    const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "error"), vi.spyOn(console, "warn")];
+
+    const added = addedOf(await addPerson("Dee", "add-dee"));
+
+    const tables = await sql("SELECT name FROM sqlite_schema WHERE type = 'table'");
+    if (!Array.isArray(tables)) throw new Error("No tables read");
+    for (const table of tables) {
+      const rows = await sql(`SELECT * FROM "${String(Reflect.get(table, "name"))}"`);
+      expect(JSON.stringify(rows)).not.toContain(added.token);
+      expect(JSON.stringify(rows)).not.toContain(added.token.split(".").at(-1));
+    }
+    for (const log of logs) expect(JSON.stringify(log.mock.calls)).not.toContain(added.token);
+  });
+
+  it("takes a name at its bound, and refuses one past it", async () => {
+    const atBound = "n".repeat(PERSON_NAME_MAX_LENGTH);
+
+    expect(addedOf(await addPerson(atBound, "add-at-bound")).name).toBe(atBound);
+    expect(await addPerson(`${atBound}n`, "add-past-bound")).toEqual({
+      status: 400,
+      body: { error: { code: "request_invalid" } },
+    });
+  });
+
+  it("refuses a name that is blank, holds a control character or is not well formed, and adds nobody", async () => {
+    const before = await sql("SELECT count(*) AS n FROM people");
+
+    for (const [name, commandId] of [
+      ["", "blank-1"],
+      ["   ", "blank-2"],
+      ["Eve\u001b[2J", "control"],
+      ["Eve\nMallory", "newline"],
+      ["\ud800", "lone-surrogate"],
+    ] as const) {
+      expect(await addPerson(name, commandId)).toEqual({ status: 400, body: { error: { code: "request_invalid" } } });
+    }
+    expect(await sql("SELECT count(*) AS n FROM people")).toEqual(before);
+  });
+
+  it("refuses a body with a key more or less, or a command id that is not an id", async () => {
+    for (const body of [
+      { name: "Fay" },
+      { commandId: "add-fay" },
+      { name: "Fay", commandId: "add-fay", workspace: "build" },
+      { name: "Fay", commandId: "-add-fay" },
+      { name: "Fay", commandId: "a".repeat(65) },
+      { name: 7, commandId: "add-fay" },
+      ["Fay", "add-fay"],
+    ]) {
+      expect(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body })).toEqual({
+        status: 400,
+        body: { error: { code: "request_invalid" } },
+      });
+    }
+    expect(addedOf(await addPerson("Fay", "a".repeat(64))).name).toBe("Fay");
+  });
+});
+
+describe("list_people", () => {
+  it("shows each person the directory holds, a removed one marked so", async () => {
+    const kept = addedOf(await addPerson("Gil", "add-gil"));
+    const removed = addedOf(await addPerson("Hal", "add-hal"));
+    await sql("UPDATE people SET removed = 1 WHERE id = ?", [removed.person]);
+
+    const listed = await call({ path: "/d/v1/list_people", authorization: AS_OWNER });
+
+    expect(listed.status).toBe(200);
+    expect(listed.body).toMatchObject({
+      people: expect.arrayContaining([
+        { person: kept.person, name: "Gil", removed: false },
+        { person: removed.person, name: "Hal", removed: true },
+      ]),
+    });
+    expect(JSON.stringify(listed.body)).not.toContain(kept.token);
+  });
+
+  it("shows a workspace someone else made with its maker, whether open, its sessions and a day's writes, and not the owner's own", async () => {
+    const maker = addedOf(await addPerson("Ivy", "add-ivy"));
+    const applied = await call({
+      path: "/w/ivy-made/v1/apply_topology",
+      authorization: AS_OWNER,
+      body: {
+        commandId: "apply",
+        topology: "secret-topology-name",
+        baseVersion: 0,
+        document: { topology: "secret-topology-name", teams: { t: { lead: { role: "lead" } } } },
+      },
+    });
+    expect(applied.status).toBe(200);
+    await sql("UPDATE workspaces SET maker = ? WHERE name = 'ivy-made'", [maker.person]);
+    await call({
+      path: "/w/owners-own/v1/apply_topology",
+      authorization: AS_OWNER,
+      body: { commandId: "apply", topology: "b", baseVersion: 0, document: { topology: "b", teams: {} } },
+    });
+
+    const listed = await call({ path: "/d/v1/list_people", authorization: AS_OWNER });
+
+    expect(listed.status).toBe(200);
+    const { body } = listed;
+    if (typeof body !== "object" || body === null) throw new Error("list_people answered no object");
+    const workspaces: unknown = Reflect.get(body, "workspaces");
+    expect(workspaces).toEqual([
+      {
+        workspace: "ivy-made",
+        maker: maker.person,
+        opened: true,
+        usage: { sessions: 0, writtenInDay: expect.any(Number) },
+      },
+    ]);
+    const read = listedPeopleAnswer.parse(body);
+    expect(read.workspaces[0]?.usage?.writtenInDay).toBeGreaterThan(0);
+    expect(JSON.stringify(body)).not.toContain("secret-topology-name");
+    expect(body).not.toHaveProperty("stoppedShort");
+  });
+
+  it(`asks at most ${USAGE_ASKED_MAX} workspaces, and says it stopped short of the rest`, async () => {
+    const maker = addedOf(await addPerson("Jo", "add-jo"));
+    await sql("DELETE FROM workspaces WHERE maker IS NOT NULL");
+    for (let index = 0; index < USAGE_ASKED_MAX; index++) {
+      await sql("INSERT INTO workspaces (name, maker) VALUES (?, ?)", [
+        `jo-${String(index).padStart(3, "0")}`,
+        maker.person,
+      ]);
+    }
+
+    const atBound = await call({ path: "/d/v1/list_people", authorization: AS_OWNER });
+    expect(atBound.body).not.toHaveProperty("stoppedShort");
+    expect(Reflect.get(Object(atBound.body), "workspaces")).toHaveLength(USAGE_ASKED_MAX);
+
+    await sql("INSERT INTO workspaces (name, maker) VALUES ('jo-zzz', ?)", [maker.person]);
+    const pastBound = await call({ path: "/d/v1/list_people", authorization: AS_OWNER });
+    expect(Reflect.get(Object(pastBound.body), "workspaces")).toHaveLength(USAGE_ASKED_MAX);
+    expect(pastBound.body).toMatchObject({ stoppedShort: { asked: USAGE_ASKED_MAX, of: USAGE_ASKED_MAX + 1 } });
+    await sql("DELETE FROM workspaces WHERE maker IS NOT NULL");
+  });
+
+  it("refuses a body that is not an empty object", async () => {
+    expect(await call({ path: "/d/v1/list_people", authorization: AS_OWNER, body: { all: true } })).toEqual({
+      status: 400,
+      body: { error: { code: "request_invalid" } },
+    });
+  });
+});
+
+describe("usageOf", () => {
+  const USAGE: WorkspaceUsage = { sessions: 2, writtenInDay: 9 };
+
+  function answeringAfter(ms: number): UsageSource {
+    return {
+      getByName: () => ({
+        usage: () => new Promise<WorkspaceUsage>((resolve) => setTimeout(() => resolve(USAGE), ms)),
+      }),
+    };
+  }
+
+  it("takes an answer that comes within the wait, and gives up on one that comes after it", async () => {
+    vi.useFakeTimers();
+    try {
+      const inTime = usageOf({ source: answeringAfter(999), workspace: "w", now: 0, waitMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await inTime).toEqual(USAGE);
+
+      const late = usageOf({ source: answeringAfter(1_001), workspace: "w", now: 0, waitMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(await late).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up on a workspace that throws, and logs the fault", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const throwing: UsageSource = { getByName: () => ({ usage: () => Promise.reject(new Error("broken")) }) };
+
+    expect(await usageOf({ source: throwing, workspace: "w", now: 0, waitMs: 1_000 })).toBeUndefined();
+    expect(logged).toHaveBeenCalled();
+  });
+});
+
+describe("who reaches the deployment's routes", () => {
+  it("answers a person's token as a path the Worker does not serve, and adds nobody", async () => {
+    const guest = addedOf(await addPerson("Kim", "add-kim"));
+    const asGuest = `Person ${guest.token}`;
+    const before = await sql("SELECT count(*) AS n FROM people");
+
+    for (const path of ["/d/v1/add_person", "/d/v1/list_people", "/d/v1/no_such"]) {
+      expect(
+        await call({ path, authorization: asGuest, body: { name: "Lee", commandId: `guest-${path.length}` } }),
+      ).toEqual({ status: 404, body: { error: { code: "route_unknown" } } });
+    }
+    expect(await sql("SELECT count(*) AS n FROM people")).toEqual(before);
+  });
+
+  it("answers no credential, and a wrong owner token, the same", async () => {
+    for (const authorization of [undefined, "Owner not-the-owner-token", "Bearer x"]) {
+      expect(
+        await call({ path: "/d/v1/list_people", ...(authorization === undefined ? {} : { authorization }) }),
+      ).toEqual({ status: 404, body: { error: { code: "route_unknown" } } });
+    }
+  });
+
+  it("answers the owner 404 for an operation it does not serve, and 405 for a method other than POST", async () => {
+    expect(await call({ path: "/d/v1/remove_person", authorization: AS_OWNER })).toEqual({
+      status: 404,
+      body: { error: { code: "route_unknown" } },
+    });
+    expect(await call({ path: "/d/v1/list_people", authorization: AS_OWNER, method: "GET" })).toEqual({
+      status: 405,
+      body: { error: { code: "method_not_allowed" } },
+    });
+  });
+
+  it("refuses the owner, on a deployment with no directory, with the words the smoke run says", async () => {
+    for (const path of ["/d/v1/add_person", "/d/v1/list_people"]) {
+      const answer = await call(
+        { path, authorization: AS_OWNER, body: path.endsWith("add_person") ? { name: "Mo", commandId: "mo" } : {} },
+        withoutDirectory,
+      );
+      expect(answer).toEqual({
+        status: 409,
+        body: { error: { code: "directory_missing", message: DIRECTORY_MISSING_NOTE } },
+      });
+    }
+  });
+});

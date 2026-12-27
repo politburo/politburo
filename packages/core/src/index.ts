@@ -51,6 +51,24 @@ export {
 } from "./delivery/delivery.ts";
 export { type DeliveryId, deliveryId } from "./delivery-id/delivery-id.ts";
 export {
+  type AddedPersonAnswer,
+  type AddPersonRequest,
+  addedPersonAnswer,
+  addPersonRequest,
+  DEPLOYMENT_OPERATIONS,
+  type DeploymentOperationName,
+  isDeploymentOperation,
+  isPersonName,
+  type ListedPeopleAnswer,
+  type ListedPersonAnswer,
+  type ListedWorkspaceAnswer,
+  type ListPeopleRequest,
+  listedPeopleAnswer,
+  listPeopleRequest,
+  PERSON_NAME_MAX_LENGTH,
+  type WorkspaceUsageAnswer,
+} from "./deployment-people/deployment-people.ts";
+export {
   type DrainEnded,
   type EndDrainAs,
   type EndDrainRefusal,

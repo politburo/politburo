@@ -1,0 +1,394 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { addPersonRequest, listPeopleRequest } from "@politburo/core";
+import {
+  type Interception,
+  type LoopbackServer,
+  loopbackServer,
+  type SeenRequest,
+} from "@politburo/core/test-support/http-server";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT } from "../exit-code/exit-code.ts";
+import type { Io } from "../io/io.ts";
+import { thisMachine } from "../machine/machine.ts";
+import { run } from "../run/run.ts";
+import { PEOPLE_SENTENCES } from "./people.ts";
+
+// `person add` and `person list` against the deployment's own routes, which
+// the loopback server does not serve: each test's interception answers
+// `/d/v1/add_person` and `/d/v1/list_people` as the host's route does, from
+// a directory of its own, so the CLI's side of the wire is what is tested.
+// The host's own tests cover the route behind it.
+
+const OWNER_TOKEN = "deployment-owner-token-for-tests-only-4e1a9c";
+/** A person token, which the deployment's routes answer as a route the server lacks. */
+const GUEST_TOKEN =
+  "pbp1.p-00000000-0000-4000-8000-000000000001.1.6b1f0e4c2a9d8e7f3c5b1a0d9e8f7c6b5a4d3e2f1c0b9a8d7e6f5c4b3a2d1e0f";
+
+// Every byte written but `person add`'s standard output, which holds the
+// token on purpose, and every token, for the search at the end.
+const written: string[] = [];
+const secrets = new Set<string>([OWNER_TOKEN, GUEST_TOKEN]);
+
+let server: LoopbackServer;
+let root: string;
+let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
+
+beforeEach(async () => {
+  interceptions = [];
+  server = await loopbackServer({
+    intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
+  });
+  root = mkdtempSync(join(tmpdir(), "politburo-people-"));
+});
+afterEach(async () => {
+  await server.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
+
+let ids = 0;
+
+async function cli(
+  argv: readonly string[],
+  given: { readonly env?: Readonly<Record<string, string>>; readonly stdoutClosed?: boolean } = {},
+): Promise<Ran> {
+  let stdout = "";
+  let stderr = "";
+  const searched = !(argv[0] === "person" && argv[1] === "add");
+  const io: Io = {
+    argv,
+    env: {
+      POLITBURO_URL: server.url,
+      POLITBURO_WORKSPACE: "acme",
+      POLITBURO_HOME: join(root, "home"),
+      POLITBURO_OWNER_TOKEN: OWNER_TOKEN,
+      ...given.env,
+    },
+    stdinIsTerminal: false,
+    stdin: () => Promise.resolve(new Uint8Array()),
+    stdout: (text) => {
+      stdout += text;
+      if (searched) written.push(text);
+    },
+    print: (text) => {
+      if (given.stdoutClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
+      io.stdout(text);
+      return Promise.resolve("written");
+    },
+    stderr: (text) => {
+      stderr += text;
+      written.push(text);
+    },
+    home: join(root, "user-home"),
+    cwd: join(root, "user-home"),
+    sleep: () => Promise.resolve(),
+    now: () => 10_000,
+    interrupt: new AbortController().signal,
+    cli: "politburo",
+    machine: thisMachine(),
+    startDetached: () => {
+      throw new Error("Only a hook starts a process of its own");
+    },
+    newCommandId: () => {
+      ids += 1;
+      return `command-${ids}`;
+    },
+  };
+  const exit = await run(io, "0.0.0-test");
+  return { exit, stdout, stderr };
+}
+
+/**
+ * A deployment's directory as its routes answer: the owner token alone
+ * reaches it, every other caller is answered as a route the server lacks,
+ * and a command id given again gives back the person it made, token and all.
+ */
+function directory(): {
+  readonly people: Map<string, { readonly person: string; readonly name: string; readonly token: string }>;
+} {
+  const people = new Map<string, { readonly person: string; readonly name: string; readonly token: string }>();
+  interceptions.push((seen) => {
+    if (!seen.path.startsWith("/d/v1/")) return undefined;
+    if (seen.headers.authorization !== `Owner ${OWNER_TOKEN}`) return answer(404, { error: { code: "route_unknown" } });
+    if (seen.path === "/d/v1/add_person") {
+      const request = addPersonRequest.parse(JSON.parse(seen.body));
+      const made = people.get(request.commandId) ?? personNumbered(people.size + 1, request.name);
+      people.set(request.commandId, made);
+      return answer(200, { result: made });
+    }
+    if (seen.path === "/d/v1/list_people") {
+      listPeopleRequest.parse(JSON.parse(seen.body));
+      return answer(200, {
+        result: {
+          people: [...people.values()].map(({ person, name }) => ({ person, name, removed: false })),
+          workspaces: [],
+        },
+      });
+    }
+    return answer(404, { error: { code: "route_unknown" } });
+  });
+  return { people };
+}
+
+function personNumbered(
+  n: number,
+  name: string,
+): { readonly person: string; readonly name: string; readonly token: string } {
+  const person = `p-00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const token = `pbp1.${person}.1.${n.toString(16).padStart(2, "0").repeat(32)}`;
+  secrets.add(token);
+  return { person, name, token };
+}
+
+function answer(status: number, body: unknown): Interception {
+  return { kind: "answer", status, body: JSON.stringify(body) };
+}
+
+function deploymentCalls(operation: string): readonly SeenRequest[] {
+  return server.seen.filter((seen) => seen.path === `/d/v1/${operation}`);
+}
+
+describe("person add", () => {
+  it("adds a person and prints their token once, with what to hand them, on standard output alone", async () => {
+    const { people } = directory();
+
+    const ran = await cli(["person", "add", "Bea Smith"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const made = people.get(`command-${String(ids)}`);
+    expect(made?.name).toBe("Bea Smith");
+    const token = made?.token ?? "";
+    expect(ran.stdout.split(token).length).toBe(2);
+    expect(ran.stdout).toBe(
+      [
+        `Added Bea Smith as person ${made?.person}.`,
+        "",
+        "Their token, shown this once. Nothing keeps it, so it cannot be shown again:",
+        token,
+        "",
+        "Hand Bea Smith the token, by a way only they read, with where to use it:",
+        `  POLITBURO_URL=${server.url}`,
+        "  POLITBURO_WORKSPACE=acme",
+        "  POLITBURO_OWNER_TOKEN=<the token above>",
+        "",
+        "Until an owner of a topology binds a role to their id, they can do nothing there, and every call of theirs is answered as if the workspace were not there:",
+        `  politburo bind-role --person ${made?.person} --topology <topology>`,
+        "",
+        "Politburo's page for a guest, docs/guest.md in its repository, says what you can see of their work. Pass it on with the token.",
+        "",
+      ].join("\n"),
+    );
+    // The name goes to the server as given, under the command id the CLI made.
+    expect(JSON.parse(deploymentCalls("add_person")[0]?.body ?? "")).toEqual({
+      name: "Bea Smith",
+      commandId: `command-${ids}`,
+    });
+  });
+
+  it("gives a working token after the first answer was lost, since the retry carries the same command id", async () => {
+    const { people } = directory();
+    // The first call is taken, and its answer lost on the way back.
+    interceptions.unshift((seen, count) => {
+      if (seen.path !== "/d/v1/add_person" || count !== 1) return undefined;
+      const request = addPersonRequest.parse(JSON.parse(seen.body));
+      people.set(request.commandId, personNumbered(people.size + 1, request.name));
+      // The loopback server serves no deployment route, so the connection is cut once the person is stored here.
+      return { kind: "drop" };
+    });
+
+    const ran = await cli(["person", "add", "Bea"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const calls = deploymentCalls("add_person");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.body).toBe(calls[0]?.body);
+    expect(people.size).toBe(1);
+    expect(ran.stdout).toContain(`\n${[...people.values()][0]?.token}\n`);
+  });
+
+  it("prints the same person and token run again with the same --command-id, and adds another person without one", async () => {
+    const { people } = directory();
+
+    const first = await cli(["person", "add", "Bea", "--command-id", "add-bea"]);
+    const again = await cli(["person", "add", "Bea", "--command-id", "add-bea"]);
+    const other = await cli(["person", "add", "Bea"]);
+
+    expect([first.exit, again.exit, other.exit]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok]);
+    expect(again.stdout).toBe(first.stdout);
+    expect(other.stdout).not.toBe(first.stdout);
+    expect(people.size).toBe(2);
+  });
+
+  it("says, when the token could not be written, how to see it again, and never prints it elsewhere", async () => {
+    directory();
+
+    const ran = await cli(["person", "add", "Bea"], { stdoutClosed: true });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: person p-00000000-0000-4000-8000-000000000001 was added, but their token could not be written to standard output (EPIPE). Run person add again with --command-id command-${ids} to see it.\n`,
+    );
+  });
+
+  it("escapes a name the server gave back that a terminal would act on, where it prints it", async () => {
+    interceptions.push((seen) =>
+      seen.path === "/d/v1/add_person"
+        ? answer(200, { result: { ...personNumbered(9, "Bea\u202e"), name: "Bea\u202e" } })
+        : undefined,
+    );
+
+    const ran = await cli(["person", "add", "Bea"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).not.toContain("\u202e");
+    expect(ran.stdout).toContain("Added Bea\\u202e as person");
+    expect(ran.stdout).toContain("Hand Bea\\u202e the token");
+  });
+
+  it("prints the token in --json with the person, the server and the workspace", async () => {
+    const { people } = directory();
+
+    const ran = await cli(["person", "add", "Bea", "--json"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const made = [...people.values()][0];
+    expect(JSON.parse(ran.stdout)).toEqual({ ...made, server: server.url, workspace: "acme" });
+  });
+
+  it("refuses a name it cannot send before any call, without repeating it", async () => {
+    directory();
+    for (const name of ["   ", "a".repeat(101), "Bea\u0007"]) {
+      const ran = await cli(["person", "add", name]);
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+      expect(ran.stderr).toContain("A person's name is 1 to 100 characters");
+      if (name.trim() !== "") expect(ran.stderr).not.toContain(name);
+    }
+    expect(deploymentCalls("add_person")).toHaveLength(0);
+    // At the bound, the name is sent.
+    expect((await cli(["person", "add", "a".repeat(100)])).exit).toBe(EXIT.ok);
+  });
+
+  it("takes one name, and says so without repeating what was given", async () => {
+    const none = await cli(["person", "add"]);
+    const two = await cli(["person", "add", "Bea", "pasted-secret-by-mistake"]);
+    for (const ran of [none, two]) {
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toContain("takes one argument, the person's name");
+    }
+    expect(two.stderr).not.toContain("pasted-secret-by-mistake");
+  });
+
+  it("says that only the deployment's owner reaches its people when the server answers a guest's token so", async () => {
+    directory();
+
+    const ran = await cli(["person", "add", "Bea"], { env: { POLITBURO_OWNER_TOKEN: GUEST_TOKEN } });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(`politburo: refused: route_unknown\n${PEOPLE_SENTENCES.route_unknown}\n`);
+  });
+
+  it("says once, without asking again, that the deployment has no directory", async () => {
+    interceptions.push((seen) =>
+      seen.path.startsWith("/d/v1/")
+        ? answer(409, { error: { code: "directory_missing", message: "The deployment names no directory." } })
+        : undefined,
+    );
+
+    const ran = await cli(["person", "add", "Bea"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(deploymentCalls("add_person")).toHaveLength(1);
+    expect(ran.stderr).toBe(
+      `politburo: refused: directory_missing {"message":"The deployment names no directory."}\n${PEOPLE_SENTENCES.directory_missing}\n`,
+    );
+  });
+});
+
+describe("person list", () => {
+  it("lists the people and each workspace another made, with what it uses", async () => {
+    interceptions.push((seen) =>
+      seen.path === "/d/v1/list_people"
+        ? answer(200, {
+            result: {
+              people: [
+                { person: "p-00000000-0000-4000-8000-000000000001", name: "Bea", removed: false },
+                { person: "p-00000000-0000-4000-8000-000000000002", name: "Cy", removed: true },
+              ],
+              workspaces: [
+                {
+                  workspace: "bea-work",
+                  maker: "p-00000000-0000-4000-8000-000000000001",
+                  opened: true,
+                  usage: { sessions: 1, writtenInDay: 12 },
+                },
+                { workspace: "bea-old", maker: "p-00000000-0000-4000-8000-000000000001", opened: false },
+              ],
+              stoppedShort: { asked: 50, of: 51 },
+            },
+          })
+        : undefined,
+    );
+
+    const ran = await cli(["person", "list"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toBe(
+      [
+        "p-00000000-0000-4000-8000-000000000001 Bea",
+        "p-00000000-0000-4000-8000-000000000002 Cy (removed)",
+        "",
+        "Workspaces others made:",
+        "  bea-work made by p-00000000-0000-4000-8000-000000000001, open: 1 session, 12 events written in the last day",
+        "  bea-old made by p-00000000-0000-4000-8000-000000000001, not open: did not answer in time",
+        "Only the first 50 of 51 workspaces were asked what they use.",
+        "",
+      ].join("\n"),
+    );
+    expect(JSON.parse(deploymentCalls("list_people")[0]?.body ?? "")).toEqual({});
+  });
+
+  it("says so when no one else is in the deployment", async () => {
+    directory();
+
+    const ran = await cli(["person", "list"]);
+
+    expect(ran.stdout).toBe(
+      "No one but you has been added.\n\nWorkspaces others made:\nNo one else has made a workspace.\n",
+    );
+  });
+
+  it("takes no --command-id, since it changes nothing", async () => {
+    const ran = await cli(["person", "list", "--command-id", "x"]);
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(server.seen).toHaveLength(0);
+  });
+});
+
+describe("person", () => {
+  it("names what it does when given neither add nor list, without repeating what it was given", async () => {
+    const ran = await cli(["person", "pasted-secret-by-mistake"]);
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).toContain("person add <name>, or person list");
+    expect(ran.stderr).not.toContain("pasted-secret-by-mistake");
+  });
+});
+
+// The search covers every byte every test above wrote to either stream, but
+// what person add printed to standard output on purpose, the token it hands
+// over, which the tests above check is there once and only there. Every token
+// the directory signed is in it, with the owner's and a guest's, and so is
+// every run of 16 hex digits of their codes.
+afterAll(() => {
+  const everything = written.join("");
+  expect(secrets.size).toBeGreaterThan(3);
+  for (const secret of secrets) {
+    expect(everything).not.toContain(secret);
+    const mac = secret.slice(secret.lastIndexOf(".") + 1);
+    for (let start = 0; start + 16 <= mac.length; start += 1) {
+      expect(everything).not.toContain(mac.slice(start, start + 16));
+    }
+  }
+});

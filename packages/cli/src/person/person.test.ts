@@ -57,7 +57,8 @@ teams:
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
 
 // Every byte the commands wrote, but the codes issue-code printed to standard
-// output, which is the one secret the CLI prints; every secret given or kept;
+// output, a secret the CLI prints on purpose, as person add's token is, which
+// people.test.ts searches for; every secret given or kept;
 // and ids that are printed, for the search at the end.
 const written: string[] = [];
 const secrets = new Set<string>([ADA_TOKEN, BEA_TOKEN, CY_TOKEN]);
