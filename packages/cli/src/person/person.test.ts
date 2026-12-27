@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1194,6 +1195,58 @@ describe("apply", () => {
     );
     expect(second).toBe(REFUSAL_SENTENCES.topology_invalid);
     expect(second).toContain("Where an issue is key_reserved, it names a position called limits");
+  });
+
+  it("says a server older than the file takes no send limits, and how to apply it, when limits are refused as an unknown key", async () => {
+    // A server from before #381's step 3 refuses the key as any other it does not know.
+    const older = http.createServer((request, response) => {
+      request.resume();
+      response.writeHead(422, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          error: {
+            code: "topology_invalid",
+            issues: [
+              { code: "key_unknown", path: ["limits"] },
+              { code: "key_unknown", path: ["teams", "payments", "limits"] },
+            ],
+          },
+        }),
+      );
+    });
+    await new Promise<void>((listening) => older.listen(0, "127.0.0.1", listening));
+    try {
+      const address = older.address();
+      if (address === null || typeof address === "string") throw new Error("The older server has no port");
+      const ran = await cli(
+        [
+          "apply",
+          file(
+            "limits.yaml",
+            `${YAML_TEAM.replace("teams:\n  payments:\n", "teams:\n  payments:\n    limits: { mail_not_taken: 20 }\n")}limits: { pair_per_hour: 60 }\n`,
+          ),
+        ],
+        { env: { POLITBURO_URL: `http://127.0.0.1:${address.port}` } },
+      );
+
+      expect(ran.exit).toBe(EXIT.refused);
+      const [first, second] = ran.stderr.split("\n");
+      expect(first).toBe(
+        'politburo: refused: topology_invalid {"issues":[{"code":"key_unknown","path":["limits"]},{"code":"key_unknown","path":["teams","payments","limits"]}]}',
+      );
+      expect(second).toBe(REFUSAL_SENTENCES.topology_invalid);
+      expect(second).toContain(
+        "Where an issue is key_unknown at limits, at the top or in a team, the server is older than the file and takes no send limits: take the limits out of the file, or once the server is upgraded run politburo apply again with --fresh.",
+      );
+    } finally {
+      await new Promise((closed) => older.close(closed));
+    }
+  });
+
+  it("says a stored refusal listed with codes alone may be an older server's, and names --fresh", () => {
+    expect(REFUSAL_SENTENCES.topology_invalid).toContain(
+      "Listed with codes and no paths, this is a stored answer to an earlier run under the same command id, one that sent another file or that a server from before an upgrade judged: run politburo plan on the file to see its faults now, and if it finds none, run politburo apply again with --fresh.",
+    );
   });
 
   describe("reading the file", () => {

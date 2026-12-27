@@ -530,7 +530,7 @@ teams:
         reviewer: { role: worker }
 ```
 
-The first version accepts the keys in this example and `roles`, described below. Each later key arrives with the package that gives it a meaning, and the schema refuses it until then: `templates` and a position's `template` (an account, routine and repository by reference) and a team's `quota` with wake, and `accept` with bridges. When they arrive, the file above grows like this:
+The first version accepted the keys in this example and `roles`, described below, and the file now takes `limits` too, at its top and in each team, as [delivery and wake](#delivery-and-wake) says of the send limits since #381's third step. Each later key arrives with the package that gives it a meaning, and the schema refuses it until then: `templates` and a position's `template` (an account, routine and repository by reference) and a team's `quota` with wake, and `accept` with bridges. When they arrive, the file above grows like this:
 
 ```yaml
 templates:

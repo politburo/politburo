@@ -1467,15 +1467,19 @@ describe("replaying a topology's stream", () => {
       { added: [second, first, ...rest], kept: [] },
       { added: rest, kept: [second, first] },
     ];
-    for (const split of refused) {
-      const each = topologyWorld();
-      try {
-        await each.given({ ...event, payload: { ...event.payload, ...split } });
-        await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v6 in topology\/build at stream version 1 does not parse/,
-        );
-      } finally {
-        each.dispose();
+    // Version 5 holds its own payload to the split before it upcasts, so each
+    // case is refused there too, by that version's guard and not version 6's.
+    for (const v of [5, 6] as const) {
+      for (const split of refused) {
+        const each = topologyWorld();
+        try {
+          await each.given({ ...event, v, payload: { ...event.payload, ...split } });
+          await expect(each.load(BUILD)).rejects.toThrow(
+            new RegExp(`Event TopologyApplied v${v} in topology/build at stream version 1 does not parse`),
+          );
+        } finally {
+          each.dispose();
+        }
       }
     }
 
@@ -1824,16 +1828,63 @@ describe("replaying a topology's stream", () => {
         },
       },
       { ...later, v: 4, payload: { ...later.payload, drainEndsBy } },
+      // Version 5 refuses the same two by its own guard, before it upcasts.
+      { ...later, v: 5, payload: { ...later.payload, retired: [], drainEndsBy } },
+      {
+        ...later,
+        v: 5,
+        payload: {
+          ...later.payload,
+          terminated: [key("payments/api/reviewer"), key("payments/workers-2")],
+          drainEndsBy,
+        },
+      },
     ];
     for (const event of refused) {
       const each = topologyWorld();
       try {
         await each.given(applied(), event);
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v[46] in topology\/build at stream version 2 does not parse/,
+          /Event TopologyApplied v[456] in topology\/build at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();
+      }
+    }
+  });
+
+  it("keeps each of versions 1 to 4 to a document with no limits, built from that version's own keys alone (#381, step 3)", async () => {
+    const event = applied();
+    const { version, document, grants, positions, added, kept, retired, terminated, appliedBy } = event.payload;
+    const payloads = {
+      1: { version, document, grants, positions, appliedBy },
+      2: { version, document, grants, positions, added, kept, appliedBy },
+      3: { version, document, grants, positions, added, kept, retired, appliedBy },
+      4: { version, document, grants, positions, added, kept, retired, terminated, appliedBy },
+    } as const;
+    for (const v of [1, 2, 3, 4] as const) {
+      const payload = payloads[v];
+      const loads = topologyWorld();
+      try {
+        await loads.given({ ...event, v, payload });
+        const { state } = (await loads.load(BUILD)).model;
+        expect(state.status === "applied" && Object.hasOwn(state.document, "limits")).toBe(false);
+      } finally {
+        loads.dispose();
+      }
+      for (const set of [
+        { limits: { pair_per_hour: 60 } },
+        { teamLimits: [{ team: "payments", limits: { pair_per_hour: 60 } }] },
+      ]) {
+        const each = topologyWorld();
+        try {
+          await each.given({ ...event, v, payload: { ...payload, document: { ...document, ...set } } });
+          await expect(each.load(BUILD)).rejects.toThrow(
+            new RegExp(`Event TopologyApplied v${v} in topology/build at stream version 1 does not parse`),
+          );
+        } finally {
+          each.dispose();
+        }
       }
     }
   });
