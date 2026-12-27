@@ -210,6 +210,22 @@ describe("a held receive, in the object", () => {
     expect([asked(), heldDuringSecond, holds.open()]).toEqual([2, 1, 0]);
   });
 
+  it("leaves no socket in the object's state, not even one closing, when the second ask has mail", async () => {
+    const sockets = heldSockets();
+    const holds = new SocketHolds(sockets);
+
+    for (let round = 0; round < 3; round += 1) {
+      expect(await outcome(hold(["empty", "mail"], { holds }).response)).toBe("mail");
+    }
+    await events();
+
+    expect(sockets.getWebSockets().map(({ readyState }) => readyState)).toEqual([
+      WebSocket.CLOSED,
+      WebSocket.CLOSED,
+      WebSocket.CLOSED,
+    ]);
+  });
+
   it("answers 101 with the Worker's end and how long to hold, when the second ask is empty too", async () => {
     const { response, holds, asked } = hold(["empty", "empty"]);
 
@@ -324,11 +340,14 @@ describe("a held receive, in the object", () => {
     expect(holds.open(POSITION)).toBe(HOLDS_PER_POSITION_MAX);
   });
 
-  it("closes the socket, and throws, when the second ask throws", async () => {
-    const { response, holds } = hold(["empty"]);
+  it("closes both ends of the socket, and throws, when the second ask throws", async () => {
+    const sockets = heldSockets();
+    const { response, holds } = hold(["empty"], { holds: new SocketHolds(sockets) });
 
     await expect(response).rejects.toThrow("Ask 2 was not expected");
+    await events();
     expect(holds.open()).toBe(0);
+    expect(sockets.getWebSockets().map(({ readyState }) => readyState)).toEqual([WebSocket.CLOSED]);
   });
 });
 

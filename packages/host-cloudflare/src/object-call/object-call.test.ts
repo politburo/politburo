@@ -145,6 +145,49 @@ describe("the Worker's call to the object", () => {
     expect(faults).not.toHaveBeenCalled();
   });
 
+  it("asks once more as the caller asked when an object still on older code answers the marked ask 405", async () => {
+    // An object from before holds over a socket serves only the request as
+    // the caller sent it, so the marked ask reaches its core as a GET.
+    const seen: { readonly method: string; readonly marked: boolean; readonly body: string }[] = [];
+    const older: ObjectStub = {
+      fetch: async (request) => {
+        seen.push({ method: request.method, marked: request.headers.has(HOLD_HEADER), body: await request.text() });
+        if (request.method !== "POST") return Response.json({ error: { code: "method_not_allowed" } }, { status: 405 });
+        return Response.json({ result: { messages: [] } });
+      },
+    };
+    const body = JSON.stringify({ topology: "build", after: 3, wait: 50_000 });
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest({ body }), url: URL_TO_OBJECT, stub: () => older, now: still }),
+    );
+
+    expect(answer).toEqual({ status: 200, retryAfter: null, body: { result: { messages: [] } } });
+    expect(seen).toEqual([
+      { method: "GET", marked: true, body: "" },
+      { method: "POST", marked: false, body },
+    ]);
+  });
+
+  it("sends a 405 to an ask it did not mark as it is, asking once", async () => {
+    let made = 0;
+    const refusing: ObjectStub = {
+      fetch: async () => {
+        made += 1;
+        return Response.json({ error: { code: "method_not_allowed" } }, { status: 405 });
+      },
+    };
+
+    const answer = await callObject({
+      request: new Request(`${ORIGIN}/w/reset-alpha/v1/receive`, { method: "PUT", body: "{}" }),
+      url: URL_TO_OBJECT,
+      stub: () => refusing,
+      now: still,
+    });
+
+    expect([answer.status, made]).toEqual([405, 1]);
+  });
+
   it("asks once only when nothing throws", async () => {
     const { notices } = spies();
     const tries = stubs([]);

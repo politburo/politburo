@@ -130,14 +130,25 @@ export async function callObject(given: {
     mark = holdable;
     return undefined;
   };
-  for (;;) {
+  const headersToSend = (): Headers => {
     const sent = new Headers(headers);
     // A clock that went back counts as nothing gone, never as time added.
     if (askedAgain) sent.set(WAIT_SPENT_HEADER, String(Math.max(0, now() - taken)));
+    return sent;
+  };
+  for (;;) {
+    const sent = headersToSend();
     const marked = mark && markForHold(sent, body);
     let response: Response;
     try {
       response = await ask(sent, marked);
+      // An object still on code that cannot hold over a socket, as one may
+      // be for minutes after a deploy, sees the marked ask as the GET it is
+      // and answers 405: it is asked once more as the caller asked.
+      if (marked && response.status === 405) {
+        await response.body?.cancel();
+        response = await ask(headersToSend(), false);
+      }
     } catch (error) {
       if (afterThrow(error) === "answer") {
         logFault("the Worker", error);

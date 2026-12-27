@@ -159,13 +159,13 @@ export class SocketHolds implements Notify {
  * first look and the accept is found, and a notice after the accept is sent
  * on the socket; if that answer still carries a wait, answer 101 with the
  * Worker's end of the socket, and {@link HOLD_FOR_HEADER} naming how long to
- * hold, and do nothing more. Otherwise the socket is closed and that answer
- * sent. The hold lasts no longer than what is left of the wait asked for,
+ * hold, and do nothing more. Otherwise both ends of the socket are closed
+ * and that answer sent. The hold lasts no longer than what is left of the wait asked for,
  * once `spent` is taken from it, or the host's limit, whichever is shorter;
  * with nothing left the first answer is sent at once, as for a receive that
  * asked for no wait, and so is a receive past {@link HOLDS_MAX} open holds,
  * or {@link HOLDS_PER_POSITION_MAX} for the position, or one the Worker did
- * not mark. A throw from the second ask closes the socket.
+ * not mark. A throw from the second ask closes the socket, both its ends.
  */
 export async function holdReceive(held: {
   readonly ask: () => Promise<Served>;
@@ -197,14 +197,27 @@ export async function holdReceive(held: {
   try {
     again = await ask();
   } catch (error) {
-    object.close(1011, "the hold's second ask threw");
+    closeBoth(worker, object, { code: 1011, reason: "the hold's second ask threw" });
     throw error;
   }
   if (again.wait !== undefined && !signal.aborted) {
     return new Response(null, { status: 101, webSocket: worker, headers: { [HOLD_FOR_HEADER]: String(limit) } });
   }
-  object.close(1000, "answered without a hold");
+  closeBoth(worker, object, { code: 1000, reason: "answered without a hold" });
   return again.response;
+}
+
+// A socket the Worker is not given has no one at its far end, so the object
+// closes both ends: closing its own alone leaves the socket closing, never
+// closed, and listed in the object's state.
+function closeBoth(
+  worker: WebSocket,
+  object: WebSocket,
+  why: { readonly code: number; readonly reason: string },
+): void {
+  object.close(why.code, why.reason);
+  worker.accept();
+  worker.close(why.code, why.reason);
 }
 
 function pairOf(): readonly [WebSocket, WebSocket] {
