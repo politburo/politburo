@@ -6,6 +6,7 @@ import {
   isDeploymentOperation,
   listedPeopleAnswer,
   removalAnswer,
+  renewedPersonAnswer,
 } from "../../src/deployment-people/deployment-people.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
@@ -422,6 +423,7 @@ const DEPLOYMENT_ANSWERS: { readonly [Name in DeploymentOperationName]: z.ZodTyp
   list_people: listedPeopleAnswer,
   preview_removal: removalAnswer,
   remove_person: removalAnswer,
+  renew_person: renewedPersonAnswer,
 };
 
 function answerSchema(name: string): z.ZodType | undefined {

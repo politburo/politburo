@@ -43,6 +43,14 @@ export type AddedPerson = {
   readonly removed: boolean;
 };
 
+/**
+ * What `renewPerson` gives: the person at their new generation, or why
+ * nothing was renewed.
+ */
+export type RenewedPerson =
+  | ({ readonly kind: "renewed" } & AddedPerson)
+  | { readonly kind: "refused"; readonly code: "person_unknown" | "person_removed" | "command_id_reused" };
+
 /** A person as `person list` shows them: their id, the name shown, and whether they were removed. */
 export type ListedPerson = { readonly id: string; readonly name: string; readonly removed: boolean };
 
@@ -78,6 +86,17 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
   // the person's id alone: a token is computed, never kept.
   [
     `CREATE TABLE people_added (
+      command_id TEXT PRIMARY KEY CHECK (length(command_id) > 0),
+      person TEXT NOT NULL REFERENCES people (id)
+    ) STRICT`,
+  ],
+  // Which command renewed which person's token (#462 part 3), so
+  // `renew_person` sent again after a lost answer gives back a token at the
+  // generation the directory records rather than raise it again and end the
+  // token the first call made. As for an add, no token is kept: it is
+  // computed.
+  [
+    `CREATE TABLE people_renewed (
       command_id TEXT PRIMARY KEY CHECK (length(command_id) > 0),
       person TEXT NOT NULL REFERENCES people (id)
     ) STRICT`,
@@ -221,6 +240,46 @@ export class DirectoryObject extends DurableObject {
         }
         return { id, name: person.name, generation: 1, removed: false };
       }
+    });
+  }
+
+  /**
+   * Raises a person's generation by one, so every token issued before reads
+   * as nobody, and gives back the person at the new generation, for the
+   * deployment owner's `renew_person`. A second call with the same command id
+   * raises nothing and gives back the person at the generation the directory
+   * records, as an add's retry does: the same token while nothing raised it
+   * since, and the newest if a later renewal did, so a retry never gives a
+   * token that reads as nobody; one whose command id renewed
+   * another person is `command_id_reused`. A person the directory does not
+   * hold is `person_unknown`, and one removed is `person_removed`, the retry
+   * of a renewal made before the removal included: renewing a removed
+   * person's id lets nobody back in, and the host reads a removed person's
+   * token as nobody whatever its generation.
+   */
+  async renewPerson(given: { readonly person: string; readonly commandId: string }): Promise<RenewedPerson> {
+    const { person, commandId } = given;
+    if (commandId.length === 0 || !commandId.isWellFormed()) {
+      throw new Error("A token is renewed only under a command id that is not empty and is well formed");
+    }
+    return this.#open(async (tx) => {
+      const [row] = await tx.query("SELECT id, name, generation, removed FROM people WHERE id = ?", [person]);
+      if (row === undefined) return { kind: "refused", code: "person_unknown" };
+      const held = personOf(row);
+      if (held.removed) return { kind: "refused", code: "person_removed" };
+      const { id, name } = addedOf(row);
+      const [earlier] = await tx.query("SELECT person FROM people_renewed WHERE command_id = ?", [commandId]);
+      if (earlier !== undefined) {
+        if (earlier.person !== id) return { kind: "refused", code: "command_id_reused" };
+        // The current generation, not the one this renewal made: a later
+        // renewal may have raised it since, and a token at an earlier
+        // generation would read as nobody.
+        return { kind: "renewed", id, name, generation: held.generation };
+      }
+      const generation = held.generation + 1;
+      await tx.exec("UPDATE people SET generation = ? WHERE id = ?", [generation, id]);
+      await tx.exec("INSERT INTO people_renewed (command_id, person) VALUES (?, ?)", [commandId, id]);
+      return { kind: "renewed", id, name, generation };
     });
   }
 

@@ -12,7 +12,7 @@ POLITBURO_WORKSPACE=<a workspace>
 POLITBURO_OWNER_TOKEN=<your token, which begins pbp1.>
 ```
 
-Set them in the shell you run `politburo` from. The variable is named for the owner token, and the CLI reads both kinds from it: it sends a token that begins `pbp1.` as yours, never as the owner's. Keep the token as you would a password. Nobody keeps a copy of it, the server included, so if you lose it or think someone else has seen it, tell the deployment's owner.
+Set them in the shell you run `politburo` from. The variable is named for the owner token, and the CLI reads both kinds from it: it sends a token that begins `pbp1.` as yours, never as the owner's. Keep the token as you would a password. Nobody keeps a copy of it, the server included, so if you lose it or think someone else has seen it, tell the deployment's owner. They can give you a new one with `person renew`, after which your old token reads as nobody; your roles and mail stay as they were.
 
 Until an owner of a topology binds a role to your person id, which the deployment's owner was shown beside your token, your token reaches nothing. Every call you make is answered as if the workspace were not there, `route_unknown`, whether or not it is. That is on purpose: a person who holds no place in a workspace learns nothing of it, not even that it exists. Once you hold a role, you act where it lets you, as any person does: [docs/your-own.md](your-own.md) shows the commands.
 
