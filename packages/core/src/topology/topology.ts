@@ -15,6 +15,7 @@ import {
   type NormalisedTopology,
   normaliseTopology,
   storedNormalisedTopology,
+  storedNormalisedTopologyBeforeLimits,
   storedPositionKey,
   storedTopologyInvalid,
   type TopologyInvalid,
@@ -29,6 +30,7 @@ import {
   upcastTopologyAppliedV2,
   upcastTopologyAppliedV3,
   upcastTopologyAppliedV4,
+  upcastTopologyAppliedV5,
 } from "./topology-upcasters.ts";
 
 // The structure of one topology, as applied versions in its own stream. Each
@@ -48,6 +50,11 @@ export type PositionIdEntry = { readonly key: PositionKey; readonly id: Position
 export type TopologyAppliedPayload = {
   /** The version this apply made: 1 for the first, then one more than its base. */
   readonly version: number;
+  /**
+   * The document applied. Since version 6 it may hold the limits its file
+   * sets, as the file names them (#381, step 3); no apply before version 6
+   * could set any, so its document holds none.
+   */
   readonly document: NormalisedTopology;
   readonly grants: GrantSet;
   /** One entry per position of the document, in the document's order of keys. */
@@ -96,7 +103,7 @@ export type TopologyAppliedPayload = {
 };
 
 /** Asserted by the control plane: applying is its own decision about its own records. */
-export type TopologyApplied = NewEvent<"TopologyApplied", 5, TopologyAppliedPayload>;
+export type TopologyApplied = NewEvent<"TopologyApplied", 6, TopologyAppliedPayload>;
 export type TopologyEvent = TopologyApplied;
 
 const storedPositionIdEntries = z.array(
@@ -139,7 +146,7 @@ const topologyEvents = z.discriminatedUnion("type", [
         v: z.literal(1),
         payload: z.strictObject({
           version: z.int().min(1),
-          document: storedNormalisedTopology,
+          document: storedNormalisedTopologyBeforeLimits,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
           appliedBy: storedApplier,
@@ -147,13 +154,15 @@ const topologyEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 5 as const,
-        payload: upcastTopologyAppliedV4(
-          upcastTopologyAppliedV3(upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload))),
+        v: 6 as const,
+        payload: upcastTopologyAppliedV5(
+          upcastTopologyAppliedV4(
+            upcastTopologyAppliedV3(upcastTopologyAppliedV2(upcastTopologyAppliedV1(body.payload))),
+          ),
         ),
       }))
-      // The upcast event is held to the split a version 5 event must make,
-      // so a version 1 map that repeats a key is refused as version 5's is.
+      // The upcast event is held to the split a version 6 event must make,
+      // so a version 1 map that repeats a key is refused as version 6's is.
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z
       .strictObject({
@@ -161,7 +170,7 @@ const topologyEvents = z.discriminatedUnion("type", [
         v: z.literal(2),
         payload: z.strictObject({
           version: z.int().min(1),
-          document: storedNormalisedTopology,
+          document: storedNormalisedTopologyBeforeLimits,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
           added: z.array(storedPositionKey),
@@ -171,8 +180,10 @@ const topologyEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 5 as const,
-        payload: upcastTopologyAppliedV4(upcastTopologyAppliedV3(upcastTopologyAppliedV2(body.payload))),
+        v: 6 as const,
+        payload: upcastTopologyAppliedV5(
+          upcastTopologyAppliedV4(upcastTopologyAppliedV3(upcastTopologyAppliedV2(body.payload))),
+        ),
       }))
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z
@@ -181,7 +192,7 @@ const topologyEvents = z.discriminatedUnion("type", [
         v: z.literal(3),
         payload: z.strictObject({
           version: z.int().min(1),
-          document: storedNormalisedTopology,
+          document: storedNormalisedTopologyBeforeLimits,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
           added: z.array(storedPositionKey),
@@ -192,8 +203,8 @@ const topologyEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 5 as const,
-        payload: upcastTopologyAppliedV4(upcastTopologyAppliedV3(body.payload)),
+        v: 6 as const,
+        payload: upcastTopologyAppliedV5(upcastTopologyAppliedV4(upcastTopologyAppliedV3(body.payload))),
       }))
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
     z
@@ -202,7 +213,7 @@ const topologyEvents = z.discriminatedUnion("type", [
         v: z.literal(4),
         payload: z.strictObject({
           version: z.int().min(1),
-          document: storedNormalisedTopology,
+          document: storedNormalisedTopologyBeforeLimits,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
           added: z.array(storedPositionKey),
@@ -212,11 +223,36 @@ const topologyEvents = z.discriminatedUnion("type", [
           appliedBy: storedApplier,
         }),
       })
-      .transform((body) => ({ type: body.type, v: 5 as const, payload: upcastTopologyAppliedV4(body.payload) }))
+      .transform((body) => ({
+        type: body.type,
+        v: 6 as const,
+        payload: upcastTopologyAppliedV5(upcastTopologyAppliedV4(body.payload)),
+      }))
       .refine((body) => splitsTheMap(body.payload), { message: SPLIT_REFUSED }),
+    z
+      .strictObject({
+        type: z.literal("TopologyApplied"),
+        v: z.literal(5),
+        payload: z
+          .strictObject({
+            version: z.int().min(1),
+            document: storedNormalisedTopologyBeforeLimits,
+            grants: storedGrantSet,
+            positions: storedPositionIdEntries,
+            added: z.array(storedPositionKey),
+            kept: z.array(storedPositionKey),
+            retired: storedPositionIdEntries,
+            terminated: z.array(storedPositionKey),
+            appliedBy: storedApplier,
+            drainEndsBy: storedInstant.exactOptional(),
+          })
+          .refine(splitsTheMap, { message: SPLIT_REFUSED })
+          .refine(limitsADrain, { message: LIMIT_REFUSED }),
+      })
+      .transform((body) => ({ type: body.type, v: 6 as const, payload: upcastTopologyAppliedV5(body.payload) })),
     z.strictObject({
       type: z.literal("TopologyApplied"),
-      v: z.literal(5),
+      v: z.literal(6),
       payload: z
         .strictObject({
           version: z.int().min(1),
@@ -674,14 +710,14 @@ export class Topology {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 5, payload });
+    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 6, payload });
     if (!readBack.success) {
       throw new Error(`ApplyTopology decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "TopologyApplied",
-        v: 5,
+        v: 6,
         stream: Topology.stream(command.topology),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,

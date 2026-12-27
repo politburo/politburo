@@ -91,7 +91,7 @@ function applied(
   const later = payload.version !== undefined && payload.version > 1;
   return {
     type: "TopologyApplied",
-    v: 5,
+    v: 6,
     stream: { kind: "topology", id: "build" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),
@@ -132,7 +132,7 @@ describe("applying a topology for the first time", () => {
     };
     expect(result.ok && result.value[0]).toEqual({
       type: "TopologyApplied",
-      v: 5,
+      v: 6,
       stream: { kind: "topology", id: "build" },
       streamVersion: 1,
       sequence: 1,
@@ -1409,7 +1409,7 @@ describe("replaying a topology's stream", () => {
       }
       // A key the map holds twice cannot be split into added and kept once
       // each, so the schema refuses it before the fold sees it.
-      await expect(extra.load(BUILD)).rejects.toThrow(/Event TopologyApplied v5 in topology\/build .* does not parse/);
+      await expect(extra.load(BUILD)).rejects.toThrow(/Event TopologyApplied v6 in topology\/build .* does not parse/);
     } finally {
       for (const each of [missing, swapped, extra]) each.dispose();
     }
@@ -1432,14 +1432,14 @@ describe("replaying a topology's stream", () => {
         },
       },
       { ...event, payload: { ...event.payload, document: { ...event.payload.document, teams: [{ path: "a//b" }] } } },
-      { ...event, v: 6 },
+      { ...event, v: 7 },
     ];
     for (const raw of refused) {
       const each = topologyWorld();
       try {
         await each.given(raw);
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v[1-6] in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v[1-7] in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1467,15 +1467,19 @@ describe("replaying a topology's stream", () => {
       { added: [second, first, ...rest], kept: [] },
       { added: rest, kept: [second, first] },
     ];
-    for (const split of refused) {
-      const each = topologyWorld();
-      try {
-        await each.given({ ...event, payload: { ...event.payload, ...split } });
-        await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v5 in topology\/build at stream version 1 does not parse/,
-        );
-      } finally {
-        each.dispose();
+    // Version 5 holds its own payload to the split before it upcasts, so each
+    // case is refused there too, by that version's guard and not version 6's.
+    for (const v of [5, 6] as const) {
+      for (const split of refused) {
+        const each = topologyWorld();
+        try {
+          await each.given({ ...event, v, payload: { ...event.payload, ...split } });
+          await expect(each.load(BUILD)).rejects.toThrow(
+            new RegExp(`Event TopologyApplied v${v} in topology/build at stream version 1 does not parse`),
+          );
+        } finally {
+          each.dispose();
+        }
       }
     }
 
@@ -1749,7 +1753,7 @@ describe("replaying a topology's stream", () => {
       try {
         await each.given({ ...event, payload: { ...event.payload, retired } });
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v5 in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v6 in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1791,7 +1795,7 @@ describe("replaying a topology's stream", () => {
       try {
         await each.given(applied(), { ...later, payload: { ...later.payload, terminated } });
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v5 in topology\/build at stream version 2 does not parse/,
+          /Event TopologyApplied v6 in topology\/build at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1824,13 +1828,124 @@ describe("replaying a topology's stream", () => {
         },
       },
       { ...later, v: 4, payload: { ...later.payload, drainEndsBy } },
+      // Version 5 refuses the same two by its own guard, before it upcasts.
+      { ...later, v: 5, payload: { ...later.payload, retired: [], drainEndsBy } },
+      {
+        ...later,
+        v: 5,
+        payload: {
+          ...later.payload,
+          terminated: [key("payments/api/reviewer"), key("payments/workers-2")],
+          drainEndsBy,
+        },
+      },
     ];
     for (const event of refused) {
       const each = topologyWorld();
       try {
         await each.given(applied(), event);
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v[45] in topology\/build at stream version 2 does not parse/,
+          /Event TopologyApplied v[456] in topology\/build at stream version 2 does not parse/,
+        );
+      } finally {
+        each.dispose();
+      }
+    }
+  });
+
+  it("keeps each of versions 1 to 4 to a document with no limits, built from that version's own keys alone (#381, step 3)", async () => {
+    const event = applied();
+    const { version, document, grants, positions, added, kept, retired, terminated, appliedBy } = event.payload;
+    const payloads = {
+      1: { version, document, grants, positions, appliedBy },
+      2: { version, document, grants, positions, added, kept, appliedBy },
+      3: { version, document, grants, positions, added, kept, retired, appliedBy },
+      4: { version, document, grants, positions, added, kept, retired, terminated, appliedBy },
+    } as const;
+    for (const v of [1, 2, 3, 4] as const) {
+      const payload = payloads[v];
+      const loads = topologyWorld();
+      try {
+        await loads.given({ ...event, v, payload });
+        const { state } = (await loads.load(BUILD)).model;
+        expect(state.status === "applied" && Object.hasOwn(state.document, "limits")).toBe(false);
+      } finally {
+        loads.dispose();
+      }
+      for (const set of [
+        { limits: { pair_per_hour: 60 } },
+        { teamLimits: [{ team: "payments", limits: { pair_per_hour: 60 } }] },
+      ]) {
+        const each = topologyWorld();
+        try {
+          await each.given({ ...event, v, payload: { ...payload, document: { ...document, ...set } } });
+          await expect(each.load(BUILD)).rejects.toThrow(
+            new RegExp(`Event TopologyApplied v${v} in topology/build at stream version 1 does not parse`),
+          );
+        } finally {
+          each.dispose();
+        }
+      }
+    }
+  });
+
+  it("loads limits in a document only from version 6, and never an empty set of them (#381, step 3)", async () => {
+    const event = applied();
+    const withDocument = (document: object, v: number = 6) => ({
+      ...event,
+      v,
+      payload: { ...event.payload, document: { ...event.payload.document, ...document } },
+    });
+    const limits = { limits: { pair_per_hour: 60 } };
+    const teamLimits = { teamLimits: [{ team: "payments", limits: { sender_per_day: "none" } }] };
+    await world.given(withDocument({ ...limits, ...teamLimits }));
+    const { state } = (await world.load(BUILD)).model;
+    expect(state.status === "applied" && [state.document.limits, state.document.teamLimits]).toEqual([
+      limits.limits,
+      teamLimits.teamLimits,
+    ]);
+
+    // Two teams in path order are taken, as `build` gives them.
+    const ordered = topologyWorld();
+    try {
+      const both = [
+        { team: "payments", limits: { pair_per_hour: 60 } },
+        { team: "payments/api", limits: { pair_per_hour: 60 } },
+      ];
+      await ordered.given(withDocument({ teamLimits: both }));
+      const loaded = (await ordered.load(BUILD)).model.state;
+      expect(loaded.status === "applied" && loaded.document.teamLimits).toEqual(both);
+    } finally {
+      ordered.dispose();
+    }
+
+    const refused = [
+      withDocument(limits, 5),
+      withDocument(teamLimits, 5),
+      withDocument(limits, 1),
+      withDocument({ limits: {} }),
+      withDocument({ teamLimits: [] }),
+      withDocument({ teamLimits: [{ team: "payments", limits: {} }] }),
+      withDocument({ limits: { pair_per_hour: 0 } }),
+      withDocument({ limits: { pair_per_hour: 1.5 } }),
+      withDocument({ limits: { sender_per_minute: 30 } }),
+      withDocument({ limits: { pairPerHour: 60 } }),
+      // A team the document does not hold, one named twice, or two out of path order.
+      withDocument({ teamLimits: [{ team: "ghost", limits: { pair_per_hour: 60 } }] }),
+      withDocument({ teamLimits: [...teamLimits.teamLimits, ...teamLimits.teamLimits] }),
+      withDocument({
+        teamLimits: [
+          { team: "payments/api", limits: { pair_per_hour: 60 } },
+          { team: "payments", limits: { pair_per_hour: 60 } },
+        ],
+      }),
+    ];
+    for (const raw of refused) {
+      const each = topologyWorld();
+      try {
+        await each.given(raw);
+        await expect(each.load(BUILD)).rejects.toThrow(
+          /Event TopologyApplied v[156] in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -1920,6 +2035,27 @@ describe("the diff a plan and an apply share", () => {
 
   it("gives no change for the same document", () => {
     expect(topologyDiff(normalised(DOCUMENT), normalised(DOCUMENT))).toEqual([]);
+  });
+
+  // A team's limits are kept apart from the teams, which feed a charter, so a
+  // change to limits alone is never a change to the teams, the memberships or
+  // the roles (#381, step 3). The diff names no change of limits yet: the
+  // reader that enforces them brings that change with it.
+  it("gives no change of teams, memberships or roles for a document that changes only its limits", () => {
+    const limited = {
+      ...DOCUMENT,
+      limits: { pair_per_hour: 60 },
+      teams: {
+        payments: {
+          ...DOCUMENT.teams.payments,
+          limits: { mail_not_taken: 20 },
+          teams: { api: { ...DOCUMENT.teams.payments.teams.api, limits: { pair_per_day: "none" } } },
+        },
+      },
+    };
+
+    expect(topologyDiff(normalised(DOCUMENT), normalised(limited))).toEqual([]);
+    expect(topologyDiff(normalised(limited), normalised(DOCUMENT))).toEqual([]);
   });
 
   // A later key removed as well: the detail is the first such key in key

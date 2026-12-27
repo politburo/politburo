@@ -795,3 +795,125 @@ describe("normalising any JSON value", () => {
     );
   });
 });
+
+describe("limits in a document", () => {
+  it("records the limits the top level and each team set, as the file names them, in one order whatever the file's", () => {
+    const given = {
+      topology: "build",
+      limits: { mail_not_taken: 10, pair_per_hour: "none" },
+      teams: {
+        pay: {
+          lead: { role: "lead" },
+          limits: { sender_per_day: 500 },
+          teams: { api: { limits: { pair_per_day: 1 } } },
+        },
+        ops: { lead: { role: "lead" }, limits: { sender_per_hour: 7 } },
+        dev: { lead: { role: "lead" } },
+      },
+    };
+
+    const expected = {
+      limits: { pair_per_hour: "none", mail_not_taken: 10 },
+      teamLimits: [
+        { team: "ops", limits: { sender_per_hour: 7 } },
+        { team: "pay", limits: { sender_per_day: 500 } },
+        { team: "pay/api", limits: { pair_per_day: 1 } },
+      ],
+    };
+    const { limits, teamLimits } = normalised(given);
+    expect({ limits, teamLimits }).toEqual(expected);
+    expect(Object.keys(limits ?? {})).toEqual(["pair_per_hour", "mail_not_taken"]);
+    expect(normalised(reversed(given))).toEqual(normalised(given));
+  });
+
+  it("keeps a team's limits apart from the teams, so the teams are those of the same file with none", () => {
+    const without = { topology: "build", teams: { pay: { lead: { role: "lead" } } } };
+    const withLimits = { topology: "build", teams: { pay: { lead: { role: "lead" }, limits: { pair_per_hour: 5 } } } };
+
+    const { teamLimits, ...rest } = normalised(withLimits);
+    expect(rest).toEqual(normalised(without));
+    expect(teamLimits).toEqual([{ team: "pay", limits: { pair_per_hour: 5 } }]);
+  });
+
+  it("records no limits at all for a file that sets none, or only an empty set", () => {
+    for (const given of [
+      { topology: "build", teams: { pay: {} } },
+      { topology: "build", limits: {}, teams: { pay: { limits: {} } } },
+    ]) {
+      const result = normalised(given);
+      expect([Object.hasOwn(result, "limits"), Object.hasOwn(result, "teamLimits")]).toEqual([false, false]);
+    }
+  });
+
+  it("takes each of the five limits, at the least value of one and at none", () => {
+    for (const name of ["pair_per_hour", "pair_per_day", "sender_per_hour", "sender_per_day", "mail_not_taken"]) {
+      expect(normalised({ topology: "build", limits: { [name]: 1 }, teams: {} }).limits).toEqual({ [name]: 1 });
+      expect(normalised({ topology: "build", limits: { [name]: "none" }, teams: {} }).limits).toEqual({
+        [name]: "none",
+      });
+    }
+  });
+
+  it.each([
+    ["zero, one below the least", 0],
+    ["a negative number", -1],
+    ["a fraction", 1.5],
+    ["a number past the safe integers", 2 ** 53],
+    ["a string other than none", "None"],
+    ["null", null],
+    ["a list", [1]],
+  ])("limit_invalid for %s", (_name, value) => {
+    expect(issues({ topology: "build", limits: { pair_per_hour: value }, teams: {} })).toEqual([
+      { code: "limit_invalid", path: ["limits", "pair_per_hour"] },
+    ]);
+    expect(issues(document({ a: { limits: { mail_not_taken: value } } }))).toEqual([
+      { code: "limit_invalid", path: ["teams", "a", "limits", "mail_not_taken"] },
+    ]);
+  });
+
+  it("limit_fixed for the minute's limit, whatever its value, at the top and in a team", () => {
+    for (const value of [30, "none", 0]) {
+      expect(issues({ topology: "build", limits: { sender_per_minute: value }, teams: {} })).toEqual([
+        { code: "limit_fixed", path: ["limits", "sender_per_minute"] },
+      ]);
+      expect(issues(document({ a: { limits: { sender_per_minute: value } } }))).toEqual([
+        { code: "limit_fixed", path: ["teams", "a", "limits", "sender_per_minute"] },
+      ]);
+    }
+  });
+
+  it.each([
+    ["the code's own name", { pairPerHour: 5 }, "pairPerHour"],
+    ["the kebab-case name", { "pair-per-hour": 5 }, "pair-per-hour"],
+    ["a limit of no meaning", { per_week: 5 }, "per_week"],
+  ])("key_unknown for %s in limits", (_name, limits, key) => {
+    expect(issues({ topology: "build", limits, teams: {} })).toEqual([{ code: "key_unknown", path: ["limits", key] }]);
+  });
+
+  it("not_object for limits that are not a map", () => {
+    expect(issues({ topology: "build", limits: [], teams: {} })).toEqual([{ code: "not_object", path: ["limits"] }]);
+    expect(issues(document({ a: { limits: 5 } }))).toEqual([{ code: "not_object", path: ["teams", "a", "limits"] }]);
+  });
+
+  it("key_reserved for a position named limits, refused at the key as a word a team now keeps, never read as a position", () => {
+    for (const position of [{ role: "worker" }, { role: "worker", count: 2 }, { role: "nobody" }, { role: 5, x: 1 }]) {
+      // Never surveyed as a position either: its role is not looked up, and it counts toward no bound.
+      expect(issues(document({ a: { limits: position } }))).toEqual([
+        { code: "key_reserved", path: ["teams", "a", "limits"] },
+      ]);
+    }
+    expect(issues(document({ a: { teams: { b: { limits: { role: "lead" } } } } }))).toEqual([
+      { code: "key_reserved", path: ["teams", "a", "teams", "b", "limits"] },
+    ]);
+  });
+
+  it("key_unknown, not key_reserved, for a role among the top level's limits, where no position stands", () => {
+    expect(issues({ topology: "build", limits: { role: "worker" }, teams: {} })).toEqual([
+      { code: "key_unknown", path: ["limits", "role"] },
+    ]);
+  });
+
+  it("names limits as a team, since only a team's own keys are reserved", () => {
+    expect(normalised(document({ limits: { lead: { role: "lead" } } })).teams).toEqual([{ path: "limits" }]);
+  });
+});

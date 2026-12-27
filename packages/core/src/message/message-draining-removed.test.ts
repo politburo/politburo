@@ -160,7 +160,7 @@ function events(scenario: Scenario): readonly NewEvent[] {
     const keys = keysOf(document);
     return {
       type: "TopologyApplied",
-      v: 5,
+      v: 6,
       stream: { kind: "topology", id: "build" },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(500 + version)),

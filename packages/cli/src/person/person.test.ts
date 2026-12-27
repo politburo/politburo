@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1179,6 +1180,91 @@ describe("apply", () => {
     const [first = "", second, ...rest] = ran.stderr.split("\n");
     expect(first).toMatch(/^politburo: refused: topology_invalid \{"issues":\[.+\]\}$/);
     expect([second, ...rest]).toEqual([REFUSAL_SENTENCES.topology_invalid, ""]);
+  });
+
+  it("says a position named limits is refused since a team now keeps the word for its send limits (#381, step 3)", async () => {
+    const ran = await cli([
+      "apply",
+      file("limits.yaml", "topology: build\nteams:\n  payments:\n    limits: { role: worker }\n"),
+    ]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    const [first, second] = ran.stderr.split("\n");
+    expect(first).toBe(
+      'politburo: refused: topology_invalid {"issues":[{"code":"key_reserved","path":["teams","payments","limits"]}]}',
+    );
+    expect(second).toBe(REFUSAL_SENTENCES.topology_invalid);
+    expect(second).toContain("Where an issue is key_reserved, it names a position called limits");
+  });
+
+  it("says a server older than the file takes no send limits, and how to apply it, when limits are refused as an unknown key", async () => {
+    // A server from before #381's step 3 refuses the key as any other it does not know.
+    const older = http.createServer((request, response) => {
+      request.resume();
+      response.writeHead(422, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          error: {
+            code: "topology_invalid",
+            // As the schema from before #381's step 3 refuses this test's file, run on it and copied:
+            // the file's own limits as an unknown key, and a team's as a position with no role.
+            issues: [
+              { code: "key_unknown", path: ["limits"] },
+              { code: "key_unknown", path: ["teams", "payments", "limits", "mail_not_taken"] },
+              { code: "key_missing", path: ["teams", "payments", "limits", "role"] },
+            ],
+          },
+        }),
+      );
+    });
+    await new Promise<void>((listening) => older.listen(0, "127.0.0.1", listening));
+    try {
+      const address = older.address();
+      if (address === null || typeof address === "string") throw new Error("The older server has no port");
+      const ran = await cli(
+        [
+          "apply",
+          file(
+            "limits.yaml",
+            `${YAML_TEAM.replace("teams:\n  payments:\n", "teams:\n  payments:\n    limits: { mail_not_taken: 20 }\n")}limits: { pair_per_hour: 60 }\n`,
+          ),
+        ],
+        { env: { POLITBURO_URL: `http://127.0.0.1:${address.port}` } },
+      );
+
+      expect(ran.exit).toBe(EXIT.refused);
+      const [first, second] = ran.stderr.split("\n");
+      expect(first).toBe(
+        'politburo: refused: topology_invalid {"issues":[{"code":"key_unknown","path":["limits"]},{"code":"key_unknown","path":["teams","payments","limits","mail_not_taken"]},{"code":"key_missing","path":["teams","payments","limits","role"]}]}',
+      );
+      expect(second).toBe(REFUSAL_SENTENCES.topology_invalid);
+      expect(second).toContain(
+        "Where an issue is key_unknown at a path that ends at limits, the file's own, or key_missing at a team's limits and role, which an older server asks of a position, the server may be older than the file and take no send limits: take the limits out of the file, or once the server is upgraded run politburo apply again with --fresh.",
+      );
+      // The key_unknown below a team's limits comes with its key_missing, so it is not taken for a misspelling.
+      expect(second).toContain("A key_unknown at a path below limits, with no key_missing at that limits and role,");
+    } finally {
+      await new Promise((closed) => older.close(closed));
+    }
+  });
+
+  it("says a stored refusal listed with codes alone may be an older server's, and names --fresh, a first apply's too", () => {
+    expect(REFUSAL_SENTENCES.topology_invalid).toContain(
+      "Listed with codes and no paths, this is a stored answer to an earlier run under the same command id, one that sent another file or that a server from before an upgrade judged: run politburo plan on the file to see its faults now, and if it finds none, or refuses a topology never applied, run politburo apply again with --fresh.",
+    );
+  });
+
+  it("names the limits' spelling for a misspelt one, which a server of today refuses below limits with no key_missing", async () => {
+    const ran = await cli(["apply", file("misspelt.yaml", `${YAML_TEAM}limits: { pair_per_hr: 60 }\n`)]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    const [first, second] = ran.stderr.split("\n");
+    expect(first).toBe(
+      'politburo: refused: topology_invalid {"issues":[{"code":"key_unknown","path":["limits","pair_per_hr"]}]}',
+    );
+    expect(second).toContain(
+      "A key_unknown at a path below limits, with no key_missing at that limits and role, names a limit the server does not take: check its spelling, which is one of pair_per_hour, pair_per_day, sender_per_hour, sender_per_day and mail_not_taken.",
+    );
   });
 
   describe("reading the file", () => {
