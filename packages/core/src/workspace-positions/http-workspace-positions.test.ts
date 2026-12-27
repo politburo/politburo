@@ -131,6 +131,37 @@ describe("the deployment's owner asks what a close would stop", () => {
     expect(second.more).toBe(false);
     expect(await asked(second.next)).toEqual({ positions: [], next: second.next, more: false });
   });
+
+  it("gives exactly 100 positions in one page with no more", async () => {
+    const wide = { topology: "wide", teams: { floor: { hand: { role: "worker", count: 98 } } } };
+    await world.post(
+      "apply_topology",
+      { commandId: "apply-wide", topology: "wide", baseVersion: 0, document: wide },
+      ADA,
+    );
+
+    const page = await asked();
+
+    expect(page.positions).toHaveLength(100);
+    expect(page.more).toBe(false);
+  });
+
+  it("takes the largest cursor a number holds exactly, giving an empty page", async () => {
+    expect(await asked(Number.MAX_SAFE_INTEGER)).toEqual({ positions: [], next: Number.MAX_SAFE_INTEGER, more: false });
+  });
+
+  it.each([
+    ["a cursor of -1", -1],
+    ["a cursor past the largest a number holds exactly", Number.MAX_SAFE_INTEGER + 1],
+    ["a cursor that is not whole", 1.5],
+  ])("refuses %s as request_invalid, storing nothing", async (_, after) => {
+    const answer = await storingNothing(() => ask(OWNER, after));
+
+    expect({ status: answer.status, body: answer.body }).toEqual({
+      status: 400,
+      body: { error: { code: "request_invalid", path: ["after"] } },
+    });
+  });
 });
 
 describe("anyone else", () => {
