@@ -477,4 +477,19 @@ END`,
 ) WITHOUT ROWID`,
     ],
   },
+  {
+    step: 24,
+    name: "workspace_closed",
+    statements: [
+      // Whether the workspace is closed, a write-side index of its one
+      // workspace stream (#455): one row while it is, holding when it was
+      // closed, none while it is open, so a session's call is refused in a
+      // closed workspace by one read before `handle`. A rebuild writes it
+      // again from the stream.
+      `CREATE TABLE workspace_closed (
+  only INTEGER PRIMARY KEY CHECK (only = 1),
+  closed_at INTEGER NOT NULL
+)`,
+    ],
+  },
 ];

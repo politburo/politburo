@@ -508,6 +508,8 @@ async function rebuildAt(
 
 async function versions(): Promise<readonly unknown[]> {
   return world.core((_core, host) =>
-    host.storage.transaction((tx) => tx.query("SELECT name, version, rebuilt_at FROM index_versions", [])),
+    host.storage.transaction((tx) =>
+      tx.query("SELECT name, version, rebuilt_at FROM index_versions WHERE name = 'send_counts'", []),
+    ),
   );
 }

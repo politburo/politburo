@@ -53,6 +53,7 @@ A boundary is drawn so that each invariant sits inside one stream. A fact is rec
 | Account | Provider account | Usage reported, limit hit reported, routine fire requested and answered | The hourly fire limits; held wakes while exhausted |
 | Enrolment code | Code id | Issued by an owner of the position's topology, with the position, the expiry and the issuer; redeemed by the control plane at report-in, with the position. Never the code's text | Single use, before its expiry |
 | Role bindings | Topology name | Bound and unbound, each with the person, the role and who did it; the first owner bound by the control plane at the topology's first apply | One owner at least; a person holds a role once; at most 100 bindings |
+| Workspace closing | One stream per workspace, since each workspace is its own log | Closed, with who closed it, a person who asked or the control plane; opened again, with the person who asked | A workspace is closed only while it is open, and opened again only while it is closed |
 
 - **The mailbox is not a model.** Each delivery is. A mailbox is a query model over delivery streams: the inbox (built 17 Dec 2026, see "Query models").
 - **Heartbeats are not events.** The last-seen time is a plain table, `last_heard` (built 17 Dec 2026; see "When a session was last heard from is recorded" under "Delivery and wake"), which holds no fact of the log, so it sits apart from both the write-side indexes and the query models: no projector writes it and no decision reads it but `lapseAsk`, which is given its row (see "A position whose asks lapsed with mail waiting is recorded once"), and it is written in a transaction of its own. The time a binding last asked for mail is a column of the same row (23 Dec 2026, #256), for the same reasons. Only the transitions, such as `PositionAskLapsed`, are events.
@@ -166,7 +167,7 @@ The control plane sees the outside world late and partially, through requests it
 
 | Kind of fact | Verbs | Example | What it does not claim |
 | --- | --- | --- | --- |
-| A decision about the control plane's own records | Applied, Created, Issued, Redeemed, Offered, Released, Bound, Unbound, Revoked, Retired, Returned | `SessionBound`, `SessionTokenRevoked`, `DeliveryReturned` | That the session stopped, or that no session fetched a returned message without saying so |
+| A decision about the control plane's own records | Applied, Created, Issued, Redeemed, Offered, Released, Bound, Unbound, Revoked, Retired, Returned, Closed, Opened | `SessionBound`, `SessionTokenRevoked`, `DeliveryReturned` | That the session stopped, or that no session fetched a returned message without saying so |
 | A request sent outward | Requested, then Accepted or Rejected by the reply | `RoutineFireRequested`, `RoutineFireAccepted` | That a session started |
 | Something a party said | Reported, Acked, Declared | `ModelReported`, `ReceiptAcked`, `ProcessingAcked` | That the report is true, or the work was done |
 | Something handed over | Stored, HandedOver | `MessageStored`, `DeliveryHandedOver` | That it was received or read |

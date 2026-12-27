@@ -1,0 +1,23 @@
+{
+  "type": "WorkspaceOpened",
+  "v": 1,
+  "stream": {
+    "kind": "workspace",
+    "id": "workspace"
+  },
+  "streamVersion": 2,
+  "sequence": 2,
+  "assertedBy": {
+    "kind": "person",
+    "id": "owner"
+  },
+  "occurredAt": 1798300600000,
+  "recordedAt": 1798300600000,
+  "commandId": "open",
+  "payload": {
+    "openedBy": {
+      "kind": "person",
+      "id": "owner"
+    }
+  }
+}
