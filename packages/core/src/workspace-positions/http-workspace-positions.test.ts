@@ -13,12 +13,15 @@ import {
   type WorkspacePositionsAnswer,
   workspacePositionsAnswer,
 } from "../http-operations/http-operations.ts";
+import { CONTACT_GRANULARITY, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 
-// Given a workspace with two topologies, a session bound in each of two
-// positions and a third position whose drain ended, when the deployment's
-// owner asks what a close would stop, then every topology's positions are
-// given, each with whether a session is bound and when it was last heard
-// from, the drained one left out and one still draining given with its drain; anyone else is answered as a close answers
+// Given a workspace with two topologies, a session bound to `payments/lead`,
+// a position whose drain ended (`payments/worker`) and, in the second
+// topology, a position no session ever held (`desk/scribe`), when the
+// deployment's owner asks what a close would stop, then every topology's
+// positions are given, each with whether a session is bound and when it was
+// last heard from, the drained one left out; a world of its own gives one
+// still draining with its drain. Anyone else is answered as a close answers
 // them, and nothing is stored (#455, part 3, the lead's ruling of 27 Dec 2026).
 
 let world: HttpWorld;
@@ -98,6 +101,17 @@ describe("the deployment's owner asks what a close would stop", () => {
     expect(more).toBe(false);
   });
 
+  it("reads a session as present to the last instant of its window, and not one millisecond past it, keeping when it was heard", async () => {
+    const lastPresent = ASKED_AT + PRESENCE_WINDOW + CONTACT_GRANULARITY;
+    const leadAt = async (now: number) =>
+      workspacePositionsAnswer
+        .parse(resultOf(await world.post("workspace_positions", { after: 0 }, { now, ...OWNER })))
+        .positions.find((each) => each.id === lead.position);
+
+    expect(await leadAt(lastPresent)).toMatchObject({ lastHeardAt: ASKED_AT, present: true });
+    expect(await leadAt(lastPresent + 1)).toMatchObject({ lastHeardAt: ASKED_AT, present: false });
+  });
+
   it("is not given a position whose drain ended, which an owner of its topology is still shown", async () => {
     const owners = listedPositionsAnswer.parse(
       resultOf(
@@ -165,32 +179,46 @@ describe("the deployment's owner asks what a close would stop", () => {
 });
 
 describe("a position still draining", () => {
-  it("is given with when its drain began and its limit, since a close stops its session too", async () => {
+  /** A world of its own whose worker is still draining, with `drainEndsBy` as its limit or none. */
+  async function stillDraining(drainEndsBy?: number) {
     const draining = httpWorld();
     try {
       draining.host.identity.signIn("ada-credential", "ada");
       draining.host.identity.signIn("owner-credential", "olu");
       draining.host.identity.ownDeployment("owner-credential");
-      const { worker: still } = await drainingWorker(draining, { workerSessions: 1, drainEndsBy: 50_000 });
+      const { worker: still } = await drainingWorker(draining, {
+        workerSessions: 1,
+        ...(drainEndsBy === undefined ? {} : { drainEndsBy }),
+      });
       await draining.core((core, host, context) =>
         host.storage.transaction((tx) =>
           core.rebuildProjector(tx, { projector: core.positionListProjector, at: context.now }),
         ),
       );
-
       const page = workspacePositionsAnswer.parse(
         resultOf(await draining.post("workspace_positions", { after: 0 }, { now: ASKED_AT, ...OWNER })),
       );
-
-      expect(page.positions.find((each) => each.id === still.position)).toMatchObject({
-        drainingSince: 10_000,
-        drainEndsBy: 50_000,
-        generation: 1,
-      });
-      expect(page.positions.find((each) => each.id !== still.position)).not.toHaveProperty("drainingSince");
+      return {
+        still: page.positions.find((each) => each.id === still.position),
+        others: page.positions.filter((each) => each.id !== still.position),
+      };
     } finally {
       draining.dispose();
     }
+  }
+
+  it("is given with when its drain began and its limit, since a close stops its session too", async () => {
+    const { still, others } = await stillDraining(50_000);
+
+    expect(still).toMatchObject({ drainingSince: 10_000, drainEndsBy: 50_000, generation: 1 });
+    for (const other of others) expect(other).not.toHaveProperty("drainingSince");
+  });
+
+  it("is given with when its drain began and no limit where its drain has none", async () => {
+    const { still } = await stillDraining();
+
+    expect(still).toMatchObject({ drainingSince: 10_000, generation: 1 });
+    expect(still).not.toHaveProperty("drainEndsBy");
   });
 });
 

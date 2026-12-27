@@ -300,7 +300,8 @@ export class WorkspaceObject extends DurableObject {
 
   // The deployment's identity, with the one question it does not answer:
   // whether the request is the deployment owner's, by the owner token alone,
-  // which only the routes that close and open a workspace ask (#455, part 2).
+  // which only the routes that close and open a workspace (#455, part 2) and
+  // the read of what a close would stop, `workspace_positions` (part 3), ask.
   // A person token #420 issued, even to the owner's person id, is not the
   // owner token, so it is no.
   #identityFor(deployment: DeploymentIdentity): Identity {
