@@ -28,6 +28,7 @@ import {
   topologyPlanAnswer,
   workspaceClosedAnswer,
   workspaceOpenedAnswer,
+  workspacePositionsAnswer,
 } from "../../src/http-operations/http-operations.ts";
 import type { Route } from "../../src/http-route/http-route.ts";
 import type { Caller } from "../../src/identity/identity.ts";
@@ -293,6 +294,7 @@ const ANSWERS: { readonly [Name in OperationName]: z.ZodType } = {
   end_drain: drainEndedAnswer,
   close_workspace: workspaceClosedAnswer,
   open_workspace: workspaceOpenedAnswer,
+  workspace_positions: workspacePositionsAnswer,
 };
 
 /** Throws when a route's result holds what its answer's schema passes over. */

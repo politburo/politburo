@@ -60,6 +60,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   end_drain: "endDrain",
   close_workspace: "closeTheWorkspace",
   open_workspace: "openTheWorkspace",
+  workspace_positions: "listWorkspacePositions",
 };
 
 /**

@@ -230,9 +230,14 @@ export {
   type WorkspaceClosedAnswer,
   type WorkspaceClosingRequest,
   type WorkspaceOpenedAnswer,
+  type WorkspacePositionAnswer,
+  type WorkspacePositionsAnswer,
+  type WorkspacePositionsRequest,
   workspaceClosedAnswer,
   workspaceClosingRequest,
   workspaceOpenedAnswer,
+  workspacePositionsAnswer,
+  workspacePositionsRequest,
 } from "./http-operations/http-operations.ts";
 export {
   CHARTER_CHANGED,
@@ -608,3 +613,8 @@ export {
   type WorkspaceClosedAt,
   type WorkspaceOpenedAt,
 } from "./workspace-closing/workspace-closing-operations.ts";
+export {
+  listWorkspacePositions,
+  type WorkspacePosition,
+  type WorkspacePositions,
+} from "./workspace-positions/workspace-positions.ts";

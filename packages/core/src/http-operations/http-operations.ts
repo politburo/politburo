@@ -134,6 +134,7 @@ import {
   type WorkspaceClosedAt,
   type WorkspaceOpenedAt,
 } from "../workspace-closing/workspace-closing-operations.ts";
+import { listWorkspacePositions, type WorkspacePositions } from "../workspace-positions/workspace-positions.ts";
 
 // The operations the HTTP boundary serves, one row each: the route's name,
 // which is its path under `/v1/`, who may call it, the schema its body parses
@@ -2041,6 +2042,64 @@ const openWorkspaceRoute: Route<CallerRefusal | WorkspaceClosingError> = route({
   answer: (opened: WorkspaceOpenedAt) => ({ openedAt: opened.openedAt }),
 });
 
+/**
+ * The deployment's owner asks what a close would stop (#455, part 3): every
+ * topology's positions from the cursor `after`, 0 the first time. A read, for
+ * the caller `close_workspace` takes and no other, so anyone else is answered
+ * as a close answers them.
+ */
+export type WorkspacePositionsRequest = { readonly after: number };
+
+export const workspacePositionsRequest: z.ZodType<WorkspacePositionsRequest> = z.strictObject({
+  // An integer a number holds exactly, which `listWorkspacePositions` requires.
+  after: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+
+/** One position as {@link WorkspacePositionsAnswer} carries it. */
+export type WorkspacePositionAnswer = {
+  readonly topology: string;
+  readonly id: string;
+  readonly key: string;
+  readonly team: string;
+  readonly role: string;
+  /** The generation of the position's current binding; absent while no session is bound. */
+  readonly generation?: number;
+  /** When the current binding's session was last heard from; absent when never. */
+  readonly lastHeardAt?: number;
+  readonly present: boolean;
+};
+
+/** A page of the workspace's positions, at most 100, the cursor to list from next, and whether more follow it. */
+export type WorkspacePositionsAnswer = {
+  readonly positions: readonly WorkspacePositionAnswer[];
+  readonly next: number;
+  readonly more: boolean;
+};
+
+export const workspacePositionsAnswer: z.ZodType<WorkspacePositionsAnswer> = answerObject({
+  positions: z.array(
+    answerObject({
+      topology: z.string(),
+      id: z.string(),
+      key: z.string(),
+      team: z.string(),
+      role: z.string(),
+      generation: z.int().exactOptional(),
+      lastHeardAt: z.int().exactOptional(),
+      present: z.boolean(),
+    }),
+  ),
+  next: z.int(),
+  more: z.boolean(),
+});
+
+const workspacePositionsRoute: Route<CallerRefusal> = route({
+  caller: DEPLOYMENT_OWNER,
+  input: workspacePositionsRequest,
+  run: async (host, { input, context }) => ok(await listWorkspacePositions(host, { after: input.after, context })),
+  answer: (positions: WorkspacePositions): WorkspacePositionsAnswer => positions,
+});
+
 // A person as an event keeps them: kind and id alone, never the standing the host gave the call.
 function recordedPerson(caller: PersonCaller): RecordedPerson {
   return { kind: "person", id: caller.id };
@@ -2077,6 +2136,7 @@ export type Operations = {
   readonly end_drain: Route<CallerRefusal | EndDrainRefusal>;
   readonly close_workspace: Route<CallerRefusal | WorkspaceClosingError>;
   readonly open_workspace: Route<CallerRefusal | WorkspaceClosingError>;
+  readonly workspace_positions: Route<CallerRefusal>;
 };
 
 export type OperationName = keyof Operations;
@@ -2105,6 +2165,7 @@ export const OPERATIONS: Operations = {
   end_drain: endDrainRoute,
   close_workspace: closeWorkspaceRoute,
   open_workspace: openWorkspaceRoute,
+  workspace_positions: workspacePositionsRoute,
 };
 
 /**
@@ -2147,6 +2208,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   end_drain: "refused",
   close_workspace: "refused",
   open_workspace: "refused",
+  workspace_positions: "refused",
 };
 
 /** Every refusal any operation in the table can give, the route's own included. */

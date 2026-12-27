@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
+import {
+  type Answer,
+  type HttpWorld,
+  httpWorld,
+  type PostOptions,
+  resultOf,
+} from "../../test-support/http/http-world.ts";
+import {
+  appliedTopologyAnswer,
+  listedPositionsAnswer,
+  type WorkspacePositionsAnswer,
+  workspacePositionsAnswer,
+} from "../http-operations/http-operations.ts";
+
+// Given a workspace with two topologies, a session bound in each of two
+// positions and a third position whose drain ended, when the deployment's
+// owner asks what a close would stop, then every topology's positions are
+// given, each with whether a session is bound and when it was last heard
+// from, the drained one left out; anyone else is answered as a close answers
+// them, and nothing is stored (#455, part 3, the lead's ruling of 27 Dec 2026).
+
+let world: HttpWorld;
+let lead: ReportedSession;
+let worker: ReportedSession;
+
+const ADA = { person: "ada-credential" } as const;
+const OWNER = { person: "owner-credential" } as const;
+/** When the owner asks: the world's own time, at which the sessions reported in, so they read present. */
+const ASKED_AT = 10_000;
+/** A second topology of the same workspace, whose one position no session holds. */
+const OPS = { topology: "ops", teams: { desk: { scribe: { role: "worker" } } } };
+
+beforeEach(async () => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  world.host.identity.signIn("owner-credential", "olu");
+  world.host.identity.ownDeployment("owner-credential");
+  ({ lead, worker } = await drainingWorker(world));
+  expect(
+    (await world.post("hand_over", { commandId: "hand-over" }, { authorization: `Bearer ${worker.token}` })).status,
+  ).toBe(200);
+  // The drain was given as events outside `handle`, which reach no projector: the list is rebuilt from the log.
+  await world.core((core, host, context) =>
+    host.storage.transaction((tx) =>
+      core.rebuildProjector(tx, { projector: core.positionListProjector, at: context.now }),
+    ),
+  );
+  appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "apply-ops", topology: "ops", baseVersion: 0, document: OPS },
+        ADA,
+      ),
+    ),
+  );
+});
+afterEach(() => world.dispose());
+
+function ask(options: PostOptions = OWNER, after = 0): Promise<Answer> {
+  return world.post("workspace_positions", { after }, { now: ASKED_AT, ...options });
+}
+
+async function asked(after = 0): Promise<WorkspacePositionsAnswer> {
+  return workspacePositionsAnswer.parse(resultOf(await ask(OWNER, after)));
+}
+
+/** Runs `call` and checks it stored nothing: no event and no outcome. */
+async function storingNothing(call: () => Promise<Answer>): Promise<Answer> {
+  const [log, outcomes] = [await world.log(), await world.outcomeIds()];
+  const answer = await call();
+  expect(await world.log()).toEqual(log);
+  expect(await world.outcomeIds()).toEqual(outcomes);
+  return answer;
+}
+
+describe("the deployment's owner asks what a close would stop", () => {
+  it("is given every topology's positions, bound or not, with when each session was last heard from", async () => {
+    const answer = await storingNothing(() => ask());
+
+    expect(answer.status).toBe(200);
+    const { positions, more } = workspacePositionsAnswer.parse(resultOf(answer));
+    expect(positions).toEqual([
+      {
+        topology: "build",
+        id: lead.position,
+        key: "payments/lead",
+        team: "payments",
+        role: "lead",
+        generation: 1,
+        lastHeardAt: ASKED_AT,
+        present: true,
+      },
+      { topology: "ops", id: expect.any(String), key: "desk/scribe", team: "desk", role: "worker", present: false },
+    ]);
+    expect(more).toBe(false);
+  });
+
+  it("is not given a position whose drain ended, which an owner of its topology is still shown", async () => {
+    const owners = listedPositionsAnswer.parse(
+      resultOf(
+        await world.post(
+          "list_positions",
+          { topology: "build", after: 0 },
+          { ...ADA, now: ASKED_AT, headers: { "politburo-charter": "reads" } },
+        ),
+      ),
+    );
+
+    expect(owners.positions.map((each) => each.id)).toContain(worker.position);
+    expect((await asked()).positions.map((each) => each.id)).not.toContain(worker.position);
+  });
+
+  it("pages every topology with one cursor, 100 at a time, from the cursor the first page gives", async () => {
+    const wide = { topology: "wide", teams: { floor: { hand: { role: "worker", count: 99 } } } };
+    await world.post(
+      "apply_topology",
+      { commandId: "apply-wide", topology: "wide", baseVersion: 0, document: wide },
+      ADA,
+    );
+
+    const first = await asked();
+    const second = await asked(first.next);
+
+    expect(first.positions).toHaveLength(100);
+    expect(first.positions.slice(0, 2).map((each) => each.topology)).toEqual(["build", "ops"]);
+    expect(first.more).toBe(true);
+    expect(second.positions.map((each) => [each.topology, each.key])).toEqual([["wide", "floor/hand-99"]]);
+    expect(second.more).toBe(false);
+    expect(await asked(second.next)).toEqual({ positions: [], next: second.next, more: false });
+  });
+});
+
+describe("anyone else", () => {
+  it.each([
+    ["an owner of the topologies the host does not say owns the deployment", ADA],
+    ["a session's token", () => ({ authorization: `Bearer ${lead.token}` })],
+  ] as const)("is refused as a close refuses them, for %s, storing nothing", async (_, from) => {
+    const options = typeof from === "function" ? from() : from;
+
+    const answer = await storingNothing(() => ask(options));
+
+    expect({ status: answer.status, body: answer.body }).toEqual({
+      status: 403,
+      body: { error: { code: "caller_not_allowed" } },
+    });
+  });
+});

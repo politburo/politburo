@@ -65,6 +65,7 @@ const EXPECTED: { readonly [Name in OperationName]: DrainingSessionCall } = {
   end_drain: "refused",
   close_workspace: "refused",
   open_workspace: "refused",
+  workspace_positions: "refused",
 };
 
 const ROUTES: readonly OperationName[] = Object.keys(OPERATIONS).filter(isRoute);

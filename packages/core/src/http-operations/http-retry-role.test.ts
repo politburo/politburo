@@ -68,6 +68,7 @@ const RETRY_CLASSES = {
   end_drain: "replays_person_command",
   close_workspace: "asks_deployment_owner",
   open_workspace: "asks_deployment_owner",
+  workspace_positions: "judges_afresh",
 } as const satisfies { readonly [Name in OperationName]: RetryClass };
 
 type Replaying = {
