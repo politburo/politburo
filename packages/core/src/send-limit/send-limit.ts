@@ -42,7 +42,10 @@ export const SEND_LIMITS = {
   senderPerDay: 4_000,
 } as const;
 
-/** The bounds, as {@link judgeSend} is given them: {@link SEND_LIMITS} but in tests. */
+/**
+ * The bounds, as {@link judgeSend} is given them: for a send, what
+ * {@link limitsFor} works out, which is infinity for a limit set to `none`.
+ */
 export type SendLimits = { readonly [Bound in keyof typeof SEND_LIMITS]: number };
 
 /** The name each limit a topology may set takes in {@link SEND_LIMITS}. */

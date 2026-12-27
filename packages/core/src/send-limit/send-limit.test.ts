@@ -340,6 +340,22 @@ describe("a send to the owners", () => {
     expect(judged({ recipients: [toPosition(worker, {})], deliveries }).ok).toBe(false);
   });
 
+  it("is not refused under a sender_per_hour a topology sets, which refuses the same sender's next send to a position", () => {
+    const limits = { ...SEND_LIMITS, senderPerHour: 2 };
+    const deliveries = sends(2, 30 * MINUTE);
+    expect(judged({ recipients: [toOwners([])], deliveries, limits }).ok).toBe(true);
+    const refused = judged({ recipients: [toPosition(worker, {})], deliveries, limits });
+    expect(refused.ok || refused.error).toMatchObject({ limit: "sender_per_hour", bound: 2 });
+  });
+
+  it("is not refused under a sender_per_day a topology sets, which refuses the same sender's next send to a position", () => {
+    const limits = { ...SEND_LIMITS, senderPerDay: 2 };
+    const deliveries = [{ at: t(NOW - 5 * HOUR), count: 2 }];
+    expect(judged({ recipients: [toOwners([])], deliveries, limits }).ok).toBe(true);
+    const refused = judged({ recipients: [toPosition(worker, {})], deliveries, limits });
+    expect(refused.ok || refused.error).toMatchObject({ limit: "sender_per_day", bound: 2 });
+  });
+
   it("keeps its own pair's 120 an hour and 2,500 a day, counting the session's sends alone", () => {
     expect(judged({ recipients: [toOwners(sends(119, 30 * MINUTE))] }).ok).toBe(true);
     expect(judged({ recipients: [toOwners(sends(120, 30 * MINUTE))] })).toEqual({

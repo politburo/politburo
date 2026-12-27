@@ -479,7 +479,8 @@ export type ReapplyDetail = RefusedChange | RemovalRefusedBefore | CharterSource
 
 /**
  * One change a document makes to the version applied, as a plan lists it: a
- * key added or removed, a kept key's role changed, or a charter's source.
+ * key added or removed, a kept key's role changed, a charter's source, or
+ * the send limits.
  * Whether a re-apply takes it is {@link reapplyRefusal}'s to say, from what
  * each removed key's position holds.
  */

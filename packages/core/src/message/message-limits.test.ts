@@ -750,6 +750,28 @@ describe("a topology that sets its own limits (#381, step 3)", () => {
     });
   });
 
+  it("holds a send between two teams to its sender's team, whichever way it goes, never the recipient's", async () => {
+    const [ada, bea] = await staffed(
+      {
+        roles: { peer: { grants: [{ may: "message", over: "topology", to: ["peer"] }] } },
+        teams: {
+          tight: { limits: { pair_per_hour: 2 }, ada: { role: "peer" } },
+          loose: { limits: { pair_per_hour: 5 }, bea: { role: "peer" } },
+        },
+      },
+      ["tight/ada", "loose/bea"],
+    );
+    if (ada === undefined || bea === undefined) throw new Error("The teams were not staffed");
+    expect(await sendsUntilRefused(ada, bea, { most: 10, from: START })).toMatchObject({
+      sent: 3,
+      error: { code: "send_limit_reached", limit: "pair_per_hour", bound: 2 },
+    });
+    expect(await sendsUntilRefused(bea, ada, { most: 10, from: START + 2 * HOUR })).toMatchObject({
+      sent: 6,
+      error: { code: "send_limit_reached", limit: "pair_per_hour", bound: 5 },
+    });
+  });
+
   it("lets a send through past the default at a bound of none: the 51st delivery not taken passes", async () => {
     const [ada, bea] = await staffed(
       {

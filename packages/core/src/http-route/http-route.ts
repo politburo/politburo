@@ -143,7 +143,7 @@ export const SESSIONS_READS = "reads";
 /**
  * The header by which a request says, with the value {@link LIMITS_READS},
  * that its client reads a plan's `limits` change. A plan names that change
- * only to such a request: a CLI up to 0.9.0 reads each change with a closed
+ * only to such a request: every released CLI, up to 0.19.0, reads each change with a closed
  * list and would refuse the whole plan, so it is told of every other change
  * and not of the limits, and an apply with its plan's hash goes through as
  * before (27 Dec 2026, #381, step 3).

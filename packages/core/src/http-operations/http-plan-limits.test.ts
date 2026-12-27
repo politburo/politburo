@@ -78,4 +78,33 @@ describe("a plan that changes a topology's send limits", () => {
     // The hash is the plan's, whoever reads it, so an apply with it is judged the same.
     expect(topologyPlanAnswer.parse(resultOf(none)).hash).toBe(both.hash);
   });
+
+  it("gives a released client, which shows a change of limits alone as no change, the hash its apply needs", async () => {
+    const changed = { ...LIMITED, limits: { pair_per_hour: 30 } };
+    const released = await planned(changed, {});
+    const unchanged = topologyPlanAnswer.parse(
+      resultOf(await world.post("plan_topology", { topology: "build", document: LIMITED }, ADA)),
+    );
+    expect(released.changes).toEqual([]);
+    expect(released.hash).not.toBe(unchanged.hash);
+
+    const stale = await world.post(
+      "apply_topology",
+      { commandId: "apply-stale", topology: "build", baseVersion: 1, document: LIMITED, planHash: released.hash },
+      ADA,
+    );
+    expect(stale).toMatchObject({ status: 409, body: { error: { code: "topology_plan_stale" } } });
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: "apply-2", topology: "build", baseVersion: 1, document: changed, planHash: released.hash },
+      ADA,
+    );
+    expect(resultOf(applied)).toMatchObject({ version: 2 });
+    const after = await world.post(
+      "plan_topology",
+      { topology: "build", document: changed },
+      { ...ADA, headers: { [LIMITS_HEADER]: LIMITS_READS } },
+    );
+    expect(topologyPlanAnswer.parse(resultOf(after)).changes).toEqual([]);
+  });
 });

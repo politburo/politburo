@@ -1590,7 +1590,7 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
       ...(input.drainLimit === undefined ? {} : { drainLimit: input.drainLimit }),
     };
     const planned = await planTopology(host, { request });
-    // A change of limits came after the released CLIs up to 0.9.0, which read
+    // A change of limits came after every released CLI, up to 0.19.0, which read
     // each change with a closed list and would refuse the whole plan: it goes
     // only to a client whose request says it reads it.
     const plan = !planned.ok || readsLimits ? planned : ok(withoutLimitsChange(planned.value));
