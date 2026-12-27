@@ -177,9 +177,10 @@ function addAgainCommand(given: {
 
 /**
  * What `person add` prints: who was added, the token with the command that
- * shows it again, and what to hand over with it. The token is the only line of it that is a secret; the rest
- * says where the person reaches the deployment and what they can do there,
- * which is nothing until an owner of a topology binds a role to their id.
+ * shows it again, and what to hand over with it. The token is the only line
+ * of it that is a secret; the rest says where the person reaches the
+ * deployment and what they can do there, which is nothing until an owner of
+ * a topology binds a role to their id.
  */
 function handOver(given: {
   readonly person: Added;
