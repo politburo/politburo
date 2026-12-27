@@ -165,12 +165,19 @@ export type BindRole = Command & {
   readonly boundBy: RoleBinder;
 };
 
-/** Unbind `person` from `role` in `topology`. `unboundBy` is the person acting, whom the host identified. */
+/**
+ * Unbind `person` from `role` in `topology`. `unboundBy` is the person
+ * acting, whom the host identified. `counting` names the owners the host
+ * said can still sign in, asked before the command: a fact of the call, which
+ * no event records, so an owner bound since, whom nobody asked, does not
+ * count, and the unbind is refused rather than allowed on a guess.
+ */
 export type UnbindRole = Command & {
   readonly topology: TopologyName;
   readonly person: string;
   readonly role: PersonRole;
   readonly unboundBy: RoleBinder;
+  readonly counting: readonly string[];
 };
 
 /** Bind the person who first applied `topology` as its first owner. Issued by the topology's policy, never by a caller. */
@@ -288,12 +295,18 @@ export class RoleBindings {
     ]);
   }
 
-  /** Unbind a person from a role, for an owner of this topology, keeping one owner at least. */
+  /**
+   * Unbind a person from a role, for an owner of this topology, keeping one
+   * owner at least who can still sign in: an owner in `counting` other than
+   * the person unbound.
+   */
   unbind(command: UnbindRole, context: CallContext): Decision<RoleBindingsError> {
     const bindings = this.#ownedBy(command.unboundBy);
     if (!bindings.ok) return bindings;
     if (!this.holds(command.person, command.role)) return err({ code: "role_binding_not_bound" });
-    if (command.role === "owner" && owners(bindings.value) === 1) return err({ code: "role_binding_last_owner" });
+    if (command.role === "owner" && !othersCount(bindings.value, command)) {
+      return err({ code: "role_binding_last_owner" });
+    }
     const unboundBy: RecordedPerson = { kind: "person", id: command.unboundBy.id };
     const payload: RoleUnboundPayload = { person: command.person, role: command.role, unboundBy };
     return ok([
@@ -399,6 +412,14 @@ export class RoleBindings {
     if (owners(after) === 0) throw new Error(`${event.type} leaves the topology with no owner, ${at}`);
     return new RoleBindings({ status: "bound", bindings: after });
   }
+}
+
+// Whether an owner other than the one unbound remains who can still sign in.
+function othersCount(bindings: readonly RoleBinding[], command: UnbindRole): boolean {
+  return bindings.some(
+    (binding) =>
+      binding.role === "owner" && binding.person !== command.person && command.counting.includes(binding.person),
+  );
 }
 
 function owners(bindings: readonly RoleBinding[]): number {

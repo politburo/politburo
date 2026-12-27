@@ -1,0 +1,122 @@
+import { type CommandId, commandId } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import { handle } from "../handler/handler.ts";
+import type { Host } from "../host/host.ts";
+import type { PersonSignIn } from "../identity/identity.ts";
+import { load } from "../model/model.ts";
+import { type ReassignReason, RoleBindings } from "../role-bindings/role-bindings.ts";
+import { reassignRole } from "../role-bindings/role-bindings-handlers.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
+import { type TopologyName, topologyName } from "../topology-document/topology-names.ts";
+
+/** A topology whose owners none can sign in, and whose binding the deployment's owner takes. */
+export type TakeOver = {
+  readonly topology: TopologyName;
+  /** The owner whose binding ends: the first bound of those who cannot sign in. */
+  readonly from: string;
+  readonly reason: ReassignReason;
+};
+
+const REASONS: Readonly<Record<Exclude<PersonSignIn, "signs_in">, ReassignReason>> = {
+  removed: "removed",
+  never_held: "unknown",
+};
+
+/**
+ * The takeovers this workspace needs for the deployment's owner, `to` (#462
+ * part 4): each topology in which no owner can still sign in, as the host's
+ * identity says. A topology `to` owns already needs none, and costs the host
+ * no question; in any other, the host is asked about each owner in the order
+ * bound until one signs in. `removing`, where given, is a person a removal
+ * is about to mark removed, read as removed without asking, so a preview
+ * shows what the removal would move. It reads each topology's bindings
+ * through `load`, as a decision does, in a transaction of its own, so it
+ * changes nothing and serves a preview as well as the takeover. Throws where
+ * the host cannot tell, so nothing is judged on a guess.
+ */
+export async function takeOversNeeded(
+  host: Pick<Host, "storage" | "identity">,
+  given: { readonly to: string; readonly removing?: string },
+): Promise<readonly TakeOver[]> {
+  const { to, removing } = given;
+  const owned = await host.storage.transaction(async (tx) => {
+    const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
+      RoleBindings.streamKind,
+    ]);
+    const all: { readonly topology: TopologyName; readonly owners: readonly string[] }[] = [];
+    for (const row of rows) {
+      const named = topologyName(String(row.stream_id));
+      if (!named.ok) throw new Error("A role bindings stream has an id that is not a topology's name");
+      const { model } = await load(tx, RoleBindings, named.value);
+      all.push({ topology: named.value, owners: model.holdersOf("owner") });
+    }
+    return all;
+  });
+  // Each person is asked once in a call, however many topologies they own,
+  // and nothing is kept past it.
+  const asked = new Map<string, PersonSignIn>();
+  const signIn = async (person: string): Promise<PersonSignIn> => {
+    if (person === removing) return "removed";
+    const known = asked.get(person);
+    if (known !== undefined) return known;
+    const answer = await host.identity.canSignIn(person);
+    asked.set(person, answer);
+    return answer;
+  };
+  const needed: TakeOver[] = [];
+  for (const { topology, owners } of owned) {
+    if (owners.includes(to)) continue;
+    const lost = await firstLost(owners, signIn);
+    if (lost !== undefined) needed.push({ topology, ...lost });
+  }
+  return needed;
+}
+
+// The first owner who cannot sign in, once every owner was asked and none
+// can; none while one can.
+async function firstLost(
+  owners: readonly string[],
+  signIn: (person: string) => Promise<PersonSignIn>,
+): Promise<{ readonly from: string; readonly reason: ReassignReason } | undefined> {
+  let first: { readonly from: string; readonly reason: ReassignReason } | undefined;
+  for (const owner of owners) {
+    const answer = await signIn(owner);
+    if (answer === "signs_in") return undefined;
+    first ??= { from: owner, reason: REASONS[answer] };
+  }
+  return first;
+}
+
+/**
+ * Makes the deployment's owner, `to`, an owner of each topology of this
+ * workspace in which no owner can still sign in, with one RoleReassigned
+ * each, and answers the takeovers made. Each command's id is made from the
+ * run's own command id, `run`, the removal's, the topology and the owner
+ * whose binding ends, so a run cut
+ * off and sent again under the same id makes the same commands: one already
+ * made returns its stored outcome, and a topology `to` came to own needs
+ * none. A new run has a new id, so it judges each topology again and makes
+ * its own commands: a takeover the bindings refused, since they changed
+ * between the judging and the command, is left out of the answer and tried
+ * afresh by the next run, and a topology that needs a takeover again, from
+ * the same owner, gets a second one.
+ */
+export async function takeOver(
+  host: Pick<Host, "storage" | "identity">,
+  given: { readonly to: string; readonly run: CommandId; readonly context: CallContext },
+): Promise<readonly TakeOver[]> {
+  const { to, run, context } = given;
+  const made: TakeOver[] = [];
+  for (const needed of await takeOversNeeded(host, { to })) {
+    const { topology, from, reason } = needed;
+    const id = commandId(await sha256Hex(`ReassignRole:${run}:${topology}:${from}`));
+    if (!id.ok) throw new Error(`A SHA-256 digest in hex did not parse as a command id: ${id.error.code}`);
+    const result = await handle(host.storage, {
+      handler: reassignRole,
+      command: { commandId: id.value, topology, role: "owner", from, to, reason },
+      context,
+    });
+    if (result.ok) made.push(needed);
+  }
+  return made;
+}

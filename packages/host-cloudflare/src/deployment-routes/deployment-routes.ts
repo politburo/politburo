@@ -5,22 +5,32 @@ import {
   type ListedPeopleAnswer,
   type ListedWorkspaceAnswer,
   listPeopleRequest,
+  previewRemovalRequest,
   REQUEST_BODY_MAX_BYTES,
+  type RemovalAnswer,
+  removePersonRequest,
   Secret,
+  type TakeOver,
+  type WorkspaceTakeOversAnswer,
 } from "@politburo/core";
 import { askDirectory } from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
-import { DIRECTORY_NAME, type DirectoryObject, type ListedWorkspace } from "../directory-object/directory-object.ts";
+import {
+  DIRECTORY_NAME,
+  type DirectoryObject,
+  type ListedPerson,
+  type ListedWorkspace,
+} from "../directory-object/directory-object.ts";
 import { logFault, logNotice, routeUnknown } from "../host-answer/host-answer.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { readBody } from "../request-body/request-body.ts";
 import type { WorkspaceUsage } from "../workspace-object/workspace-object.ts";
 
-/** How many workspaces `list_people` asks for their usage, at most. */
+/** How many workspaces `list_people` asks for their usage, and a removal or its preview asks to take over, at most. */
 export const USAGE_ASKED_MAX = 50;
 
-/** How long `list_people` waits for one workspace's usage, in milliseconds. */
+/** How long `list_people`, a removal and its preview wait for one workspace's answer, in milliseconds. */
 export const USAGE_WAIT_MS = 5_000;
 
 /**
@@ -43,6 +53,18 @@ export const USAGE_WAIT_MS = 5_000;
  * the token again from the generation the directory records, which is the
  * same token while nothing raised it. The token is a `Secret` from signing
  * until it is written into the answer's body, and no log or error holds it.
+ *
+ * `preview_removal` and `remove_person` (#462 part 4) ask each workspace the
+ * directory noted, as `list_people` asks for usage, which topologies the
+ * deployment's owner would take or took over: the preview with the person
+ * read as removed, and the removal once it has marked them removed, so no
+ * token of theirs works from before the first workspace is asked. A
+ * workspace that did not answer in time, or could not ask the directory, is
+ * named as unanswered; the removal sent again marks nobody twice and asks it
+ * once more. Each call asks one page of workspaces in order of name, those
+ * after the request's `after`, and names the last it asked as `next` where
+ * more remain, so the caller pages through every noted workspace. A person the directory never gave is answered 404
+ * `person_unknown`, the deployment's owner included, whom it does not hold.
  */
 export async function serveDeployment(given: {
   readonly request: Request;
@@ -97,6 +119,8 @@ export async function serveDeployment(given: {
       const added = await ask((directory) =>
         directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId }),
       );
+      // A retry for a person removed since gives no token: it would read as nobody.
+      if (added.removed) return refusal(409, "person_removed");
       const token = await key.sign({ person: added.id, generation: added.generation });
       // The name is the directory's: a retry under the command id with another name finds the first person, by the first name.
       return answered({ person: added.id, name: added.name, token: token.reveal() } satisfies AddedPersonAnswer);
@@ -119,6 +143,39 @@ export async function serveDeployment(given: {
         ...(workspaces.length > asked.length ? { stoppedShort: { asked: asked.length, of: workspaces.length } } : {}),
       } satisfies ListedPeopleAnswer);
     }
+    case "preview_removal": {
+      const read = previewRemovalRequest.safeParse(body.value);
+      if (!read.success) return refusal(400, "request_invalid");
+      const { person, after } = read.data;
+      const held = (await ask((directory) => directory.people())).find((each) => each.id === person);
+      if (held === undefined) return refusal(404, "person_unknown");
+      const workspaces = await ask((directory) => directory.notedWorkspaces());
+      return answered(
+        await removalOf({
+          person: held,
+          workspaces,
+          ...(after === undefined ? {} : { after }),
+          ask: (name) => env.WORKSPACE.getByName(name).previewTakeOver(person),
+        }),
+      );
+    }
+    case "remove_person": {
+      const read = removePersonRequest.safeParse(body.value);
+      if (!read.success) return refusal(400, "request_invalid");
+      // Marked removed first: from here no token of theirs works, and no topology counts them.
+      const removed = await ask((directory) => directory.removePerson(read.data.person));
+      if (removed === undefined) return refusal(404, "person_unknown");
+      const workspaces = await ask((directory) => directory.notedWorkspaces());
+      const { after } = read.data;
+      return answered(
+        await removalOf({
+          person: removed,
+          workspaces,
+          ...(after === undefined ? {} : { after }),
+          ask: (name) => env.WORKSPACE.getByName(name).takeOver(read.data.commandId),
+        }),
+      );
+    }
     default:
       return unreachableOperation(operation);
   }
@@ -126,6 +183,80 @@ export async function serveDeployment(given: {
 
 function unreachableOperation(operation: never): never {
   throw new Error(`The deployment's routes serve no operation ${String(operation)}`);
+}
+
+/**
+ * One page of a removal or of its preview: asks the first
+ * {@link USAGE_ASKED_MAX} workspaces whose names sort after `after`, each
+ * within {@link USAGE_WAIT_MS}, names as unanswered each that did not answer
+ * or threw, and names the last it asked as `next` where more remain. Names
+ * are compared by code unit, as SQLite's `ORDER BY` compares them, so a
+ * workspace noted between two pages sorts the same way in both, and one
+ * that sorts before `after` waits for a run from the start.
+ */
+export async function removalOf(given: {
+  readonly person: ListedPerson;
+  readonly workspaces: readonly string[];
+  readonly after?: string;
+  readonly ask: (workspace: string) => Promise<readonly TakeOver[]>;
+}): Promise<RemovalAnswer> {
+  const { person, after, ask } = given;
+  const workspaces = [...given.workspaces]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .filter((workspace) => after === undefined || workspace > after);
+  const asked = workspaces.slice(0, USAGE_ASKED_MAX);
+  const next = workspaces.length > asked.length ? asked[asked.length - 1] : undefined;
+  const answers = await Promise.all(
+    asked.map((workspace) =>
+      answerWithin({ ask: () => ask(workspace), waitMs: USAGE_WAIT_MS, what: "a person's removal" }),
+    ),
+  );
+  const answeredIn: WorkspaceTakeOversAnswer[] = [];
+  const unanswered: string[] = [];
+  for (const [index, workspace] of asked.entries()) {
+    const takeOvers = answers[index];
+    if (takeOvers === undefined) unanswered.push(workspace);
+    else
+      answeredIn.push({
+        workspace,
+        takeOvers: takeOvers.map(({ topology, from, reason }) => ({ topology, from, reason })),
+      });
+  }
+  return {
+    person: person.id,
+    name: person.name,
+    workspaces: answeredIn,
+    unanswered,
+    ...(next === undefined ? {} : { next }),
+  };
+}
+
+/**
+ * What `ask` answers, or absent where it did not answer within `waitMs` or
+ * threw, which is logged under `what`: one workspace that cannot answer
+ * leaves the rest of an answer as it is, and no answer is held longer than
+ * the wait.
+ */
+export async function answerWithin<T>(given: {
+  readonly ask: () => Promise<T>;
+  readonly waitMs: number;
+  readonly what: string;
+}): Promise<T | undefined> {
+  const { ask, waitMs, what } = given;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const waited = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), waitMs);
+  });
+  try {
+    return await Promise.race([ask(), waited]);
+  } catch (error) {
+    // Logged as the fault it is, and the answer goes on: the owner is told
+    // this workspace did not answer, not left without the rest.
+    logFault(what, error);
+    return undefined;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
 
 /** Where `usageOf` asks a workspace for its usage: the Worker's `WORKSPACE` namespace, or a test's fake. */
@@ -145,20 +276,11 @@ export async function usageOf(given: {
   readonly waitMs: number;
 }): Promise<WorkspaceUsage | undefined> {
   const { source, workspace, now, waitMs } = given;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const waited = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), waitMs);
+  return answerWithin({
+    ask: () => source.getByName(workspace).usage(now),
+    waitMs,
+    what: "the deployment's people list",
   });
-  try {
-    return await Promise.race([source.getByName(workspace).usage(now), waited]);
-  } catch (error) {
-    // Logged as the fault it is, and the list goes on: the owner is told this
-    // workspace did not answer, not left without the rest.
-    logFault("the deployment's people list", error);
-    return undefined;
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
 }
 
 function listedOf(workspace: ListedWorkspace, usage: WorkspaceUsage | undefined): ListedWorkspaceAnswer {
@@ -212,7 +334,7 @@ function refusal(
   });
 }
 
-function answered(body: AddedPersonAnswer | ListedPeopleAnswer): Response {
+function answered(body: AddedPersonAnswer | ListedPeopleAnswer | RemovalAnswer): Response {
   // Under `result`, as the core's boundary answers, so the CLI reads both alike.
   return new Response(JSON.stringify({ result: body }), {
     status: 200,

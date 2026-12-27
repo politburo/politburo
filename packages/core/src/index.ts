@@ -66,6 +66,14 @@ export {
   listedPeopleAnswer,
   listPeopleRequest,
   PERSON_NAME_MAX_LENGTH,
+  type PreviewRemovalRequest,
+  previewRemovalRequest,
+  type RemovalAnswer,
+  type RemovePersonRequest,
+  removalAnswer,
+  removePersonRequest,
+  type TakeOverAnswer,
+  type WorkspaceTakeOversAnswer,
   type WorkspaceUsageAnswer,
 } from "./deployment-people/deployment-people.ts";
 export {
@@ -288,6 +296,7 @@ export {
   type Identity,
   isPersonId,
   PERSON_ID_MAX_LENGTH,
+  type PersonSignIn,
   type PersonStanding,
 } from "./identity/identity.ts";
 export {
@@ -545,6 +554,7 @@ export {
   type StorageRow,
   type StorageTransaction,
 } from "./storage/storage.ts";
+export { type TakeOver, takeOver, takeOversNeeded } from "./takeover/takeover.ts";
 export {
   type LapseTelling,
   type SendLimitTelling,

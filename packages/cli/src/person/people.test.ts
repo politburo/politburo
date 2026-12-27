@@ -2,7 +2,14 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addPersonRequest, isPersonName, listPeopleRequest } from "@politburo/core";
+import {
+  addPersonRequest,
+  isPersonName,
+  listPeopleRequest,
+  previewRemovalRequest,
+  type RemovalAnswer,
+  removePersonRequest,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -55,7 +62,12 @@ let ids = 0;
 
 async function cli(
   argv: readonly string[],
-  given: { readonly env?: Readonly<Record<string, string>>; readonly stdoutClosed?: boolean } = {},
+  given: {
+    readonly env?: Readonly<Record<string, string>>;
+    readonly stdoutClosed?: boolean;
+    readonly stdin?: string;
+    readonly stdinIsTerminal?: boolean;
+  } = {},
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -69,8 +81,8 @@ async function cli(
       POLITBURO_OWNER_TOKEN: OWNER_TOKEN,
       ...given.env,
     },
-    stdinIsTerminal: false,
-    stdin: () => Promise.resolve(new Uint8Array()),
+    stdinIsTerminal: given.stdinIsTerminal ?? false,
+    stdin: () => Promise.resolve(new TextEncoder().encode(given.stdin ?? "")),
     stdout: (text) => {
       stdout += text;
       if (searched) written.push(text);
@@ -523,11 +535,279 @@ describe("person list", () => {
   });
 });
 
+const RAE = "p-00000000-0000-4000-8000-0000000000a1";
+
+/**
+ * A deployment's removal routes as the host answers them: the preview and the
+ * removal each give `moves`, and the removal marks the person removed, after
+ * which a removal gives no move again. Each request is parsed as the host
+ * parses it.
+ */
+function removals(given: { readonly moves: RemovalAnswer; readonly known?: boolean }): {
+  readonly removed: () => boolean;
+} {
+  let removed = false;
+  interceptions.push((seen) => {
+    if (!seen.path.startsWith("/d/v1/")) return undefined;
+    if (seen.headers.authorization !== `Owner ${OWNER_TOKEN}`) return answer(404, { error: { code: "route_unknown" } });
+    if (given.known === false && (seen.path === "/d/v1/preview_removal" || seen.path === "/d/v1/remove_person")) {
+      return answer(404, { error: { code: "person_unknown", message: "No such person." } });
+    }
+    if (seen.path === "/d/v1/preview_removal") {
+      previewRemovalRequest.parse(JSON.parse(seen.body));
+      return answer(200, { result: removed ? { ...given.moves, workspaces: [] } : given.moves });
+    }
+    if (seen.path === "/d/v1/remove_person") {
+      removePersonRequest.parse(JSON.parse(seen.body));
+      const first = !removed;
+      removed = true;
+      return answer(200, { result: first ? given.moves : { ...given.moves, workspaces: [] } });
+    }
+    return undefined;
+  });
+  return { removed: () => removed };
+}
+
+const MOVES: RemovalAnswer = {
+  person: RAE,
+  name: "Rae",
+  workspaces: [
+    { workspace: "acme", takeOvers: [{ topology: "build", from: RAE, reason: "removed" }] },
+    { workspace: "bolt", takeOvers: [] },
+  ],
+  unanswered: [],
+};
+
+describe("person remove", () => {
+  it("shows what removing a person would move, and on a plain yes removes them and says what moved", async () => {
+    const world = removals({ moves: MOVES });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes\n" });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toBe(
+      [
+        `Removing Rae (${RAE}) stops their token at once.`,
+        "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:",
+        `  workspace acme, topology build: from ${RAE}, who is removed`,
+        `Removed Rae (${RAE}): their token no longer works.`,
+        "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:",
+        `  workspace acme, topology build: from ${RAE}, who is removed`,
+        "",
+      ].join("\n"),
+    );
+    expect(ran.stderr).toContain("yes removes them, anything else removes no one");
+    expect(world.removed()).toBe(true);
+    expect(deploymentCalls("preview_removal").map((seen) => JSON.parse(seen.body))).toEqual([{ person: RAE }]);
+    expect(deploymentCalls("remove_person").map((seen) => JSON.parse(seen.body))).toEqual([
+      { person: RAE, commandId: expect.stringMatching(/^command-/) },
+    ]);
+  });
+
+  it("removes a person kept under a name person add now refuses, and prints that name escaped", async () => {
+    // A name kept before the check, or by another client: the removal must still reach the person.
+    const name = "Rae\u200b\u202e";
+    expect(isPersonName(name)).toBe(false);
+    const world = removals({ moves: { ...MOVES, name } });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes\n" });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(world.removed()).toBe(true);
+    expect(ran.stdout).not.toContain("\u202e");
+    expect(ran.stdout).toContain(`Removed Rae\\u200b\\u202e (${RAE}): their token no longer works.`);
+  });
+
+  it.each([
+    ["y", "y\n"],
+    ["no", "no\n"],
+    ["an empty line", "\n"],
+    ["the end of input at once", ""],
+    ["yes with more after it", "yes\nno\n"],
+  ])("removes no one on %s, and says so", async (_what, stdin) => {
+    const world = removals({ moves: MOVES });
+
+    const ran = await cli(["person", "remove", RAE], { stdin });
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stdout).toContain("would take the binding");
+    expect(ran.stderr).toContain("The answer was not yes, so no one was removed.");
+    expect(world.removed()).toBe(false);
+    expect(deploymentCalls("remove_person")).toEqual([]);
+  });
+
+  it("takes yes with spaces around it, as a person types it at a terminal, where it says to end the input", async () => {
+    const world = removals({ moves: MOVES });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "  yes  \n", stdinIsTerminal: true });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stderr).toContain("Type yes and end the input (Ctrl-D)");
+    expect(world.removed()).toBe(true);
+  });
+
+  it("says no topology moves where each has another owner, and names workspaces that did not answer, to run again for", async () => {
+    removals({
+      moves: { ...MOVES, workspaces: [{ workspace: "acme", takeOvers: [] }], unanswered: ["bolt", "\u001b[2Jcrane"] },
+    });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain(
+      `politburo: the removal is not finished: bolt, \\x1b[2Jcrane did not answer. Run politburo person remove ${RAE} again to finish there; it moves nothing twice.`,
+    );
+    expect(ran.stderr).not.toContain("\u001b");
+    expect(ran.stdout).toContain("No topology moves: each one they own has another owner who can sign in.");
+    expect(ran.stdout).toContain("No topology moved.");
+    expect(ran.stdout).toContain("These workspaces did not answer, and may hold more: bolt, \\x1b[2Jcrane.");
+    expect(ran.stdout).toContain("Run person remove again to finish there.");
+    expect(ran.stdout).not.toContain("\u001b");
+  });
+
+  /** A deployment's removal routes that answer in two pages, the second after acme, and a third if `third` is given. */
+  function paged(third?: RemovalAnswer): void {
+    interceptions.push((seen) => {
+      if (seen.path !== "/d/v1/preview_removal" && seen.path !== "/d/v1/remove_person") return undefined;
+      const body: unknown = JSON.parse(seen.body);
+      const { after } =
+        seen.path === "/d/v1/preview_removal" ? previewRemovalRequest.parse(body) : removePersonRequest.parse(body);
+      const page: RemovalAnswer =
+        after === undefined
+          ? { ...MOVES, workspaces: [{ workspace: "acme", takeOvers: [] }], next: "acme" }
+          : after === "acme"
+            ? {
+                ...MOVES,
+                workspaces: [{ workspace: "bolt", takeOvers: [{ topology: "ship", from: RAE, reason: "removed" }] }],
+                unanswered: ["crane"],
+                ...(third === undefined ? {} : { next: "crane" }),
+              }
+            : (third ?? MOVES);
+      return answer(200, { result: page });
+    });
+  }
+
+  it("asks every page of workspaces, each after the last the page before asked, in the preview and the removal", async () => {
+    paged();
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
+
+    // crane did not answer, so the removal is not finished.
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stdout).toContain(`  workspace bolt, topology ship: from ${RAE}, who is removed`);
+    expect(ran.stdout).toContain("These workspaces did not answer, and may hold more: crane.");
+    expect(deploymentCalls("preview_removal").map((seen) => JSON.parse(seen.body))).toEqual([
+      { person: RAE },
+      { person: RAE, after: "acme" },
+    ]);
+    expect(deploymentCalls("remove_person").map((seen) => JSON.parse(seen.body).after)).toEqual([undefined, "acme"]);
+  });
+
+  it("stops with a fault, and removes no one, where a page names a next that does not come after the last", async () => {
+    paged({ ...MOVES, next: "acme" });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain("the server named a next page that does not come after the last");
+    expect(deploymentCalls("preview_removal")).toHaveLength(3);
+    expect(deploymentCalls("remove_person")).toEqual([]);
+  });
+
+  it("ends with a fault and says which workspaces are left in --json where some did not answer", async () => {
+    removals({ moves: { ...MOVES, unanswered: ["bolt"] } });
+
+    const ran = await cli(["person", "remove", RAE, "--json"], { stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain(
+      `${JSON.stringify({ error: { code: "removal_unfinished", unanswered: ["bolt"] } })}\n`,
+    );
+  });
+
+  it("finishes when run again, moving nothing twice", async () => {
+    removals({ moves: MOVES });
+    await cli(["person", "remove", RAE], { stdin: "yes" });
+
+    const again = await cli(["person", "remove", RAE], { stdin: "yes" });
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout).toContain("No topology moved.");
+  });
+
+  it("prints the preview and the removal as JSON lines with --json", async () => {
+    removals({ moves: MOVES });
+
+    const ran = await cli(["person", "remove", RAE, "--json"], { stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(
+      ran.stdout
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    ).toEqual([{ preview: MOVES }, { removed: MOVES }]);
+    expect(ran.stderr).toBe("");
+
+    const declined = await cli(["person", "remove", RAE, "--json"], { stdin: "no" });
+    expect(declined.exit).toBe(EXIT.refused);
+    expect(JSON.parse(declined.stderr)).toEqual({ error: { code: "not_confirmed" } });
+  });
+
+  it("says the directory never gave a person it does not know, and removes no one", async () => {
+    removals({ moves: MOVES, known: false });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain(PEOPLE_SENTENCES.person_unknown);
+    expect(deploymentCalls("remove_person")).toEqual([]);
+  });
+
+  it("removes no one, and asks nothing, where the preview could not be written", async () => {
+    const world = removals({ moves: MOVES });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes", stdoutClosed: true });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain("so no one was removed");
+    expect(world.removed()).toBe(false);
+  });
+
+  it("takes the token from the environment alone, since standard input carries the answer", async () => {
+    removals({ moves: MOVES });
+
+    const ran = await cli(["person", "remove", RAE], { env: { POLITBURO_OWNER_TOKEN: "" }, stdin: OWNER_TOKEN });
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).toContain("takes the owner token from POLITBURO_OWNER_TOKEN alone");
+    expect(server.seen).toEqual([]);
+  });
+
+  it("refuses an id that is not a person's, or none, before any call, without repeating it", async () => {
+    for (const args of [["pasted-secret-by-mistake"], [], [RAE, RAE]]) {
+      const ran = await cli(["person", "remove", ...args], { stdin: "yes" });
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).not.toContain("pasted-secret-by-mistake");
+    }
+    expect(server.seen).toEqual([]);
+  });
+
+  it("says that only the deployment's owner reaches its people when the server answers a guest's token so", async () => {
+    removals({ moves: MOVES });
+
+    const ran = await cli(["person", "remove", RAE], { env: { POLITBURO_OWNER_TOKEN: GUEST_TOKEN }, stdin: "yes" });
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain(PEOPLE_SENTENCES.route_unknown);
+  });
+});
+
 describe("person", () => {
-  it("names what it does when given neither add nor list, without repeating what it was given", async () => {
+  it("names what it does when given none of add, list and remove, without repeating what it was given", async () => {
     const ran = await cli(["person", "pasted-secret-by-mistake"]);
     expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stderr).toContain("person add <name>, or person list");
+    expect(ran.stderr).toContain("person add <name>, person list, or person remove <person>");
     expect(ran.stderr).not.toContain("pasted-secret-by-mistake");
   });
 });

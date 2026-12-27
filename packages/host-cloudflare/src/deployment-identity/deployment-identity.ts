@@ -1,4 +1,4 @@
-import { type Caller, type Identity, type PersonStanding, Secret } from "@politburo/core";
+import { type Caller, type Identity, type PersonSignIn, type PersonStanding, Secret } from "@politburo/core";
 import type { DirectoryPerson, DirectoryWorkspace, NotedTopology } from "../directory-object/directory-object.ts";
 import { afterThrow } from "../object-call/object-call.ts";
 import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
@@ -22,6 +22,9 @@ export interface PeopleDirectory {
  * part 3b): a person comes to hold a role in a topology only through one of
  * them, so a workspace noted before each is one removal can find. Every other
  * route of the owner's, and every session's, never reaches the directory.
+ * A takeover is the fourth way to come to hold a role (#462 part 4), and it
+ * needs no note: it makes the deployment's owner an owner, whom removal
+ * never looks for, and runs only in a workspace removal found noted.
  */
 export const NOTED_ROUTES: ReadonlySet<string> = new Set(["apply_topology", "bind_role", "unbind_role"]);
 
@@ -185,6 +188,21 @@ export class DeploymentIdentity implements Identity {
       id: subject.person,
       standing: made?.maker === subject.person ? PERSON_MAKER : PERSON_STANDING,
     };
+  }
+
+  /**
+   * Whether a person can still sign in, which the core asks to count a
+   * topology's owners (#462 part 4): the deployment's owner can, a person the
+   * directory holds can until removed, and an id it never gave belongs to
+   * nobody. Without the directory every id signs in, as before there was
+   * one. It asks the directory as every question does, so one that cannot
+   * answer throws {@link DirectoryUnavailable} and the call waits.
+   */
+  async canSignIn(person: string): Promise<PersonSignIn> {
+    if (this.#directory === undefined || person === this.#ownerPersonId) return "signs_in";
+    const held = await this.#ask((asked) => asked.person(person));
+    if (held === undefined) return "never_held";
+    return held.removed ? "removed" : "signs_in";
   }
 
   // The owner's standing: asked of the directory on the noted routes alone,

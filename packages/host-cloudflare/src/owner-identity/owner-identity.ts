@@ -1,4 +1,13 @@
-import { type Caller, err, type Identity, isPersonId, ok, type Result, Secret } from "@politburo/core";
+import {
+  type Caller,
+  err,
+  type Identity,
+  isPersonId,
+  ok,
+  type PersonSignIn,
+  type Result,
+  Secret,
+} from "@politburo/core";
 
 /** The shortest owner token accepted, in bytes of its UTF-8 text: as long as a credential key, so it cannot be guessed. */
 export const OWNER_TOKEN_MIN_BYTES = 32;
@@ -37,6 +46,15 @@ export class OwnerIdentity implements Identity {
   constructor(owner: { readonly token: Secret<string> | undefined; readonly personId: string | undefined }) {
     this.#token = owner.token;
     this.#personId = owner.personId;
+  }
+
+  /**
+   * Every id signs in: the owner identity holds no people beyond the owner,
+   * so it cannot tell, and a deployment without the directory counts owners
+   * as before (#462 part 4).
+   */
+  canSignIn(_person: string): Promise<PersonSignIn> {
+    return Promise.resolve("signs_in");
   }
 
   async identify(request: Request): Promise<Caller> {

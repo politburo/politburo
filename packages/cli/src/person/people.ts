@@ -6,15 +6,19 @@ import {
   type ListedWorkspaceAnswer,
   listedPeopleAnswer,
   PERSON_NAME_MAX_LENGTH,
+  previewRemovalRequest,
+  type RemovalAnswer,
+  removalAnswer,
   Secret,
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arguments.ts";
-import { callRetrying } from "../client/client.ts";
+import { type CallResult, callRetrying } from "../client/client.ts";
+import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
-import type { PrintingIo } from "../io/io.ts";
+import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { givenCommandId, openOwner } from "./owner.ts";
@@ -27,7 +31,9 @@ import { givenCommandId, openOwner } from "./owner.ts";
 // prints the person's token on standard output, with what to hand over
 // beside it: nothing keeps the token, so only a run under the same command id
 // shows it again. It is the second secret the CLI prints, after
-// `issue-code`'s invite.
+// `issue-code`'s invite. `person remove <person>` shows what removing a
+// person would move, asks for a yes on standard input, then removes them
+// (#462 part 4).
 
 const OPTIONS = {
   url: { type: "string" },
@@ -39,7 +45,7 @@ const OPTIONS = {
 /** The options the command parses, which its help is made from. */
 export const PERSON_OPTIONS: Options = OPTIONS;
 
-const SUBCOMMANDS = "Name what to do: person add <name>, or person list.";
+const SUBCOMMANDS = "Name what to do: person add <name>, person list, or person remove <person>.";
 
 /**
  * What the command says of a refusal its routes mean in their own way. A
@@ -52,14 +58,18 @@ export const PEOPLE_SENTENCES: Readonly<Record<string, string>> = {
     "Only the deployment's owner token reaches its people, and the server answers any other token so, as it does a server that runs a version of Politburo without them: check POLITBURO_OWNER_TOKEN, then that POLITBURO_URL is the server's base URL.",
   directory_missing:
     "This deployment has no directory of its people, so no one but its owner can be added yet: the server's message above says what its configuration needs.",
+  person_unknown: "The deployment's directory never gave that person id: person list names everyone it did.",
+  person_removed:
+    "The person this command id added was removed since, so no token is given for them: add them again under a new command id.",
 };
 
-/** `person add` or `person list`, by the first argument. */
+/** `person add`, `person list` or `person remove`, by the first argument. */
 export async function person(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
   const json = args.includes("--json");
   if (which === "add") return addPerson(io, rest);
   if (which === "list") return listPeople(io, rest);
+  if (which === "remove") return removePerson(io, rest);
   // What was given is not repeated: it may be a secret pasted in the wrong place.
   return failUsage(io, { json, message: SUBCOMMANDS });
 }
@@ -277,4 +287,174 @@ function workspaceLine(workspace: ListedWorkspaceAnswer, notAsked: boolean): str
 
 function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * Removes a person from the deployment, as its owner: first asks what the
+ * removal would move and prints it, then reads standard input to its end,
+ * and removes them only if it holds `yes` and nothing else. Their token
+ * stops working at once, and in each topology where no owner who can still
+ * sign in is left, the deployment's owner takes the removed one's binding.
+ * Standard input carries the answer, so the token comes from the
+ * environment alone. Run again, it finishes a removal that was cut off or
+ * that a workspace did not answer: the person stays removed, and a
+ * takeover already made is not made twice.
+ */
+async function removePerson(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "the person's id" });
+  const json = options.ok ? options.value.values.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const { values, argument: person } = options.value;
+  // The id is not repeated: it was given as an argument, and may be a secret pasted in the wrong place.
+  if (!previewRemovalRequest.safeParse({ person }).success) {
+    return failUsage(io, { json, message: "A person's id is one person list names, as p- and then a UUID." });
+  }
+  const given = givenCommandId(values["command-id"]);
+  if (!given.ok) return failUsage(io, { json, message: given.error.message });
+  const set = io.env[ENV.ownerToken];
+  if (set === undefined || set === "") {
+    return failUsage(io, {
+      json,
+      message: `person remove reads its yes on standard input, so it takes the owner token from ${ENV.ownerToken} alone: set it.`,
+    });
+  }
+  const owner = await openOwner(io, values);
+  if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
+  const { server, credential } = owner.value;
+
+  const preview = await everyPage((after) =>
+    callRetrying(
+      { server, operation: "preview_removal", body: { person, ...after }, credential, answer: removalAnswer },
+      io.sleep,
+    ),
+  );
+  if (preview.kind !== "ok") {
+    return failCall(io, { json, failure: preview, caller: "person", sentences: PEOPLE_SENTENCES });
+  }
+  const shown = await io.print(
+    json ? `${visibleJson({ preview: preview.value })}\n` : removalText({ answer: preview.value, made: "would" }),
+  );
+  if (shown !== "written") {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "not_printed", reason: shown.unwritten } })}\n`
+        : `politburo: what removing them would do could not be written to standard output (${shown.unwritten}), so no one was removed.\n`,
+    );
+    return EXIT.fault;
+  }
+  if (!json) {
+    io.stderr(
+      io.stdinIsTerminal
+        ? "Type yes and end the input (Ctrl-D) to remove them; anything else removes no one.\n"
+        : "Reading the answer from standard input: yes removes them, anything else removes no one.\n",
+    );
+  }
+  const answer = utf8Text(await io.stdin());
+  if (answer === undefined || answer.trim() !== "yes") {
+    io.stderr(
+      json
+        ? `${JSON.stringify({ error: { code: "not_confirmed" } })}\n`
+        : "politburo: refused: not_confirmed\nThe answer was not yes, so no one was removed.\n",
+    );
+    return EXIT.refused;
+  }
+
+  const commandId = given.value ?? io.newCommandId();
+  const removed = await everyPage((after) =>
+    callRetrying(
+      { server, operation: "remove_person", body: { person, commandId, ...after }, credential, answer: removalAnswer },
+      io.sleep,
+    ),
+  );
+  if (removed.kind !== "ok") {
+    return failCall(io, {
+      json,
+      failure: removed,
+      caller: "person",
+      sentences: PEOPLE_SENTENCES,
+      sameId: {
+        commandId,
+        sentence: `The person may have been removed: run politburo person remove again, which finishes a removal that was cut off and moves nothing twice.`,
+      },
+    });
+  }
+  const printed = await printAnswer(io, {
+    text: json ? `${visibleJson({ removed: removed.value })}\n` : removalText({ answer: removed.value, made: "did" }),
+    json,
+  });
+  const { unanswered } = removed.value;
+  if (printed !== EXIT.ok || unanswered.length === 0) return printed;
+  // Unfinished: a workspace that did not answer may still hold a topology
+  // no owner who can sign in is left in, so a script must not read it as done.
+  io.stderr(
+    json
+      ? `${visibleJson({ error: { code: "removal_unfinished", unanswered } })}\n`
+      : `politburo: the removal is not finished: ${unanswered.map(visibleLine).join(", ")} did not answer. Run politburo person remove ${person} again to finish there; it moves nothing twice.\n`,
+  );
+  return EXIT.fault;
+}
+
+/**
+ * Asks for each page of a removal or its preview, each after the workspace
+ * the page before named as `next`, until one names none, and joins them into
+ * one answer, so every workspace the directory noted is asked. A page whose
+ * `next` does not sort after the one it was asked after would never end, and
+ * is a fault.
+ */
+async function everyPage(
+  ask: (after: { readonly after?: string }) => Promise<CallResult<RemovalAnswer>>,
+): Promise<CallResult<RemovalAnswer>> {
+  const first = await ask({});
+  if (first.kind !== "ok") return first;
+  const workspaces = [...first.value.workspaces];
+  const unanswered = [...first.value.unanswered];
+  let after = first.value.next;
+  while (after !== undefined) {
+    const page = await ask({ after });
+    if (page.kind !== "ok") return page;
+    workspaces.push(...page.value.workspaces);
+    unanswered.push(...page.value.unanswered);
+    const next = page.value.next;
+    if (next !== undefined && !(next > after)) {
+      return { kind: "fault", status: 200, reason: "the server named a next page that does not come after the last" };
+    }
+    after = next;
+  }
+  return { kind: "ok", value: { person: first.value.person, name: first.value.name, workspaces, unanswered } };
+}
+
+/** What `person remove` prints of a removal's preview, which `would` happen, or of the removal, which it `did`. */
+function removalText(given: { readonly answer: RemovalAnswer; readonly made: "would" | "did" }): string {
+  const { answer, made } = given;
+  const who = `${visibleLine(answer.name)} (${answer.person})`;
+  const moves = answer.workspaces.flatMap((workspace) =>
+    workspace.takeOvers.map(
+      (takeOver) =>
+        `  workspace ${visibleLine(workspace.workspace)}, topology ${visibleLine(takeOver.topology)}: from ${takeOver.from}, ${
+          takeOver.reason === "removed" ? "who is removed" : "whom the directory never gave"
+        }`,
+    ),
+  );
+  const head =
+    made === "would"
+      ? [
+          `Removing ${who} stops their token at once.`,
+          moves.length === 0
+            ? "No topology moves: each one they own has another owner who can sign in."
+            : "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:",
+        ]
+      : [
+          `Removed ${who}: their token no longer works.`,
+          moves.length === 0
+            ? "No topology moved."
+            : "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:",
+        ];
+  const unanswered =
+    answer.unanswered.length === 0
+      ? []
+      : [
+          `These workspaces did not answer, and may hold more: ${answer.unanswered.map(visibleLine).join(", ")}.`,
+          ...(made === "did" ? ["Run person remove again to finish there."] : []),
+        ];
+  return [...head, ...moves, ...unanswered, ""].join("\n");
 }

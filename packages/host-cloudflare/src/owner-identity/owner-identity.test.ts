@@ -66,6 +66,12 @@ describe("the owner token", () => {
     expect([...callers, another]).toEqual([OWNER, OWNER, OWNER, NOBODY]);
   });
 
+  it("says every id signs in, since it holds no people beyond the owner", async () => {
+    const identity = new OwnerIdentity({ token: undefined, personId: undefined });
+
+    expect([await identity.canSignIn("owner"), await identity.canSignIn("p-never")]).toEqual(["signs_in", "signs_in"]);
+  });
+
   it("gives nobody for the owner token under another scheme", async () => {
     const identity = ownerIdentity();
 

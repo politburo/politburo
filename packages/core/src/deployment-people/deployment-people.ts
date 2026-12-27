@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { commandId } from "../event/event.ts";
 import { PERSON_TOKEN_PREFIX } from "../person-token/person-token.ts";
+import type { ReassignReason } from "../role-bindings/role-bindings.ts";
 
 // The deployment's own operations, its owner's people (#462 part 2). They
 // belong to no workspace, and the core serves neither: a host serves them at
@@ -9,7 +10,7 @@ import { PERSON_TOKEN_PREFIX } from "../person-token/person-token.ts";
 // read one schema, as they do the core's own operations'.
 
 /** The deployment's own operations, which a host serves at `/d/v1/<operation>`. */
-export const DEPLOYMENT_OPERATIONS = ["add_person", "list_people"] as const;
+export const DEPLOYMENT_OPERATIONS = ["add_person", "list_people", "preview_removal", "remove_person"] as const;
 
 /** One of {@link DEPLOYMENT_OPERATIONS}. */
 export type DeploymentOperationName = (typeof DEPLOYMENT_OPERATIONS)[number];
@@ -120,4 +121,68 @@ export const listedPeopleAnswer: z.ZodType<ListedPeopleAnswer> = z.object({
     }),
   ),
   stoppedShort: z.object({ asked: count, of: count }).exactOptional(),
+});
+
+export type PreviewRemovalRequest = { readonly person: string; readonly after?: string };
+
+/**
+ * `preview_removal`'s request: the person whose removal the owner weighs
+ * (#462 part 4), and, past the first page, the workspace the last page's
+ * answer named as `next`, so this page asks those after it.
+ */
+export const previewRemovalRequest: z.ZodType<PreviewRemovalRequest> = z.strictObject({
+  person: personIdText,
+  after: z.string().min(1).exactOptional(),
+});
+
+export type RemovePersonRequest = { readonly person: string; readonly commandId: string; readonly after?: string };
+
+/**
+ * `remove_person`'s request: the person to remove, the command's id and,
+ * past the first page, the workspace the last page named as `next`.
+ * Removal is safe to send again without the id, since a person marked
+ * removed stays so and each takeover is made once, so the id scopes
+ * nothing yet; it is carried as every command's is.
+ */
+export const removePersonRequest: z.ZodType<RemovePersonRequest> = z.strictObject({
+  person: personIdText,
+  commandId: z.string().refine((text) => commandId(text).ok),
+  after: z.string().min(1).exactOptional(),
+});
+
+/** A topology whose binding the deployment's owner takes: from whom, and why that owner no longer counts. */
+export type TakeOverAnswer = { readonly topology: string; readonly from: string; readonly reason: ReassignReason };
+
+/** A workspace that answered, with each takeover it judged or made, none where nothing moves. */
+export type WorkspaceTakeOversAnswer = { readonly workspace: string; readonly takeOvers: readonly TakeOverAnswer[] };
+
+/**
+ * `preview_removal`'s and `remove_person`'s answer: the person, by the name
+ * the directory keeps; each workspace that answered in time, with the
+ * topologies whose binding the deployment's owner would take or took; and
+ * each that did not, which a removal sent again asks once more. One page
+ * asks a bounded number of workspaces in order of name; where more come
+ * after it, `next` names the last it asked, and the page after is asked
+ * with that name as `after`.
+ */
+export type RemovalAnswer = {
+  readonly person: string;
+  readonly name: string;
+  readonly workspaces: readonly WorkspaceTakeOversAnswer[];
+  readonly unanswered: readonly string[];
+  readonly next?: string;
+};
+
+/** `preview_removal`'s and `remove_person`'s answer. */
+export const removalAnswer: z.ZodType<RemovalAnswer> = z.object({
+  person: personIdText,
+  name: z.string(),
+  workspaces: z.array(
+    z.object({
+      workspace: z.string(),
+      takeOvers: z.array(z.object({ topology: z.string(), from: z.string(), reason: z.enum(["removed", "unknown"]) })),
+    }),
+  ),
+  unanswered: z.array(z.string()),
+  next: z.string().min(1).exactOptional(),
 });

@@ -506,6 +506,13 @@ const PERSON_SECTIONS: readonly Section[] = [
             List the deployment's people, and each workspace someone else
             made, with the positions it heard from and the events it wrote
             in a day.
+  person remove <person>
+            Remove a person from the deployment: show which topologies
+            the deployment's owner would take over, where no owner who
+            can sign in would be left, then read standard input and
+            remove them only if it says yes. Their token stops at once.
+            The owner token comes from POLITBURO_OWNER_TOKEN alone. Run
+            again, it finishes a removal cut off, moving nothing twice.
 `,
   },
   {

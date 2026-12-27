@@ -93,6 +93,9 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "wakeMethod",
   // The deployment's own operations, which a host serves apart from a workspace's routes.
   "isDeploymentOperation",
+  // The takeover a removal runs in each workspace, which no caller's route reaches (#462 part 4).
+  "takeOver",
+  "takeOversNeeded",
   // `Result` and exhaustiveness helpers.
   "err",
   "ok",

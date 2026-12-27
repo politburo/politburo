@@ -35,7 +35,13 @@ export type DirectoryWorkspace = { readonly maker?: string; readonly opened: boo
 export type NotedTopology = "applied" | "none";
 
 /** A person `addPerson` made, or found under the command id: the name is the one the directory keeps, which a retry under another name does not change. */
-export type AddedPerson = { readonly id: string; readonly name: string; readonly generation: number };
+export type AddedPerson = {
+  readonly id: string;
+  readonly name: string;
+  readonly generation: number;
+  /** Whether the person was removed since: only a retry under an earlier add's command id finds one so. */
+  readonly removed: boolean;
+};
 
 /** A person as `person list` shows them: their id, the name shown, and whether they were removed. */
 export type ListedPerson = { readonly id: string; readonly name: string; readonly removed: boolean };
@@ -174,7 +180,9 @@ export class DirectoryObject extends DurableObject {
    * having parsed the name at the boundary, with the command's id: a second
    * call with the same id adds nobody and gives back the person the first
    * made, at the generation the directory records now, so the same add
-   * answered twice gives the same token. A call with no id records nothing,
+   * answered twice gives the same token, and says whether that person was
+   * removed since, so no token is given for them (#462 part 4). A call with
+   * no id records nothing,
    * as tests make people. Throws for an empty name, or one that is not well
    * formed, which SQLite would keep as U+FFFD and so give back as another
    * name, and for an empty command id.
@@ -194,7 +202,7 @@ export class DirectoryObject extends DurableObject {
     return this.#open(async (tx) => {
       if (commandId !== undefined) {
         const [earlier] = await tx.query(
-          "SELECT people.id AS id, people.name AS name, people.generation AS generation FROM people_added JOIN people ON people.id = people_added.person WHERE people_added.command_id = ?",
+          "SELECT people.id AS id, people.name AS name, people.generation AS generation, people.removed AS removed FROM people_added JOIN people ON people.id = people_added.person WHERE people_added.command_id = ?",
           [commandId],
         );
         if (earlier !== undefined) return addedOf(earlier);
@@ -211,7 +219,7 @@ export class DirectoryObject extends DurableObject {
         if (commandId !== undefined) {
           await tx.exec("INSERT INTO people_added (command_id, person) VALUES (?, ?)", [commandId, id]);
         }
-        return { id, name: person.name, generation: 1 };
+        return { id, name: person.name, generation: 1, removed: false };
       }
     });
   }
@@ -221,6 +229,37 @@ export class DirectoryObject extends DurableObject {
     return this.#open(async (tx) => {
       const rows = await tx.query("SELECT id, name, removed FROM people ORDER BY rowid", []);
       return rows.map(listedPersonOf);
+    });
+  }
+
+  /**
+   * Marks the person `id` removed, so that from then on no token of theirs
+   * reads as them and no topology counts them as an owner (#462 part 4), and
+   * answers them as `person list` shows them; absent for an id the directory
+   * never gave, which changes nothing. Marking one removed already changes
+   * nothing, so a removal cut off and sent again finds them as it left them.
+   */
+  async removePerson(id: string): Promise<ListedPerson | undefined> {
+    return this.#open(async (tx) => {
+      await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
+      const [row] = await tx.query("SELECT id, name, removed FROM people WHERE id = ?", [id]);
+      return row === undefined ? undefined : listedPersonOf(row);
+    });
+  }
+
+  /**
+   * Every workspace the directory noted, by name, whoever made it and
+   * whether or not marked opened: those a removal asks to take over, since
+   * one applied to before the mark existed reads not opened.
+   */
+  async notedWorkspaces(): Promise<readonly string[]> {
+    return this.#open(async (tx) => {
+      const rows = await tx.query("SELECT name FROM workspaces ORDER BY name", []);
+      return rows.map(({ name }) => {
+        if (typeof name !== "string")
+          throw new Error("A workspace's row in the directory holds a name that is not one");
+        return name;
+      });
     });
   }
 
@@ -285,7 +324,7 @@ function addedOf(row: StorageRow): AddedPerson {
   const { id, name } = row;
   if (typeof id !== "string") throw new Error("A person's row in the directory holds an id that is not one");
   if (typeof name !== "string") throw new Error("A person's row in the directory holds a name that is not one");
-  return { id, name, generation: personOf({ ...row, removed: 0 }).generation };
+  return { id, name, ...personOf(row) };
 }
 
 function listedPersonOf(row: StorageRow): ListedPerson {

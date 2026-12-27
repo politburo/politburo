@@ -65,7 +65,16 @@ function bind(person: string, boundBy: RoleBinder = ADA, overrides: Partial<Bind
 }
 
 function unbind(person: string, unboundBy: RoleBinder = ADA, overrides: Partial<UnbindRole> = {}): UnbindRole {
-  return { commandId: command("unbind"), topology: BUILD, person, role: "owner", unboundBy, ...overrides };
+  // Everyone signs in unless a test says otherwise, as before a host could say.
+  return {
+    commandId: command("unbind"),
+    topology: BUILD,
+    person,
+    role: "owner",
+    unboundBy,
+    counting: ["ada", "bea", "cal"],
+    ...overrides,
+  };
 }
 
 /** The RoleBound the first apply of `build` would have recorded, binding `person` as its first owner. */
@@ -415,6 +424,32 @@ describe("unbinding a person from a role", () => {
     expect(await world.log()).toHaveLength(3);
   });
 
+  it("refuses to unbind the last owner who can sign in, though owners who cannot remain, appending nothing", async () => {
+    await world.given(firstOwner(), bound("bea"), bound("cal"));
+
+    const self = await world.unbind(unbind("bea", BEA, { counting: ["bea"] }), noNewIds(5_000));
+    const other = await world.unbind(
+      unbind("ada", BEA, { commandId: command("other"), counting: ["ada"] }),
+      noNewIds(5_000),
+    );
+
+    expect([self, other]).toEqual([err({ code: "role_binding_last_owner" }), err({ code: "role_binding_last_owner" })]);
+    expect(await world.log()).toHaveLength(3);
+  });
+
+  it("unbinds while one other owner who can sign in remains, at the bound, whoever cannot", async () => {
+    await world.given(firstOwner(), bound("bea"), bound("cal"));
+
+    const removed = await world.unbind(unbind("ada", BEA, { counting: ["bea"] }), noNewIds(5_000));
+    const self = await world.unbind(
+      unbind("bea", BEA, { commandId: command("self"), counting: ["cal"] }),
+      noNewIds(6_000),
+    );
+
+    expect([removed.ok, self.ok]).toEqual([true, true]);
+    expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners("cal"));
+  });
+
   it("refuses a person who does not hold the role, appending nothing", async () => {
     await world.given(firstOwner(), bound("bea"), unbound("bea"));
 
@@ -582,7 +617,8 @@ describe("deciding a binding", () => {
 describe("one owner at least, after any sequence of commands", () => {
   // Commands from a few people, each binding or unbinding one of them, or the
   // control plane's takeover of one's binding for another, each decided by
-  // the model and folded back in, refused or not. The decisions
+  // the model (an unbind, with the people the host said can sign in) and
+  // folded back in, refused or not. The decisions
   // are compared with what the rules say, from a plain list kept beside the
   // model; the folded state must equal that list, and hold an owner.
   const PEOPLE = ["ada", "bea", "cal", "dee"] as const;
@@ -590,6 +626,8 @@ describe("one owner at least, after any sequence of commands", () => {
     kind: fc.constantFrom("bind", "unbind", "reassign"),
     by: fc.constantFrom(...PEOPLE),
     person: fc.constantFrom(...PEOPLE),
+    // Whom the host said can still sign in, for an unbind.
+    counting: fc.subarray([...PEOPLE]),
   });
 
   it("keeps an owner, decides as the rules say, and folds into what the events say", () => {
@@ -597,7 +635,7 @@ describe("one owner at least, after any sequence of commands", () => {
       fc.property(fc.array(step, { maxLength: 40 }), (steps) => {
         let events: readonly RoleBindingsEvent[] = [firstOwner()];
         let expected: readonly string[] = ["ada"];
-        steps.forEach(({ kind, by, person }, index) => {
+        steps.forEach(({ kind, by, person, counting }, index) => {
           const bindings = RoleBindings.fromEvents(stored(events));
           const actor: RoleBinder = { kind: "person", id: by };
           const commandId = command(`step-${index}`);
@@ -607,7 +645,7 @@ describe("one owner at least, after any sequence of commands", () => {
             kind === "bind"
               ? bindings.bind(bind(person, actor, { commandId }), now)
               : kind === "unbind"
-                ? bindings.unbind(unbind(person, actor, { commandId }), now)
+                ? bindings.unbind(unbind(person, actor, { commandId, counting }), now)
                 : bindings.reassign(reassign(person, { to: by, commandId }), now);
           const holds = expected.includes(person);
           const rule =
@@ -625,7 +663,7 @@ describe("one owner at least, after any sequence of commands", () => {
                     : "accepted"
                   : !holds
                     ? "role_binding_not_bound"
-                    : expected.length === 1
+                    : !expected.some((each) => each !== person && counting.some((counted) => counted === each))
                       ? "role_binding_last_owner"
                       : "accepted";
           expect(decided.ok ? "accepted" : decided.error.code).toBe(rule);
