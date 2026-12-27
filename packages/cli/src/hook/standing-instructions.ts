@@ -247,18 +247,26 @@ export function standingInstructions(cli: string, position?: string): string {
 }
 
 /**
- * What a session told to stop is told, by `hook session-start` and `status`
- * alike (22 Dec 2026, #233): the stop first, then what to do, which differs
- * for a session replaced and one whose position is retired, by an apply (23
- * Dec 2026, #246) or the end of its drain (#258). `code` is the server's, kept beside the state, and is shown
- * with its control characters escaped.
+ * What a session told to stop is told, by `hook session-start`, `status` and
+ * `join --again` alike (22 Dec 2026, #233): the stop first, then what to do,
+ * which differs for a session replaced, one whose position is retired, by an
+ * apply (23 Dec 2026, #246) or the end of its drain (#258), and one whose
+ * workspace is closed, which `join --again` ends once the workspace is open
+ * (#455, the owners on PR #464). `code` is the server's, kept beside the
+ * state, and is shown with its control characters escaped.
  */
-export function replacedLines(code: string, named: NamedPosition): readonly [string, string] {
+export function replacedLines(code: string, named: NamedPosition, cli: string): readonly [string, string] {
   const position = positionName(named);
   // The position is named, since lines for the session's other positions can come before these (#250).
-  if (code === POSITION_RETIRED) {
+  if (code === WORKSPACE_CLOSED) {
     return [
       `Politburo: this session must stop (${visibleLine(code)}): ${stopReason(code, named)}.`,
+      `Stop working as position ${position} while it is closed: send and ack nothing more as it, do not arm its listener, and do not run its commands again. The closing itself takes nothing away. A person will say when it is open again: then run \`${sessionCommand(cli, "join --again", named.position)}\`, which takes the position back as this session.`,
+    ];
+  }
+  if (code === POSITION_RETIRED) {
+    return [
+      `Politburo: this session ${stopVerb(code)} (${visibleLine(code)}): ${stopReason(code, named)}.`,
       `Stop working as position ${position}: send and ack nothing more as it, and do not arm its listener. No session can take it again: ask an owner of the topology which position to staff instead.`,
     ];
   }
@@ -272,10 +280,22 @@ export function replacedLines(code: string, named: NamedPosition): readonly [str
 // owner's command, and no code or invite reaches it again.
 export const POSITION_RETIRED = "session_position_retired";
 
+// The one stop that ends: the deployment's owner closed the workspace, and opening it unbinds nothing, so the
+// session comes back as itself with `join --again` (#455, the owners on PR #464).
+export const WORKSPACE_CLOSED = "workspace_closed";
+
 /** Why a session was told to stop, from the stop's code, kept beside the state. */
 export function stopReason(code: string, named: NamedPosition): string {
   const position = positionName(named);
+  if (code === WORKSPACE_CLOSED) {
+    return `the deployment's owner closed the workspace of position ${position}, so no session works in it until they open it again`;
+  }
   return code === POSITION_RETIRED
     ? `position ${position} is retired, by an apply or the end of its drain, and no session holds it again`
     : `a later session holds position ${position}`;
+}
+
+/** Whether a session told to stop by `code` must stop, or was replaced by a later session. */
+export function stopVerb(code: string): "must stop" | "was replaced" {
+  return code === POSITION_RETIRED || code === WORKSPACE_CLOSED ? "must stop" : "was replaced";
 }

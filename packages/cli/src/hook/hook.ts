@@ -73,6 +73,8 @@ import {
   sharedHomeLine,
   standingInstructions,
   stopReason,
+  stopVerb,
+  WORKSPACE_CLOSED,
 } from "./standing-instructions.ts";
 
 // `politburo hook session-start`, `politburo hook tool-use` and `politburo hook
@@ -695,7 +697,7 @@ async function keptText(
   // so the lines for the lost say so, as the tool-use hook's do, and do not contradict the stop that follows.
   const lost = lostLines(stop === undefined ? found.lost : stoppedAs(found.lost, state.position));
   if (stop !== undefined) {
-    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code, state), ""].join("\n");
+    return [...(lost === "" ? [] : [lost.slice(0, -1)]), ...replacedLines(stop.code, state, cli), ""].join("\n");
   }
   const charters = await readCharters(home, state);
   // What the agent must see whatever the charter's length comes first, after the positions it lost.
@@ -913,7 +915,9 @@ async function keepPresent(io: Io, found: FoundKept): Promise<Present> {
     // call. No more heartbeats are sent, which would only be told to stop again.
     io.stderr(
       // The position is named, since the lines for a session's other positions can follow it (#250).
-      `politburo: this session ${stop.code === POSITION_RETIRED ? "must stop" : "was replaced"} (${visibleLine(stop.code)}): ${stopReason(stop.code, state)}. Stop working as position ${positionName(state)}: send and ack nothing more as it, and do not arm its listener.\n`,
+      stop.code === WORKSPACE_CLOSED
+        ? `politburo: this session must stop (${visibleLine(stop.code)}): ${stopReason(stop.code, state)}. Stop working as position ${positionName(state)} while it is closed: send and ack nothing more as it, and do not arm its listener. A person will say when it is open again: then run \`${sessionCommand(io.cli, "join --again", state.position)}\`.\n`
+        : `politburo: this session ${stopVerb(stop.code)} (${visibleLine(stop.code)}): ${stopReason(stop.code, state)}. Stop working as position ${positionName(state)}: send and ack nothing more as it, and do not arm its listener.\n`,
     );
     return { exit: HOOK_TELLS_AGENT, stop: "told" };
   }

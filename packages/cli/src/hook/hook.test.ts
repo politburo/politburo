@@ -1092,6 +1092,44 @@ describe("hook tool-use", () => {
     });
   });
 
+  // The one stop that ends: once the workspace is open, `join --again` takes the position back as this session (#455).
+  it("tells a session whose workspace is closed to stop while it is, and that join --again takes it back once open", async () => {
+    const { enrol } = await workspace();
+    const home = join(root, "lead");
+    const { position } = await enrol("payments/lead", home);
+    const quiet: Pick<Io, "stderr"> = {
+      stderr: (text) => {
+        throw new Error(`Nothing should be told: ${text}`);
+      },
+    };
+    await keepStopTold(quiet, {
+      home,
+      session: await sessionIn(home, position),
+      code: "workspace_closed",
+      json: false,
+    });
+
+    const told = await toolUse(home);
+    const started = await sessionStart(home);
+
+    const reason = `the deployment's owner closed the workspace of position ${nameOf(position)}, so no session works in it until they open it again`;
+    const again = `\`${CLI} join --again --position ${position}\``;
+    expect(told).toEqual({
+      exit: HOOK_TELLS_AGENT,
+      stdout: "",
+      stderr: `politburo: this session must stop (workspace_closed): ${reason}. Stop working as position ${nameOf(position)} while it is closed: send and ack nothing more as it, and do not arm its listener. A person will say when it is open again: then run ${again}.\n`,
+      calls: 0,
+      started: [],
+    });
+    expect(started).toEqual({
+      exit: EXIT.ok,
+      stdout: `Politburo: this session must stop (workspace_closed): ${reason}.\nStop working as position ${nameOf(position)} while it is closed: send and ack nothing more as it, do not arm its listener, and do not run its commands again. The closing itself takes nothing away. A person will say when it is open again: then run ${again}, which takes the position back as this session.\n`,
+      stderr: "",
+      calls: 0,
+      started: [],
+    });
+  });
+
   it("tells the agent, with exit 2 after every tool call, a stop the heartbeat it started learned, and starts no more", async () => {
     const { enrol } = await workspace();
     const home = join(root, "lead");

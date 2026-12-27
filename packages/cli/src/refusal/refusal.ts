@@ -248,8 +248,10 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   role_invite_no_position:
     "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
+  // The words of this CLI, which can end the stop: an earlier one cannot, and the server's own words say only
+  // what is true for every client (#455, the owners on PR #464).
   workspace_closed:
-    "The deployment's owner has closed this workspace, so no session works in it until they open it again. The closing itself takes nothing away. Do not run this again while it is closed.",
+    "The deployment's owner has closed this workspace, so no session works in it until they open it again. The closing itself takes nothing away. Do not run this again while it is closed. A person will say when it is open again: then run `politburo join --again`, with this session's `--position`, which takes the position back as this session.",
 };
 
 /** Who a command acts as: a session with its token, or a person with the owner token. */
