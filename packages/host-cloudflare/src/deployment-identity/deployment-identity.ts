@@ -62,8 +62,8 @@ export class DirectoryUnavailable extends Error {
   }
 }
 
-// The owner makes workspaces, and a person does not until `person add` says
-// what they may. Who starts a topology in a workspace, and whether it may
+// The owner makes workspaces, and a person does not until the claim of
+// #470 part 5 turns it on. Who starts a topology in a workspace, and whether it may
 // raise the limits, is its maker's, which the directory holds; the owner's
 // standing off the routes that read it, and a person's, are fixed, and on
 // a route that does not read it nothing judges whether the limits are raised.

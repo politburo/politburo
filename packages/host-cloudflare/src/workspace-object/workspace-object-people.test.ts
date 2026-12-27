@@ -364,7 +364,7 @@ describe("a person token through the Worker", () => {
     const routes: readonly (readonly [string, unknown])[] = [
       ["apply_topology", { commandId: "ada-apply", topology: "ada", baseVersion: 0, document }],
       ["plan_topology", { topology: "ada", baseVersion: 0, document }],
-      ["list_topology", { topology: "build", after: 0 }],
+      ["list_positions", {}],
       ["bind_role", { commandId: "ada-bind", topology: "build", person: person.id, role: "owner" }],
     ];
     const answersIn = async (workspace: string) => {

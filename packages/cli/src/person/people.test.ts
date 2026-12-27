@@ -1173,7 +1173,7 @@ describe("a person's allowance (#470 part 4)", () => {
     expect(
       ran.stdout.endsWith(
         [
-          "The add was sent with 3 workspaces of their own, and raising the limits in them: yes. person list shows their allowance as it is now.",
+          "This run was sent with 3 workspaces of their own, and raising the limits in them: yes. person list shows their allowance as it is now.",
           KEPT_FOR_LATER,
           "",
         ].join("\n"),
@@ -1206,11 +1206,11 @@ describe("a person's allowance (#470 part 4)", () => {
     });
     expect(ran.stdout).toContain(`--workspace acme --raise-limits no -- Bea shows it again:`);
     expect(ran.stdout).toContain(
-      "The add was sent with 0 workspaces of their own, and raising the limits in them: no. person list shows their allowance as it is now.",
+      "This run was sent with 0 workspaces of their own, and raising the limits in them: no. person list shows their allowance as it is now.",
     );
   });
 
-  it("says, run again after a person allow, what the add was sent with, and not that it is their allowance now", async () => {
+  it("says, run again after a person allow, what the run was sent with, and not that it is their allowance now", async () => {
     const { allowances } = directory();
     const add = ["person", "add", "--command-id", "add-bea", "--workspaces", "3", "--raise-limits", "yes", "Bea"];
     await cli(add);
@@ -1219,7 +1219,7 @@ describe("a person's allowance (#470 part 4)", () => {
     const again = await cli(add);
 
     expect(allowances.get(BEA)).toEqual({ workspaces: 0, raisesLimits: "no" });
-    expect(again.stdout).toContain("The add was sent with 3 workspaces of their own");
+    expect(again.stdout).toContain("This run was sent with 3 workspaces of their own");
     expect(again.stdout).not.toContain("Their allowance:");
   });
 

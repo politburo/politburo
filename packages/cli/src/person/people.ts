@@ -552,8 +552,8 @@ function handOver(given: {
     ...(allowance.workspaces === undefined && allowance.raisesLimits === undefined
       ? []
       : [
-          // As the add was sent: a person allow since may have changed it, which person list shows.
-          `The add was sent with ${count(allowance.workspaces ?? 0, "workspace")} of their own, and raising the limits in them: ${allowance.raisesLimits ?? "no"}. person list shows their allowance as it is now.`,
+          // What this run was sent with: an add from before may have kept none, and a person allow since may have changed it, which person list shows.
+          `This run was sent with ${count(allowance.workspaces ?? 0, "workspace")} of their own, and raising the limits in them: ${allowance.raisesLimits ?? "no"}. person list shows their allowance as it is now.`,
           KEPT_FOR_LATER,
           "",
         ]),
