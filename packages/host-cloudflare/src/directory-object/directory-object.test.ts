@@ -126,6 +126,32 @@ describe("the deployment's directory", () => {
     );
   });
 
+  it("marks a person removed, keeping their generation and name, the same when asked again, and nobody for an id it never gave", async () => {
+    const stub = newDirectory();
+    const ada = await stub.addPerson({ name: "Ada", workspaces: 0 });
+    const ben = await stub.addPerson({ name: "Ben", workspaces: 0 });
+
+    expect(await stub.removePerson(ada.id)).toEqual({ id: ada.id, name: "Ada", removed: true });
+    expect(await stub.removePerson(ada.id)).toEqual({ id: ada.id, name: "Ada", removed: true });
+    expect(await stub.removePerson("p-never-given")).toBeUndefined();
+    await evictDurableObject(stub);
+
+    expect(await stub.person(ada.id)).toEqual({ generation: 1, removed: true });
+    expect(await stub.person(ben.id)).toEqual({ generation: 1, removed: false });
+    expect(await sql(stub, "SELECT count(*) AS n FROM people")).toEqual([{ n: 2 }]);
+  });
+
+  it("lists every workspace it noted, by name, whoever made it and whether opened", async () => {
+    const stub = newDirectory();
+
+    expect(await stub.notedWorkspaces()).toEqual([]);
+    await stub.noteWorkspace("zeta-ws", "none");
+    await stub.noteOpened("alpha-ws");
+    await sql(stub, "INSERT INTO workspaces (name, maker) VALUES ('made-ws', 'p-ben')");
+
+    expect(await stub.notedWorkspaces()).toEqual(["alpha-ws", "made-ws", "zeta-ws"]);
+  });
+
   it("notes a workspace once, made by the owner, keeps a maker noted before, and reads it after an eviction", async () => {
     const stub = newDirectory();
 

@@ -66,6 +66,14 @@ export {
   listedPeopleAnswer,
   listPeopleRequest,
   PERSON_NAME_MAX_LENGTH,
+  type PreviewRemovalRequest,
+  previewRemovalRequest,
+  type RemovalAnswer,
+  type RemovePersonRequest,
+  removalAnswer,
+  removePersonRequest,
+  type TakeOverAnswer,
+  type WorkspaceTakeOversAnswer,
   type WorkspaceUsageAnswer,
 } from "./deployment-people/deployment-people.ts";
 export {

@@ -185,15 +185,16 @@ export class WorkspaceObject extends DurableObject {
   }
 
   /**
-   * The topologies of this workspace in which no owner can still sign in,
-   * whose bindings a removal would give the deployment's owner (#462 part
-   * 4), judged and not taken. A workspace where no topology was applied has
-   * none, and is asked nothing. It writes nothing. Throws
-   * {@link DirectoryUnavailable} while the directory cannot answer.
+   * The topologies of this workspace in which no owner could still sign in
+   * once `removing` is removed, whose bindings the removal would give the
+   * deployment's owner (#462 part 4), judged and not taken. A workspace
+   * where no topology was applied has none, and is asked nothing. It writes
+   * nothing. Throws {@link DirectoryUnavailable} while the directory cannot
+   * answer.
    */
-  async previewTakeOver(): Promise<readonly TakeOver[]> {
+  async previewTakeOver(removing: string): Promise<readonly TakeOver[]> {
     if (!(await topologyApplied(this.storage))) return [];
-    return takeOversNeeded(this.#hostFor(this.#workspace(), "applied"), this.#deploymentOwner());
+    return takeOversNeeded(this.#hostFor(this.#workspace(), "applied"), { to: this.#deploymentOwner(), removing });
   }
 
   /**

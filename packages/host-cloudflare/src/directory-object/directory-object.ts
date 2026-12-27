@@ -225,6 +225,37 @@ export class DirectoryObject extends DurableObject {
   }
 
   /**
+   * Marks the person `id` removed, so that from then on no token of theirs
+   * reads as them and no topology counts them as an owner (#462 part 4), and
+   * answers them as `person list` shows them; absent for an id the directory
+   * never gave, which changes nothing. Marking one removed already changes
+   * nothing, so a removal cut off and sent again finds them as it left them.
+   */
+  async removePerson(id: string): Promise<ListedPerson | undefined> {
+    return this.#open(async (tx) => {
+      await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
+      const [row] = await tx.query("SELECT id, name, removed FROM people WHERE id = ?", [id]);
+      return row === undefined ? undefined : listedPersonOf(row);
+    });
+  }
+
+  /**
+   * Every workspace the directory noted, by name, whoever made it and
+   * whether or not marked opened: those a removal asks to take over, since
+   * one applied to before the mark existed reads not opened.
+   */
+  async notedWorkspaces(): Promise<readonly string[]> {
+    return this.#open(async (tx) => {
+      const rows = await tx.query("SELECT name FROM workspaces ORDER BY name", []);
+      return rows.map(({ name }) => {
+        if (typeof name !== "string")
+          throw new Error("A workspace's row in the directory holds a name that is not one");
+        return name;
+      });
+    });
+  }
+
+  /**
    * The workspaces the directory noted whose maker is someone other than
    * the deployment's owner, by name: those `person list` shows, since the
    * owner's own are no one else's cost. Until people may make workspaces

@@ -5,6 +5,7 @@ import {
   type DeploymentOperationName,
   isDeploymentOperation,
   listedPeopleAnswer,
+  removalAnswer,
 } from "../../src/deployment-people/deployment-people.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
@@ -419,6 +420,8 @@ function isOperation(name: string): name is OperationName {
 const DEPLOYMENT_ANSWERS: { readonly [Name in DeploymentOperationName]: z.ZodType } = {
   add_person: addedPersonAnswer,
   list_people: listedPeopleAnswer,
+  preview_removal: removalAnswer,
+  remove_person: removalAnswer,
 };
 
 function answerSchema(name: string): z.ZodType | undefined {

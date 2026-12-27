@@ -68,8 +68,17 @@ describe("a workspace's takeover (#462 part 4)", () => {
   it("judges none while its owner can sign in, and takes none", async () => {
     await ownedBy("take-none", "p-take-none");
 
-    expect(await object("take-none").previewTakeOver()).toEqual([]);
+    expect(await object("take-none").previewTakeOver("p-nobody")).toEqual([]);
     expect(await object("take-none").takeOver()).toEqual([]);
+  });
+
+  it("previews the takeover removing its owner would make, and makes none before they are removed", async () => {
+    await ownedBy("take-preview", "p-take-preview");
+
+    expect(await object("take-preview").previewTakeOver("p-take-preview")).toEqual([
+      { topology: "build", from: "p-take-preview", reason: "removed" },
+    ]);
+    expect(await object("take-preview").takeOver()).toEqual([]);
   });
 
   it("refuses the deployment's owner leaving where the one left could never sign in", async () => {
@@ -91,16 +100,16 @@ describe("a workspace's takeover (#462 part 4)", () => {
     await inDirectory("UPDATE people SET removed = 1 WHERE id = ?", ["p-take-removed"]);
     const takeover = { topology: "build", from: "p-take-removed", reason: "removed" };
 
-    expect(await object("take-removed").previewTakeOver()).toEqual([takeover]);
+    expect(await object("take-removed").previewTakeOver("p-nobody")).toEqual([takeover]);
     expect(await object("take-removed").takeOver()).toEqual([takeover]);
     expect(await object("take-removed").takeOver()).toEqual([]);
-    expect(await object("take-removed").previewTakeOver()).toEqual([]);
+    expect(await object("take-removed").previewTakeOver("p-nobody")).toEqual([]);
     // The deployment's owner is an owner again, and may leave once more.
     expect(await post("take-removed", "bind_role", role("p-take-removed-2", "bind-2"))).toBe(200);
   });
 
   it("judges none, asking nothing, in a workspace where no topology was applied", async () => {
-    expect(await object("take-unopened").previewTakeOver()).toEqual([]);
+    expect(await object("take-unopened").previewTakeOver("p-nobody")).toEqual([]);
     expect(await object("take-unopened").takeOver()).toEqual([]);
   });
 
@@ -118,7 +127,7 @@ describe("a workspace's takeover (#462 part 4)", () => {
       Object.defineProperty(instance, "env", {
         value: { ...env, DIRECTORY: { idFromName: () => DIRECTORY_NAME, get: () => stub } },
       });
-      const errors = await Promise.allSettled([instance.previewTakeOver(), instance.takeOver()]);
+      const errors = await Promise.allSettled([instance.previewTakeOver("p-nobody"), instance.takeOver()]);
       return errors.map((each) => each.status === "rejected" && each.reason instanceof DirectoryUnavailable);
     });
 

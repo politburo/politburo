@@ -29,7 +29,7 @@ async function bind(topology: string, person: string): Promise<void> {
   );
 }
 
-const needed = () => world.core((core, host) => core.takeOversNeeded(host, OWNER));
+const needed = () => world.core((core, host) => core.takeOversNeeded(host, { to: OWNER }));
 const takenOver = () => world.core((core, host, context) => core.takeOver(host, { to: OWNER, context }));
 const reassigned = async () =>
   (await world.log()).filter((event) => event.type === "RoleReassigned").map((event) => event.payload);
@@ -81,6 +81,25 @@ describe("judging the takeovers a workspace needs (#462 part 4)", () => {
     world.host.identity.signsIn("ada", "unavailable");
 
     await expect(needed()).rejects.toThrow(/cannot tell whether ada signs in/);
+  });
+
+  it("reads the person a removal is about to remove as removed, asking nothing of them", async () => {
+    await applied("build");
+    await bind("build", "bea");
+    world.host.identity.signsIn("ada", "unavailable");
+    world.host.identity.signsIn("bea", "never_held");
+    const removing = (person: string) =>
+      world.core((core, host) => core.takeOversNeeded(host, { to: OWNER, removing: person }));
+
+    expect(await removing("ada")).toEqual([{ topology: "build", from: "ada", reason: "removed" }]);
+    await expect(removing("bea")).rejects.toThrow(/cannot tell whether ada signs in/);
+  });
+
+  it("needs none for a person a removal is about to remove while another owner can sign in", async () => {
+    await applied("build");
+    await bind("build", "bea");
+
+    expect(await world.core((core, host) => core.takeOversNeeded(host, { to: OWNER, removing: "ada" }))).toEqual([]);
   });
 });
 

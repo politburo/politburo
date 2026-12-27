@@ -1,13 +1,21 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { listedPeopleAnswer, PERSON_NAME_MAX_LENGTH, REQUEST_BODY_MAX_BYTES, Secret } from "@politburo/core";
+import {
+  listedPeopleAnswer,
+  PERSON_NAME_MAX_LENGTH,
+  REQUEST_BODY_MAX_BYTES,
+  removalAnswer,
+  Secret,
+  type TopologyName,
+  topologyName,
+} from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
 import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { worker } from "../worker/worker.ts";
 import { USAGE_DAY, type WorkspaceObject, type WorkspaceUsage } from "../workspace-object/workspace-object.ts";
-import { USAGE_ASKED_MAX, type UsageSource, usageOf } from "./deployment-routes.ts";
+import { removalOf, USAGE_ASKED_MAX, USAGE_WAIT_MS, type UsageSource, usageOf } from "./deployment-routes.ts";
 
 // The deployment's own operations (#462 part 2), served by the Worker at
 // `/d/v1/<operation>` for its owner alone, through the Worker's own fetch.
@@ -21,6 +29,20 @@ function ownerToken(): string {
 }
 
 const AS_OWNER = `Owner ${ownerToken()}`;
+
+function topologyNamed(text: string): TopologyName {
+  const named = topologyName(text);
+  if (!named.ok) throw new Error(`${text} is not a topology's name`);
+  return named.value;
+}
+
+// A person's id in the directory's shape that it never gave.
+const NOBODY = "p-00000000-0000-4000-8000-000000000000";
+
+function ownerPersonId(): string {
+  if (env.OWNER_PERSON_ID === undefined) throw new Error("The test configuration sets OWNER_PERSON_ID");
+  return env.OWNER_PERSON_ID;
+}
 
 function request(given: {
   readonly path: string;
@@ -364,6 +386,186 @@ describe("a directory that is reset", () => {
   });
 });
 
+describe("removing a person (#462 part 4)", () => {
+  // A workspace whose one owner is `person`, the deployment's owner having bound them and then left.
+  async function ownedBy(workspace: string, person: string): Promise<void> {
+    const at = (operation: string, body: unknown) =>
+      call({ path: `/w/${workspace}/v1/${operation}`, authorization: AS_OWNER, body });
+    const role = (who: string, commandId: string) => ({ commandId, topology: "t", person: who, role: "owner" });
+    expect(
+      (
+        await at("apply_topology", {
+          commandId: "apply",
+          topology: "t",
+          baseVersion: 0,
+          document: { topology: "t", teams: {} },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await at("bind_role", role(person, "bind"))).status).toBe(200);
+    expect((await at("unbind_role", role(ownerPersonId(), "leave"))).status).toBe(200);
+  }
+
+  const preview = (person: string) =>
+    call({ path: "/d/v1/preview_removal", authorization: AS_OWNER, body: { person } });
+  const remove = (person: string, commandId: string) =>
+    call({ path: "/d/v1/remove_person", authorization: AS_OWNER, body: { person, commandId } });
+  const ofWorkspace = (answer: Answer, workspace: string) =>
+    removalAnswer.parse(answer.body).workspaces.find((each) => each.workspace === workspace);
+
+  it("previews the topology the deployment's owner would take, and changes nothing", async () => {
+    const nia = addedOf(await addPerson("Nia", "add-nia"));
+    await ownedBy("nia-ws", nia.person);
+
+    const previewed = await preview(nia.person);
+
+    expect(previewed.status).toBe(200);
+    expect(removalAnswer.parse(previewed.body)).toMatchObject({ person: nia.person, name: "Nia" });
+    expect(ofWorkspace(previewed, "nia-ws")).toEqual({
+      workspace: "nia-ws",
+      takeOvers: [{ topology: "t", from: nia.person, reason: "removed" }],
+    });
+    expect(await sql("SELECT removed FROM people WHERE id = ?", [nia.person])).toEqual([{ removed: 0 }]);
+    expect(
+      (
+        await call({
+          path: "/w/nia-ws/v1/list_positions",
+          authorization: `Person ${nia.token}`,
+          body: { topology: "t", after: 0 },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("marks the person removed, so their token reads as nobody, and gives the deployment's owner their topology once", async () => {
+    const ola = addedOf(await addPerson("Ola", "add-ola"));
+    await ownedBy("ola-ws", ola.person);
+
+    const removed = await remove(ola.person, "remove-ola");
+
+    expect(removed.status).toBe(200);
+    expect(ofWorkspace(removed, "ola-ws")).toEqual({
+      workspace: "ola-ws",
+      takeOvers: [{ topology: "t", from: ola.person, reason: "removed" }],
+    });
+    expect(removalAnswer.parse(removed.body).unanswered).toEqual([]);
+    expect(await sql("SELECT removed FROM people WHERE id = ?", [ola.person])).toEqual([{ removed: 1 }]);
+    expect(
+      (
+        await call({
+          path: "/w/ola-ws/v1/list_positions",
+          authorization: `Person ${ola.token}`,
+          body: { topology: "t", after: 0 },
+        })
+      ).status,
+    ).toBe(401);
+    // Sent again, it finds the person removed and the topology the deployment's owner's: nothing moves twice.
+    const again = await remove(ola.person, "remove-ola-again");
+    expect(again.status).toBe(200);
+    expect(ofWorkspace(again, "ola-ws")).toEqual({ workspace: "ola-ws", takeOvers: [] });
+  });
+
+  it("leaves a topology where another owner can still sign in", async () => {
+    const pia = addedOf(await addPerson("Pia", "add-pia"));
+    const quin = addedOf(await addPerson("Quin", "add-quin"));
+    await ownedBy("pia-ws", pia.person);
+    expect(
+      (
+        await call({
+          path: "/w/pia-ws/v1/bind_role",
+          authorization: `Person ${pia.token}`,
+          body: { commandId: "bind-quin", topology: "t", person: quin.person, role: "owner" },
+        })
+      ).status,
+    ).toBe(200);
+
+    expect(ofWorkspace(await preview(pia.person), "pia-ws")).toEqual({ workspace: "pia-ws", takeOvers: [] });
+    expect(ofWorkspace(await remove(pia.person, "remove-pia"), "pia-ws")).toEqual({
+      workspace: "pia-ws",
+      takeOvers: [],
+    });
+  });
+
+  it("answers 404 person_unknown for a person the directory never gave, and refuses the deployment's owner's id, which no person has", async () => {
+    const before = await sql("SELECT id, removed FROM people ORDER BY id");
+
+    expect(await preview(NOBODY)).toEqual({ status: 404, body: { error: { code: "person_unknown" } } });
+    expect(await remove(NOBODY, "remove-nobody")).toEqual({ status: 404, body: { error: { code: "person_unknown" } } });
+    expect(await remove(ownerPersonId(), "remove-owner")).toEqual({
+      status: 400,
+      body: { error: { code: "request_invalid" } },
+    });
+    expect(await sql("SELECT id, removed FROM people ORDER BY id")).toEqual(before);
+  });
+
+  it("refuses a body with a key more or less, or a person or command id that is not one", async () => {
+    for (const [path, body] of [
+      ["/d/v1/preview_removal", {}],
+      ["/d/v1/preview_removal", { person: NOBODY, extra: 1 }],
+      ["/d/v1/remove_person", { person: NOBODY }],
+      ["/d/v1/remove_person", { person: "not-a-person", commandId: "x" }],
+      ["/d/v1/remove_person", { person: NOBODY, commandId: "" }],
+    ] as const) {
+      expect(await call({ path, authorization: AS_OWNER, body })).toEqual({
+        status: 400,
+        body: { error: { code: "request_invalid" } },
+      });
+    }
+  });
+});
+
+describe("removalOf", () => {
+  const PERSON = { id: NOBODY, name: "Rae", removed: true };
+  const names = (count: number) => Array.from({ length: count }, (_, index) => `w-${String(index).padStart(3, "0")}`);
+
+  it(`asks ${USAGE_ASKED_MAX} workspaces, and stops short of one past them, naming how many of how many`, async () => {
+    const asked: string[] = [];
+    const ask = async (workspace: string) => {
+      asked.push(workspace);
+      return [];
+    };
+
+    const atBound = await removalOf({ person: PERSON, workspaces: names(USAGE_ASKED_MAX), ask });
+    expect(atBound.workspaces).toHaveLength(USAGE_ASKED_MAX);
+    expect(atBound).not.toHaveProperty("stoppedShort");
+
+    asked.length = 0;
+    const past = await removalOf({ person: PERSON, workspaces: names(USAGE_ASKED_MAX + 1), ask });
+    expect(asked).toHaveLength(USAGE_ASKED_MAX);
+    expect(past.workspaces).toHaveLength(USAGE_ASKED_MAX);
+    expect(past.stoppedShort).toEqual({ asked: USAGE_ASKED_MAX, of: USAGE_ASKED_MAX + 1 });
+  });
+
+  it("names a workspace that threw, or did not answer within the wait, as unanswered, and keeps the rest", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    try {
+      const answering = removalOf({
+        person: PERSON,
+        workspaces: ["w-down", "w-late", "w-ok"],
+        ask: (workspace) => {
+          if (workspace === "w-down") return Promise.reject(new Error("broken"));
+          const after = workspace === "w-late" ? USAGE_WAIT_MS + 1 : USAGE_WAIT_MS - 1;
+          return new Promise((resolve) =>
+            setTimeout(() => resolve([{ topology: topologyNamed("t"), from: NOBODY, reason: "removed" }]), after),
+          );
+        },
+      });
+      await vi.advanceTimersByTimeAsync(USAGE_WAIT_MS + 1);
+
+      expect(await answering).toEqual({
+        person: NOBODY,
+        name: "Rae",
+        workspaces: [{ workspace: "w-ok", takeOvers: [{ topology: "t", from: NOBODY, reason: "removed" }] }],
+        unanswered: ["w-down", "w-late"],
+      });
+      expect(logged).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a workspace's usage", () => {
   function workspace(name: string): DurableObjectStub<WorkspaceObject> {
     return env.WORKSPACE.getByName(name);
@@ -446,12 +648,25 @@ describe("who reaches the deployment's routes", () => {
     const asGuest = `Person ${guest.token}`;
     const before = await sql("SELECT count(*) AS n FROM people");
 
-    for (const path of ["/d/v1/add_person", "/d/v1/list_people", "/d/v1/no_such"]) {
+    for (const path of [
+      "/d/v1/add_person",
+      "/d/v1/list_people",
+      "/d/v1/preview_removal",
+      "/d/v1/remove_person",
+      "/d/v1/no_such",
+    ]) {
       expect(
-        await call({ path, authorization: asGuest, body: { name: "Lee", commandId: `guest-${path.length}` } }),
+        await call({
+          path,
+          authorization: asGuest,
+          body: path.endsWith("add_person")
+            ? { name: "Lee", commandId: `guest-${path.length}` }
+            : { person: guest.person, commandId: `guest-${path.length}` },
+        }),
       ).toEqual({ status: 404, body: { error: { code: "route_unknown" } } });
     }
     expect(await sql("SELECT count(*) AS n FROM people")).toEqual(before);
+    expect(await sql("SELECT removed FROM people WHERE id = ?", [guest.person])).toEqual([{ removed: 0 }]);
   });
 
   it("answers no credential, and a wrong owner token, the same", async () => {
@@ -463,7 +678,7 @@ describe("who reaches the deployment's routes", () => {
   });
 
   it("answers the owner 404 for an operation it does not serve, and 405 for a method other than POST", async () => {
-    expect(await call({ path: "/d/v1/remove_person", authorization: AS_OWNER })).toEqual({
+    expect(await call({ path: "/d/v1/no_such", authorization: AS_OWNER })).toEqual({
       status: 404,
       body: { error: { code: "route_unknown" } },
     });
@@ -534,11 +749,14 @@ describe("who reaches the deployment's routes", () => {
   });
 
   it("refuses the owner, on a deployment with no directory, with the words the smoke run says", async () => {
-    for (const path of ["/d/v1/add_person", "/d/v1/list_people"]) {
-      const answer = await call(
-        { path, authorization: AS_OWNER, body: path.endsWith("add_person") ? { name: "Mo", commandId: "mo" } : {} },
-        withoutDirectory,
-      );
+    const bodies: Readonly<Record<string, unknown>> = {
+      "/d/v1/add_person": { name: "Mo", commandId: "mo" },
+      "/d/v1/list_people": {},
+      "/d/v1/preview_removal": { person: NOBODY },
+      "/d/v1/remove_person": { person: NOBODY, commandId: "mo" },
+    };
+    for (const [path, body] of Object.entries(bodies)) {
+      const answer = await call({ path, authorization: AS_OWNER, body }, withoutDirectory);
       expect(answer).toEqual({
         status: 409,
         body: { error: { code: "directory_missing", message: DIRECTORY_MISSING_NOTE } },

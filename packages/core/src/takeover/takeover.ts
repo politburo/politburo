@@ -27,15 +27,18 @@ const REASONS: Readonly<Record<Exclude<PersonSignIn, "signs_in">, ReassignReason
  * part 4): each topology in which no owner can still sign in, as the host's
  * identity says. A topology `to` owns already needs none, and costs the host
  * no question; in any other, the host is asked about each owner in the order
- * bound until one signs in. It reads each topology's bindings through `load`,
- * as a decision does, in a transaction of its own, so it changes nothing and
- * serves a preview as well as the takeover. Throws where the host cannot
- * tell, so nothing is judged on a guess.
+ * bound until one signs in. `removing`, where given, is a person a removal
+ * is about to mark removed, read as removed without asking, so a preview
+ * shows what the removal would move. It reads each topology's bindings
+ * through `load`, as a decision does, in a transaction of its own, so it
+ * changes nothing and serves a preview as well as the takeover. Throws where
+ * the host cannot tell, so nothing is judged on a guess.
  */
 export async function takeOversNeeded(
   host: Pick<Host, "storage" | "identity">,
-  to: string,
+  given: { readonly to: string; readonly removing?: string },
 ): Promise<readonly TakeOver[]> {
+  const { to, removing } = given;
   const owned = await host.storage.transaction(async (tx) => {
     const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
       RoleBindings.streamKind,
@@ -52,7 +55,7 @@ export async function takeOversNeeded(
   const needed: TakeOver[] = [];
   for (const { topology, owners } of owned) {
     if (owners.includes(to)) continue;
-    const lost = await firstLost(host, owners);
+    const lost = await firstLost(host, { owners, removing });
     if (lost !== undefined) needed.push({ topology, ...lost });
   }
   return needed;
@@ -62,11 +65,11 @@ export async function takeOversNeeded(
 // can; none while one can.
 async function firstLost(
   host: Pick<Host, "identity">,
-  owners: readonly string[],
+  given: { readonly owners: readonly string[]; readonly removing: string | undefined },
 ): Promise<{ readonly from: string; readonly reason: ReassignReason } | undefined> {
   let first: { readonly from: string; readonly reason: ReassignReason } | undefined;
-  for (const owner of owners) {
-    const answer = await host.identity.canSignIn(owner);
+  for (const owner of given.owners) {
+    const answer: PersonSignIn = owner === given.removing ? "removed" : await host.identity.canSignIn(owner);
     if (answer === "signs_in") return undefined;
     first ??= { from: owner, reason: REASONS[answer] };
   }
@@ -89,7 +92,7 @@ export async function takeOver(
 ): Promise<readonly TakeOver[]> {
   const { to, context } = given;
   const made: TakeOver[] = [];
-  for (const needed of await takeOversNeeded(host, to)) {
+  for (const needed of await takeOversNeeded(host, { to })) {
     const { topology, from, reason } = needed;
     const id = commandId(await sha256Hex(`ReassignRole:${topology}:${from}`));
     if (!id.ok) throw new Error(`A SHA-256 digest in hex did not parse as a command id: ${id.error.code}`);
