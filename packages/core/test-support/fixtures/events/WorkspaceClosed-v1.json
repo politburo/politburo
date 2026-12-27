@@ -1,0 +1,23 @@
+{
+  "type": "WorkspaceClosed",
+  "v": 1,
+  "stream": {
+    "kind": "workspace",
+    "id": "workspace"
+  },
+  "streamVersion": 1,
+  "sequence": 1,
+  "assertedBy": {
+    "kind": "person",
+    "id": "owner"
+  },
+  "occurredAt": 1798300000000,
+  "recordedAt": 1798300000000,
+  "commandId": "close",
+  "payload": {
+    "closedBy": {
+      "kind": "person",
+      "id": "owner"
+    }
+  }
+}

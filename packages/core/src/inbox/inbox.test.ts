@@ -1751,6 +1751,8 @@ describe("the directives a plan reads", () => {
           await tx.exec(`DROP TABLE ${table}`, []);
         // Step 23's table, the refusals told at a limit.
         await tx.exec("DROP TABLE send_limit_told", []);
+        // Step 24's table, whether the workspace is closed.
+        await tx.exec("DROP TABLE workspace_closed", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
@@ -1792,6 +1794,8 @@ describe("the directives a plan reads", () => {
           await tx.exec(`DROP TABLE ${table}`, []);
         // Step 23's table, the refusals told at a limit.
         await tx.exec("DROP TABLE send_limit_told", []);
+        // Step 24's table, whether the workspace is closed.
+        await tx.exec("DROP TABLE workspace_closed", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 15", []);
         await tx.exec("UPDATE projector_versions SET version = 4 WHERE projector = 'inbox'", []);
       }),
@@ -1843,6 +1847,8 @@ describe("the directives a plan reads", () => {
           await tx.exec(`DROP TABLE ${table}`, []);
         // Step 23's table, the refusals told at a limit.
         await tx.exec("DROP TABLE send_limit_told", []);
+        // Step 24's table, whether the workspace is closed.
+        await tx.exec("DROP TABLE workspace_closed", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),

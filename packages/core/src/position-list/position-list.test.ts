@@ -562,6 +562,8 @@ describe("rebuilding the position list", () => {
           await tx.exec(`DROP TABLE ${table}`, []);
         // Step 23's table, the refusals told at a limit.
         await tx.exec("DROP TABLE send_limit_told", []);
+        // Step 24's table, whether the workspace is closed.
+        await tx.exec("DROP TABLE workspace_closed", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
