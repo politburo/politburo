@@ -593,9 +593,12 @@ async function readReceivePage(
  * the rest waits.
  *
  * A session that loses its standing partway (a later session binds the
- * position) stops it as it stops a receive: the answer holds the notices
- * handed over before, with the cursor after the last, or 0 when none, and
- * `more` is true. The session learns it was replaced at its next call.
+ * position) stops it: the answer holds the notices given before the refused
+ * handover, those the session already had among them, with the cursor after
+ * the last, or 0 when none, and `more` is true. The session learns it was
+ * replaced at its next call. A receive ends otherwise: one refused before it
+ * recorded any handover is refused, since the stop is in hand and the caller
+ * is told it now, where a report-in's binding has already committed.
  *
  * With `returns` given, the mailbox's returns are read in the same
  * transaction, a page and a look at whether one more follows it, and listed
