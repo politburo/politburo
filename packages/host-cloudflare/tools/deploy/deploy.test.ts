@@ -1522,7 +1522,7 @@ describe("telling a person in a chat channel", () => {
     const result = await run({ args: ["deploy", "--name", "my-team"] });
     expect(result.calls.some((call) => call.args[2] === "TELL_WEBHOOK_URL")).toBe(false);
     expect(result.out.at(-1)).toBe(
-      "A person can be told in a chat channel of mail that waits with no session asking for it: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
+      "A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.",
     );
   });
 

@@ -95,6 +95,7 @@ export async function tellLapsed(
   const gathered = await host.storage.transaction((tx) => gather(tx, { position, now, passedOver }));
   if (gathered === undefined || gathered.told.length === 0) return { kind: "none" };
   const telling: Telling = {
+    kind: "lapse",
     topology: gathered.topology,
     positions: gathered.told,
     text: tellingText({ ...gathered, now }),
@@ -206,7 +207,7 @@ async function readMark(
 }
 
 // `tx` as a mark's reads are given it, which notes in `refused` each statement storage refused.
-function notingRefusals(tx: StorageTransaction, refused: { met: boolean }): StorageTransaction {
+export function notingRefusals(tx: StorageTransaction, refused: { met: boolean }): StorageTransaction {
   const noted = async <T>(call: () => Promise<T>): Promise<T> => {
     try {
       return await call();

@@ -560,6 +560,8 @@ describe("rebuilding the position list", () => {
         // Step 22's tables, the counts of sending.
         for (const table of ["send_counts", "send_not_taken", "index_versions"])
           await tx.exec(`DROP TABLE ${table}`, []);
+        // Step 23's table, the refusals told at a limit.
+        await tx.exec("DROP TABLE send_limit_told", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),

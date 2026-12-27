@@ -6,6 +6,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Notify } from "../notify/notify.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { tellLimitsReached } from "../send-limit-told/send-limit-told.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { tellLapsed } from "../tell-lapse/tell-lapse.ts";
 import { addDuration, type Instant } from "../time/time.ts";
@@ -41,11 +42,12 @@ import type { Wake } from "../wake/wake.ts";
  * the call it asks for at once after a full page nor any other before then
  * meets it again. It is given before the move, so a move that fails, or a
  * later throw that ends the run, loses none. The telling of people failing
- * is the `tell` mark's own failure, so a drain or a return after it still
- * runs when a channel is down, later by as long as the host waited; and a
- * `tell` run gives `passedOver`, as kind
- * `tell`, another position it gathered whose stream failed to read, each
- * position once a run, however many tellings and its own mark meet it. A throw
+ * is the telling's own mark's failure, `tell` or `limit_tell`, so a drain or
+ * a return after it still runs when a channel is down, later by as long as the host waited; and a
+ * `tell` run gives `passedOver`, as kind `tell`, another position it
+ * gathered whose stream failed to read, and a `limit_tell` run, as kind
+ * `limit_tell`, a recipient whose stream failed to read, each position once a
+ * run, however many tellings and its own mark meet it. A throw
  * from any other host part the work was given, storage refusing a
  * transaction or a statement, or notify or wake failing, is not the mark's
  * own and still ends the run, as a throw
@@ -67,13 +69,15 @@ export async function runDue(
     return;
   }
   await host.wake.callAt(addDuration(context.now, DUE_RETRY));
-  // Every telling of the run reads every `tell` mark, so a position that does not read would be given to
-  // `passedOver` by each, and once more by its own mark: it is given once a run.
-  const told = new Set<PositionId>();
+  // Every telling of the run reads every `tell` mark, and every sender's limit telling its recipients, so a
+  // position that does not read would be given to `passedOver` by each, and once more by its own mark: it is
+  // given once a run for each kind.
+  const told = new Set<string>();
   const once = (mark: PassedOver): void => {
-    if (mark.kind === "tell") {
-      if (told.has(mark.position)) return;
-      told.add(mark.position);
+    if (mark.kind === "tell" || mark.kind === "limit_tell") {
+      const seen = `${mark.kind} ${mark.position}`;
+      if (told.has(seen)) return;
+      told.add(seen);
     }
     passedOver(mark);
   };
@@ -171,6 +175,13 @@ async function run(
     case "session_returns":
       await returnReplacedSessionMail(host, { position: work.position, context });
       return;
+    case "limit_tell":
+      await tellLimitsReached(host, {
+        position: work.position,
+        context,
+        passedOver: ({ position, error }) => passedOver({ kind: "limit_tell", position, error }),
+      });
+      return;
     default:
       unreachable(work.kind);
   }
@@ -182,8 +193,8 @@ type HostFaults = { met: boolean };
 // The host as the work is given it, which notes in `seen` each failure of a
 // host part: a transaction refused or not committed, a statement refused,
 // notify or wake failing (an expiry asks wake itself). The telling of people
-// is given as it is: a telling the host cannot take is the `tell` mark's own
-// failure, so a channel that is down ends no run. A transaction whose own work threw is not the store's failure, so
+// is given as it is: a telling the host cannot take is its own mark's failure, `tell` or `limit_tell`,
+// so a channel that is down ends no run. A transaction whose own work threw is not the store's failure, so
 // a fault the work raises inside one stays the mark's own.
 function watched(
   host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
