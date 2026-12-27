@@ -507,10 +507,27 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    the same person and token, and refuses
                                    another name. Default: a new id, and a
                                    new person, each run.
+              --workspaces <n>     How many workspaces of their own they
+                                   may make, 0 to 100, kept for later:
+                                   only the deployment's owner can make
+                                   one yet. Default: 0.
+              --raise-limits yes|no
+                                   Whether a topology in a workspace they
+                                   made may raise the limits on sending,
+                                   kept for later too. Default: no.
+  person allow <person>
+            Set a person's allowance, as the deployment's owner: the
+            --workspaces and --raise-limits that person add takes, either
+            or both, changing only what it names. Kept for later, as
+            for person add. A yes taken back holds from the next plan or
+            apply in a workspace they made.
+              --command-id <id>    Run again with the same id, it changes
+                                   nothing more. Default: a new id.
   person list
-            List the deployment's people, and each workspace someone else
-            made, with the positions it heard from and the events it wrote
-            in a day.
+            List the deployment's people, with how many workspaces each
+            made and the allowance kept for later, and each workspace
+            someone else made, with the positions it heard from and the
+            events it wrote in a day.
   person remove <person>
             Remove a person from the deployment: show which topologies
             the deployment's owner would take over, where no owner who
