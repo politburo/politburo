@@ -77,7 +77,7 @@ export type ToldRefusal = {
 
 /**
  * What a person is told when a position's send is refused at a limit on
- * sending (#381, part 4): the first refusal for what each limit counts in a
+ * sending (#381, step 2): the first refusal for what each limit counts in a
  * day, gathered for one sender, and a line that names the sender, whom it
  * wrote to and the count. It names positions and person roles, never a
  * person, a message's body or a credential.

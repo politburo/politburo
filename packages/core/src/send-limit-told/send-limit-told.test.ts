@@ -19,7 +19,7 @@ import { keepLimitReached, LIMIT_LINE_NAMED, limitTellingText } from "./send-lim
 // refused, then the first refusal in a day for what the limit counts marks a
 // person to be told, the alarm's run tells the host once for the sender, and a
 // refusal under a day later, or a retry of a stored one, tells no one
-// (#381, part 4).
+// (#381, step 2).
 
 const ADA = { person: "ada-credential" } as const;
 const MINUTE = 60_000;
@@ -128,6 +128,10 @@ function fiftyToTheLead(): Promise<unknown> {
   );
 }
 
+function unexpected(mark: { readonly error: unknown }): never {
+  throw new Error("A mark was passed over", { cause: mark.error });
+}
+
 /** The alarm's call at `at`, as the host makes it. */
 async function alarm(at: number): Promise<void> {
   world.host.wake.fire(made(instant(at)));
@@ -135,9 +139,7 @@ async function alarm(at: number): Promise<void> {
     (core, host, context) =>
       core.runDue(host, {
         context,
-        passedOver: (mark) => {
-          throw new Error("A mark was passed over", { cause: mark.error });
-        },
+        passedOver: unexpected,
       }),
     at,
   );
@@ -454,6 +456,53 @@ describe("a telling the host refuses", () => {
     expect(untold).toMatchObject([{ told: 0 }]);
     expect(limitTellings()).toHaveLength(1);
     expect(await limitTellMark()).toEqual([]);
+  });
+});
+
+describe("a refusal kept anew while the host tells the last", () => {
+  it("is left untold, with its mark, and the next run tells it", async () => {
+    await fiftyToTheLead();
+    await send(worker, toPosition(lead), [REFUSED]);
+    const later = REFUSED + DAY;
+
+    world.host.wake.fire(made(instant(later)));
+    await world.core(
+      (core, host, context) =>
+        core.runDue(
+          {
+            ...host,
+            tellPeople: {
+              tell: async (telling) => {
+                const refused = await core.sendMessage(host, {
+                  command: {
+                    commandId: made(commandId("during-the-telling")),
+                    topology: TOPOLOGY,
+                    sender: { kind: "position", position: made(positionId(worker.position)), generation: 1 },
+                    to: toPosition(lead),
+                    kind: "inform",
+                    body: "the next turn",
+                  },
+                  context: { now: made(instant(later)), newId: () => "unused" },
+                });
+                expect(refused.ok).toBe(false);
+                await host.tellPeople.tell(telling);
+              },
+            },
+          },
+          { context, passedOver: unexpected },
+        ),
+      later,
+    );
+    const untold = await keptRows();
+    const mark = await limitTellMark();
+    await alarm(later + MINUTE);
+
+    expect(untold).toMatchObject([{ refused_at: later, told: 0 }]);
+    expect(mark).toMatchObject([{ stream_id: worker.position }]);
+    expect(limitTellings().map((telling) => telling.refusals.map((each) => each.refusedAt))).toEqual([
+      [REFUSED],
+      [later],
+    ]);
   });
 });
 

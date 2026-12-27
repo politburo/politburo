@@ -82,7 +82,7 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
    * Writes the rows of the core's write-side tables that a refusal makes, in
    * the command's transaction, before its outcome is stored: a refusal
    * appends no event, so a row that must follow from one, such as the mark
-   * that a limit on sending was first reached in a day (#381, part 4), is
+   * that a limit on sending was first reached in a day (#381, step 2), is
    * written here or nowhere. Called only for a refusal the decision returned,
    * never on a retry, which replays the stored outcome, so a row is written
    * once or not at all; a throw rolls back the whole command, refusal and
@@ -161,7 +161,9 @@ export interface Policy<Body extends EventBody = EventBody> {
  * Handles one command in one storage transaction: loads, decides, appends the
  * events and stores the outcome against the command id.
  *
- * - A domain error appends nothing. It is stored and returned.
+ * - A domain error appends nothing. It is stored and returned, after the
+ *   handler's `writeRefusalIndexes`, if it has one, writes in the same
+ *   transaction what the refusal makes; a throw there rolls the refusal back.
  * - A throw anywhere rolls the whole transaction back: no event and no
  *   outcome is kept, so the command can be sent again.
  * - A command id that already has an outcome appends nothing, and returns

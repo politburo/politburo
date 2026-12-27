@@ -15,7 +15,7 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // A person is told when a position's send is refused at a limit on sending,
-// once a day for each thing a limit counts (#381, part 4). The refusal keeps
+// once a day for each thing a limit counts (#381, step 2). The refusal keeps
 // its first moment of the day in `send_limit_told`, written beside its stored
 // outcome, and marks the sender's `limit_tell` due at once; the alarm's run
 // gathers every refusal of the sender not yet told and gives the host one
@@ -39,19 +39,29 @@ type Counted =
   | { readonly kind: "person_role"; readonly role: "owner" }
   | { readonly kind: "positions" };
 
+// Every limit and every kind of addressee, written over their unions, so a
+// limit added to the refusal must be named here before the code compiles,
+// and a refusal at it is kept, not refused by the row's parser.
+const LIMIT_NAMES: { readonly [Limit in SendLimitReached["limit"]]: Limit } = {
+  mail_not_taken: "mail_not_taken",
+  pair_per_hour: "pair_per_hour",
+  pair_per_day: "pair_per_day",
+  sender_per_minute: "sender_per_minute",
+  sender_per_hour: "sender_per_hour",
+  sender_per_day: "sender_per_day",
+};
+const ADDRESSEE_KINDS: { readonly [Kind in Counted["kind"]]: Kind } = {
+  position: "position",
+  person_role: "person_role",
+  positions: "positions",
+};
+
 const toldRow = z.strictObject({
   sender: storedPositionId,
-  addressee_kind: z.enum(["position", "person_role", "positions"]),
+  addressee_kind: z.enum(ADDRESSEE_KINDS),
   addressee: z.string(),
   refused_at: storedInstant,
-  limit_name: z.enum([
-    "mail_not_taken",
-    "pair_per_hour",
-    "pair_per_day",
-    "sender_per_minute",
-    "sender_per_hour",
-    "sender_per_day",
-  ]),
+  limit_name: z.enum(LIMIT_NAMES),
   bound: z.int().min(1),
   told: z.union([z.literal(0), z.literal(1)]),
 });

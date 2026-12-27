@@ -165,9 +165,12 @@ async function unreadable(position: string): Promise<void> {
   );
 }
 
-/** The lapse tellings taken, the only kind these tests make, narrowed so their positions read. */
+/** The tellings taken, each a lapse, the only kind these tests make, narrowed so their positions read. */
 function lapseTellings(): readonly LapseTelling[] {
-  return world.host.tellPeople.told.flatMap((telling) => (telling.kind === "lapse" ? [telling] : []));
+  return world.host.tellPeople.told.map((telling) => {
+    if (telling.kind !== "lapse") throw new Error(`A telling of kind ${telling.kind} was made`);
+    return telling;
+  });
 }
 
 function unexpected(mark: { readonly error: unknown }): never {

@@ -38,7 +38,7 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * where none is marked, and the run takes it away only once it finds no such
  * mail left. `limit_tell`: a position's send was refused at a limit on
  * sending, the first such refusal for what the limit counts in a day, and a
- * person is to be told, as `tellLimitsReached` does (#381, part 4); the
+ * person is to be told, as `tellLimitsReached` does (#381, step 2); the
  * refusal writes it, due at once, where none is marked, and the run takes it
  * away once it finds nothing of the sender's left untold.
  */

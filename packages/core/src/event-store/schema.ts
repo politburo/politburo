@@ -458,7 +458,7 @@ END`,
     name: "send_limit_told",
     statements: [
       // The first refusal at a limit on sending in a day, one row for each
-      // thing a limit counts (#381, part 4): a sender and a position or a
+      // thing a limit counts (#381, step 2): a sender and a position or a
       // person role it sent to, for the pair's limits, or a sender and
       // `positions`, with an empty addressee, for its own. A refusal under a
       // day after the row's writes nothing; one at a day or later writes the

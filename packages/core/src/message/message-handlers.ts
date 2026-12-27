@@ -121,7 +121,7 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     for (const position of recipientPositions(events)) await markUnasked(tx, { position, now: context.now });
     await countSending(tx, events);
   },
-  // A refusal at a limit keeps its first moment of the day, for a person to be told (#381, part 4).
+  // A refusal at a limit keeps its first moment of the day, for a person to be told (#381, step 2).
   async writeRefusalIndexes(tx, { context, error }) {
     if (error.code !== "send_limit_reached" || error.sender.kind === "person") return;
     await keepLimitReached(tx, { sender: error.sender.position, refusal: error, now: context.now });
