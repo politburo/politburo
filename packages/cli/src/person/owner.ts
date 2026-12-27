@@ -1,13 +1,26 @@
-import { commandId, ok, type Result, Secret, type TopologyName, topologyName } from "@politburo/core";
+import {
+  commandId,
+  ok,
+  PERSON_TOKEN_PREFIX,
+  type Result,
+  Secret,
+  type TopologyName,
+  topologyName,
+} from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, type UsageError, usage } from "../configuration/configuration.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 
 // What every command a person runs starts with: the server from the flags or
-// the environment, and the owner token, which the deployed host takes as
-// `Authorization: Owner <token>`. The token comes from the environment or
-// standard input, never an argument, which other processes can read, and it
-// is printed nowhere.
+// the environment, and the person's token, the deployment owner's or one the
+// deployment gave a person (#420). A token that begins as a person token does
+// is sent as `Authorization: Person <token>`, any other as `Owner <token>`,
+// which is all a host from before person tokens takes. An owner token made by
+// the host's README or the deploy command never begins so: one is hex and the
+// other base64url, and neither alphabet has a full stop. One the owner chose
+// may, and needs a host that takes person tokens. The token comes from
+// the environment or standard input, never an argument, which other processes
+// can read, and it is printed nowhere.
 
 /** The server a person's command calls, and the credential its calls carry. */
 export type Owner = { readonly server: Server; readonly credential: Credential };
@@ -16,8 +29,11 @@ export type Owner = { readonly server: Server; readonly credential: Credential }
 // else would make `fetch` refuse the header, which reads as a network failure.
 const TOKEN = /^[\x21-\x7e]+$/;
 
+/** What a person token begins with: its prefix and the full stop after it. */
+const PERSON_TOKEN_START = `${PERSON_TOKEN_PREFIX}.`;
+
 /**
- * The server, then the owner token from `POLITBURO_OWNER_TOKEN`, else
+ * The server, then the token from `POLITBURO_OWNER_TOKEN`, else
  * standard input, trimmed. Standard input that is a terminal is not read: a
  * person would have to end it by hand, and the token would show as typed.
  */
@@ -27,7 +43,7 @@ export async function openOwner(
 ): Promise<Result<Owner, UsageError>> {
   const server = serverFrom({ env: io.env, url: given.url, workspace: given.workspace });
   if (!server.ok) return server;
-  const missing = `No owner token: set ${ENV.ownerToken} or give the token on standard input.`;
+  const missing = `No token: set ${ENV.ownerToken} to the owner token or a person token, or give it on standard input.`;
   const set = io.env[ENV.ownerToken];
   if ((set === undefined || set === "") && io.stdinIsTerminal) return usage(missing);
   // Text that is not UTF-8 cannot be a token, and is read as none.
@@ -35,9 +51,12 @@ export async function openOwner(
   const token = new Secret(text.trim());
   if (token.reveal() === "") return usage(missing);
   if (!TOKEN.test(token.reveal())) {
-    return usage("The owner token holds a space or a character a header cannot carry: check what was given.");
+    return usage(
+      "The owner token or person token holds a space or a character a header cannot carry: check what was given.",
+    );
   }
-  return ok({ server: server.value, credential: { kind: "owner", token } });
+  const kind = token.reveal().startsWith(PERSON_TOKEN_START) ? "person" : "owner";
+  return ok({ server: server.value, credential: { kind, token } });
 }
 
 /** The topology a command names, from `--topology`, else `POLITBURO_TOPOLOGY`. */

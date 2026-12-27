@@ -1,11 +1,5 @@
-import { Secret } from "@politburo/core";
+import { PERSON_TOKEN_PREFIX, Secret } from "@politburo/core";
 import { DEPLOYMENT_SECRET_MIN_BYTES } from "../workspace-secrets/workspace-secrets.ts";
-
-/**
- * What a person token begins with, so it says what it is, as an invite does
- * (#420). An invite begins `pb` and a number, so the two never read as one.
- */
-export const PERSON_TOKEN_PREFIX = "pbp1";
 
 /** What a person token names: a person the directory holds, at one generation. */
 export type PersonTokenSubject = { readonly person: string; readonly generation: number };

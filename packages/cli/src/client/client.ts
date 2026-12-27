@@ -30,14 +30,16 @@ import type { Server } from "../configuration/configuration.ts";
 
 /**
  * The credential a call carries. A session's token and its listener's
- * mailbox token are both `Bearer`; a person's owner token is `Owner`, since
- * the HTTP boundary reads every bearer token as an agent's. Report-in takes
- * none: its code is in the body.
+ * mailbox token are both `Bearer`; the deployment's owner token is `Owner`,
+ * since the HTTP boundary reads every bearer token as an agent's, and a
+ * person token is `Person`, which `openOwner` tells from an owner token by its
+ * prefix. Report-in takes none: its code is in the body.
  */
 export type Credential =
   | { readonly kind: "none" }
   | { readonly kind: "bearer"; readonly token: Secret<string> }
-  | { readonly kind: "owner"; readonly token: Secret<string> };
+  | { readonly kind: "owner"; readonly token: Secret<string> }
+  | { readonly kind: "person"; readonly token: Secret<string> };
 
 /**
  * How a call ended.
@@ -144,9 +146,11 @@ export async function call<T>(request: {
   };
   if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
   if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;
+  if (credential.kind === "person") headers.authorization = `Person ${credential.token.reveal()}`;
   // A session's own web address, in a header a server from before #309 passes over, as it would a new field it
   // refused; a person's call carries none, since it is no session's.
-  if (server.link !== undefined && credential.kind !== "owner") headers[SESSION_LINK_HEADER] = server.link;
+  const byPerson = credential.kind === "owner" || credential.kind === "person";
+  if (server.link !== undefined && !byPerson) headers[SESSION_LINK_HEADER] = server.link;
   let response: Response;
   let text: string;
   try {

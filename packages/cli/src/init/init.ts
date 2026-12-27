@@ -1226,7 +1226,7 @@ function rulesWritten(given: {
       ? ""
       : ` Its allow rules for ${BARE_CLI} ${verb(bareRules)} ${rules.length === 0 ? `a session's commands, each run as ${BARE_CLI} <command>, ${unjudged}` : `the same commands run as ${BARE_CLI} <command>`}. These name no version: they trust whatever ${BARE_CLI} comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one.`;
   const never = `${person.slice(0, -1).join(", ")} and ${person.at(-1) ?? ""}`;
-  return `${installed}${plain} A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: ${never}.`;
+  return `${installed}${plain} A session's commands can act as a person where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: ${never}.`;
 }
 
 /** What an ending that writes no rules says: that --hooks-only writes none, or how to have them, and that rules an earlier init wrote are still there. */

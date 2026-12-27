@@ -66,7 +66,7 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
     return failUsage(io, {
       json,
       message:
-        "Standard input carries the owner token when POLITBURO_OWNER_TOKEN is unset: give the body by --body or --body-file.",
+        "Standard input carries the owner token or person token when POLITBURO_OWNER_TOKEN is unset: give the body by --body or --body-file.",
     });
   }
   if (given === 0 && io.stdinIsTerminal) {
