@@ -6,7 +6,6 @@
     "useIgnoreFile": true
   },
   "files": {
-    "maxSize": 4194304,
     "includes": ["**", "!**/pnpm-lock.yaml", "!packages/core/test-support/fixtures/events"]
   },
   "formatter": {

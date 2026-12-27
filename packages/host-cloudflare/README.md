@@ -1,6 +1,6 @@
 # @politburo/host-cloudflare
 
-The Cloudflare host for Politburo: a Worker that routes each request to its workspace, and one Durable Object per workspace with its built-in SQLite. The design is in [docs/design.md](../../docs/design.md), under "Runtime and deployment".
+The Cloudflare host for Politburo: a Worker that routes each request to its workspace, and one Durable Object per workspace with its built-in SQLite. The design is in [docs/design/runtime-and-deployment.md](../../docs/design/runtime-and-deployment.md), under "Runtime and deployment".
 
 - `src/` is the Worker. Its tests run in Cloudflare's Workers runtime, locally, with no account.
 - `wrangler.jsonc` is the Worker as the tests run it. It holds no detail of any deployment.
@@ -34,7 +34,7 @@ pnpm --dir packages/host-cloudflare run deploy-worker ~/politburo-deploy/politbu
 
 This is `wrangler deploy src/index.ts --config <file>`: the script names the Worker's entry point, so the file needs no `main` and can sit anywhere. Give the file's path absolute (a `~/` path is, once the shell expands it): the script runs in the package's folder, so a relative path is read from there, not from where you typed it. Anything after the file is passed to Wrangler. Add `--dry-run` to build the Worker and list its bindings without an account or an upload. Use `pnpm run deploy-worker`, not `pnpm deploy`, which is a pnpm command of its own.
 
-A deployment goes forward only: once a release that adds a schema step or a new version of an event has run, an earlier release cannot open what it wrote, so fix a fault after a deploy by deploying a fix, never by deploying an earlier release again. The same holds for a Durable Object's migrations: once `v2` has run, never deploy the deployment again from a file without it, since Wrangler, finding the deployed Worker's last migration missing from the file, warns and sends every migration the file has again from that one (read in Wrangler's source, not run). The design's [rule for deploying](../../docs/design.md#deploying-the-cloudflare-host) says why, and its Decisions table dates it (24 Dec 2026, the owners' ruling on #259).
+A deployment goes forward only: once a release that adds a schema step or a new version of an event has run, an earlier release cannot open what it wrote, so fix a fault after a deploy by deploying a fix, never by deploying an earlier release again. The same holds for a Durable Object's migrations: once `v2` has run, never deploy the deployment again from a file without it, since Wrangler, finding the deployed Worker's last migration missing from the file, warns and sends every migration the file has again from that one (read in Wrangler's source, not run). The design's [rule for deploying](../../docs/design/runtime-and-deployment.md#deploying-the-cloudflare-host) says why, and its Decisions table dates it (24 Dec 2026, the owners' ruling on #259).
 
 ### 3. Set the secrets
 

@@ -5,7 +5,7 @@
     // "webworker" is where TypeScript ships the types for fetch, Request,
     // Response and WebCrypto without the DOM. It also declares worker-only
     // globals (self, navigator, timers and more), which lint bans in the core.
-    // See "Cloudflare first, portable by construction" in docs/design.md.
+    // See "Cloudflare first, portable by construction" in docs/design/runtime-and-deployment.md.
     "lib": ["es2024", "webworker"],
     "types": []
   },
