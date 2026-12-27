@@ -653,8 +653,10 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
 send, which may then send the message twice, apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
-applied, and person add, which adds a second person unless run again with
-the same name and the --command-id its failure names). 4 also ends every
+applied, person add, which adds a second person unless run again with
+the same name and the --command-id its failure names, and person renew,
+which renews again, ending the token the first run made, unless run again
+with the --command-id its failure names). 4 also ends every
 command that calls the server when a call that succeeded could not be
 written to standard output, and standard error then says what the call
 did, and what running it again does where that matters; issue-code has

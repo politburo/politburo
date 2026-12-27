@@ -70,13 +70,13 @@ export {
   previewRemovalRequest,
   type RemovalAnswer,
   type RemovePersonRequest,
+  type RenewPersonRequest,
   removalAnswer,
   removePersonRequest,
-  type TakeOverAnswer,
-  type WorkspaceTakeOversAnswer,
-  type RenewPersonRequest,
   renewedPersonAnswer,
   renewPersonRequest,
+  type TakeOverAnswer,
+  type WorkspaceTakeOversAnswer,
   type WorkspaceUsageAnswer,
 } from "./deployment-people/deployment-people.ts";
 export {

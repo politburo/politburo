@@ -126,7 +126,7 @@ describe("the deployment's directory", () => {
     );
   });
 
-  it("marks a person removed, keeping their generation and name, the same when asked again, and nobody for an id it never gave", async () => {
+  it("marks a person removed and raises their generation once, keeping their name, the same when asked again, and nobody for an id it never gave", async () => {
     const stub = newDirectory();
     const ada = await stub.addPerson({ name: "Ada", workspaces: 0 });
     const ben = await stub.addPerson({ name: "Ben", workspaces: 0 });
@@ -136,7 +136,8 @@ describe("the deployment's directory", () => {
     expect(await stub.removePerson("p-never-given")).toBeUndefined();
     await evictDurableObject(stub);
 
-    expect(await stub.person(ada.id)).toEqual({ generation: 1, removed: true });
+    // Raised once: the removal sent again changes nothing, so a token is never signed at a generation it skipped.
+    expect(await stub.person(ada.id)).toEqual({ generation: 2, removed: true });
     expect(await stub.person(ben.id)).toEqual({ generation: 1, removed: false });
     expect(await sql(stub, "SELECT count(*) AS n FROM people")).toEqual([{ n: 2 }]);
   });

@@ -230,15 +230,28 @@ async function renewPerson(io: PrintingIo, args: readonly string[]): Promise<Exi
     io.sleep,
   );
   if (result.kind !== "ok") {
-    return failCall(io, { json, failure: result, caller: "person", sentences: PEOPLE_SENTENCES });
+    return failCall(io, {
+      json,
+      failure: result,
+      caller: "person",
+      sentences: PEOPLE_SENTENCES,
+      // A plain run again renews once more: the owner who stops here may have
+      // ended the person's token without knowing, so it names the id that
+      // gives back the token a lost renewal made.
+      sameId: {
+        commandId,
+        sentence: `The token may have been renewed, which ends every earlier one of theirs: run politburo person renew --command-id ${commandId} ${request.data.person} to see the new one if it was, since a run without it renews again.`,
+      },
+    });
   }
   const renewal = result.value;
-  // Run in the owner's shell, where POLITBURO_URL may name another server, so
-  // it names the one this run reached where it was given one.
+  // Run in the owner's shell, where POLITBURO_WORKSPACE and POLITBURO_URL may
+  // name others, so it names the workspace this run used and, where it was
+  // given one, the server it reached, as person add's command does.
   const url = values.url === undefined ? "" : ` --url ${shellWord(server.base)}`;
-  const again = `${io.cli} person renew --command-id ${shellWord(commandId)}${url} ${renewal.person}`;
+  const again = `${io.cli} person renew --command-id ${shellWord(commandId)} --workspace ${shellWord(server.workspace)}${url} ${renewal.person}`;
   const line = json
-    ? `${visibleJson({ ...renewal, token: renewal.token.reveal(), server: server.base, workspace: server.workspace })}\n`
+    ? `${visibleJson({ ...renewal, token: renewal.token.reveal(), server: server.base, workspace: server.workspace, commandId })}\n`
     : renewedText({ person: renewal, server, again });
   const written = await io.print(line);
   if (written !== "written") {
