@@ -1263,7 +1263,7 @@ describe("apply", () => {
       'politburo: refused: topology_invalid {"issues":[{"code":"key_unknown","path":["limits","pair_per_hr"]}]}',
     );
     expect(second).toContain(
-      "A key_unknown at a path below limits, with no key_missing at that limits and role, names a limit the server does not take: check its spelling, which is one of pair_per_hour, pair_per_day, sender_per_hour, sender_per_day and mail_not_taken.",
+      `A key_unknown at a path below limits, with no key_missing at that limits and role, names a limit the server does not take: check its spelling, which is one of pair_per_hour, pair_per_day, sender_per_hour, sender_per_day and mail_not_taken.`,
     );
   });
 
@@ -1462,6 +1462,23 @@ describe("plan", () => {
         "Positions of that version:",
       ].join("\n"),
     );
+  });
+
+  it("names a change to the send limits alone, so a file that changes only its limits is never shown as no change", async () => {
+    await applied();
+    const limited = file("limits.yaml", `${YAML_TEAM}limits: { pair_per_hour: 60 }\n`);
+
+    const planned = await cli(["plan", limited]);
+    const apply = await cli(["apply", limited, "--base-version", "1"]);
+    const again = await cli(["plan", limited]);
+
+    expect(planned.exit).toBe(EXIT.ok);
+    expect(planned.stdout).toContain(
+      ["Changes:", "  the send limits change: taken", "An apply over version 1 takes every change.", ""].join("\n"),
+    );
+    expect(planned.stdout).not.toContain("No change.");
+    expect([apply.exit, apply.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain("over version 2.\nNo change.\n");
   });
 
   it("names each directive no grant in the file covers by message, positions and time, never its body", async () => {

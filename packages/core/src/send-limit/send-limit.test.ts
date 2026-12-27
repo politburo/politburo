@@ -4,6 +4,8 @@ import { made } from "../../test-support/topology/topology-world.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type Instant, instant } from "../time/time.ts";
+import type { NormalisedTopology } from "../topology-document/topology-document.ts";
+import { parseTeamPath, type TeamPath } from "../topology-document/topology-names.ts";
 import {
   type Counted,
   type Directing,
@@ -11,6 +13,7 @@ import {
   LIMIT_DAY,
   LIMIT_HOUR,
   LIMIT_MINUTE,
+  limitsFor,
   type RecipientCounts,
   SEND_LIMITS,
   type SendLimits,
@@ -335,6 +338,22 @@ describe("a send to the owners", () => {
     const deliveries = [...sends(31, MINUTE / 2), ...sends(310, 30 * MINUTE), { at: t(NOW - 2 * HOUR), count: 3_800 }];
     expect(judged({ recipients: [toOwners([])], deliveries }).ok).toBe(true);
     expect(judged({ recipients: [toPosition(worker, {})], deliveries }).ok).toBe(false);
+  });
+
+  it("is not refused under a sender_per_hour a topology sets, which refuses the same sender's next send to a position", () => {
+    const limits = { ...SEND_LIMITS, senderPerHour: 2 };
+    const deliveries = sends(2, 30 * MINUTE);
+    expect(judged({ recipients: [toOwners([])], deliveries, limits }).ok).toBe(true);
+    const refused = judged({ recipients: [toPosition(worker, {})], deliveries, limits });
+    expect(refused.ok || refused.error).toMatchObject({ limit: "sender_per_hour", bound: 2 });
+  });
+
+  it("is not refused under a sender_per_day a topology sets, which refuses the same sender's next send to a position", () => {
+    const limits = { ...SEND_LIMITS, senderPerDay: 2 };
+    const deliveries = [{ at: t(NOW - 5 * HOUR), count: 2 }];
+    expect(judged({ recipients: [toOwners([])], deliveries, limits }).ok).toBe(true);
+    const refused = judged({ recipients: [toPosition(worker, {})], deliveries, limits });
+    expect(refused.ok || refused.error).toMatchObject({ limit: "sender_per_day", bound: 2 });
   });
 
   it("keeps its own pair's 120 an hour and 2,500 a day, counting the session's sends alone", () => {
@@ -770,5 +789,86 @@ describe("the judge against a plain list of every send", () => {
       }),
       { numRuns: 300 },
     );
+  });
+});
+
+describe("the limits a topology sets", () => {
+  const team = (path: string): TeamPath => made(parseTeamPath(path));
+  const document = (
+    given: Pick<NormalisedTopology, "limits" | "teamLimits">,
+  ): Pick<NormalisedTopology, "limits" | "teamLimits"> => given;
+
+  it("are the defaults for a document that sets none", () => {
+    expect(limitsFor(document({}), team("a"))).toEqual(SEND_LIMITS);
+  });
+
+  it("take the top level's for a team that sets none, and the defaults for what the top level leaves", () => {
+    expect(limitsFor(document({ limits: { pair_per_hour: 10 } }), team("a/b"))).toEqual({
+      ...SEND_LIMITS,
+      pairPerHour: 10,
+    });
+  });
+
+  it("take the nearest setting of each limit, the team's own before each team above and the top level", () => {
+    const limits = limitsFor(
+      document({
+        limits: { pair_per_hour: 10, pair_per_day: 20, sender_per_hour: 30 },
+        teamLimits: [
+          { team: team("a"), limits: { pair_per_day: 21, sender_per_day: 41 } },
+          { team: team("a/b"), limits: { sender_per_day: 42 } },
+        ],
+      }),
+      team("a/b"),
+    );
+    expect(limits).toEqual({ ...SEND_LIMITS, pairPerHour: 10, pairPerDay: 21, senderPerHour: 30, senderPerDay: 42 });
+  });
+
+  it("match a team by whole names, so a team's limits reach neither a team that only begins as it does nor one above it", () => {
+    const given = document({ teamLimits: [{ team: team("a/b"), limits: { mail_not_taken: 5 } }] });
+    expect(limitsFor(given, team("a/bc")).mailNotTaken).toBe(SEND_LIMITS.mailNotTaken);
+    expect(limitsFor(given, team("a")).mailNotTaken).toBe(SEND_LIMITS.mailNotTaken);
+    expect(limitsFor(given, team("a/b/c")).mailNotTaken).toBe(5);
+  });
+
+  it("read none as no bound, nearer than a number set above it", () => {
+    const limits = limitsFor(
+      document({
+        limits: { mail_not_taken: 5 },
+        teamLimits: [{ team: team("a"), limits: { mail_not_taken: "none" } }],
+      }),
+      team("a"),
+    );
+    expect(limits.mailNotTaken).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it("set every limit by its own name", () => {
+    const limits = limitsFor(
+      document({
+        limits: { pair_per_hour: 1, pair_per_day: 2, sender_per_hour: 3, sender_per_day: 4, mail_not_taken: 5 },
+      }),
+      team("a"),
+    );
+    expect(limits).toEqual({
+      senderPerMinute: SEND_LIMITS.senderPerMinute,
+      pairPerHour: 1,
+      pairPerDay: 2,
+      senderPerHour: 3,
+      senderPerDay: 4,
+      mailNotTaken: 5,
+    });
+  });
+
+  it("let a send through at a bound of none, however much is counted", () => {
+    const limits = { ...SEND_LIMITS, mailNotTaken: Number.POSITIVE_INFINITY };
+    const judged = judgeSend({
+      kind: "inform",
+      recipients: [
+        { kind: "position", position: lead, directing: "not_one_way", notTaken: 1_000_000, sent: [], received: [] },
+      ],
+      deliveries: [],
+      at: t(NOW),
+      limits,
+    });
+    expect(judged.ok).toBe(true);
   });
 });

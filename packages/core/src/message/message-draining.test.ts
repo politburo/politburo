@@ -39,14 +39,20 @@ const BUILD = made(topologyName("build"));
  * directs its two devs. A dev may message its team: its lead and its peer,
  * but not the lead of `payments`, which a dev's grants do not reach.
  */
-function document(devs: number) {
+function document(devs: number, cardsLimits?: object) {
   const normalised = normaliseTopology({
     topology: "build",
     roles: { dev: { grants: [{ may: "message", over: "team" }] } },
     teams: {
       payments: {
         lead: { role: "lead" },
-        teams: { cards: { lead: { role: "lead" }, dev: { role: "dev", count: devs } } },
+        teams: {
+          cards: {
+            ...(cardsLimits === undefined ? {} : { limits: cardsLimits }),
+            lead: { role: "lead" },
+            dev: { role: "dev", count: devs },
+          },
+        },
       },
     },
   });
@@ -77,8 +83,8 @@ function entry(key: PositionKey): { readonly key: PositionKey; readonly id: Posi
 
 const keyed = (key: string): PositionKey => made(parsePositionKey(key));
 
-function applied(version: 1 | 2): TopologyApplied {
-  const at = document(version === 1 ? 2 : 1);
+function applied(version: 1 | 2, cardsLimits?: object): TopologyApplied {
+  const at = document(version === 1 ? 2 : 1, cardsLimits);
   const keys = at.positions.map((each) => each.key);
   return {
     type: "TopologyApplied",
@@ -134,10 +140,9 @@ function onPosition(position: PositionId, type: string, payload: NewEvent["paylo
   };
 }
 
-let world: MessageWorld;
-beforeEach(async () => {
-  world = messageWorld();
-  await world.given(
+/** The events each test is given, the apply of version 2 as `second` gives it. */
+function givens(second: TopologyApplied = applied(2)): readonly NewEvent[] {
+  return [
     applied(1),
     ...Object.keys(IDS).map(created),
     firstOwnerBound("ada"),
@@ -145,7 +150,7 @@ beforeEach(async () => {
     bound(CARDS_LEAD, 1),
     bound(PEER, 1),
     bound(DRAINING, 1),
-    applied(2),
+    second,
     onPosition(PAYMENTS_LEAD, "PositionVersionApplied", { topologyVersion: 2 }),
     onPosition(CARDS_LEAD, "PositionVersionApplied", { topologyVersion: 2 }),
     onPosition(PEER, "PositionVersionApplied", { topologyVersion: 2 }),
@@ -168,7 +173,13 @@ beforeEach(async () => {
     },
     firstOwnerBound("grace", "prod"),
     bound(ELSEWHERE, 1),
-  );
+  ];
+}
+
+let world: MessageWorld;
+beforeEach(async () => {
+  world = messageWorld();
+  await world.given(...givens());
 });
 afterEach(() => world.dispose());
 
@@ -227,6 +238,28 @@ describe("a send to a draining position", () => {
     expect(world.notices()).toEqual([DRAINING]);
   });
 
+  it("holds its sender to the sender's own limits, of the current version, and not the drained version's (#381, step 3)", async () => {
+    // Version 2, which drains the second dev, also holds the team cards to one send an hour from each
+    // sender. The lead's send to the draining dev is judged at version 1, which set no limits, and its
+    // sender is still held to version 2's: one send to a live peer, and the next to the dev is refused.
+    const limited = messageWorld();
+    try {
+      await limited.given(...givens(applied(2, { sender_per_hour: 1 })));
+      expect((await limited.send(send(CARDS_LEAD, PEER, "direct"), sendingAt(5_000, "first"))).ok).toBe(true);
+      const result = await limited.send(
+        send(CARDS_LEAD, DRAINING, "inform", { commandId: command("send-again") }),
+        sendingAt(6_000, "second"),
+      );
+      expect(!result.ok && result.error).toMatchObject({
+        code: "send_limit_reached",
+        limit: "sender_per_hour",
+        bound: 1,
+      });
+    } finally {
+      limited.dispose();
+    }
+  });
+
   it("goes through from a supervisor informing it", async () => {
     const result = await world.send(send(CARDS_LEAD, DRAINING, "inform"), sendingAt(5_000));
 
@@ -283,6 +316,23 @@ describe("a send from a draining position", () => {
       },
     });
     expect(world.notices()).toEqual([CARDS_LEAD]);
+  });
+
+  it("is held to the limits of the version it drains from, and not the current version's (#381, step 3)", async () => {
+    // Version 2, which drains the second dev, holds the team cards to one send an hour from each sender.
+    // The dev drains from version 1, which set no limits, so its second send in the hour still goes through.
+    const limited = messageWorld();
+    try {
+      await limited.given(...givens(applied(2, { sender_per_hour: 1 })));
+      expect((await limited.send(send(DRAINING, CARDS_LEAD, "inform"), sendingAt(5_000, "first"))).ok).toBe(true);
+      const result = await limited.send(
+        send(DRAINING, CARDS_LEAD, "inform", { commandId: command("send-again") }),
+        sendingAt(6_000, "second"),
+      );
+      expect(result.ok).toBe(true);
+    } finally {
+      limited.dispose();
+    }
   });
 
   it("goes through informing the owners", async () => {

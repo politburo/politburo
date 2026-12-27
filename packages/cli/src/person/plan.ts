@@ -94,6 +94,7 @@ const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["chang
   teams: "the teams change",
   memberships: "the roles held in a team change",
   roles: "the roles or their grants change",
+  limits: "the send limits change",
 };
 
 type ListedChange = TopologyPlanAnswer["changes"][number];

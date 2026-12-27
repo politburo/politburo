@@ -7,6 +7,8 @@ import {
   DRAIN_LEFT_HEADER,
   DRAIN_READS,
   DRAIN_TOLD,
+  LIMITS_HEADER,
+  LIMITS_READS,
   NAMES_HEADER,
   NAMES_READS,
   type OperationName,
@@ -138,6 +140,7 @@ export async function call<T>(request: {
     [RETURNS_HEADER]: RETURNS_READS,
     [NAMES_HEADER]: NAMES_READS,
     [SESSIONS_HEADER]: SESSIONS_READS,
+    [LIMITS_HEADER]: LIMITS_READS,
   };
   if (credential.kind === "bearer") headers.authorization = `Bearer ${credential.token.reveal()}`;
   if (credential.kind === "owner") headers.authorization = `Owner ${credential.token.reveal()}`;

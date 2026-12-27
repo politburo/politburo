@@ -479,7 +479,8 @@ export type ReapplyDetail = RefusedChange | RemovalRefusedBefore | CharterSource
 
 /**
  * One change a document makes to the version applied, as a plan lists it: a
- * key added or removed, a kept key's role changed, or a charter's source.
+ * key added or removed, a kept key's role changed, a charter's source, or
+ * the send limits.
  * Whether a re-apply takes it is {@link reapplyRefusal}'s to say, from what
  * each removed key's position holds.
  */
@@ -487,7 +488,15 @@ export type TopologyChange =
   | { readonly change: "position_added"; readonly key: PositionKey }
   | PositionRemoved
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
-  | CharterSourceChange;
+  | CharterSourceChange
+  /**
+   * The send limits differ, at the top or in a team (#381, step 3). No
+   * charter is made from them, so an apply whose only change this is drains
+   * no one and tells no session its charter changed. A plan lists it only
+   * to a client that reads it, so a released CLI, up to 0.19.0, still
+   * shows a file that changes only its limits as no change.
+   */
+  | { readonly change: "limits" };
 
 /** One fault of a document by its code alone. */
 export type IssueCode = { readonly code: TopologyIssueCode };
@@ -1001,8 +1010,8 @@ export class Topology {
 /**
  * Every change re-applying `after` over `before` makes, in one order: keys
  * added, in key order; then keys removed and keys kept with another role,
- * together in key order; then the teams, the memberships and the roles, each
- * named once if it differs. The charter of a membership is made from the
+ * together in key order; then the teams, the memberships, the roles and the
+ * send limits, each named once if it differs. The charter of a membership is made from the
  * grant set and the roles held in teams, and the grant set from the teams,
  * the roles and the roles held, so a document whose only changes are keys
  * added keeps every charter but for its version. Both documents are
@@ -1030,6 +1039,11 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
   // a refusal named before #207 took both; no refusal names either since.
   if (memberships(before) !== memberships(after)) changes.push({ change: "memberships" });
   if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) changes.push({ change: "roles" });
+  // Both normalised, so absent and in one order: a set of limits moved from a
+  // team to the top, or the reverse, is a change, as the send reads it otherwise.
+  const limitsOf = (document: NormalisedTopology): string =>
+    JSON.stringify([document.limits ?? null, document.teamLimits ?? null]);
+  if (limitsOf(before) !== limitsOf(after)) changes.push({ change: "limits" });
   return changes;
 }
 
@@ -1057,6 +1071,7 @@ export function reapplyRefusal(change: TopologyChange, holds: AddedBackHolds): R
     case "teams":
     case "memberships":
     case "roles":
+    case "limits":
       return undefined;
     default:
       return unreachable(change);
