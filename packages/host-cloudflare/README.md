@@ -7,7 +7,9 @@ The Cloudflare host for Politburo: a Worker that routes each request to its work
 - `wrangler.deploy.example.jsonc` is an example of a deployment's own configuration, which lives outside this repository.
 - `tools/smoke/` is the smoke run: the minimum version end to end over HTTP against a running Worker.
 
-## Deploying
+## Deploying from a checkout
+
+A server of your own is one command, from the published package: `npx @politburo/host-cloudflare@<version> deploy --name <worker>` keeps the deployment's settings, deploys the Worker and sets both of its secrets. [Your own Politburo](../../docs/your-own.md) walks through it, and [the package's readme](tools/build/package-readme.md) has its options. This section is the way from a checkout of this repository, for someone who changes the host and deploys what they changed; the smoke run below needs a checkout either way.
 
 A deployment needs a Cloudflare account and a credential for it that Wrangler can use: `wrangler login`, or an API token in `CLOUDFLARE_API_TOKEN` (with `CLOUDFLARE_ACCOUNT_ID` when the token reaches more than one account). Wrangler is a development dependency of this package, pinned, so `pnpm install --frozen-lockfile` at the root installs it. Every command below runs from the root of a checkout.
 

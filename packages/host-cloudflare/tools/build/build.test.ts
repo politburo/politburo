@@ -1,11 +1,22 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
+import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
 import {
   BUILT_COMMAND,
   BUILT_NOTICES,
@@ -311,6 +322,26 @@ describe("the built Worker", () => {
     expect(printed).toMatch(/env\.DIRECTORY \(DirectoryObject\)\s+Durable Object/);
     // Uploaded as it is: Wrangler bundles nothing again, so the bytes are the package's.
     expect(readFileSync(join(dryOut, "worker.js"))).toEqual(readFileSync(join(out, BUILT_WORKER)));
+  }, 60_000);
+
+  it("runs docs/your-own.md's dry run as the page shows it, as installed beside the Wrangler it pins", async () => {
+    // As npm installs it: the package as built, with its one dependency in its own node_modules, found from there.
+    const installed = join(scratch, "installed");
+    cpSync(out, installed, { recursive: true });
+    mkdirSync(join(installed, "node_modules"));
+    symlinkSync(realpathSync(join(PACKAGE, "node_modules", "wrangler")), join(installed, "node_modules", "wrangler"));
+    const dry = pageDeploys().filter(({ args }) => args.includes("--dry-run"));
+    expect(dry.map(({ shown }) => shown !== undefined)).toEqual([true]);
+    const [{ args, shown } = { args: [] }] = dry;
+
+    const ran = await run(process.execPath, [join(installed, BUILT_COMMAND), ...args], {
+      cwd: scratch,
+      env: { PATH: process.env.PATH ?? "", HOME: home, WRANGLER_SEND_METRICS: "false", CI: "true" },
+    });
+
+    // The page names the version it pins, this test the one it built.
+    expect(ran.stdout.split(VERSION).join(pageVersion())).toBe(`${(shown ?? []).join("\n")}\n`);
+    expect(existsSync(join(home, ".config", "politburo"))).toBe(false);
   }, 60_000);
 
   // The smoke run's own test says why its last step cannot pass on the local server.

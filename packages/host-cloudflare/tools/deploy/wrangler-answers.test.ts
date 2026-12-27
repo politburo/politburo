@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
 import { deploy } from "./deploy.ts";
 import { runWrangler } from "./run-wrangler.ts";
 
@@ -54,6 +55,10 @@ function platform({ worker, secrets }: { readonly worker: "none" | "exists"; rea
     if (at === "PATCH /workers/scripts/my-team/script-settings" && worker === "exists") return ok({});
     if (at === "GET /workers/workers/my-team") return ok({ subdomain: { enabled: false, previews_enabled: false } });
     if (at === "POST /workers/scripts/my-team/subdomain") return ok({ enabled: true, previews_enabled: true });
+    // A custom domain: Wrangler asks what would change, then puts the domain. Its first run adds one domain.
+    if (at === "POST /workers/scripts/my-team/domains/changeset")
+      return ok({ added: [{ hostname: "politburo.example.com" }], removed: [], updated: [], conflicting: [] });
+    if (at === "PUT /workers/scripts/my-team/domains/records") return ok([]);
     return undefined;
   };
 }
@@ -166,7 +171,7 @@ async function deployAgainst(
       fetch: async () => new Response(null, { status: 404 }),
       randomBytes: (count) => Uint8Array.from({ length: count }, () => (byte++ * 37 + 11) % 256),
     });
-    return { code, out, err, asked, put, proxied, said };
+    return { code, out, err, asked, put, proxied, said, home: join(root, "config", "politburo") };
   } finally {
     api.close();
     proxy.close();
@@ -307,6 +312,40 @@ describe("the pinned Wrangler's own answers, read by the deploy command", () => 
     },
     WRANGLER_TIMEOUT_MS,
   );
+});
+
+describe("docs/your-own.md's deploy, run with the pinned Wrangler", () => {
+  const deploys = pageDeploys().filter(({ args }) => !args.includes("--dry-run"));
+
+  it("shows a first deploy with a domain and one without, each with what it printed", () => {
+    expect(deploys.map(({ args, shown }) => [args.includes("--domain"), shown !== undefined])).toEqual([
+      [true, true],
+      [false, true],
+    ]);
+  });
+
+  for (const { args, shown } of deploys) {
+    it(
+      `prints what the page shows for \`deploy ${args.slice(1).join(" ")}\``,
+      async () => {
+        const answer = platform({ worker: "none", secrets: [] });
+        const result = await deployAgainst(args, answer);
+        expect(result.code, [...result.err, ...result.said].join("\n")).toBe(0);
+        expect(result.proxied).toEqual([]);
+        expect(result.asked.every((asked) => answer(...split(asked)))).toBe(true);
+        // The page's reader keeps the deployment under ~/.config, and runs the version the page names.
+        const printed = result.out.map((line) =>
+          line
+            .split(result.home)
+            .join("/home/you/.config/politburo")
+            .split("@politburo/host-cloudflare 1.2.0")
+            .join(`@politburo/host-cloudflare ${pageVersion()}`),
+        );
+        expect(printed).toEqual(shown);
+      },
+      WRANGLER_TIMEOUT_MS,
+    );
+  }
 });
 
 function split(asked: string): [string, string] {
