@@ -9,9 +9,10 @@ import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import type { Telling, ToldPosition } from "../tell-people/tell-people.ts";
+import type { Telling, ToldPosition, ToldWake } from "../tell-people/tell-people.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
 
 // Telling a person that sessions stopped asking for their mail (#14, step 2,
 // change 4). A recorded `PositionAskLapsed` marks its position `tell`, due
@@ -238,6 +239,7 @@ function toldAs(seen: {
   const { lastAskedAt } = listeningOf({ generation, heard, now });
   // The link is the binding's own only when its contact is: an earlier session's says nothing of this one.
   const link = heard !== undefined && heard.generation === generation ? heard.link : undefined;
+  const wake = toldWake(model);
   return {
     position,
     key: lapse.key,
@@ -249,7 +251,21 @@ function toldAs(seen: {
     ...(lastAskedAt === undefined ? {} : { askedAt: lastAskedAt }),
     ...(unread.kind === "none" ? { unread: 0 } : { unread: unread.count, unreadSince: unread.oldestAt }),
     ...(link === undefined ? {} : { link }),
+    ...(wake === undefined ? {} : { wake }),
   };
+}
+
+function toldWake(model: Position): ToldWake | undefined {
+  const wake = model.wakeOfLapse();
+  if (wake === undefined) return undefined;
+  const { requestedAt, answer } = wake;
+  // An answer recorded after the expiry is the later fact, and the one told.
+  if (answer !== undefined) {
+    return answer.kind === "accepted"
+      ? { requestedAt, kind: "accepted" }
+      : { requestedAt, kind: "rejected", reason: answer.reason };
+  }
+  return wake.expiredAt === undefined ? { requestedAt, kind: "waiting" } : { requestedAt, kind: "expired" };
 }
 
 /**
@@ -284,11 +300,30 @@ export function tellingText(telling: {
         : `its session was last heard from ${timeSince(now, each.lastHeardAt)} ago: open it, it may be waiting for you`;
     const shown = each.link === undefined ? undefined : linkShown(each.link);
     const link = shown === undefined || shown.length > TELL_LINK_SHOWN ? "" : ` at ${shown}`;
-    return `${each.key}: ${waiting}; ${session}${link}`;
+    return `${each.key}: ${waiting}; ${session}${link}${each.wake === undefined ? "" : `; ${wakeWords(each.wake, now)}`}`;
   });
   const rest = told.length - parts.length;
   if (rest > 0) parts.push(rest === 1 ? "and 1 more position" : `and ${rest} more positions`);
   return `In topology ${topology}, ${what}. ${parts.join(". ")}.`;
+}
+
+/** A wake's clause in the line: it claims only what was recorded, never that a session started. */
+function wakeWords(wake: ToldWake, now: Instant): string {
+  const asked = `a wake was asked for ${timeSince(now, wake.requestedAt)} ago`;
+  switch (wake.kind) {
+    case "waiting":
+      return `${asked}, with no answer yet`;
+    case "accepted":
+      return `${asked}, and its provider took the request`;
+    case "rejected":
+      return wake.reason === "not_applicable"
+        ? `${asked}, and its provider said it does not apply`
+        : `${asked}, and its provider refused it: ${wake.reason}`;
+    case "expired":
+      return `${asked}, and had no answer`;
+    default:
+      return unreachable(wake);
+  }
 }
 
 // Characters kept out of a link's path, query and fragment in the line: `<`,

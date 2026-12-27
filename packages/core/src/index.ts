@@ -430,6 +430,20 @@ export {
 export { openProjections, type Projector, projectEvents, rebuildProjector } from "./projection/projection.ts";
 export { PROJECTORS } from "./projectors/projectors.ts";
 export {
+  noProviders,
+  type ProviderCode,
+  type ProviderSessionId,
+  type Providers,
+  providerCode,
+  providerSessionId,
+  type WakeAnswer,
+  type WakeCall,
+  type WakeMethod,
+  type WakeRequestId,
+  type WakeTarget,
+  wakeMethod,
+} from "./providers/providers.ts";
+export {
   type ReportedIn,
   type ReportIn,
   type ReportInError,
@@ -502,6 +516,7 @@ export {
   type ToldAddressee,
   type ToldPosition,
   type ToldRefusal,
+  type ToldWake,
 } from "./tell-people/tell-people.ts";
 export {
   addDuration,

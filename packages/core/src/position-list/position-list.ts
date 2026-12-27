@@ -162,6 +162,12 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         ]);
         return;
       }
+      case "WakeRequested":
+      case "WakeAccepted":
+      case "WakeRejected":
+      case "WakeExpired":
+        // The list shows no wake yet (#14, step 3): the telling says what became of one.
+        return;
       default:
         return unreachable(event);
     }

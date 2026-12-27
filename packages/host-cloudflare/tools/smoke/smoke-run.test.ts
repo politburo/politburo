@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { instant, runDue, type Telling } from "@politburo/core";
+import { instant, noProviders, runDue, type Telling } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { DIRECTORY_HEADER, DIRECTORY_MISSING } from "../../src/directory-told/directory-told.ts";
 import { ObjectWake } from "../../src/object-wake/object-wake.ts";
@@ -476,6 +476,7 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
           wake: new ObjectWake(state.storage),
           notify: instance.holds,
           tellPeople: { tell: async (telling) => void told.push(telling) },
+          providers: noProviders,
         },
         { context: { now: later.value, newId: () => crypto.randomUUID() }, passedOver: (mark) => passed.push(mark) },
       );

@@ -12,6 +12,7 @@ import {
 } from "../http-operations/http-operations.ts";
 import { ASK_GRANULARITY, CONTACT_GRANULARITY, LISTENER_WINDOW, PRESENCE_WINDOW } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
+import { providerCode, WAKE_ANSWER_WAIT, wakeMethod } from "../providers/providers.ts";
 import type { PassedOver } from "../run-due/run-due.ts";
 import { sessionLink } from "../session-link/session-link.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
@@ -181,6 +182,20 @@ function unexpected(mark: { readonly error: unknown }): never {
 async function alarm(at: number): Promise<void> {
   world.host.wake.fire(made(instant(at)));
   await world.core((core, host, context) => core.runDue(host, { context, passedOver: unexpected }), at);
+}
+
+/**
+ * The alarm's call at `at` again, which runs the wake marks of the lapses the
+ * call before it recorded, due at once; the fake host offers no wake, so each
+ * is taken away and nothing is recorded. A test that makes a stream unreadable
+ * runs them first, so only the telling meets it.
+ */
+async function wakesRun(at: number): Promise<void> {
+  await alarm(at);
+  const left = await world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.query("SELECT stream_id FROM due WHERE kind = 'wake'", [])),
+  );
+  expect(left).toEqual([]);
 }
 
 /** The alarm's call as {@link alarm} makes it, giving what the run passed over instead of failing on it. */
@@ -452,6 +467,7 @@ describe("telling a person of a lapse", () => {
     await send(second, NOW + 60_000);
     await alarm(MAIL_DUE);
     await alarm(MAIL_DUE + 60_000);
+    await wakesRun(MAIL_DUE + 60_000);
     await unreadable(second.position);
 
     const passed = await alarmPassing(TELL_DUE);
@@ -468,6 +484,7 @@ describe("telling a person of a lapse", () => {
     await send(second, NOW + 60_000);
     await alarm(MAIL_DUE);
     await alarm(MAIL_DUE + 60_000);
+    await wakesRun(MAIL_DUE + 60_000);
     // A kept link that no longer checks: its row fails to parse, which is the position's fault, not storage's.
     await world.core((_core, host) =>
       host.storage.transaction((tx) =>
@@ -489,6 +506,7 @@ describe("telling a person of a lapse", () => {
     await send(second, NOW + 60_000);
     await alarm(MAIL_DUE);
     await alarm(MAIL_DUE + 60_000);
+    await wakesRun(MAIL_DUE + 60_000);
     await unreadable(second.position);
 
     // Both marks due in one run: the first's telling passes over the second, and then the second's own mark throws.
@@ -503,6 +521,7 @@ describe("telling a person of a lapse", () => {
   it("passes over a run's own position whose reading throws, moving its mark a retry on", async () => {
     await send(first);
     await alarm(MAIL_DUE);
+    await wakesRun(MAIL_DUE);
     // A contact kept for a generation past the binding's, which the reading of its presence refuses.
     await world.core((_core, host) =>
       host.storage.transaction((tx) =>
@@ -839,6 +858,51 @@ describe("what a telling says of each position", () => {
   });
 });
 
+describe("what a telling says of a wake asked for the lapse (#14, step 3)", () => {
+  const METHOD = made(wakeMethod("routine-builders"));
+
+  it("says nothing of a wake where the host offered none, as with no providers", async () => {
+    await send(first);
+    await alarm(MAIL_DUE);
+    await wakesRun(MAIL_DUE);
+
+    await alarm(TELL_DUE);
+
+    const [position] = lapseTellings()[0]?.positions ?? [];
+    expect(position === undefined ? [] : Object.keys(position)).not.toContain("wake");
+    expect(lapseTellings()[0]?.text).not.toContain("wake");
+  });
+
+  it("names the wake asked for at the lapse and what its provider answered", async () => {
+    world.host.providers.offer([METHOD]);
+    await send(first);
+    await alarm(MAIL_DUE);
+    await alarm(MAIL_DUE);
+
+    await alarm(TELL_DUE);
+
+    const [telling] = lapseTellings();
+    expect(telling?.positions[0]?.wake).toEqual({ requestedAt: MAIL_DUE, kind: "accepted" });
+    expect(telling?.text).toContain(
+      `; a wake was asked for ${Math.floor(TELL_GATHER / 60_000)}m ago, and its provider took the request.`,
+    );
+  });
+
+  it("names a request with no answer as waiting until the alarm records it expired", async () => {
+    world.host.providers.offer([METHOD]);
+    world.host.providers.answerWith(() => Promise.reject(new Error("The provider is down")));
+    await send(first);
+    await alarm(MAIL_DUE);
+    await alarmPassing(MAIL_DUE);
+    // The telling, gathered past the answer's wait, runs after the expiry's mark in its run.
+    expect(TELL_GATHER).toBeGreaterThan(WAKE_ANSWER_WAIT);
+
+    await alarm(TELL_DUE);
+
+    expect(lapseTellings()[0]?.positions[0]?.wake).toEqual({ requestedAt: MAIL_DUE, kind: "expired" });
+  });
+});
+
 describe("the telling's line", () => {
   const AT = made(instant(10 * 3_600_000));
   const one = (over: Partial<ToldPosition>): ToldPosition => ({
@@ -860,6 +924,24 @@ describe("the telling's line", () => {
       "In topology build, 1 position has no session asking for its mail. " +
         "payments/worker-1: 1 message waiting for less than a minute; " +
         "its session has not been heard from: open it, it may be waiting for you.",
+    );
+  });
+
+  it("ends a position's part with the wake asked for its lapse and what was recorded since", () => {
+    const requestedAt = made(instant(AT - 3 * 60_000));
+    const tail = (wake: NonNullable<ToldPosition["wake"]>): string | undefined =>
+      line([one({ wake })]).split("may be waiting for you")[1];
+
+    expect(tail({ requestedAt, kind: "waiting" })).toBe("; a wake was asked for 3m ago, with no answer yet.");
+    expect(tail({ requestedAt, kind: "accepted" })).toBe(
+      "; a wake was asked for 3m ago, and its provider took the request.",
+    );
+    expect(tail({ requestedAt, kind: "expired" })).toBe("; a wake was asked for 3m ago, and had no answer.");
+    expect(tail({ requestedAt, kind: "rejected", reason: made(providerCode("quota_reached")) })).toBe(
+      "; a wake was asked for 3m ago, and its provider refused it: quota_reached.",
+    );
+    expect(tail({ requestedAt, kind: "rejected", reason: "not_applicable" })).toBe(
+      "; a wake was asked for 3m ago, and its provider said it does not apply.",
     );
   });
 

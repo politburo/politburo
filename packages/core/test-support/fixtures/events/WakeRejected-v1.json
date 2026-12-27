@@ -1,0 +1,21 @@
+{
+  "type": "WakeRejected",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 5,
+  "sequence": 7,
+  "assertedBy": {
+    "kind": "provider",
+    "id": "routine-builders"
+  },
+  "occurredAt": 1797388386001,
+  "recordedAt": 1797388386001,
+  "commandId": "answer",
+  "payload": {
+    "request": "request-1",
+    "reason": "quota_reached"
+  }
+}

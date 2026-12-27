@@ -41,9 +41,24 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * person is to be told, as `tellLimitsReached` does (#381, step 2); the
  * refusal writes it, due `LIMIT_TELL_GATHER`, a minute, after the refusal,
  * where none is marked, and the run takes it
- * away once it finds nothing of the sender's left untold.
+ * away once it finds nothing of the sender's left untold. `wake`: a
+ * position's asks lapsed with no session present, and a wake is to be asked
+ * for, as `askWake` does (#14, step 3); the lapse writes it, due at once, and
+ * the run takes it away in the transaction that records the request, or
+ * once it finds none to make. `wake_answer`: a wake request is waiting for
+ * its answer, and is to be recorded as expired once `WAKE_ANSWER_WAIT` has
+ * passed, as `expireWakeAnswer` does; the request writes it, and recording
+ * the answer takes it away.
  */
-export type DueKind = "returns" | "drain" | "unasked" | "tell" | "session_returns" | "limit_tell";
+export type DueKind =
+  | "returns"
+  | "drain"
+  | "unasked"
+  | "tell"
+  | "session_returns"
+  | "limit_tell"
+  | "wake"
+  | "wake_answer";
 
 /** One piece of work, and the first instant it is due. */
 export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
@@ -93,6 +108,8 @@ const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = {
   tell: "tell",
   session_returns: "session_returns",
   limit_tell: "limit_tell",
+  wake: "wake",
+  wake_answer: "wake_answer",
 };
 
 const dueRow = z

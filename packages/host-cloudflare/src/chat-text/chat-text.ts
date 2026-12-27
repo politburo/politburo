@@ -5,6 +5,7 @@ import {
   type ToldAddressee,
   type ToldPosition,
   type ToldRefusal,
+  type ToldWake,
   unreachable,
 } from "@politburo/core";
 import type { WorkspaceId } from "../workspace-id/workspace-id.ts";
@@ -85,7 +86,27 @@ function positionLine(position: ToldPosition, now: number): string {
       ? "Not heard from yet; it may be waiting for you"
       : `Last heard from ${timeInWords(now - position.lastHeardAt)} ago; it may be waiting for you`;
   const link = position.link === undefined ? undefined : chatLink(position.link, "open it");
-  return `• *${named(position.key)}*: ${mail}. ${session}${link === undefined ? "" : `: ${link}`}`;
+  const wake = position.wake === undefined ? "" : `. ${wakeWords(position.wake, now)}`;
+  return `• *${named(position.key)}*: ${mail}. ${session}${link === undefined ? "" : `: ${link}`}${wake}`;
+}
+
+// A provider's code is an id, letters, digits, `_` and `-`, so it carries no markup; it is set as code all the same.
+function wakeWords(wake: ToldWake, now: number): string {
+  const asked = `A wake was asked for ${timeInWords(now - wake.requestedAt)} ago`;
+  switch (wake.kind) {
+    case "waiting":
+      return `${asked}, with no answer yet`;
+    case "accepted":
+      return `${asked}, and its provider took the request`;
+    case "rejected":
+      return wake.reason === "not_applicable"
+        ? `${asked}, and its provider said it does not apply`
+        : `${asked}, and its provider refused it: \`${wake.reason}\``;
+    case "expired":
+      return `${asked}, and had no answer`;
+    default:
+      return unreachable(wake);
+  }
 }
 
 function limitLines(telling: SendLimitTelling): readonly string[] {

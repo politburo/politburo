@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clearDue, DUE_RETRY, type Due, dueAt, markDue, postponeDue } from "../due/due.ts";
+import { clearDue, DUE_RETRY, type Due, dueAt, markDue, markDueUnlessMarked, postponeDue } from "../due/due.ts";
 import { commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
@@ -87,8 +87,16 @@ const lapseAskHandler: Handler<LapseAsk, StoredLapseRefusal> = {
   name: "LapseAsk",
   error: lapseRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
-  writeIndexes: async (tx, { command, context }) => {
+  writeIndexes: async (tx, { command, context, events }) => {
     await markTell(tx, { position: command.position, lapsedAt: context.now });
+    // A lapse with no session present asks for a wake, at once (#14, step 3). A mark a run left, its offers
+    // having thrown, finds the same lapse, so it is kept as it is.
+    for (const each of events) {
+      const event = parseEvent(Position, each);
+      if (event.type === "PositionAskLapsed" && !event.payload.present) {
+        await markDueUnlessMarked(tx, { kind: "wake", position: command.position, at: context.now });
+      }
+    }
   },
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);

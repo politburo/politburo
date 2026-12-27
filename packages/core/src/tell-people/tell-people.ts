@@ -1,4 +1,5 @@
 import type { PositionId } from "../position-id/position-id.ts";
+import type { ProviderCode } from "../providers/providers.ts";
 import type { PersonRole } from "../role-bindings/role-bindings.ts";
 import type { SendLimitReached } from "../send-limit/send-limit.ts";
 import type { SessionLink } from "../session-link/session-link.ts";
@@ -37,7 +38,21 @@ export type ToldPosition = {
   readonly unreadSince?: Instant;
   /** The session's own web address, where it gave one. */
   readonly link?: SessionLink;
+  /** What became of the wake asked for this lapse (#14, step 3); absent where none was asked, as with no providers. */
+  readonly wake?: ToldWake;
 };
+
+/**
+ * A wake asked for a lapse, as a telling names it: when it was asked, and
+ * what the control plane has recorded since. A provider's acceptance says
+ * only that it took the request, not that a session started.
+ */
+export type ToldWake = { readonly requestedAt: Instant } & (
+  | { readonly kind: "waiting" }
+  | { readonly kind: "accepted" }
+  | { readonly kind: "rejected"; readonly reason: ProviderCode | "not_applicable" }
+  | { readonly kind: "expired" }
+);
 
 /**
  * What a person is told about one topology (#14, step 2, change 4): the

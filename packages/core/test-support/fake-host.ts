@@ -10,6 +10,7 @@ import {
 } from "../src/storage/storage.ts";
 import { FakeIdentity } from "./fake-identity.ts";
 import { FakeNotify } from "./fake-notify.ts";
+import { FakeProviders } from "./fake-providers.ts";
 import { FakeRunner } from "./fake-runner.ts";
 import { FakeSecrets } from "./fake-secrets.ts";
 import { FakeTellPeople } from "./fake-tell-people.ts";
@@ -24,6 +25,7 @@ export type FakeHost = Host & {
   readonly identity: FakeIdentity;
   readonly secrets: FakeSecrets;
   readonly runner: FakeRunner;
+  readonly providers: FakeProviders;
 };
 
 /** The parts of a fake host that are not its storage. */
@@ -32,8 +34,9 @@ export type FakeHostParts = Omit<FakeHost, "storage">;
 /**
  * A fake host over `storage`. Each other part is a fresh fake unless one is
  * given: the secrets hold none, nobody is signed in, no telling
- * reaches anyone, and the runner refuses
- * every request, as a host with no runner does.
+ * reaches anyone, the runner refuses
+ * every request, as a host with no runner does, and no provider offers a
+ * wake, as `noProviders` does.
  */
 export function fakeHost(storage: FakeHostStorage, parts: Partial<FakeHostParts> = {}): FakeHost {
   return { storage, ...fakeHostParts(), ...parts };
@@ -48,6 +51,7 @@ export function fakeHostParts(): FakeHostParts {
     identity: new FakeIdentity(),
     secrets: new FakeSecrets(),
     runner: new FakeRunner(() => err({ code: "runner_not_available" })),
+    providers: new FakeProviders(),
   };
 }
 

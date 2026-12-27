@@ -7,6 +7,7 @@ import {
   type Host,
   instant,
   issuedEnrolmentCodeAnswer,
+  noProviders,
   openWorkspace,
   readStream,
   reportedInAnswer,
@@ -56,6 +57,7 @@ async function post(stub: Stub, operation: string, authorization: string | undef
         deploymentSecret: new Secret("test-deployment-secret-for-tests-only"),
       }),
       runner: unavailableRunner,
+      providers: noProviders,
     };
     await openWorkspace(instance.storage, { at: now.value });
     const served = await serveHttp({

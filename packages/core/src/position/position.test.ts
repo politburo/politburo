@@ -692,7 +692,7 @@ describe("one bound session at a time", () => {
             boundBy: { kind: "enrolment_code", id: last },
             charterVersion: versionsBound.at(-1),
             ...(handedOver === undefined ? {} : { charterHandedOver: handedOver }),
-            ...(lapsed ? { askLapsed: {} } : {}),
+            ...(lapsed ? { askLapsed: { present: false } } : {}),
           };
           expect(position.state).toEqual({
             ...created("position-1", { topologyVersion: version }).payload,

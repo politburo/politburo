@@ -12,6 +12,7 @@ import { tellLapsed } from "../tell-lapse/tell-lapse.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { Wake } from "../wake/wake.ts";
+import { askWake, expireWakeAnswer } from "../wake-request/wake-request.ts";
 
 /**
  * The core's one entry for wake: the host calls it when the time it was asked
@@ -59,7 +60,7 @@ import type { Wake } from "../wake/wake.ts";
  * own, even when the move fails too.
  */
 export async function runDue(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
   call: { readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
 ): Promise<void> {
   const { context, passedOver } = call;
@@ -151,7 +152,7 @@ function hostFault(fault: {
 export type PassedOver = { readonly kind: DueKind; readonly position: PositionId; readonly error: unknown };
 
 async function run(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
   task: { readonly work: Due; readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
 ): Promise<void> {
   const { work, context, passedOver } = task;
@@ -182,6 +183,12 @@ async function run(
         passedOver: ({ position, error }) => passedOver({ kind: "limit_tell", position, error }),
       });
       return;
+    case "wake":
+      await askWake(host, { position: work.position, context });
+      return;
+    case "wake_answer":
+      await expireWakeAnswer(host, { position: work.position, context });
+      return;
     default:
       unreachable(work.kind);
   }
@@ -194,12 +201,13 @@ type HostFaults = { met: boolean };
 // host part: a transaction refused or not committed, a statement refused,
 // notify or wake failing (an expiry asks wake itself). The telling of people
 // is given as it is: a telling the host cannot take is its own mark's failure, `tell` or `limit_tell`,
-// so a channel that is down ends no run. A transaction whose own work threw is not the store's failure, so
+// so a channel that is down ends no run. Providers are given as they are too: a provider that fails is the
+// failure of its `wake` mark, whose request then expires at its `wake_answer` mark. A transaction whose own work threw is not the store's failure, so
 // a fault the work raises inside one stays the mark's own.
 function watched(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
   seen: HostFaults,
-): Pick<Host, "storage" | "notify" | "wake" | "tellPeople"> {
+): Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers"> {
   const storage: Storage = {
     transaction: async (work) => {
       // The work's own error, kept to tell it by identity: a store that fails
@@ -224,7 +232,7 @@ function watched(
     mailWaiting: (position) => noted(() => host.notify.mailWaiting(position), seen),
   };
   const wake: Wake = { callAt: (at) => noted(() => host.wake.callAt(at), seen) };
-  return { storage, notify, wake, tellPeople: host.tellPeople };
+  return { storage, notify, wake, tellPeople: host.tellPeople, providers: host.providers };
 }
 
 function watchedTransaction(tx: StorageTransaction, seen: HostFaults): StorageTransaction {
