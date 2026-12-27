@@ -127,6 +127,7 @@ const VALUES = [
   "listReturnsRequest",
   "listSent",
   "listSentRequest",
+  "listWorkspacePositions",
   "listedPositionsAnswer",
   "listedReturnsAnswer",
   "listedSentAnswer",
@@ -189,6 +190,8 @@ const VALUES = [
   "workspaceClosedAnswer",
   "workspaceClosingRequest",
   "workspaceOpenedAnswer",
+  "workspacePositionsAnswer",
+  "workspacePositionsRequest",
 ];
 
 describe("the core's entry point", () => {

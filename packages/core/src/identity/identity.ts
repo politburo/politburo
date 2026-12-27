@@ -84,7 +84,8 @@ export interface Identity {
    * Whether the request comes from the deployment's owner, by the credential
    * only that owner holds, such as the owner token (#455, part 2). Asked
    * only of a request {@link identify} gave a person for, and only on the
-   * routes that close and open a workspace, which no one else may call. A
+   * routes that close and open a workspace and the read of what a close
+   * would stop, `workspace_positions`, which no one else may call. A
    * host with no deployment owner leaves it out, and nobody closes or opens
    * a workspace there. It throws, as `identify` does, when the host cannot
    * check.

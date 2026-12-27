@@ -195,16 +195,37 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
  */
 export async function readPositionList(tx: StorageTransaction, read: PositionListRead): Promise<PositionListPage> {
   const { topology, after, limit } = read;
-  if (!Number.isSafeInteger(after) || after < 0) {
-    throw new RangeError(`Position list cursor out of range: after ${after}`);
-  }
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > POSITION_LIST_PAGE_MAX) {
-    throw new RangeError(`Position list limit out of range: ${limit}, not 1 to ${POSITION_LIST_PAGE_MAX}`);
-  }
+  checkPage(after, limit);
   // One more than the page, to tell whether more follow it.
   const rows = await tx.query(
     `SELECT ${COLUMNS.join(", ")} FROM position_list AS listed WHERE topology = ? AND sequence > ? AND NOT (retired_in IS NOT NULL AND EXISTS (SELECT 1 FROM position_list AS later WHERE later.topology = listed.topology AND later.key = listed.key AND later.sequence > listed.sequence)) ORDER BY sequence LIMIT ?`,
     [topology, after, limit + 1],
+  );
+  const entries = rows.slice(0, limit).map(parseRow);
+  return { entries, next: entries.at(-1)?.cursor ?? after, more: rows.length > limit };
+}
+
+/** One read of every topology's positions that holds a session or may: from the cursor `after`, at most `limit`. */
+export type WorkspacePositionListRead = { readonly after: number; readonly limit: number };
+
+/**
+ * The positions of every topology of the workspace after `after`, in the
+ * order of their `PositionCreated` sequence numbers, at most `limit`, for the
+ * deployment's owner before a close (#455, part 3). The sequence is the log's,
+ * one across the workspace, so one cursor pages every topology. A position
+ * whose drain ended is left out: it holds no session, and a close stops
+ * none there. Throws as {@link readPositionList} does on a cursor or limit
+ * out of range, and on a row that does not parse.
+ */
+export async function readWorkspacePositionList(
+  tx: StorageTransaction,
+  read: WorkspacePositionListRead,
+): Promise<PositionListPage> {
+  const { after, limit } = read;
+  checkPage(after, limit);
+  const rows = await tx.query(
+    `SELECT ${COLUMNS.join(", ")} FROM position_list WHERE retired_in IS NULL AND sequence > ? ORDER BY sequence LIMIT ?`,
+    [after, limit + 1],
   );
   const entries = rows.slice(0, limit).map(parseRow);
   return { entries, next: entries.at(-1)?.cursor ?? after, more: rows.length > limit };
@@ -229,6 +250,17 @@ export async function readDraining(tx: StorageTransaction, topology: TopologyNam
     if (drainingSince === undefined) throw new Error(`A draining row of topology ${topology} holds no time`);
     return { key, since: drainingSince };
   });
+}
+
+// The bounds both reads of the list throw at: a cursor of zero or more that a number holds exactly, and a limit
+// from 1 to the page's most.
+function checkPage(after: number, limit: number): void {
+  if (!Number.isSafeInteger(after) || after < 0) {
+    throw new RangeError(`Position list cursor out of range: after ${after}`);
+  }
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > POSITION_LIST_PAGE_MAX) {
+    throw new RangeError(`Position list limit out of range: ${limit}, not 1 to ${POSITION_LIST_PAGE_MAX}`);
+  }
 }
 
 const COLUMNS = [

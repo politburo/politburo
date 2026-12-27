@@ -363,6 +363,7 @@ const OWNER_ASKS: Readonly<Record<OperationName, "asks" | "asks_nothing">> = {
   end_drain: "asks_nothing",
   close_workspace: "asks_nothing",
   open_workspace: "asks_nothing",
+  workspace_positions: "asks_nothing",
 };
 
 const ROUTES = Object.keys(OWNER_ASKS);

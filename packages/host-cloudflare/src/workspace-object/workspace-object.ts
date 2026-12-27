@@ -228,11 +228,14 @@ export class WorkspaceObject extends DurableObject {
   // the owner's on any other route included. Where it has none, a workspace
   // is there once its database holds a table, as before there was one, and
   // until then only the owner's request reaches it, on any route but a
-  // close or an open, so a mistyped name is not closed into being (#455).
+  // close, an open or a look at what a close would stop, so a mistyped name
+  // is not closed into being (#455).
   async #topology(request: Request, route: string | undefined): Promise<NotedTopology | "unknown_here"> {
     if (this.env.DIRECTORY === undefined) {
       if (await this.#opened()) return "none";
-      if (route === "close_workspace" || route === "open_workspace") return "unknown_here";
+      if (route === "close_workspace" || route === "open_workspace" || route === "workspace_positions") {
+        return "unknown_here";
+      }
       return (await this.#owner().identify(request)).kind === "person" ? "none" : "unknown_here";
     }
     if (await topologyApplied(this.storage)) return "applied";
@@ -297,7 +300,8 @@ export class WorkspaceObject extends DurableObject {
 
   // The deployment's identity, with the one question it does not answer:
   // whether the request is the deployment owner's, by the owner token alone,
-  // which only the routes that close and open a workspace ask (#455, part 2).
+  // which only the routes that close and open a workspace (#455, part 2) and
+  // the read of what a close would stop, `workspace_positions` (part 3), ask.
   // A person token #420 issued, even to the owner's person id, is not the
   // owner token, so it is no.
   #identityFor(deployment: DeploymentIdentity): Identity {
