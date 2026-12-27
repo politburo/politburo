@@ -55,7 +55,10 @@ function directory(): DurableObjectStub<DirectoryObject> {
   return env.DIRECTORY.get(env.DIRECTORY.idFromName(DIRECTORY_NAME));
 }
 
+// Asks the directory a question first, which brings its schema up to date, so
+// a test that reads a table before any request reaches it runs on its own.
 async function sql(statement: string, params: readonly (string | number)[] = []): Promise<unknown> {
+  await directory().people();
   return runInDurableObject(directory(), (instance: DirectoryObject) =>
     instance.storage.transaction((tx) => tx.query(statement, params)),
   );
@@ -508,6 +511,26 @@ describe("who reaches the deployment's routes", () => {
     expect((await padded(REQUEST_BODY_MAX_BYTES)).status).toBe(200);
     const past = await padded(REQUEST_BODY_MAX_BYTES + 1);
     expect([past.status, await past.json()]).toEqual([413, { error: { code: "request_body_too_large" } }]);
+  });
+
+  it("answers the owner a fault, logged, where OWNER_PERSON_ID is missing, and anyone else as a path it does not serve", async () => {
+    const { OWNER_PERSON_ID: _id, ...withoutOwnerId } = env;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    for (const path of ["/d/v1/add_person", "/d/v1/list_people"]) {
+      const body = path.endsWith("add_person") ? { name: "Mo", commandId: "mo-no-owner-id" } : {};
+      expect(await call({ path, authorization: AS_OWNER, body }, withoutOwnerId)).toEqual({
+        status: 500,
+        body: { error: { code: "fault" } },
+      });
+      expect(await call({ path, body }, withoutOwnerId)).toEqual({
+        status: 404,
+        body: { error: { code: "route_unknown" } },
+      });
+    }
+    expect(String(logged.mock.calls[0]?.[0])).toContain("the deployment's routes");
+    expect(String(logged.mock.calls[0]?.[1])).toContain("OWNER_PERSON_ID");
+    expect(await sql("SELECT count(*) AS n FROM people_added WHERE command_id = 'mo-no-owner-id'")).toEqual([{ n: 0 }]);
   });
 
   it("refuses the owner, on a deployment with no directory, with the words the smoke run says", async () => {

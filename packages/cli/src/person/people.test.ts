@@ -363,6 +363,24 @@ describe("person add", () => {
     );
   });
 
+  it("quotes a --url that a shell would cut, in each line it prints to run", async () => {
+    const url = `${server.url}/p;a=1`;
+    interceptions.push((seen) =>
+      seen.path === "/p;a=1/d/v1/add_person" ? answer(200, { result: personNumbered(9, "Bea") }) : undefined,
+    );
+
+    const ran = await cli(["person", "add", "Bea", "--workspace", "guests", "--url", url]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const bind = ran.stdout.split("\n").find((line) => line.includes(" bind-role ")) ?? "";
+    const words = shellWords(bind.trim().replace("<topology>", "build"));
+    expect(words[words.indexOf("--url") + 1]).toBe(url);
+    const again = /only (.+) shows it again:/.exec(ran.stdout)?.[1] ?? "";
+    expect(shellWords(again)).toContain(url);
+    const assignment = ran.stdout.split("\n").find((line) => line.trim().startsWith("POLITBURO_URL=")) ?? "";
+    expect(shellWords(assignment.trim())).toEqual([`POLITBURO_URL=${url}`]);
+  });
+
   it("escapes a name the server gave back that a terminal would act on, where it prints it", async () => {
     // The CLI sends no such name, so only a used --command-id brings one back, from a server that kept it.
     interceptions.push((seen) =>

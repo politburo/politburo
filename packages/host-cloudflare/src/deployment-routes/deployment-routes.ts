@@ -12,7 +12,7 @@ import { askDirectory } from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
 import { DIRECTORY_NAME, type DirectoryObject, type ListedWorkspace } from "../directory-object/directory-object.ts";
 import { logFault, logNotice, routeUnknown } from "../host-answer/host-answer.ts";
-import { isOwnerRequest } from "../owner-identity/owner-identity.ts";
+import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { readBody } from "../request-body/request-body.ts";
 import type { WorkspaceUsage } from "../workspace-object/workspace-object.ts";
@@ -47,7 +47,15 @@ export async function serveDeployment(given: {
   readonly operation: string;
 }): Promise<Response> {
   const { request, env, operation } = given;
-  if (!(await isOwnerRequest({ request, env }))) return routeUnknown();
+  // Asked as a workspace's routes ask it, not as the host's version is: an
+  // owner set-up that cannot be used throws for a request under `Owner`, a
+  // fault the Worker logs and answers 500, since the owner, told 404, would
+  // look for the fault in their token or URL. Anyone else is still nobody.
+  const caller = await new OwnerIdentity({
+    token: env.OWNER_TOKEN === undefined ? undefined : new Secret(env.OWNER_TOKEN),
+    personId: env.OWNER_PERSON_ID,
+  }).identify(request);
+  if (caller.kind !== "person") return routeUnknown();
   if (!isDeploymentOperation(operation)) return routeUnknown();
   if (request.method !== "POST") return refusal(405, "method_not_allowed", undefined, { allow: "POST" });
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {

@@ -198,7 +198,7 @@ function handOver(given: {
   const name = visibleLine(person.name);
   // The line is run in the owner's shell, where POLITBURO_WORKSPACE may name
   // another workspace, so it names this one, and the server where it was given.
-  const where = `--workspace ${workspace}${given.urlGiven === true ? ` --url ${base}` : ""}`;
+  const where = `--workspace ${workspace}${given.urlGiven === true ? ` --url ${shellWord(base)}` : ""}`;
   return [
     `Added ${name} as person ${person.person}.`,
     "",
@@ -206,7 +206,7 @@ function handOver(given: {
     person.token.reveal(),
     "",
     `Hand ${name} the token, by a way only they read, with where to use it:`,
-    `  POLITBURO_URL=${base}`,
+    `  POLITBURO_URL=${shellWord(base)}`,
     `  POLITBURO_WORKSPACE=${workspace}`,
     "  POLITBURO_OWNER_TOKEN=<the token above>",
     "",
