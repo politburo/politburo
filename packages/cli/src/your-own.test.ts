@@ -78,6 +78,12 @@ const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string
     pinned: "",
     why: "#453 added the owner's count of a day's deliveries to each row of `positions --as-person` after 0.20.0 was tagged",
   },
+  {
+    source:
+      /where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of/g,
+    pinned: "where an owner token is in its environment or in a file it can read, so keep an owner token out of",
+    why: "part 3d of #420 named a person token beside the owner token in init's warning after 0.20.0 was tagged",
+  },
 ];
 
 type Block = { readonly lang: string; readonly text: string; readonly line: number };
