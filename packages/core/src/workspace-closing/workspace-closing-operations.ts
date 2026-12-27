@@ -13,7 +13,8 @@ export type WorkspaceClosedAt = { readonly closedAt: Instant };
 /**
  * When the workspace was opened again, read from the event the opening
  * appended, so a retry gives the first opening's time, and each topology the
- * opening gave to the deployment's owner, in this call (#470 part 3).
+ * opening gave to the deployment's owner under its id, a retry's included
+ * (#470 part 3).
  */
 export type WorkspaceOpenedAt = { readonly openedAt: Instant; readonly takeOvers: readonly TakeOver[] };
 

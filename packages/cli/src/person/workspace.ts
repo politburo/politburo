@@ -168,9 +168,9 @@ async function open(io: PrintingIo, args: readonly string[]): Promise<ExitCode> 
 
 /**
  * What the owner is told of the topologies an opening gave to the
- * deployment's owner, each one no owner of which could sign in. None given
- * says only what holds once the call is done: an opening sent again under
- * its id after its answer was lost names none that the first try made.
+ * deployment's owner, each one no owner of which could sign in. The server
+ * names every one given under the opening's id, so a retry after a lost
+ * answer names what the first try gave too.
  */
 function takenOverText(takeOvers: readonly TakeOverAnswer[]): string {
   if (takeOvers.length === 0) return "Every topology there has an owner who can sign in.\n";

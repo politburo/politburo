@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { DOCUMENT, type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { takeOverAnswer } from "../deployment-people/deployment-people.ts";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "../http-operations/http-operations.ts";
 import type { WorkspaceMaker } from "./workspace-removal.ts";
 
@@ -79,6 +81,14 @@ const removed = (run = "removal-1", maker: WorkspaceMaker = "removed_person") =>
 };
 
 const opened = (commandId: string) => world.post("open_workspace", { commandId }, DEPLOYMENT_OWNER);
+
+const alreadyOpen = z.object({ error: z.object({ code: z.string(), takeOvers: z.array(takeOverAnswer) }) });
+
+// The refusal of an opening as open already, with the takeovers it names.
+function errorOf(answer: Awaited<ReturnType<typeof opened>>): z.infer<typeof alreadyOpen>["error"] {
+  expect(answer.status).toBe(409);
+  return alreadyOpen.parse(answer.body).error;
+}
 
 const of = async (type: string) =>
   (await world.log()).filter((event) => event.type === type).map((event) => event.payload);
@@ -285,6 +295,55 @@ describe("opening a workspace a removal closed", () => {
       body: { error: { code: "workspace_already_open", takeOvers: [] } },
     });
     expect(await of("RoleReassigned")).toEqual([{ role: "owner", from: "ada", to: OWNER, reason: "removed" }]);
+  });
+
+  it("names, sent again under its id after its answer was lost, every topology its first try gave", async () => {
+    await applied("build");
+    expect((await world.post("close_workspace", { commandId: "close" }, DEPLOYMENT_OWNER)).status).toBe(200);
+    world.host.identity.signsIn("ada", "removed");
+    const first = await opened("open");
+
+    const again = await opened("open");
+
+    expect(resultOf(again)).toEqual(resultOf(first));
+    expect(resultOf(again)).toEqual({
+      openedAt: expect.any(Number),
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+    expect(await of("RoleReassigned")).toHaveLength(1);
+  });
+
+  it("names, sent again under its id after a try that gave only some, what that try gave and what it gives now", async () => {
+    await applied("build");
+    await applied("docs");
+    await bind("docs", "bea");
+    world.host.identity.signsIn("ada", "removed");
+    // The first try gives build alone, as a try cut off partway leaves it:
+    // bea could still sign in then.
+    expect(errorOf(await opened("open"))).toEqual({
+      code: "workspace_already_open",
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+    world.host.identity.signsIn("bea", "removed");
+
+    const again = await opened("open");
+
+    expect(errorOf(again)).toEqual({
+      code: "workspace_already_open",
+      takeOvers: [
+        { topology: "build", from: "ada", reason: "removed" },
+        { topology: "docs", from: "ada", reason: "removed" },
+      ],
+    });
+    expect(await of("RoleReassigned")).toHaveLength(2);
+  });
+
+  it("names no takeover another opening made, under another id", async () => {
+    await applied("build");
+    world.host.identity.signsIn("ada", "removed");
+    expect(errorOf(await opened("open-1")).takeOvers).toHaveLength(1);
+
+    expect(errorOf(await opened("open-2"))).toEqual({ code: "workspace_already_open", takeOvers: [] });
   });
 
   it("takes over nothing where every topology keeps an owner who can sign in", async () => {

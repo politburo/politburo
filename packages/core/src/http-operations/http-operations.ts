@@ -2006,7 +2006,7 @@ export const workspaceClosedAnswer: z.ZodType<WorkspaceClosedAnswer> = answerObj
 
 /**
  * When the workspace was opened again, and each topology the opening gave to
- * the deployment's owner in this call, as the owners ruled on PR #478 (27
+ * the deployment's owner under its id, a retry's included, as the owners ruled on PR #478 (27
  * Dec 2026), in place of PR #464's `openedAt` alone. Nothing on the server
  * asks a session the closing stopped for a new code, since the opening
  * unbinds nothing and every token still checks; only the stop a released
