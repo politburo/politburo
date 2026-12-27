@@ -29,7 +29,10 @@ export const USAGE_WAIT_MS = 5_000;
  * every other caller, a person's token or none, is answered 404
  * `route_unknown`, as a path the Worker does not serve, so a guest learns
  * nothing of the route. An unknown operation is answered the same, to the
- * owner too. A deployment with no directory answers the owner 409
+ * owner too. While the owner's set-up is broken, with OWNER_PERSON_ID
+ * missing say, every caller under `Owner`, the right token or a wrong one,
+ * is answered the logged 500 instead, as a workspace's routes answer it,
+ * since the set-up is judged before any token is compared. A deployment with no directory answers the owner 409
  * `directory_missing` with the words the smoke run says: a refusal, not a
  * passing failure, since asking again cannot help until its configuration
  * has the directory, and a client asks again after any 5xx.
@@ -50,7 +53,9 @@ export async function serveDeployment(given: {
   // Asked as a workspace's routes ask it, not as the host's version is: an
   // owner set-up that cannot be used throws for a request under `Owner`, a
   // fault the Worker logs and answers 500, since the owner, told 404, would
-  // look for the fault in their token or URL. Anyone else is still nobody.
+  // look for the fault in their token or URL. That 500 goes to any `Owner`
+  // credential, the right token or a wrong one, since the set-up is judged
+  // before a token is compared; a `Person` credential or none is nobody.
   const caller = await new OwnerIdentity({
     token: env.OWNER_TOKEN === undefined ? undefined : new Secret(env.OWNER_TOKEN),
     personId: env.OWNER_PERSON_ID,
