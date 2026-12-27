@@ -129,6 +129,14 @@ async function tellRows(): Promise<readonly unknown[]> {
   );
 }
 
+async function wakeRows(): Promise<readonly unknown[]> {
+  return world.core((_core, host) =>
+    host.storage.transaction((tx) =>
+      tx.query("SELECT stream_id, due_at FROM due WHERE kind = 'wake' ORDER BY stream_id", []),
+    ),
+  );
+}
+
 /** Takes every `unasked` mark away, as a run that judged them would, so a test can show what marks a position afresh. */
 async function clearUnasked(): Promise<void> {
   await world.core((_core, host) =>
@@ -534,9 +542,11 @@ describe("the alarm at a position's mark", () => {
     expect(await lapses()).toEqual([worker.position]);
     expect(await unaskedRows()).toEqual([]);
     expect(await tellRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE + TELL_GATHER }]);
+    expect(await wakeRows()).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
     // The run's own retry, asked before it works, nothing for the mark taken
-    // away, and the lapse's telling, the earliest mark left once it is done.
-    expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE + DUE_RETRY, MAIL_DUE + TELL_GATHER]);
+    // away, and the lapse's wake, due at once with no session present, the
+    // earliest mark left once it is done.
+    expect(world.host.wake.asked.slice(asked)).toEqual([MAIL_DUE + DUE_RETRY, MAIL_DUE]);
   });
 
   it("records nothing a millisecond before the mark's time, and asks again for that time", async () => {
@@ -608,8 +618,8 @@ describe("the alarm at a position's mark", () => {
     // from that ask in the transaction that takes the judged one away.
     const due = MAIL_DUE + LISTENER_WINDOW + 1 + TELL_AFTER;
     expect(await unaskedRows()).toEqual([{ stream_id: worker.position, due_at: due }]);
-    // Asked for by the run, then the earliest mark, the lapse's telling.
-    expect(world.host.wake.asked.slice(-2)).toEqual([due, MAIL_DUE + TELL_GATHER]);
+    // Asked for by the run, then the earliest mark, the lapse's wake, due at once.
+    expect(world.host.wake.asked.slice(-2)).toEqual([due, MAIL_DUE]);
   });
 
   it("takes the mark away when the lapse is refused as told, recorded between its reading and its command", async () => {

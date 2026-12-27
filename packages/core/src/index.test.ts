@@ -133,6 +133,7 @@ const VALUES = [
   "measureBody",
   "messageId",
   "migrate",
+  "noProviders",
   "noWake",
   "normaliseTopology",
   "ok",
@@ -148,6 +149,8 @@ const VALUES = [
   "positionListProjector",
   "presenceOf",
   "projectEvents",
+  "providerCode",
+  "providerSessionId",
   "readInbox",
   "readLog",
   "readMessageBody",
@@ -180,6 +183,7 @@ const VALUES = [
   "unbindRole",
   "unbindRoleRequest",
   "unreachable",
+  "wakeMethod",
 ];
 
 describe("the core's entry point", () => {

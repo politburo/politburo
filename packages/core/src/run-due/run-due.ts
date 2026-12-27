@@ -6,12 +6,14 @@ import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Notify } from "../notify/notify.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { WAKE_ANSWER_WAIT } from "../providers/providers.ts";
 import { tellLimitsReached } from "../send-limit-told/send-limit-told.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { tellLapsed } from "../tell-lapse/tell-lapse.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { Wake } from "../wake/wake.ts";
+import { askWake, expireWakeAnswer, type WakeWait, wakeWait } from "../wake-request/wake-request.ts";
 
 /**
  * The core's one entry for wake: the host calls it when the time it was asked
@@ -38,7 +40,8 @@ import type { Wake } from "../wake/wake.ts";
  * A mark whose work throws is passed over, so it holds back none after it
  * (25 Dec 2026, the owners' ruling on #330): it is given to `passedOver`,
  * with what was thrown, for the host to log, since the core does not log,
- * and then moved a retry's time on, in a transaction of its own, so neither
+ * and then moved a retry's time on (a `wake` mark a retry past the
+ * providers' wait, {@link WAKE_ANSWER_WAIT}), in a transaction of its own, so neither
  * the call it asks for at once after a full page nor any other before then
  * meets it again. It is given before the move, so a move that fails, or a
  * later throw that ends the run, loses none. The telling of people failing
@@ -59,7 +62,7 @@ import type { Wake } from "../wake/wake.ts";
  * own, even when the move fails too.
  */
 export async function runDue(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
   call: { readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
 ): Promise<void> {
   const { context, passedOver } = call;
@@ -81,10 +84,14 @@ export async function runDue(
     }
     passedOver(mark);
   };
+  // Every wake of the run shares one wait for the providers, so hanging calls hold back the work after them by one
+  // wait at most for the work read in the same page as the wakes; past it, by one wait for each wake that hangs
+  // (#457, step 4).
+  const wait = wakeWait(host);
   for (const work of due) {
     const seen: HostFaults = { met: false };
     try {
-      await run(watched(host, seen), { work, context, passedOver: once });
+      await run(watched(host, seen), { work, context, passedOver: once, wait });
     } catch (error) {
       if (seen.met) {
         const moved = await postponeAfterHostFault(host, { work, context });
@@ -105,9 +112,17 @@ function postpone(
   host: Pick<Host, "storage">,
   task: { readonly work: Due; readonly context: CallContext },
 ): Promise<void> {
-  return host.storage.transaction((tx) =>
-    postponeDue(tx, { due: task.work, until: addDuration(task.context.now, DUE_RETRY) }),
-  );
+  return host.storage.transaction((tx) => postponeDue(tx, { due: task.work, until: retryAt(task) }));
+}
+
+// A retry on, but for a `wake` mark, whose providers' calls may have taken the
+// run's whole wait: due a retry on from the run's time, it would be due again
+// as the run ends, and a provider that hangs would be called at once for as
+// long as it hangs. It is moved a retry past the wait instead.
+function retryAt(task: { readonly work: Due; readonly context: CallContext }): Instant {
+  const { work, context } = task;
+  const from = work.kind === "wake" ? addDuration(context.now, WAKE_ANSWER_WAIT) : context.now;
+  return addDuration(from, DUE_RETRY);
 }
 
 // A host part failed the work: the mark is moved a retry on all the same, so
@@ -141,7 +156,8 @@ function hostFault(fault: {
 }): Error {
   const { work, error, moved } = fault;
   const said = error instanceof Error ? error.message : typeof error;
-  const move = moved === "moved" ? "moved a retry on" : "not moved, as its move failed too";
+  const retry = work.kind === "wake" ? "a retry past the providers' wait" : "a retry";
+  const move = moved === "moved" ? `moved ${retry} on` : "not moved, as its move failed too";
   return new Error(`A host part failed the work due of kind ${work.kind} for ${work.position}, ${move}: ${said}`, {
     cause: error,
   });
@@ -151,10 +167,15 @@ function hostFault(fault: {
 export type PassedOver = { readonly kind: DueKind; readonly position: PositionId; readonly error: unknown };
 
 async function run(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
-  task: { readonly work: Due; readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
+  task: {
+    readonly work: Due;
+    readonly context: CallContext;
+    readonly passedOver: (mark: PassedOver) => void;
+    readonly wait: WakeWait;
+  },
 ): Promise<void> {
-  const { work, context, passedOver } = task;
+  const { work, context, passedOver, wait } = task;
   switch (work.kind) {
     case "returns":
       await returnUncollected(host, { position: work.position, context });
@@ -182,6 +203,12 @@ async function run(
         passedOver: ({ position, error }) => passedOver({ kind: "limit_tell", position, error }),
       });
       return;
+    case "wake":
+      await askWake(host, { position: work.position, context, wait });
+      return;
+    case "wake_answer":
+      await expireWakeAnswer(host, { position: work.position, context });
+      return;
     default:
       unreachable(work.kind);
   }
@@ -194,12 +221,13 @@ type HostFaults = { met: boolean };
 // host part: a transaction refused or not committed, a statement refused,
 // notify or wake failing (an expiry asks wake itself). The telling of people
 // is given as it is: a telling the host cannot take is its own mark's failure, `tell` or `limit_tell`,
-// so a channel that is down ends no run. A transaction whose own work threw is not the store's failure, so
+// so a channel that is down ends no run. Providers are given as they are too: a provider that fails is the
+// failure of its `wake` mark, whose request then expires at its `wake_answer` mark. A transaction whose own work threw is not the store's failure, so
 // a fault the work raises inside one stays the mark's own.
 function watched(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople">,
+  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
   seen: HostFaults,
-): Pick<Host, "storage" | "notify" | "wake" | "tellPeople"> {
+): Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers"> {
   const storage: Storage = {
     transaction: async (work) => {
       // The work's own error, kept to tell it by identity: a store that fails
@@ -224,7 +252,7 @@ function watched(
     mailWaiting: (position) => noted(() => host.notify.mailWaiting(position), seen),
   };
   const wake: Wake = { callAt: (at) => noted(() => host.wake.callAt(at), seen) };
-  return { storage, notify, wake, tellPeople: host.tellPeople };
+  return { storage, notify, wake, tellPeople: host.tellPeople, providers: host.providers };
 }
 
 function watchedTransaction(tx: StorageTransaction, seen: HostFaults): StorageTransaction {

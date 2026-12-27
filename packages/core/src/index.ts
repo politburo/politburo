@@ -407,6 +407,15 @@ export {
   type SessionBoundPayload,
   type SessionSource,
   type SessionStanding,
+  type WakeAccepted,
+  type WakeAcceptedPayload,
+  type WakeExpired,
+  type WakeExpiredPayload,
+  type WakeRejected,
+  type WakeRejectedPayload,
+  type WakeRejectedReason,
+  type WakeRequested,
+  type WakeRequestedPayload,
 } from "./position/position.ts";
 export {
   authenticateSessionToken,
@@ -429,6 +438,20 @@ export {
 } from "./position-list/position-list.ts";
 export { openProjections, type Projector, projectEvents, rebuildProjector } from "./projection/projection.ts";
 export { PROJECTORS } from "./projectors/projectors.ts";
+export {
+  noProviders,
+  type ProviderCode,
+  type ProviderSessionId,
+  type Providers,
+  providerCode,
+  providerSessionId,
+  type WakeAnswer,
+  type WakeCall,
+  type WakeMethod,
+  type WakeRequestId,
+  type WakeTarget,
+  wakeMethod,
+} from "./providers/providers.ts";
 export {
   type ReportedIn,
   type ReportIn,
@@ -502,6 +525,7 @@ export {
   type ToldAddressee,
   type ToldPosition,
   type ToldRefusal,
+  type ToldWake,
 } from "./tell-people/tell-people.ts";
 export {
   addDuration,

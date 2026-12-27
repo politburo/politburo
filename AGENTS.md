@@ -11,7 +11,7 @@ When you learn something non-obvious while working here (a trap, a subtle contra
 The server is TypeScript, split into two parts. The CLI is TypeScript as well and shares types with the server. Each is a pnpm workspace package under `packages/`, with a folder named after the package: `@politburo/core`, `@politburo/host-cloudflare` and `@politburo/cli`.
 
 - **Core** (`@politburo/core`). Every domain rule: grants, mailboxes, acks, topology plan and apply. It knows nothing about the platform it runs on.
-- **Host** (`@politburo/host-cloudflare`). Supplies the core with seven things: storage, wake, notify, identity, secrets, a runner and a way to tell people. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
+- **Host** (`@politburo/host-cloudflare`). Supplies the core with eight things: storage, wake, notify, identity, secrets, a runner, a way to tell people and the providers that wake a position. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
 - **CLI** (`@politburo/cli`). A client of the HTTP boundary, run from source; [packages/cli/AGENTS.md](packages/cli/AGENTS.md#layout) has its folders, its dispatch and how a test runs a command.
 
 ## Portability guardrails

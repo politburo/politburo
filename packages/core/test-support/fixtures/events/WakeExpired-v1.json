@@ -1,0 +1,20 @@
+{
+  "type": "WakeExpired",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 5,
+  "sequence": 7,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797388501001,
+  "recordedAt": 1797388501001,
+  "commandId": "expire",
+  "payload": {
+    "request": "request-1",
+    "waited": 120000
+  }
+}

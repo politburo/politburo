@@ -1,0 +1,22 @@
+{
+  "type": "WakeRequested",
+  "v": 1,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 4,
+  "sequence": 6,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797388381001,
+  "recordedAt": 1797388381001,
+  "commandId": "wake",
+  "payload": {
+    "request": "request-1",
+    "generation": 1,
+    "askedAt": 1797379320000,
+    "method": "routine-builders"
+  }
+}

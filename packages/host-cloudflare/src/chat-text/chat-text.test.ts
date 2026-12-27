@@ -5,6 +5,7 @@ import {
   type PositionKey,
   parsePositionKey,
   positionId,
+  providerCode,
   type SendLimitTelling,
   type SessionLink,
   sessionLink,
@@ -57,7 +58,8 @@ function link(text: string): SessionLink {
 // The sample's own position, in the team `payments`, under another name and with the facts a test gives.
 function told(
   name: string,
-  facts: Pick<ToldPosition, "unread" | "present"> & Partial<Pick<ToldPosition, "unreadSince" | "lastHeardAt" | "link">>,
+  facts: Pick<ToldPosition, "unread" | "present"> &
+    Partial<Pick<ToldPosition, "unreadSince" | "lastHeardAt" | "link" | "wake">>,
 ): ToldPosition {
   const [sample] = lapseOf().positions;
   if (sample === undefined) throw new Error("The sample telling holds no position");
@@ -251,6 +253,35 @@ describe("the chat text of mail nobody is reading", () => {
         "• *payments/reviewer*: 2 unread. Not heard from yet; it may be waiting for you: <https://sessions.example/reviewer|open it>",
         "`acme / build`",
       ].join("\n"),
+    );
+  });
+});
+
+describe("the chat text of a wake asked for a lapse (#14, step 3)", () => {
+  const asked = ago(3 * MINUTE);
+  const lineOf = (wake: NonNullable<ToldPosition["wake"]>): string | undefined =>
+    chatText(lapse([told("worker", { unread: 1, present: false, wake })]), at).split("\n")[1];
+
+  it("says when it was asked and what was recorded since, after the session's line", () => {
+    expect(lineOf({ requestedAt: asked, kind: "waiting" })).toBe(
+      "• *payments/worker*: 1 unread. Not heard from yet; it may be waiting for you. A wake was asked for 3 min ago, with no answer yet",
+    );
+    expect(lineOf({ requestedAt: asked, kind: "accepted" })).toBe(
+      "• *payments/worker*: 1 unread. Not heard from yet; it may be waiting for you. A wake was asked for 3 min ago, and its provider took the request",
+    );
+    expect(lineOf({ requestedAt: asked, kind: "expired" })).toBe(
+      "• *payments/worker*: 1 unread. Not heard from yet; it may be waiting for you. A wake was asked for 3 min ago, and had no answer",
+    );
+  });
+
+  it("gives a provider's refusal by its code, and a method that did not apply in words", () => {
+    const code = parsed(providerCode("quota_reached"));
+
+    expect(lineOf({ requestedAt: asked, kind: "rejected", code })).toContain(
+      ". A wake was asked for 3 min ago, and its provider refused it: `quota_reached`",
+    );
+    expect(lineOf({ requestedAt: asked, kind: "not_applicable" })).toContain(
+      ". A wake was asked for 3 min ago, and its method does not apply to it",
     );
   });
 });

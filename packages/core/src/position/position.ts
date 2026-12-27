@@ -5,12 +5,26 @@ import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
 import type { Unread } from "../inbox/inbox.ts";
-import { type LastHeard, listeningOf, presenceOf } from "../last-heard/last-heard.ts";
+import { type LastHeard, listeningOf, presenceEnds, presenceOf } from "../last-heard/last-heard.ts";
 import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import {
+  type ProviderCode,
+  type ProviderSessionId,
+  providerCode,
+  providerSessionId,
+  WAKE_ANSWER_WAIT,
+  type WakeAnswer,
+  type WakeMethod,
+  type WakeRequestId,
+  type WakeTarget,
+  wakeMethod,
+  wakeRequestId,
+} from "../providers/providers.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
-import { addDuration, type Duration, type Instant, storedDuration, storedInstant } from "../time/time.ts";
+import { type SessionLink, sessionLink } from "../session-link/session-link.ts";
+import { addDuration, type Duration, duration, type Instant, storedDuration, storedInstant } from "../time/time.ts";
 import {
   storedPositionKey,
   storedRoleName,
@@ -219,6 +233,92 @@ export type PositionAskLapsedPayload = {
  */
 export type PositionAskLapsed = NewEvent<"PositionAskLapsed", 1, PositionAskLapsedPayload>;
 
+export type WakeRequestedPayload = {
+  /** The request's own id, which its answer names. */
+  readonly request: WakeRequestId;
+  /** The generation of the binding whose asks lapsed. */
+  readonly generation: number;
+  /** The ask kept that the lapse recorded, absent where it recorded none: with `generation`, which lapse this is for. */
+  readonly askedAt?: Instant;
+  /** The method asked for, the first the host offered. */
+  readonly method: WakeMethod;
+};
+
+/**
+ * Asserted by the control plane: it asked a provider, through the host's
+ * `Providers`, to wake the position whose asks lapsed with no session present
+ * (#14, step 3). It is recorded before the provider is called, so a call cut
+ * off after it is one that may have been made, and is never made again. It
+ * claims only that the request was made, never that a session started. One
+ * lapse gives at most one. It records a fact about topology, never about
+ * work. Its time, like its answer's and its expiry's, is the instant the
+ * alarm's run began, which the core is given, not the instant of the call:
+ * an answer occurs at its request's time however long the provider took.
+ */
+export type WakeRequested = NewEvent<"WakeRequested", 1, WakeRequestedPayload>;
+
+export type WakeAcceptedPayload = {
+  readonly request: WakeRequestId;
+  /** The provider's id for the session it started, where it gave one. */
+  readonly session?: ProviderSessionId;
+  /** That session's web address, where the provider gave one. */
+  readonly link?: SessionLink;
+};
+
+/**
+ * Asserted by the provider, the method named: it took a wake request. It
+ * claims only the provider's answer, never that a session started or reported
+ * in: a session that does reports in as any other. Its time is its run's, as
+ * {@link WakeRequested} says.
+ */
+export type WakeAccepted = NewEvent<"WakeAccepted", 1, WakeAcceptedPayload>;
+
+/** Whether a wake is to be asked for a position now, as `Position.wakeJudgement` reads it. */
+export type WakeJudgement =
+  | { readonly kind: "ask"; readonly target: WakeTarget }
+  | { readonly kind: "wait"; readonly target: WakeTarget; readonly until: Instant }
+  | { readonly kind: "none" };
+
+/**
+ * Why a wake request was refused: the method does not apply to the position,
+ * or the provider refused it with a code of its own. The two are apart, so a
+ * provider's code that reads `not_applicable` is still the provider's code.
+ */
+export type WakeRejectedReason =
+  | { readonly kind: "not_applicable" }
+  | { readonly kind: "refused"; readonly code: ProviderCode };
+
+export type WakeRejectedPayload = {
+  readonly request: WakeRequestId;
+  readonly reason: WakeRejectedReason;
+};
+
+/**
+ * A wake request was refused, for `reason`. It is asserted by whoever judged
+ * it: the provider its method names where the provider was asked, and the
+ * control plane where the host's adapter judged that the method does not
+ * apply without asking the provider.
+ */
+export type WakeRejected = NewEvent<"WakeRejected", 1, WakeRejectedPayload>;
+
+export type WakeExpiredPayload = {
+  readonly request: WakeRequestId;
+  /**
+   * How long the request went unanswered: {@link WAKE_ANSWER_WAIT} or more, as
+   * the alarm ran it, counted between the starts of the two runs, so it may
+   * hold time the first run spent before the call.
+   */
+  readonly waited: Duration;
+};
+
+/**
+ * Asserted by the control plane: a wake request had no answer after
+ * {@link WAKE_ANSWER_WAIT}. The call may have been made, so it is not tried
+ * again. No answer follows it: the core waits for the provider's answer only
+ * within the run that asked, so one that comes later is not kept.
+ */
+export type WakeExpired = NewEvent<"WakeExpired", 1, WakeExpiredPayload>;
+
 export type PositionEvent =
   | PositionCreated
   | SessionBound
@@ -228,7 +328,11 @@ export type PositionEvent =
   | PositionDrainApplied
   | PositionHandOverDeclared
   | PositionDrainExpired
-  | PositionAskLapsed;
+  | PositionAskLapsed
+  | WakeRequested
+  | WakeAccepted
+  | WakeRejected
+  | WakeExpired;
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -243,6 +347,22 @@ const storedRoleInviteId = z.string().transform((input, context) => {
   context.issues.push({ code: "custom", input, message: made.error.code });
   return z.NEVER;
 });
+
+// An id or link a wake event records, read back through the constructor that checked it.
+function storedThrough<T>(make: (input: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
+  return z.string().transform((input, context) => {
+    const made = make(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  });
+}
+
+const storedWakeRequestId = storedThrough(wakeRequestId);
+const storedWakeMethod = storedThrough(wakeMethod);
+const storedProviderSessionId = storedThrough(providerSessionId);
+const storedProviderCode = storedThrough(providerCode);
+const storedSessionLink = storedThrough(sessionLink);
 
 const storedSessionSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("enrolment_code"), id: storedEnrolmentCodeId }),
@@ -355,6 +475,41 @@ const positionEvents = z.discriminatedUnion("type", [
       tellAfter: storedDuration,
     }),
   }),
+  z.strictObject({
+    type: z.literal("WakeRequested"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      request: storedWakeRequestId,
+      generation: z.int().min(1),
+      askedAt: storedInstant.exactOptional(),
+      method: storedWakeMethod,
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("WakeAccepted"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      request: storedWakeRequestId,
+      session: storedProviderSessionId.exactOptional(),
+      link: storedSessionLink.exactOptional(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("WakeRejected"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      request: storedWakeRequestId,
+      reason: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("not_applicable") }),
+        z.strictObject({ kind: z.literal("refused"), code: storedProviderCode }),
+      ]),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("WakeExpired"),
+    v: z.literal(1),
+    payload: z.strictObject({ request: storedWakeRequestId, waited: storedDuration }),
+  }),
 ]);
 
 /**
@@ -367,8 +522,35 @@ const positionEvents = z.discriminatedUnion("type", [
 export type BoundSession = SessionBoundPayload & {
   readonly boundAt: Instant;
   readonly charterHandedOver?: number;
-  readonly askLapsed?: { readonly askedAt?: Instant };
+  readonly askLapsed?: { readonly askedAt?: Instant; readonly present: boolean };
 };
+
+/**
+ * The last wake asked for the position, as its {@link WakeRequested}
+ * recorded it, with when it was recorded and what became of it: the
+ * provider's answer, once one is recorded, and when it was recorded as
+ * expired, once it was. It outlives the binding it was for, and the
+ * position's retirement, which the run that asked may record before the
+ * answer it is waiting for.
+ */
+export type WakeHeld = WakeRequestedPayload & {
+  readonly requestedAt: Instant;
+  readonly answer?: WakeAnswered;
+  readonly expiredAt?: Instant;
+};
+
+/** A provider's answer to a wake request, as the position holds it. */
+export type WakeAnswered =
+  | {
+      readonly kind: "accepted";
+      readonly at: Instant;
+      readonly session?: ProviderSessionId;
+      readonly link?: SessionLink;
+    }
+  | { readonly kind: "rejected"; readonly at: Instant; readonly reason: WakeRejectedPayload["reason"] };
+
+/** Only a position a session has held has asked for a wake: see {@link WakeHeld}. */
+type Woken = { readonly wake?: WakeHeld };
 
 /**
  * Each status carries only what exists in it: a position not created has no
@@ -390,8 +572,9 @@ export type BoundSession = SessionBoundPayload & {
 export type PositionState =
   | { readonly status: "absent" }
   | ({ readonly status: "created" } & PositionCreatedPayload)
-  | ({ readonly status: "bound" } & PositionCreatedPayload & { readonly session: BoundSession })
-  | ({ readonly status: "draining" } & PositionCreatedPayload & {
+  | ({ readonly status: "bound" } & PositionCreatedPayload & Woken & { readonly session: BoundSession })
+  | ({ readonly status: "draining" } & PositionCreatedPayload &
+      Woken & {
         readonly session: BoundSession;
         readonly drainAppliedIn: number;
         /** The last instant the drain may run, when its apply gave a limit. */
@@ -400,7 +583,7 @@ export type PositionState =
         /** Its time ran out: the retirement follows in the same command, as it does a hand-over. */
         readonly drainExpired?: true;
       })
-  | ({ readonly status: "retired" } & PositionCreatedPayload & PositionRetirement);
+  | ({ readonly status: "retired" } & PositionCreatedPayload & Woken & PositionRetirement);
 
 /** How a retired position was retired: see {@link PositionState}. */
 export type PositionRetirement =
@@ -523,7 +706,31 @@ export type PositionError =
    * of its generation, and it has not asked since: its ask kept has not moved
    * past the one that event recorded.
    */
-  | { readonly code: "position_ask_lapse_told" };
+  | { readonly code: "position_ask_lapse_told" }
+  /**
+   * The binding now bound has no lapse recorded: none was, or a new session
+   * was bound since the lapse, which ends it. A wake is asked only for a
+   * lapse.
+   */
+  | { readonly code: "position_not_lapsed" }
+  /** The lapse recorded its session present: a session at work is never woken. */
+  | { readonly code: "position_present" }
+  /** The position's session asked for its mail since the lapse, so the lapse no longer stands. */
+  | { readonly code: "position_asked" }
+  /** A wake was already asked for this lapse: one lapse gives at most one request. */
+  | { readonly code: "wake_requested" }
+  /**
+   * The answer or expiry names a request other than the position's last, or
+   * the position has asked for none. Only the control plane's run records
+   * them, for the request it made, so this is a bug where it is seen.
+   */
+  | { readonly code: "wake_request_unknown" }
+  /** The request already has its provider's answer, which is recorded once. */
+  | { readonly code: "wake_answered" }
+  /** The request is already recorded as expired. */
+  | { readonly code: "wake_expired" }
+  /** The request has not yet waited {@link WAKE_ANSWER_WAIT} for its answer. */
+  | { readonly code: "wake_answer_waiting" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
 export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
@@ -619,6 +826,30 @@ export type LapseAsk = Command & {
   readonly heard?: LastHeard;
   readonly unread: Unread;
 };
+
+/**
+ * Ask a provider to wake `position`, whose asks lapsed with no session
+ * present, by `method`, as request `request`: the first method the host
+ * offered. `heard` is `last_heard`'s row at the call's time, read as
+ * {@link LapseAsk} reads it, so an ask since the lapse is seen. Only the
+ * control plane's run asks it.
+ */
+export type RequestWake = Command & {
+  readonly position: PositionId;
+  readonly request: WakeRequestId;
+  readonly method: WakeMethod;
+  readonly heard?: LastHeard;
+};
+
+/** Record the provider's answer to `request`. Only the control plane's run asks it, once the provider answered. */
+export type AnswerWake = Command & {
+  readonly position: PositionId;
+  readonly request: WakeRequestId;
+  readonly answer: WakeAnswer;
+};
+
+/** Record that `request` had no answer after {@link WAKE_ANSWER_WAIT}. Only the alarm asks it. */
+export type ExpireWake = Command & { readonly position: PositionId; readonly request: WakeRequestId };
 
 type Decision = Result<readonly PositionEvent[], PositionError>;
 
@@ -1174,6 +1405,208 @@ export class Position {
     ]);
   }
 
+  /**
+   * Ask for a wake of the position whose asks lapsed with no session present
+   * (#14, step 3). A session holds it bound, since a draining position takes
+   * no new session (`position_draining`); its binding's lapse is recorded,
+   * with its session not present; the lapse still stands, as
+   * {@link lapseToTell} reads it (`position_asked`); no session was heard
+   * from within the presence window (`position_present`); and no wake was
+   * asked for that lapse, which its generation and ask kept name. So a lapse gives at most one request,
+   * however much mail waits. The event is recorded before the provider is
+   * called.
+   */
+  requestWake(command: RequestWake, context: CallContext): Decision {
+    const wanted = this.#wakeWanted({ heard: command.heard, now: context.now });
+    if (!wanted.ok) return wanted;
+    const { session, lapse } = wanted.value;
+    const payload: WakeRequestedPayload = {
+      request: command.request,
+      generation: session.generation,
+      ...(lapse.askedAt === undefined ? {} : { askedAt: lapse.askedAt }),
+      method: command.method,
+    };
+    return ok([
+      readBack(
+        {
+          type: "WakeRequested",
+          v: 1,
+          stream: Position.stream(command.position),
+          assertedBy: { kind: "control_plane" },
+          occurredAt: context.now,
+          commandId: command.commandId,
+          payload,
+        },
+        "RequestWake",
+      ),
+    ]);
+  }
+
+  /**
+   * Whether a wake is to be asked for the position now, as {@link requestWake}
+   * judges it: the target to name to the host; or, where the only reason
+   * against is a session heard from within the presence window since the
+   * lapse, the moment that window ends, when the lapse is judged again; or
+   * nothing. A heartbeat thus puts the wake off and never ends it: a session
+   * heard from once and then gone is still woken, and only an ask, a new
+   * binding or a retirement takes the wake away. `heard` and `now` read the
+   * ask kept as {@link lapseToTell} reads it.
+   */
+  wakeJudgement(seen: {
+    readonly position: PositionId;
+    readonly heard?: LastHeard;
+    readonly now: Instant;
+  }): WakeJudgement {
+    if (this.state.status !== "bound") return { kind: "none" };
+    const { topology, key, team, role, session } = this.state;
+    const target = { position: seen.position, topology, key, team, role, generation: session.generation };
+    const wanted = this.#wakeWanted(seen);
+    if (wanted.ok) return { kind: "ask", target };
+    // `position_present` is also the refusal for a lapse recorded with its session present, which no wait mends.
+    if (wanted.error.code !== "position_present" || this.state.session.askLapsed?.present !== false) {
+      return { kind: "none" };
+    }
+    const { lastHeardAt } = presenceOf({ generation: this.state.session.generation, heard: seen.heard, now: seen.now });
+    if (lastHeardAt === undefined) throw new Error(`Position ${seen.position} is present and was never heard from`);
+    return { kind: "wait", target, until: presenceEnds(lastHeardAt) };
+  }
+
+  // The session and lapse a wake is to be asked for, or why none is.
+  #wakeWanted(seen: { readonly heard?: LastHeard | undefined; readonly now: Instant }): Result<
+    {
+      readonly session: BoundSession;
+      readonly lapse: NonNullable<BoundSession["askLapsed"]>;
+    },
+    PositionError
+  > {
+    switch (this.state.status) {
+      case "absent":
+        return err({ code: "position_unknown" });
+      case "created":
+        return err({ code: "position_session_not_bound" });
+      case "retired":
+        return err({ code: "position_retired" });
+      // No new session can take a draining position, so a wake would start one for nothing (the lead's ruling on
+      // PR #461): none is asked, and the telling reads as it did before.
+      case "draining":
+        return err({ code: "position_draining" });
+      case "bound":
+        break;
+      default:
+        return unreachable(this.state);
+    }
+    const { session, wake } = this.state;
+    const lapse = session.askLapsed;
+    if (lapse === undefined) return err({ code: "position_not_lapsed" });
+    if (lapse.present) return err({ code: "position_present" });
+    // A session that came back since the lapse is not woken: one that asked for its mail, or one heard from at all
+    // within the presence window, as a heartbeat is, since a session at work is never woken. The ask is judged
+    // first, so `position_present` here says the lapse still stands.
+    const contact = { generation: session.generation, heard: seen.heard, now: seen.now };
+    const { lastAskedAt } = listeningOf(contact);
+    if (!lapseTold(session, lastAskedAt)) return err({ code: "position_asked" });
+    if (presenceOf(contact).present) return err({ code: "position_present" });
+    if (wake !== undefined && wake.generation === session.generation && wake.askedAt === lapse.askedAt) {
+      return err({ code: "wake_requested" });
+    }
+    return ok({ session, lapse });
+  }
+
+  /**
+   * Record the provider's answer to the position's last wake request,
+   * asserted by the provider its method names. An answer is recorded once,
+   * and still after the binding it was for ended, which may happen while
+   * the run that asked waits for it. The model would take one after the
+   * request expired too, but the core brings none: an answer that comes
+   * after the run's wait is not kept.
+   */
+  answerWake(command: AnswerWake, context: CallContext): Decision {
+    const held = this.#wakeHeld(command.request);
+    if (!held.ok) return held;
+    if (held.value.answer !== undefined) return err({ code: "wake_answered" });
+    const base = {
+      stream: Position.stream(command.position),
+      assertedBy: { kind: "provider", id: held.value.method },
+      occurredAt: context.now,
+      commandId: command.commandId,
+    } as const;
+    const { answer } = command;
+    switch (answer.kind) {
+      case "accepted": {
+        const payload: WakeAcceptedPayload = {
+          request: command.request,
+          ...(answer.session === undefined ? {} : { session: answer.session }),
+          ...(answer.link === undefined ? {} : { link: answer.link }),
+        };
+        return ok([readBack({ ...base, type: "WakeAccepted", v: 1, payload }, "AnswerWake")]);
+      }
+      case "not_applicable": {
+        const payload: WakeRejectedPayload = { request: command.request, reason: { kind: "not_applicable" } };
+        const assertedBy = answer.judgedBy === "adapter" ? ({ kind: "control_plane" } as const) : base.assertedBy;
+        return ok([readBack({ ...base, assertedBy, type: "WakeRejected", v: 1, payload }, "AnswerWake")]);
+      }
+      case "rejected": {
+        const payload: WakeRejectedPayload = {
+          request: command.request,
+          reason: { kind: "refused", code: answer.code },
+        };
+        return ok([readBack({ ...base, type: "WakeRejected", v: 1, payload }, "AnswerWake")]);
+      }
+      default:
+        return unreachable(answer);
+    }
+  }
+
+  /**
+   * Record that the position's last wake request had no answer after
+   * {@link WAKE_ANSWER_WAIT}: not before, and not once it has its answer or
+   * its expiry. It is not tried again.
+   */
+  expireWake(command: ExpireWake, context: CallContext): Decision {
+    const held = this.#wakeHeld(command.request);
+    if (!held.ok) return held;
+    if (held.value.answer !== undefined) return err({ code: "wake_answered" });
+    if (held.value.expiredAt !== undefined) return err({ code: "wake_expired" });
+    // A time before the request, which a clock set back can give, has waited none.
+    const waited = duration(context.now - held.value.requestedAt);
+    if (!waited.ok || waited.value < WAKE_ANSWER_WAIT) return err({ code: "wake_answer_waiting" });
+    const payload: WakeExpiredPayload = { request: command.request, waited: waited.value };
+    return ok([
+      readBack(
+        {
+          type: "WakeExpired",
+          v: 1,
+          stream: Position.stream(command.position),
+          assertedBy: { kind: "control_plane" },
+          occurredAt: context.now,
+          commandId: command.commandId,
+          payload,
+        },
+        "ExpireWake",
+      ),
+    ]);
+  }
+
+  /** The position's last wake request, when `request` names it. */
+  #wakeHeld(request: WakeRequestId): Result<WakeHeld, PositionError> {
+    if (this.state.status === "absent") return err({ code: "position_unknown" });
+    const wake = this.state.status === "created" ? undefined : this.state.wake;
+    if (wake === undefined || wake.request !== request) return err({ code: "wake_request_unknown" });
+    return ok(wake);
+  }
+
+  /**
+   * What became of the wake asked for the session's lapse, for a telling:
+   * absent where none was asked for that lapse, as with `noProviders`.
+   */
+  wakeOfLapse(): WakeHeld | undefined {
+    if (this.state.status !== "bound" && this.state.status !== "draining") return undefined;
+    const { session, wake } = this.state;
+    const lapse = session.askLapsed;
+    if (lapse === undefined || wake === undefined) return undefined;
+    return wake.generation === session.generation && wake.askedAt === lapse.askedAt ? wake : undefined;
+  }
+
   #draining(): Result<Extract<PositionState, { readonly status: "draining" }>, PositionError> {
     switch (this.state.status) {
       case "draining":
@@ -1291,6 +1724,7 @@ export class Position {
           key,
           team,
           role,
+          ...(this.state.status === "bound" && this.state.wake !== undefined ? { wake: this.state.wake } : {}),
           session: { ...event.payload, boundAt: event.occurredAt },
         });
       }
@@ -1344,6 +1778,7 @@ export class Position {
             drainAppliedIn,
             handOverDeclared,
             drainExpired,
+            wake,
           } = this.state;
           return new Position({
             status: "retired",
@@ -1352,6 +1787,7 @@ export class Position {
             key,
             team,
             role,
+            ...(wake === undefined ? {} : { wake }),
             retiredBy: "drain_end",
             retiredIn: drainAppliedIn,
             lastGeneration: session.generation,
@@ -1443,8 +1879,40 @@ export class Position {
             `PositionAskLapsed gives generation ${generation} to a session of generation ${this.state.session.generation}, ${at}`,
           );
         }
-        const askLapsed = askedAt === undefined ? {} : { askedAt };
+        const { present } = event.payload;
+        const askLapsed = askedAt === undefined ? { present } : { askedAt, present };
         return new Position({ ...this.state, session: { ...this.state.session, askLapsed } });
+      }
+      case "WakeRequested": {
+        // Only a lapse with no session present asks, once, for the binding bound, of a position that does not drain.
+        if (this.state.status !== "bound") {
+          throw new Error(`WakeRequested cannot follow a position that is ${this.state.status}, ${at}`);
+        }
+        const { generation, askedAt } = event.payload;
+        const lapse = this.state.session.askLapsed;
+        if (generation !== this.state.session.generation || lapse === undefined || lapse.askedAt !== askedAt) {
+          throw new Error(`WakeRequested names a lapse the position does not hold, ${at}`);
+        }
+        if (lapse.present) throw new Error(`WakeRequested follows a lapse that found its session present, ${at}`);
+        return new Position({ ...this.state, wake: { ...event.payload, requestedAt: event.occurredAt } });
+      }
+      case "WakeAccepted":
+      case "WakeRejected":
+      case "WakeExpired": {
+        // An answer may come late: after the expiry, a new binding or the retirement.
+        if (this.state.status === "absent" || this.state.status === "created") {
+          throw new Error(`${event.type} cannot follow a position that is ${this.state.status}, ${at}`);
+        }
+        const { wake } = this.state;
+        if (wake === undefined || wake.request !== event.payload.request) {
+          throw new Error(`${event.type} names a request the position did not last make, ${at}`);
+        }
+        if (wake.answer !== undefined || (event.type === "WakeExpired" && wake.expiredAt !== undefined)) {
+          throw new Error(
+            `${event.type} follows a request already ${wake.answer === undefined ? "expired" : "answered"}, ${at}`,
+          );
+        }
+        return new Position({ ...this.state, wake: answered(wake, event) });
       }
       default:
         return unreachable(event);
@@ -1510,6 +1978,29 @@ function lapseTold(
   lastAskedAt: Instant | undefined,
 ): boolean {
   return lapseStands({ lapse: session.askLapsed, lastAskedAt });
+}
+
+// The request `wake` as `event`, an answer or an expiry, leaves it.
+function answered(wake: WakeHeld, event: StoredEvent<WakeAccepted | WakeRejected | WakeExpired>): WakeHeld {
+  const at = event.occurredAt;
+  switch (event.type) {
+    case "WakeAccepted": {
+      const { session, link } = event.payload;
+      const answer: WakeAnswered = {
+        kind: "accepted",
+        at,
+        ...(session === undefined ? {} : { session }),
+        ...(link === undefined ? {} : { link }),
+      };
+      return { ...wake, answer };
+    }
+    case "WakeRejected":
+      return { ...wake, answer: { kind: "rejected", at, reason: event.payload.reason } };
+    case "WakeExpired":
+      return { ...wake, expiredAt: at };
+    default:
+      return unreachable(event);
+  }
 }
 
 /** Whether `generation` names a session bound before the one of `later`. */

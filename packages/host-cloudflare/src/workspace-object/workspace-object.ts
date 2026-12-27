@@ -5,6 +5,7 @@ import {
   DUE_RETRY,
   type Host,
   instant,
+  noProviders,
   openWorkspace,
   runDue,
   Secret,
@@ -180,6 +181,7 @@ export class WorkspaceObject extends DurableObject {
             wake: this.#wake,
             notify: this.holds,
             tellPeople: this.#tellPeople(this.#namedWorkspace()),
+            providers: noProviders,
           },
           {
             context,
@@ -318,6 +320,7 @@ export class WorkspaceObject extends DurableObject {
       }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,
+      providers: noProviders,
     };
   }
 }

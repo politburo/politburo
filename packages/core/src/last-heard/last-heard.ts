@@ -2,7 +2,7 @@ import { z } from "zod";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type SessionLink, sessionLink } from "../session-link/session-link.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import { type Duration, duration, type Instant, storedInstant } from "../time/time.ts";
+import { type Duration, duration, type Instant, instant, storedInstant } from "../time/time.ts";
 
 // When the control plane last heard from each position's session: one row per
 // position, holding the generation of the binding heard from, the time, and
@@ -128,6 +128,16 @@ export function presenceOf(seen: {
   }
   if (heard.generation < generation) return { present: false };
   return { lastHeardAt: heard.at, present: now - heard.at <= PRESENCE_WINDOW + CONTACT_GRANULARITY };
+}
+
+/**
+ * The first moment at which a session last heard from at `lastHeardAt` no
+ * longer counts as present, as {@link presenceOf} reads it.
+ */
+export function presenceEnds(lastHeardAt: Instant): Instant {
+  const made = instant(lastHeardAt + PRESENCE_WINDOW + CONTACT_GRANULARITY + 1);
+  if (!made.ok) throw new Error(`A presence's end does not parse: ${made.error.code}`);
+  return made.value;
 }
 
 /** The last contact from one position's session: the generation of its binding, and when. */
