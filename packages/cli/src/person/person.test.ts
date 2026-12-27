@@ -1898,7 +1898,7 @@ describe("the owner token", () => {
     expect([ran.exit, ran.stdinRead, ran.stderr]).toEqual([
       EXIT.usage,
       false,
-      "politburo: No owner token: set POLITBURO_OWNER_TOKEN or give the token on standard input.\n",
+      "politburo: No token: set POLITBURO_OWNER_TOKEN to the owner token or a person token, or give it on standard input.\n",
     ]);
     expect(server.seen).toEqual([]);
   });
@@ -1911,7 +1911,7 @@ describe("the owner token", () => {
       });
       expect([ran.exit, ran.stderr]).toEqual([
         EXIT.usage,
-        "politburo: No owner token: set POLITBURO_OWNER_TOKEN or give the token on standard input.\n",
+        "politburo: No token: set POLITBURO_OWNER_TOKEN to the owner token or a person token, or give it on standard input.\n",
       ]);
     }
     expect(server.seen).toEqual([]);
@@ -1924,7 +1924,7 @@ describe("the owner token", () => {
       });
       expect([ran.exit, ran.stderr]).toEqual([
         EXIT.usage,
-        "politburo: The owner token holds a space or a character a header cannot carry: check what was given.\n",
+        "politburo: The owner token or person token holds a space or a character a header cannot carry: check what was given.\n",
       ]);
     }
     expect(server.seen).toEqual([]);
@@ -2916,6 +2916,11 @@ describe("plan's route_unknown (#420)", () => {
     ]);
     expect(PLAN_ROUTE_UNKNOWN).not.toBe(REFUSAL_SENTENCES.route_unknown);
     expect(PLAN_ROUTE_UNKNOWN).toContain("a first apply needs no plan");
+    // A mistyped workspace is checked before apply is named, and apply is the deployment owner's.
+    expect(PLAN_ROUTE_UNKNOWN.indexOf("names the workspace you mean")).toBeLessThan(
+      PLAN_ROUTE_UNKNOWN.indexOf("politburo apply"),
+    );
+    expect(PLAN_ROUTE_UNKNOWN).toContain("Only the deployment's owner applies the first topology");
     expect(json.exit).toBe(EXIT.refused);
   });
 

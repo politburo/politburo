@@ -570,8 +570,8 @@ const OTHER_SECTIONS: readonly Section[] = [
   },
 ];
 
-const PERSON_HEADING = `A person's commands, with the owner token from POLITBURO_OWNER_TOKEN or
-standard input:
+const PERSON_HEADING = `A person's commands, with the owner token or a person token from
+POLITBURO_OWNER_TOKEN or standard input:
 `;
 
 const SERVER_OPTIONS_TEXT = `Options for the server, the workspace and the output:

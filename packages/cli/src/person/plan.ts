@@ -96,7 +96,7 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
  * mislead.
  */
 export const PLAN_ROUTE_UNKNOWN =
-  "The server has no such route, which is also its answer in a workspace where no topology is applied yet: a first apply needs no plan, so if this workspace has none, run politburo apply on the file. If a topology is applied there, check that POLITBURO_URL is the server's base URL, without /w/<workspace>, that POLITBURO_WORKSPACE or --workspace names the workspace you mean, that you hold a role there, since a server answers so for a workspace it does not show you, and that the server runs a version of Politburo with this command.";
+  "The server has no such route, which is also its answer in a workspace where no topology is applied yet. First check that POLITBURO_WORKSPACE or --workspace names the workspace you mean, and that POLITBURO_URL is the server's base URL, without /w/<workspace>. A person also checks that they hold a role there, since a server answers so for a workspace it does not show you. Only the deployment's owner applies the first topology, and a first apply needs no plan: run politburo apply on the file only to start a new workspace by that name. Otherwise the server runs a version of Politburo without this command.";
 
 /** How each change reads, after the key it names when it names one. */
 const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["change"], string>> = {

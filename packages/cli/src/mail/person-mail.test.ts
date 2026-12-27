@@ -673,7 +673,7 @@ describe("a person's mail commands", () => {
 
     expect([ran.exit, server.seen.length]).toEqual([EXIT.usage, 0]);
     expect(ran.stderr).toBe(
-      "politburo: No owner token: set POLITBURO_OWNER_TOKEN or give the token on standard input.\n",
+      "politburo: No token: set POLITBURO_OWNER_TOKEN to the owner token or a person token, or give it on standard input.\n",
     );
   });
 

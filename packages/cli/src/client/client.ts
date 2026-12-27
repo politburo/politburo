@@ -30,9 +30,10 @@ import type { Server } from "../configuration/configuration.ts";
 
 /**
  * The credential a call carries. A session's token and its listener's
- * mailbox token are both `Bearer`; a person's owner token is `Owner`, since
- * the HTTP boundary reads every bearer token as an agent's. Report-in takes
- * none: its code is in the body.
+ * mailbox token are both `Bearer`; the deployment's owner token is `Owner`,
+ * since the HTTP boundary reads every bearer token as an agent's, and a
+ * person token is `Person`, which `openOwner` tells from an owner token by its
+ * prefix. Report-in takes none: its code is in the body.
  */
 export type Credential =
   | { readonly kind: "none" }

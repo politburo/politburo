@@ -15,8 +15,9 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 // the environment, and the person's token, the deployment owner's or one the
 // deployment gave a person (#420). A token that begins as a person token does
 // is sent as `Authorization: Person <token>`, any other as `Owner <token>`,
-// which is all a host from before person tokens takes. An owner token made as
-// the host's README says is hex, which never begins so. The token comes from
+// which is all a host from before person tokens takes. An owner token never
+// begins so: the host's README makes it as hex and the deploy command as
+// base64url, and neither alphabet has a full stop. The token comes from
 // the environment or standard input, never an argument, which other processes
 // can read, and it is printed nowhere.
 
@@ -41,7 +42,7 @@ export async function openOwner(
 ): Promise<Result<Owner, UsageError>> {
   const server = serverFrom({ env: io.env, url: given.url, workspace: given.workspace });
   if (!server.ok) return server;
-  const missing = `No owner token: set ${ENV.ownerToken} or give the token on standard input.`;
+  const missing = `No token: set ${ENV.ownerToken} to the owner token or a person token, or give it on standard input.`;
   const set = io.env[ENV.ownerToken];
   if ((set === undefined || set === "") && io.stdinIsTerminal) return usage(missing);
   // Text that is not UTF-8 cannot be a token, and is read as none.
@@ -49,7 +50,9 @@ export async function openOwner(
   const token = new Secret(text.trim());
   if (token.reveal() === "") return usage(missing);
   if (!TOKEN.test(token.reveal())) {
-    return usage("The owner token holds a space or a character a header cannot carry: check what was given.");
+    return usage(
+      "The owner token or person token holds a space or a character a header cannot carry: check what was given.",
+    );
   }
   const kind = token.reveal().startsWith(PERSON_TOKEN_START) ? "person" : "owner";
   return ok({ server: server.value, credential: { kind, token } });
