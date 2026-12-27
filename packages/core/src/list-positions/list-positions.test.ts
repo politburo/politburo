@@ -629,6 +629,8 @@ describe("an owner is given the link of each position's session", () => {
     );
 
     expect(answer.positions.find((each) => each.id === id)).toMatchObject({ addressing: "self" });
+    // Not empty, so the check below cannot pass on a list with no row.
+    expect(answer.positions.length).toBeGreaterThan(0);
     expect(answer.positions.map((each) => Object.hasOwn(each, "link"))).toEqual(answer.positions.map(() => false));
   });
 });
@@ -702,6 +704,8 @@ describe("an owner is given how many deliveries each position made in the last d
       resultOf(await list({ authorization: `Bearer ${token}`, now: SENT_AT, headers: READS_CHARTER })),
     );
 
+    // Not empty, so the check below cannot pass on a list with no row.
+    expect(answer.positions.length).toBeGreaterThan(0);
     expect(answer.positions.map((each) => Object.hasOwn(each, "sentInDay"))).toEqual(answer.positions.map(() => false));
   });
 });

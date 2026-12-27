@@ -1944,7 +1944,7 @@ describe("replaying a topology's stream", () => {
       try {
         await each.given(raw);
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v[156] in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v[56] in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
