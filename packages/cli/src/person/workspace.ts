@@ -19,7 +19,9 @@ import { type Owner, openOwner } from "./owner.ts";
 // `politburo workspace close` and `politburo workspace open`: the deployment's
 // owner stops every session in the workspace and lets them come back (#455).
 // Closing takes nothing away, no binding, code or mail, so opening needs no
-// apply and changes no role. The server takes both from the deployment
+// apply; it changes a role only where a topology has no owner who can sign
+// in, such as after a removal closed the workspace, and then makes the
+// deployment's owner one (#470 part 3). The server takes both from the deployment
 // owner's token alone, and refuses every session while the workspace is
 // closed.
 //
@@ -160,7 +162,7 @@ export function openedText(given: {
 }): string {
   const { cli, workspace: name, openedAt } = given;
   return [
-    `Opened workspace ${name} at ${when(openedAt)}. The opening wakes nobody and changes no role: run ${cli} positions --as-person --waiting for each topology to see whose mail waits with no session listening.`,
+    `Opened workspace ${name} at ${when(openedAt)}. The opening wakes nobody, and changes no role but to make the deployment's owner an owner of each topology there with no owner who can sign in: run ${cli} positions --as-person --waiting for each topology to see whose mail waits with no session listening.`,
     "A session on a CLI later than 0.21.0 comes back as itself, with its mail, when it runs join --again.",
     "A session on 0.21.0 or earlier keeps its stop, so it needs a new code from issue-code for its position, not a role's invite, which finds the position still bound, or binds a free one and leaves the old mail unread.",
   ]

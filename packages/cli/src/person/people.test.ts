@@ -751,7 +751,7 @@ describe("person remove", () => {
         "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:",
         `  workspace acme, topology build: from ${RAE}, who is removed`,
         `Removed Rae (${RAE}): their token no longer works.`,
-        "Closed these workspaces they made, as no topology there kept an owner who can sign in; `workspace open` opens one again:",
+        "These workspaces they made are closed, as no topology there kept an owner who can sign in; `workspace open` opens one again:",
         "  workspace \\x1b[2Jmade: 2 positions with a session heard from in the last day",
         "  workspace quiet: no position has a session heard from in the last day",
         "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:",

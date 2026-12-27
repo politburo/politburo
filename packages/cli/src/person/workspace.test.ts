@@ -339,7 +339,7 @@ describe("workspace open", () => {
     });
     expect(ran.stdout).toBe(
       [
-        `Opened workspace acme at ${when(NOW)}. The opening wakes nobody and changes no role: run politburo positions --as-person --waiting for each topology to see whose mail waits with no session listening.`,
+        `Opened workspace acme at ${when(NOW)}. The opening wakes nobody, and changes no role but to make the deployment's owner an owner of each topology there with no owner who can sign in: run politburo positions --as-person --waiting for each topology to see whose mail waits with no session listening.`,
         "A session on a CLI later than 0.21.0 comes back as itself, with its mail, when it runs join --again.",
         "A session on 0.21.0 or earlier keeps its stop, so it needs a new code from issue-code for its position, not a role's invite, which finds the position still bound, or binds a free one and leaves the old mail unread.",
         "",

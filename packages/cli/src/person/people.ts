@@ -795,7 +795,7 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
       : [
           made === "would"
             ? "These workspaces they made would close, as no topology there would keep an owner who can sign in; `workspace open` opens one again:"
-            : "Closed these workspaces they made, as no topology there kept an owner who can sign in; `workspace open` opens one again:",
+            : "These workspaces they made are closed, as no topology there kept an owner who can sign in; `workspace open` opens one again:",
           ...closings,
         ];
   const head =
