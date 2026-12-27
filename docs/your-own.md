@@ -43,7 +43,7 @@ If the dashboard shows you near either allowance, move to the paid plan and set 
 | Each invite | `issue-code` | In the prompt you paste. It works once, for an hour |
 | Each session's tokens | `join` | In that session's state folder, `~/.politburo` by default, readable only by its user |
 
-Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The deploy command writes the token to a file, `~/.config/politburo/my-team/owner-token`, readable only by you, so keep this order: copy the token from that file into your password manager, and then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied is lost: then delete the secret `OWNER_TOKEN` from the Worker with Wrangler and run the deploy again, which makes a new token and sets it.
+Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The deploy command writes the token to a file, `~/.config/politburo/my-team/owner-token`, readable only by you, so keep this order: copy the token from that file into your password manager, and then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied is lost: then delete the secret from the Worker with the Wrangler the package brings, `npx --package @politburo/host-cloudflare@0.1.1 wrangler secret delete OWNER_TOKEN --name my-team`, and run the deploy of step 1 again, which makes a new token and sets it.
 
 ## 1. Deploy the server
 
@@ -58,7 +58,7 @@ Building @politburo/host-cloudflare 0.1.1 as my-team with Wrangler, without depl
 Built @politburo/host-cloudflare 0.1.1 as my-team, without deploying it.
 ```
 
-`--name` is the Worker's name in your account. The first run downloads a few hundred megabytes, the package and the Wrangler it brings, and npx prints nothing while it does, so on a slow line give it some minutes; npx may first ask whether to install the package, and the answer is yes. Then sign Wrangler in to your account, with the Wrangler the package brings, which opens a page in your browser:
+`--name` is the Worker's name in your account. The first run installs about 200 megabytes, most of it the Workers runtime that Wrangler brings, and npx's cache, which keeps the downloads as well, can grow by more than twice that; npx prints nothing while it downloads, so on a slow line give it some minutes; npx may first ask whether to install the package, and the answer is yes. Then sign Wrangler in to your account, with the Wrangler the package brings, which opens a page in your browser:
 
 ```bash
 npx --package @politburo/host-cloudflare@0.1.1 wrangler login
