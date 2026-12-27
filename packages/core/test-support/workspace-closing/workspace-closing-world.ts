@@ -19,7 +19,8 @@ import { createHarness } from "../harness.ts";
 // Given the workspace's own events, when the deployment's owner closes or
 // opens it, then its events or a refusal, and the index of whether it is
 // closed. Each step is its own call through the harness, which opens the
-// workspace first, so the index's rebuild runs on every call.
+// workspace first, so the index is written again from the stream on any call
+// where its version is not recorded or is not the code's.
 
 type Modules = {
   readonly core: typeof import("../../src/index.ts");

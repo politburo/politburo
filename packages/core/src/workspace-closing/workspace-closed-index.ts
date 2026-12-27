@@ -58,7 +58,7 @@ ON CONFLICT (only) DO UPDATE SET closed_at = excluded.closed_at`,
  * from the workspace's stream, in one transaction, and its version recorded
  * as rebuilt at `at`.
  */
-export async function openWorkspaceClosed(storage: Storage, options: { readonly at: Instant }): Promise<void> {
+export async function openWorkspaceClosedIndex(storage: Storage, options: { readonly at: Instant }): Promise<void> {
   await storage.transaction(async (tx) => {
     const [recorded] = await tx.query("SELECT name, version, rebuilt_at FROM index_versions WHERE name = ?", [NAME]);
     if (recorded !== undefined && versionRow.parse(recorded).version === WORKSPACE_CLOSED_VERSION) return;

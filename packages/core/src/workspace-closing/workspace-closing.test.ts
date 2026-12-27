@@ -8,6 +8,7 @@ import {
   workspaceClosingWorld,
 } from "../../test-support/workspace-closing/workspace-closing-world.ts";
 import { err } from "../result/result.ts";
+import { WORKSPACE_CLOSED_VERSION } from "./workspace-closed-index.ts";
 
 // Given the workspace's events, when the deployment's owner closes or opens
 // it, then its events or a refusal, and the index a session's call will read.
@@ -112,6 +113,20 @@ describe("the index of whether the workspace is closed", () => {
     );
   });
 
+  it("is written again from the stream when the version recorded is not the code's", async () => {
+    await world.given(closedAt(500));
+    await world.query(
+      `UPDATE index_versions SET version = ${WORKSPACE_CLOSED_VERSION + 1} WHERE name = 'workspace_closed'`,
+    );
+
+    await world.reopen(9_000);
+
+    expect(await world.closed()).toEqual({ closedAt: 500 });
+    expect(await world.query("SELECT version, rebuilt_at FROM index_versions WHERE name = 'workspace_closed'")).toEqual(
+      [{ version: WORKSPACE_CLOSED_VERSION, rebuilt_at: 9_000 }],
+    );
+  });
+
   it("is left as it is when its version is recorded", async () => {
     await world.given(closedAt(500));
 
@@ -128,6 +143,20 @@ describe("the index of whether the workspace is closed", () => {
     await world.reopen(9_000);
 
     expect(await world.closed()).toBeUndefined();
+  });
+});
+
+describe("a decision's events", () => {
+  it("are read back before they are appended, so a person's id the schema refuses throws and appends nothing", async () => {
+    await expect(world.close({ ...CLOSE, closedBy: { kind: "person", id: "" } }, 5_000)).rejects.toThrow(
+      /CloseWorkspace decided an event its own schema refuses/,
+    );
+    await world.given(closedAt(500));
+    await expect(
+      world.open({ commandId: command("open"), openedBy: { kind: "person", id: "" } }, 6_000),
+    ).rejects.toThrow(/OpenWorkspaceAgain decided an event its own schema refuses/);
+
+    expect((await world.log()).map((event) => event.type)).toEqual(["WorkspaceClosed"]);
   });
 });
 

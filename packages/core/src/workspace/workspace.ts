@@ -6,7 +6,7 @@ import { openSendCounts } from "../send-counts/send-counts.ts";
 import type { Storage } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
-import { openWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
+import { openWorkspaceClosedIndex } from "../workspace-closing/workspace-closed-index.ts";
 
 /**
  * Opens a workspace: brings the schema up to date, then rebuilds each query
@@ -18,7 +18,7 @@ export async function openWorkspace(storage: Storage, options: { readonly at: In
   await openEventStore(storage, options);
   await openProjections(storage, { projectors: PROJECTORS, at: options.at });
   await openSendCounts(storage, { at: options.at, count: countSending });
-  await openWorkspaceClosed(storage, options);
+  await openWorkspaceClosedIndex(storage, options);
 }
 
 /**

@@ -99,7 +99,11 @@ export class WorkspaceClosing {
             type: "WorkspaceClosed",
             v: 1,
             ...envelope(command.closedBy, command, context),
-            payload: { closedBy: recorded(command.closedBy) },
+            payload: readBack("CloseWorkspace", {
+              type: "WorkspaceClosed",
+              v: 1,
+              payload: { closedBy: recorded(command.closedBy) },
+            }),
           },
         ]);
       default:
@@ -117,7 +121,11 @@ export class WorkspaceClosing {
             type: "WorkspaceOpened",
             v: 1,
             ...envelope(command.openedBy, command, context),
-            payload: { openedBy: recorded(command.openedBy) },
+            payload: readBack("OpenWorkspaceAgain", {
+              type: "WorkspaceOpened",
+              v: 1,
+              payload: { openedBy: recorded(command.openedBy) },
+            }),
           },
         ]);
       default:
@@ -147,6 +155,15 @@ export class WorkspaceClosing {
 }
 
 /** Only the person's kind and id are kept, whatever else the caller's value carries. */
+// Read back as a load will read it, so an event the model could not load is
+// never appended: that would make every later load of the stream throw.
+function readBack<E extends EventBody<WorkspaceClosingEvent>>(command: string, body: E): E["payload"] {
+  const parsed = WorkspaceClosing.events.safeParse(body);
+  if (!parsed.success)
+    throw new Error(`${command} decided an event its own schema refuses:\n${z.prettifyError(parsed.error)}`);
+  return body.payload;
+}
+
 function recorded(by: RecordedPerson): RecordedPerson {
   return { kind: "person", id: by.id };
 }
