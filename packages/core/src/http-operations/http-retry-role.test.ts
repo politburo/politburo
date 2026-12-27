@@ -287,6 +287,10 @@ describe("where bea may neither make a workspace nor start a topology (#420 part
       status: 404,
       code: "route_unknown",
     });
+    expect(codeOf(await world.post("bind_role", undefined, { ...BEA, text: "not json" }))).toEqual({
+      status: 404,
+      code: "route_unknown",
+    });
     expect(codeOf(await world.post("list_positions", {}, BEA))).toEqual({ status: 404, code: "route_unknown" });
     expect(await world.log()).toEqual(log);
   });

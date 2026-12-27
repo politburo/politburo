@@ -168,7 +168,7 @@ describe("a person who holds no role here (#420 part 3c)", () => {
     return world.post("bind_role", { commandId, topology, person, role: "owner" }, { person: "ada-credential" });
   }
 
-  it.each(["PERSON", "PERSON_OR_SESSION", "RECEIVER"] as const)(
+  it.each(["PERSON", "PERSON_OR_SESSION", "RECEIVER", "SESSION"] as const)(
     "is answered route_unknown on a route by the %s rule, as a workspace nobody opened answers",
     async (rule) => {
       await applyAs("ada-credential", "build", "a");

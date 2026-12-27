@@ -64,14 +64,20 @@ export type CallerNotAllowed = { readonly code: "caller_not_allowed" };
  * (#420 part 3c). They are answered as a workspace nobody opened answers
  * anyone, `route_unknown`, so what such a person learns of a well-formed call
  * to a workspace they hold no place in is the same whether a topology was
- * applied there or not. The route answers so, not the caller rule: a command
- * this person sent before, whose outcome is stored under its id, goes on to
- * its operation, so a retry is answered as on any other call (see
- * {@link Resolved}).
+ * applied there or not. The route answers so where it serves a person: a
+ * command this person sent before, whose outcome is stored under its id, goes
+ * on to its operation, so a retry is answered as on any other call (see
+ * {@link Resolved}). A route for sessions alone serves no person's command, so
+ * {@link SESSION} answers so itself.
  */
 export type PersonUnknownHere = { readonly code: "route_unknown" };
 
-export type CallerRefusal = CallerUnidentified | CallerNotAllowed | SessionTokenError | SessionPositionDraining;
+export type CallerRefusal =
+  | CallerUnidentified
+  | CallerNotAllowed
+  | SessionTokenError
+  | SessionPositionDraining
+  | PersonUnknownHere;
 
 /**
  * What a route does with the token of a session whose position drains:
@@ -144,14 +150,20 @@ export const PERSON: CallerRule<PersonCaller, CallerRefusal> = {
   },
 };
 
-/** A position's session only. A person the host identified is `caller_not_allowed`. */
+/**
+ * A position's session only. A person the host identified is
+ * `caller_not_allowed`, but for one who holds no place in this workspace,
+ * who is answered as {@link PersonUnknownHere} says, since no session-only
+ * route serves a person's retry and a 403 here would say the workspace is there.
+ */
 export const SESSION: CallerRule<SessionCaller, CallerRefusal> = {
   name: "session",
   async resolve(call) {
     const caller = await callerOf(call);
     if (!caller.ok) return caller;
-    const { caller: found, draining } = caller.value;
-    if (found.kind !== "position") return err({ code: "caller_not_allowed" });
+    const { caller: found, draining, unknownHere } = caller.value;
+    if (found.kind !== "position")
+      return err(unknownHere === true ? { code: "route_unknown" } : { code: "caller_not_allowed" });
     return ok(draining === undefined ? { caller: found } : { caller: found, draining });
   },
 };

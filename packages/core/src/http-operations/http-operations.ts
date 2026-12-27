@@ -238,8 +238,9 @@ export const appliedTopologyAnswer: z.ZodType<AppliedTopologyAnswer> = answerObj
   unreturned: z.int().min(0).exactOptional(),
 });
 
-// The person alone, as for every person's command below but where one says otherwise.
-const byPerson = ({
+// The person, or for a session the position without its generation, as for
+// every command below but where one says otherwise.
+const byOwner = ({
   operation,
   caller,
   input,
@@ -249,12 +250,12 @@ const byPerson = ({
 const applyTopologyRoute: Route<CallerRefusal | ApplyRefusal> = route({
   caller: PERSON,
   input: applyTopologyRequest,
-  command: byPerson,
+  command: byOwner,
   run: async (host, call) => {
     const { caller, input, context, readsCharter } = call;
     const applied = await applyTopology(host, {
       command: {
-        commandId: await byPerson(call),
+        commandId: await byOwner(call),
         topology: input.topology,
         baseVersion: input.baseVersion,
         document: input.document,
@@ -335,11 +336,11 @@ export const issuedEnrolmentCodeAnswer: z.ZodType<IssuedEnrolmentCodeAnswer> = a
 const issueEnrolmentCodeRoute: Route<CallerRefusal | EnrolmentCodeError> = route({
   caller: PERSON,
   input: issueEnrolmentCodeRequest,
-  command: byPerson,
+  command: byOwner,
   run: async (host, call) => {
     const { caller, input, context } = call;
     const { commandId: _given, lifetime, ...named } = input;
-    const stored = await byPerson(call);
+    const stored = await byOwner(call);
     const command = { commandId: stored, ...named, issuedBy: caller };
     return issueEnrolmentCode(host, {
       command: lifetime === undefined ? command : { ...command, lifetime },
@@ -417,11 +418,11 @@ export const issuedRoleInviteAnswer: z.ZodType<IssuedRoleInviteAnswer> = answerO
 const issueRoleInviteRoute: Route<CallerRefusal | RoleInviteIssueError> = route({
   caller: PERSON,
   input: issueRoleInviteRequest,
-  command: byPerson,
+  command: byOwner,
   run: async (host, call) => {
     const { caller, input, context } = call;
     const { commandId: _given, uses, lifetime, ...named } = input;
-    const stored = await byPerson(call);
+    const stored = await byOwner(call);
     return issueRoleInvite(host, {
       command: {
         commandId: stored,
@@ -662,12 +663,12 @@ export const roleBindingAnswer: z.ZodType<RoleBindingAnswer> = answerObject({
 const bindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
   caller: PERSON,
   input: bindRoleRequest,
-  command: byPerson,
+  command: byOwner,
   run: async (host, call) => {
     const { caller, input, context } = call;
     const { commandId: _given, ...named } = input;
     // The person alone: `bindRole` replays by command id and checks nothing against the stored outcome.
-    const stored = await byPerson(call);
+    const stored = await byOwner(call);
     return handle(host.storage, {
       handler: bindRole,
       command: { commandId: stored, ...named, boundBy: caller },
@@ -680,11 +681,11 @@ const bindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
 const unbindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
   caller: PERSON,
   input: unbindRoleRequest,
-  command: byPerson,
+  command: byOwner,
   run: async (host, call) => {
     const { caller, input, context } = call;
     const { commandId: _given, ...named } = input;
-    const stored = await byPerson(call);
+    const stored = await byOwner(call);
     return handle(host.storage, {
       handler: unbindRole,
       command: { commandId: stored, ...named, unboundBy: caller },
@@ -756,11 +757,11 @@ const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> 
   caller: PERSON_OR_SESSION,
   input: sendRequest,
   // A position without its generation, so a later session's retry returns the first answer.
-  command: byPerson,
+  command: byOwner,
   run: async (host, call): Promise<Result<SentMessage, SendError | MessageSenderEarlierSession>> => {
     const { caller, input, context } = call;
     const { commandId: _given, reference, ...named } = input;
-    const stored = await byPerson(call);
+    const stored = await byOwner(call);
     const command = { commandId: stored, ...named, sender: senderOf(caller) };
     const sent = await sendMessage(host, {
       command: reference === undefined ? command : { ...command, reference },
