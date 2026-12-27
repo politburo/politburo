@@ -122,3 +122,18 @@ describe("the sentence for a send refused at a limit", () => {
     expect(sentence).toContain("the line above gives it as a time and how long until it");
   });
 });
+
+describe("the sentences for a closed workspace (#455)", () => {
+  // Each says only what holds for every client (the owners on PR #464): how a
+  // session comes back depends on its CLI, which part 3's `workspace open`
+  // will tell the owner, and a drain whose limit passed while closed still
+  // ends at the opening, so neither says a position or its mail is kept.
+  it.each([
+    ["a session's call", REFUSAL_SENTENCES.workspace_closed],
+    ["a report-in", REPORT_IN_SENTENCES.workspace_closed],
+  ])("for %s names no code or invite and says the closing takes nothing away", (_, sentence) => {
+    expect(sentence).toMatch(/the closing itself takes nothing away/i);
+    expect(sentence).toContain("Do not run this again while it is closed.");
+    expect(sentence).not.toMatch(/code|invite|kept/);
+  });
+});

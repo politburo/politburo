@@ -1998,7 +1998,7 @@ export const workspaceClosedAnswer: z.ZodType<WorkspaceClosedAnswer> = answerObj
  * When the workspace was opened again, and no more: nothing on the server
  * asks a session the closing stopped for a new code, since the opening
  * unbinds nothing and every token still checks. Only the stop a released CLI
- * keeps stands in its way, which the CLI tells the owner (the owners on PR
+ * keeps stands in its way, which part 3's `workspace open` will tell the owner (the owners on PR
  * #464, 27 Dec 2026).
  */
 export type WorkspaceOpenedAnswer = {

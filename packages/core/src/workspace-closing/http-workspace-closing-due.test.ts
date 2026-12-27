@@ -34,7 +34,18 @@ const MAIL_DUE = NOW + UNREAD_GAP + 1 + TELL_AFTER;
 /** Long after the mail's lapse was first due. */
 const OPENED_AT = MAIL_DUE + 3_600_000;
 
-const EVERY_KIND: readonly DueKind[] = ["returns", "drain", "unasked", "tell", "session_returns", "limit_tell"];
+/** Each kind by name, so a kind added to {@link DueKind} fails to compile here until the test holds it too. */
+const KINDS: { readonly [Kind in DueKind]: Kind } = {
+  returns: "returns",
+  drain: "drain",
+  unasked: "unasked",
+  tell: "tell",
+  session_returns: "session_returns",
+  limit_tell: "limit_tell",
+  wake: "wake",
+  wake_answer: "wake_answer",
+};
+const EVERY_KIND: readonly DueKind[] = Object.values(KINDS);
 
 let world: HttpWorld;
 afterEach(() => world.dispose());

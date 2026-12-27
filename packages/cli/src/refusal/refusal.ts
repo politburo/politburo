@@ -249,7 +249,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   workspace_closed:
-    "The deployment's owner has closed this workspace, so no session works in it until they open it again. Nothing is lost: the position, its mail and this session's state are kept. Do not run this again while it is closed.",
+    "The deployment's owner has closed this workspace, so no session works in it until they open it again. The closing itself takes nothing away. Do not run this again while it is closed.",
 };
 
 /** Who a command acts as: a session with its token, or a person with the owner token. */
@@ -341,7 +341,7 @@ type OwnSentences<Name extends OperationName, Code extends string> = Readonly<
  */
 export const REPORT_IN_SENTENCES: OwnSentences<"report_in", "position_draining" | "workspace_closed"> = {
   workspace_closed:
-    "The deployment's owner has closed this workspace, so no session reports in to it until they open it again. Nothing is lost: this call redeemed nothing, and the position and its mail are kept. Do not run this again while it is closed.",
+    "The deployment's owner has closed this workspace, so no session reports in to it until they open it again. This call redeemed nothing, and the closing itself takes nothing away. Do not run this again while it is closed.",
   position_draining:
     "The position this code or invite names is draining, since an apply no longer holds it: its session is handing over, and no other session can take it. Once the drain ends the position is retired, so a code for it never reports in: ask an owner of the topology which position to take now.",
 };
