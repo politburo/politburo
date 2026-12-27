@@ -1922,7 +1922,6 @@ describe("replaying a topology's stream", () => {
     const refused = [
       withDocument(limits, 5),
       withDocument(teamLimits, 5),
-      withDocument(limits, 1),
       withDocument({ limits: {} }),
       withDocument({ teamLimits: [] }),
       withDocument({ teamLimits: [{ team: "payments", limits: {} }] }),
@@ -1945,7 +1944,7 @@ describe("replaying a topology's stream", () => {
       try {
         await each.given(raw);
         await expect(each.load(BUILD)).rejects.toThrow(
-          /Event TopologyApplied v[156] in topology\/build at stream version 1 does not parse/,
+          /Event TopologyApplied v[56] in topology\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -2053,8 +2052,31 @@ describe("the diff a plan and an apply share", () => {
       },
     };
 
-    expect(topologyDiff(normalised(DOCUMENT), normalised(limited))).toEqual([{ change: "limits" }]);
-    expect(topologyDiff(normalised(limited), normalised(DOCUMENT))).toEqual([{ change: "limits" }]);
+    const DEFAULT = { kind: "default" } as const;
+    const settings = [
+      {
+        place: { kind: "topology" },
+        limit: "pair_per_hour",
+        before: { ...DEFAULT, value: 120 },
+        after: { kind: "set", value: 60 },
+      },
+      {
+        place: { kind: "team", team: "payments" },
+        limit: "mail_not_taken",
+        before: { ...DEFAULT, value: 50 },
+        after: { kind: "set", value: 20 },
+      },
+      {
+        place: { kind: "team", team: "payments/api" },
+        limit: "pair_per_day",
+        before: { ...DEFAULT, value: 2_500 },
+        after: { kind: "set", value: "none" },
+      },
+    ] as const;
+    const back = settings.map(({ before, after, ...rest }) => ({ ...rest, before: after, after: before }));
+
+    expect(topologyDiff(normalised(DOCUMENT), normalised(limited))).toEqual([{ change: "limits", settings }]);
+    expect(topologyDiff(normalised(limited), normalised(DOCUMENT))).toEqual([{ change: "limits", settings: back }]);
     expect(topologyDiff(normalised(limited), normalised(limited))).toEqual([]);
   });
 
@@ -2074,8 +2096,70 @@ describe("the diff a plan and an apply share", () => {
       },
     };
 
-    expect(topologyDiff(normalised(atTop), normalised(inTeam))).toEqual([{ change: "limits" }]);
-    expect(topologyDiff(normalised(inTeam), normalised(inOtherTeam))).toEqual([{ change: "limits" }]);
+    const SIXTY = { kind: "set", value: 60 } as const;
+
+    // Moved down: unset at the top, and set in the team, which held the top's 60 before and holds its own after.
+    expect(topologyDiff(normalised(atTop), normalised(inTeam))).toEqual([
+      {
+        change: "limits",
+        settings: [
+          {
+            place: { kind: "topology" },
+            limit: "pair_per_hour",
+            before: SIXTY,
+            after: { kind: "default", value: 120 },
+          },
+          {
+            place: { kind: "team", team: "payments" },
+            limit: "pair_per_hour",
+            before: { kind: "topology", value: 60 },
+            after: SIXTY,
+          },
+        ],
+      },
+    ]);
+    // From a team to the one below it, which held its team's 60 before.
+    expect(topologyDiff(normalised(inTeam), normalised(inOtherTeam))).toEqual([
+      {
+        change: "limits",
+        settings: [
+          {
+            place: { kind: "team", team: "payments" },
+            limit: "pair_per_hour",
+            before: SIXTY,
+            after: { kind: "default", value: 120 },
+          },
+          {
+            place: { kind: "team", team: "payments/api" },
+            limit: "pair_per_hour",
+            before: { kind: "team", team: "payments", value: 60 },
+            after: SIXTY,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("lists a change at the top level alone, not at a team below it whose own setting is the same", () => {
+    const below = {
+      ...DOCUMENT,
+      teams: { payments: { ...DOCUMENT.teams.payments, limits: { sender_per_day: 10 } } },
+    };
+    const raised = { ...below, limits: { sender_per_day: 5_000 } };
+
+    expect(topologyDiff(normalised(below), normalised(raised))).toEqual([
+      {
+        change: "limits",
+        settings: [
+          {
+            place: { kind: "topology" },
+            limit: "sender_per_day",
+            before: { kind: "default", value: 4_000 },
+            after: { kind: "set", value: 5_000 },
+          },
+        ],
+      },
+    ]);
   });
 
   // A later key removed as well: the detail is the first such key in key

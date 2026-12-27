@@ -97,7 +97,12 @@ import type { ApplyRefusal } from "../topology/apply-refusal.ts";
 import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
 import { type Termination, Topology, type TopologyChange, type TopologyError } from "../topology/topology.ts";
 import { type AppliedTopology, applyTopology } from "../topology/topology-handlers.ts";
-import { storedPositionKey } from "../topology-document/topology-document.ts";
+import {
+  LIMIT_NAMES,
+  type LimitName,
+  type LimitValue,
+  storedPositionKey,
+} from "../topology-document/topology-document.ts";
 import {
   parseTeamPath,
   type RoleName,
@@ -1468,6 +1473,12 @@ export type TopologyPlanAnswer = {
     readonly change: TopologyChange["change"];
     readonly key?: string;
     readonly mark?: ChangeMark;
+    /**
+     * For a change of limits, each setting that differs, where it is and what
+     * it is there before and after (#381, step 4). A server from #381's step 3
+     * gives a change of limits with none, so a client words it without them.
+     */
+    readonly settings?: readonly PlannedLimitSetting[];
   }[];
   readonly consequences: {
     readonly positions: readonly {
@@ -1524,6 +1535,40 @@ export type TopologyPlanAnswer = {
   };
 };
 
+/** One limit's setting that a plan's change of limits lists, as `LimitSettingChange` holds it. */
+export type PlannedLimitSetting = {
+  readonly place: { readonly kind: "topology" } | { readonly kind: "team"; readonly team: string };
+  readonly limit: LimitName;
+  readonly before: PlannedLimitStanding;
+  readonly after: PlannedLimitStanding;
+};
+
+/** What a limit is at a place, and what gives it, as `LimitStanding` holds it. */
+export type PlannedLimitStanding =
+  | { readonly kind: "set"; readonly value: LimitValue }
+  | { readonly kind: "team"; readonly team: string; readonly value: LimitValue }
+  | { readonly kind: "topology"; readonly value: LimitValue }
+  | { readonly kind: "default"; readonly value: number };
+
+const limitValueAnswer = z.union([z.int().min(1), z.literal("none")]);
+
+const plannedLimitStanding: z.ZodType<PlannedLimitStanding> = z.discriminatedUnion("kind", [
+  answerObject({ kind: z.literal("set"), value: limitValueAnswer }),
+  answerObject({ kind: z.literal("team"), team: z.string(), value: limitValueAnswer }),
+  answerObject({ kind: z.literal("topology"), value: limitValueAnswer }),
+  answerObject({ kind: z.literal("default"), value: z.int().min(1) }),
+]);
+
+const plannedLimitSetting: z.ZodType<PlannedLimitSetting> = answerObject({
+  place: z.discriminatedUnion("kind", [
+    answerObject({ kind: z.literal("topology") }),
+    answerObject({ kind: z.literal("team"), team: z.string() }),
+  ]),
+  limit: z.enum(LIMIT_NAMES),
+  before: plannedLimitStanding,
+  after: plannedLimitStanding,
+});
+
 /** Every change a plan lists, a `Record` so the compiler finds one missing. */
 const CHANGES: Readonly<Record<TopologyChange["change"], TopologyChange["change"]>> = {
   position_added: "position_added",
@@ -1549,7 +1594,12 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
   baseVersion: z.int(),
   hash: z.string(),
   changes: z.array(
-    answerObject({ change: z.enum(CHANGES), key: z.string().exactOptional(), mark: z.enum(MARKS).exactOptional() }),
+    answerObject({
+      change: z.enum(CHANGES),
+      key: z.string().exactOptional(),
+      mark: z.enum(MARKS).exactOptional(),
+      settings: z.array(plannedLimitSetting).exactOptional(),
+    }),
   ),
   consequences: answerObject({
     positions: z.array(
@@ -1680,6 +1730,11 @@ export type ListedPositionAnswer = {
    * `SESSION_LINK_MAX_LENGTH` characters; absent for a session, and when that session gave none (#309).
    */
   readonly link?: string;
+  /**
+   * For an owner, how many deliveries the position made to positions in the last 24 hours, as its day's limit
+   * counts them; absent for a session (#381, step 4).
+   */
+  readonly sentInDay?: number;
 };
 
 /** What an owner is shown of a position's mail, times in milliseconds since the epoch. */
@@ -1722,6 +1777,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       retiredIn: z.int().exactOptional(),
       lastHeardAt: z.int().exactOptional(),
       link: z.string().exactOptional(),
+      sentInDay: z.int().min(0).exactOptional(),
       present: z.boolean(),
       addressing: z.enum(ADDRESSINGS).exactOptional(),
       mail: answerObject({
@@ -1751,7 +1807,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail`, `drainingSince`, `drainEndsBy`, `retiredIn` and `link` came after the released CLIs
+    // `mail`, `drainingSince`, `drainEndsBy`, `retiredIn`, `link` and `sentInDay` came after the released CLIs
     // up to 0.5.0, which read this answer with a strict schema and would refuse
     // any of them: they go only to a client whose request says it reads the
     // charter header, as every CLI from #205 does, and which passes over a
@@ -1763,7 +1819,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
 
-/** A listed position with only the keys the released CLIs up to 0.5.0 read: without its mail, its drain, its retirement or its session's link. */
+/** A listed position with only the keys the released CLIs up to 0.5.0 read: without its mail, its drain, its retirement, its session's link or its day's count. */
 function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
   const {
     mail: _mail,
@@ -1771,6 +1827,7 @@ function asReleased(position: PositionList["positions"][number]): PositionList["
     drainEndsBy: _drainEndsBy,
     retiredIn: _retiredIn,
     link: _link,
+    sentInDay: _sentInDay,
     ...rest
   } = position;
   return rest;

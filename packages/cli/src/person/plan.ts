@@ -1,4 +1,4 @@
-import { type TopologyPlanAnswer, topologyPlanAnswer } from "@politburo/core";
+import { type TopologyPlanAnswer, topologyPlanAnswer, unreachable } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -101,6 +101,40 @@ type ListedChange = TopologyPlanAnswer["changes"][number];
 
 function changeLine({ change, key }: ListedChange): string {
   return key === undefined ? CHANGE_WORDS[change] : `${visibleLine(key)} ${CHANGE_WORDS[change]}`;
+}
+
+type ListedSetting = NonNullable<ListedChange["settings"]>[number];
+type ListedStanding = ListedSetting["before"];
+
+// Each limit set differently at one place, as an owner about to apply needs it
+// (#381, step 4): where, which, what it was and what it becomes, as in
+// `team t: pair_per_hour 3 → none`. A server from #381's step 3 gives a change
+// of limits with no settings, and then only that the limits change is said.
+function settingLine({ place, limit, before, after }: ListedSetting): string {
+  const where = place.kind === "topology" ? "the topology" : `team ${visibleLine(place.team)}`;
+  return `${where}: ${limit} ${standingText(before)} → ${standingText(after)}`;
+}
+
+// What a limit is at its place, and, when the place does not set it itself,
+// what gives it: a team above, the topology's top level or the default.
+function standingText(standing: ListedStanding): string {
+  switch (standing.kind) {
+    case "set":
+      return limitText(standing.value);
+    case "team":
+      return `team ${visibleLine(standing.team)}'s, ${limitText(standing.value)}`;
+    case "topology":
+      return `the topology's, ${limitText(standing.value)}`;
+    case "default":
+      return `the default, ${limitText(standing.value)}`;
+    default:
+      return unreachable(standing);
+  }
+}
+
+/** A limit's value, a count in groups of three digits, as `5,000`, or `none` for no bound. */
+function limitText(value: number | "none"): string {
+  return value === "none" ? "none" : String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 // The core marks each change by the rule apply refuses by, so whether an
@@ -259,9 +293,10 @@ function describe(
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
     planned.changes.length === 0 ? "No change." : "Changes:",
-    ...planned.changes.map(
-      (change) => `  ${changeLine(change)}: ${change.mark ?? "not marked"}${holds(change, positions)}`,
-    ),
+    ...planned.changes.flatMap((change) => [
+      `  ${changeLine(change)}: ${change.mark ?? "not marked"}${holds(change, positions)}`,
+      ...(change.settings ?? []).map((setting) => `    ${settingLine(setting)}`),
+    ]),
     ...verdict(planned),
     "Positions of that version:",
     ...positions.map(

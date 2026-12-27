@@ -4,7 +4,7 @@ import { made } from "../../test-support/topology/topology-world.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { type Instant, instant } from "../time/time.ts";
-import type { NormalisedTopology } from "../topology-document/topology-document.ts";
+import type { LimitName, NormalisedTopology } from "../topology-document/topology-document.ts";
 import { parseTeamPath, type TeamPath } from "../topology-document/topology-names.ts";
 import {
   type Counted,
@@ -13,6 +13,8 @@ import {
   LIMIT_DAY,
   LIMIT_HOUR,
   LIMIT_MINUTE,
+  type LimitPlace,
+  limitStanding,
   limitsFor,
   type RecipientCounts,
   SEND_LIMITS,
@@ -821,6 +823,34 @@ describe("the limits a topology sets", () => {
       team("a/b"),
     );
     expect(limits).toEqual({ ...SEND_LIMITS, pairPerHour: 10, pairPerDay: 21, senderPerHour: 30, senderPerDay: 42 });
+  });
+
+  it("take the nearest of two teams above that set a limit, and say which gives it", () => {
+    const given = document({
+      teamLimits: [
+        { team: team("a"), limits: { pair_per_hour: 7 } },
+        { team: team("a/b"), limits: { pair_per_hour: 8 } },
+      ],
+    });
+    expect(limitsFor(given, team("a/b/c")).pairPerHour).toBe(8);
+    expect(limitStanding(given, { kind: "team", team: team("a/b/c") }, "pair_per_hour")).toEqual({
+      kind: "team",
+      team: team("a/b"),
+      value: 8,
+    });
+  });
+
+  it("say what gives each limit at a place: its own setting, the top level's or the default", () => {
+    const given = document({
+      limits: { pair_per_day: 20 },
+      teamLimits: [{ team: team("a"), limits: { pair_per_hour: "none" } }],
+    });
+    const at = (place: LimitPlace, name: LimitName) => limitStanding(given, place, name);
+    expect(at({ kind: "team", team: team("a") }, "pair_per_hour")).toEqual({ kind: "set", value: "none" });
+    expect(at({ kind: "team", team: team("a") }, "pair_per_day")).toEqual({ kind: "topology", value: 20 });
+    expect(at({ kind: "topology" }, "pair_per_day")).toEqual({ kind: "set", value: 20 });
+    // The top level is no team, so it never holds a team's setting.
+    expect(at({ kind: "topology" }, "pair_per_hour")).toEqual({ kind: "default", value: SEND_LIMITS.pairPerHour });
   });
 
   it("match a team by whole names, so a team's limits reach neither a team that only begins as it does nor one above it", () => {

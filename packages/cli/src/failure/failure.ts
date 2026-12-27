@@ -2,7 +2,7 @@ import { unreachable } from "@politburo/core";
 import type { CallResult } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { type Caller, inCommandForm, refusalSentence } from "../refusal/refusal.ts";
+import { type Caller, inCommandForm, nextAtLine, refusalSentence } from "../refusal/refusal.ts";
 import { visibleJson } from "../visible/visible.ts";
 
 // How a command ends when it did not do its work: a line on standard error
@@ -115,7 +115,7 @@ export function failCall(
       io.stderr(
         json
           ? `${visibleJson({ ...timed, error: { ...failure.fields, code: failure.code, ...printed } })}\n`
-          : `${start}refused: ${failure.code}${fields}\n${inCommandForm(sentenceLine(failure.code, caller, given.sentences), io.cli)}`,
+          : `${start}refused: ${failure.code}${fields}\n${nextAtLine(failure.fields, io.now())}${inCommandForm(sentenceLine(failure.code, caller, given.sentences), io.cli)}`,
       );
       return EXIT.refused;
     }

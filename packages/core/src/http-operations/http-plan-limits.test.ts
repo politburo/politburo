@@ -44,7 +44,21 @@ describe("a plan that changes a topology's send limits", () => {
       { ...ADA, headers: { [LIMITS_HEADER]: LIMITS_READS } },
     );
 
-    expect(reads.changes.map(({ change }) => change)).toEqual(["limits"]);
+    // Each setting that changes, where and from what to what, so a person sees it before applying (#381, step 4).
+    expect(reads.changes).toEqual([
+      {
+        change: "limits",
+        mark: "taken",
+        settings: [
+          {
+            place: { kind: "topology" },
+            limit: "pair_per_hour",
+            before: { kind: "set", value: 60 },
+            after: { kind: "set", value: 30 },
+          },
+        ],
+      },
+    ]);
     expect(topologyPlanAnswer.parse(resultOf(limitsOnly)).changes.map(({ change }) => change)).toEqual(["limits"]);
   });
 

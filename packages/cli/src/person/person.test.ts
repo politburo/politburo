@@ -1474,11 +1474,88 @@ describe("plan", () => {
 
     expect(planned.exit).toBe(EXIT.ok);
     expect(planned.stdout).toContain(
-      ["Changes:", "  the send limits change: taken", "An apply over version 1 takes every change.", ""].join("\n"),
+      [
+        "Changes:",
+        "  the send limits change: taken",
+        "    the topology: pair_per_hour the default, 120 → 60",
+        "An apply over version 1 takes every change.",
+        "",
+      ].join("\n"),
     );
     expect(planned.stdout).not.toContain("No change.");
     expect([apply.exit, apply.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toContain("over version 2.\nNo change.\n");
+  });
+
+  // The owners' two examples from their run on issue #381, and a team setting its own.
+  it("names each limit that changes, where it is set, what it was and what it becomes (#381, step 4)", async () => {
+    await applied();
+    const before = file(
+      "before.yaml",
+      `${YAML_TEAM}    limits: { pair_per_hour: 3 }\n  review:\n    reviewer: { role: worker }\n`,
+    );
+    const after = file(
+      "after.yaml",
+      `${YAML_TEAM}    limits: { pair_per_hour: none }\n  review:\n    reviewer: { role: worker }\n    limits: { pair_per_day: 9000 }\nlimits: { pair_per_day: 5000 }\n`,
+    );
+    const first = await cli(["apply", before, "--base-version", "1"]);
+
+    const planned = await cli(["plan", after]);
+
+    expect([first.exit, first.stderr]).toEqual([EXIT.ok, ""]);
+    expect([planned.exit, planned.stderr]).toEqual([EXIT.ok, ""]);
+    expect(planned.stdout).toContain(
+      [
+        "Changes:",
+        "  the send limits change: taken",
+        "    the topology: pair_per_day the default, 2,500 → 5,000",
+        "    team payments: pair_per_hour 3 → none",
+        "    team review: pair_per_day the default, 2,500 → 9,000",
+        "An apply over version 2 takes every change.",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("names a value a team above or the topology gives, and only that the limits change from a server from #381's step 3", async () => {
+    const result = (settings: readonly unknown[] | undefined) => ({
+      topology: "build",
+      baseVersion: 1,
+      hash: "a".repeat(64),
+      changes: [{ change: "limits", mark: "taken", ...(settings === undefined ? {} : { settings }) }],
+      consequences: { positions: [], olderCharters: [] },
+    });
+    const inherited = {
+      place: { kind: "team", team: "payments/api" },
+      limit: "sender_per_day",
+      before: { kind: "team", team: "payments", value: 10 },
+      after: { kind: "set", value: 12_000 },
+    };
+    const fromTop = {
+      place: { kind: "team", team: "payments" },
+      limit: "mail_not_taken",
+      before: { kind: "set", value: 20 },
+      after: { kind: "topology", value: "none" },
+    };
+    const answers = [result([inherited, fromTop]), result(undefined)];
+    interceptions.push((seen) =>
+      seen.path.endsWith("/plan_topology")
+        ? { kind: "answer", status: 200, body: JSON.stringify({ result: answers.shift() }) }
+        : undefined,
+    );
+
+    const detailed = await cli(["plan", file("team.yaml", YAML_TEAM)]);
+    const older = await cli(["plan", file("team.yaml", YAML_TEAM)]);
+
+    expect(detailed.stdout).toContain(
+      [
+        "  the send limits change: taken",
+        "    team payments/api: sender_per_day team payments's, 10 → 12,000",
+        "    team payments: mail_not_taken 20 → the topology's, none",
+        "",
+      ].join("\n"),
+    );
+    expect(older.stdout).toContain("Changes:\n  the send limits change: taken\nAn apply over version 1");
   });
 
   it("names each directive no grant in the file covers by message, positions and time, never its body", async () => {
