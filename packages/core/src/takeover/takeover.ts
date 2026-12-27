@@ -38,6 +38,20 @@ export async function takeOversNeeded(
   host: Pick<Host, "storage" | "identity">,
   given: { readonly to: string; readonly removing?: string },
 ): Promise<readonly TakeOver[]> {
+  return (await ownersJudged(host, given)).needed;
+}
+
+/**
+ * The takeovers this workspace needs, as {@link takeOversNeeded} judges
+ * them, and how many of its topologies keep an owner who can sign in, the
+ * deployment's owner included: none, with a topology needing a takeover, is
+ * a workspace in which no owner can manage anything, which a removal of its
+ * maker closes (#470 part 3).
+ */
+export async function ownersJudged(
+  host: Pick<Host, "storage" | "identity">,
+  given: { readonly to: string; readonly removing?: string },
+): Promise<{ readonly needed: readonly TakeOver[]; readonly kept: number }> {
   const { to, removing } = given;
   const owned = await host.storage.transaction(async (tx) => {
     const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
@@ -69,7 +83,7 @@ export async function takeOversNeeded(
     const lost = await firstLost(owners, signIn);
     if (lost !== undefined) needed.push({ topology, ...lost });
   }
-  return needed;
+  return { needed, kept: owned.length - needed.length };
 }
 
 // The first owner who cannot sign in, once every owner was asked and none

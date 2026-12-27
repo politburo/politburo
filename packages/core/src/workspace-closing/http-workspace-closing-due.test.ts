@@ -146,7 +146,7 @@ describe("due work while the workspace is closed", () => {
       world.core(
         (core, host, context) =>
           core.openTheWorkspace(
-            { storage: host.storage, wake: { callAt: () => Promise.reject(lost) } },
+            { storage: host.storage, identity: host.identity, wake: { callAt: () => Promise.reject(lost) } },
             { command: { commandId: made(commandId("open-lost")), openedBy: { kind: "person", id: "olu" } }, context },
           ),
         OPENED_AT,

@@ -64,21 +64,27 @@ async function ownedBy(workspace: string, person: string): Promise<void> {
 
 const object = (workspace: string) => env.WORKSPACE.getByName(workspace);
 
+function takesOver(...takeOvers: readonly { topology: string; from: string; reason: string }[]) {
+  return { kind: "takes_over", takeOvers };
+}
+
 describe("a workspace's takeover (#462 part 4)", () => {
   it("judges none while its owner can sign in, and takes none", async () => {
     await ownedBy("take-none", "p-take-none");
 
-    expect(await object("take-none").previewTakeOver("p-nobody")).toEqual([]);
-    expect(await object("take-none").takeOver("removal-1")).toEqual([]);
+    expect(await object("take-none").previewRemoval({ removing: "p-nobody", maker: "someone_else" })).toEqual(
+      takesOver(),
+    );
+    expect(await object("take-none").remove({ run: "removal-1", maker: "someone_else" })).toEqual(takesOver());
   });
 
   it("previews the takeover removing its owner would make, and makes none before they are removed", async () => {
     await ownedBy("take-preview", "p-take-preview");
 
-    expect(await object("take-preview").previewTakeOver("p-take-preview")).toEqual([
-      { topology: "build", from: "p-take-preview", reason: "removed" },
-    ]);
-    expect(await object("take-preview").takeOver("removal-1")).toEqual([]);
+    expect(await object("take-preview").previewRemoval({ removing: "p-take-preview", maker: "someone_else" })).toEqual(
+      takesOver({ topology: "build", from: "p-take-preview", reason: "removed" }),
+    );
+    expect(await object("take-preview").remove({ run: "removal-1", maker: "someone_else" })).toEqual(takesOver());
   });
 
   it("refuses the deployment's owner leaving where the one left could never sign in", async () => {
@@ -100,17 +106,46 @@ describe("a workspace's takeover (#462 part 4)", () => {
     await inDirectory("UPDATE people SET removed = 1 WHERE id = ?", ["p-take-removed"]);
     const takeover = { topology: "build", from: "p-take-removed", reason: "removed" };
 
-    expect(await object("take-removed").previewTakeOver("p-nobody")).toEqual([takeover]);
-    expect(await object("take-removed").takeOver("removal-1")).toEqual([takeover]);
-    expect(await object("take-removed").takeOver("removal-2")).toEqual([]);
-    expect(await object("take-removed").previewTakeOver("p-nobody")).toEqual([]);
+    expect(await object("take-removed").previewRemoval({ removing: "p-nobody", maker: "someone_else" })).toEqual(
+      takesOver(takeover),
+    );
+    expect(await object("take-removed").remove({ run: "removal-1", maker: "someone_else" })).toEqual(
+      takesOver(takeover),
+    );
+    expect(await object("take-removed").remove({ run: "removal-2", maker: "someone_else" })).toEqual(takesOver());
+    expect(await object("take-removed").previewRemoval({ removing: "p-nobody", maker: "someone_else" })).toEqual(
+      takesOver(),
+    );
     // The deployment's owner is an owner again, and may leave once more.
     expect(await post("take-removed", "bind_role", role("p-take-removed-2", "bind-2"))).toBe(200);
   });
 
+  it("closes, as the control plane, a workspace its removed owner made, and closes nothing more when run again", async () => {
+    await ownedBy("take-close", "p-take-close");
+    const closing = { kind: "closes", positionsHeard: 0 };
+
+    expect(await object("take-close").previewRemoval({ removing: "p-take-close", maker: "removed_person" })).toEqual(
+      closing,
+    );
+    await inDirectory("UPDATE people SET removed = 1 WHERE id = ?", ["p-take-close"]);
+    expect(await object("take-close").remove({ run: "removal-1", maker: "removed_person" })).toEqual(closing);
+    expect(await object("take-close").remove({ run: "removal-2", maker: "removed_person" })).toEqual(closing);
+
+    const events = await runInDurableObject(object("take-close"), (instance: WorkspaceObject) =>
+      instance.storage.transaction((tx) =>
+        tx.query("SELECT type, payload FROM events WHERE type IN ('WorkspaceClosed', 'RoleReassigned')", []),
+      ),
+    );
+    expect(events).toEqual([
+      { type: "WorkspaceClosed", payload: JSON.stringify({ closedBy: { kind: "control_plane" } }) },
+    ]);
+  });
+
   it("judges none, asking nothing, in a workspace where no topology was applied", async () => {
-    expect(await object("take-unopened").previewTakeOver("p-nobody")).toEqual([]);
-    expect(await object("take-unopened").takeOver("removal-1")).toEqual([]);
+    expect(await object("take-unopened").previewRemoval({ removing: "p-nobody", maker: "someone_else" })).toEqual(
+      takesOver(),
+    );
+    expect(await object("take-unopened").remove({ run: "removal-1", maker: "someone_else" })).toEqual(takesOver());
   });
 
   it("throws DirectoryUnavailable, making nothing, while the directory cannot answer", async () => {
@@ -127,7 +162,10 @@ describe("a workspace's takeover (#462 part 4)", () => {
       Object.defineProperty(instance, "env", {
         value: { ...env, DIRECTORY: { idFromName: () => DIRECTORY_NAME, get: () => stub } },
       });
-      const errors = await Promise.allSettled([instance.previewTakeOver("p-nobody"), instance.takeOver("removal-1")]);
+      const errors = await Promise.allSettled([
+        instance.previewRemoval({ removing: "p-nobody", maker: "someone_else" }),
+        instance.remove({ run: "removal-1", maker: "someone_else" }),
+      ]);
       return errors.map((each) => each.status === "rejected" && each.reason instanceof DirectoryUnavailable);
     });
 

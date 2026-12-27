@@ -1,0 +1,244 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DOCUMENT, type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "../http-operations/http-operations.ts";
+import type { WorkspaceMaker } from "./workspace-removal.ts";
+
+// Given a workspace whose topologies' owners the host says can or cannot
+// sign in, and who made it, when a removal reaches it, then it is closed by
+// the control plane, with no takeover, where the removed person made it and
+// no topology keeps an owner who can sign in, and given its takeovers
+// otherwise (#470 part 3).
+
+const OWNER = "olu";
+const WORKSPACE = "made-ws";
+const APPLIED_AT = 10_000;
+const DAY = 24 * 60 * 60 * 1_000;
+
+let world: HttpWorld;
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+  world.host.identity.signIn("owner-credential", OWNER);
+  world.host.identity.ownDeployment("owner-credential");
+});
+afterEach(() => world.dispose());
+
+const ADA = { person: "ada-credential" } as const;
+const DEPLOYMENT_OWNER = { person: "owner-credential" } as const;
+
+async function applied(topology: string): Promise<void> {
+  const document = { ...DOCUMENT, topology };
+  resultOf(
+    await world.post(
+      "apply_topology",
+      { commandId: `apply-${topology}`, topology, baseVersion: 0, document },
+      { ...ADA, now: APPLIED_AT },
+    ),
+  );
+}
+
+async function bind(topology: string, person: string): Promise<void> {
+  resultOf(
+    await world.post("bind_role", { commandId: `bind-${topology}-${person}`, topology, person, role: "owner" }, ADA),
+  );
+}
+
+// A session reports in to the first position of `build` at `at`, which is when it was last heard from.
+async function reportedIn(at: number): Promise<void> {
+  const listed = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "apply-build", topology: "build", baseVersion: 0, document: DOCUMENT },
+        { ...ADA, now: APPLIED_AT },
+      ),
+    ),
+  );
+  const position = listed.positions[0]?.id;
+  if (position === undefined) throw new Error("The apply made no position");
+  const issued = issuedEnrolmentCodeAnswer.parse(
+    resultOf(await world.post("issue_enrolment_code", { commandId: "issue", topology: "build", position }, ADA)),
+  );
+  resultOf(await world.post("report_in", { commandId: "report", code: issued.code }, { now: at }));
+}
+
+const preview = (maker: WorkspaceMaker = "removed_person", now = APPLIED_AT) =>
+  world.core(
+    (core, host, context) => core.previewWorkspaceRemoval(host, { to: OWNER, removing: "ada", maker, context }),
+    now,
+  );
+
+// Each removal is a run of its own, with its own command id; ada is marked removed before it runs.
+const removed = (run = "removal-1", maker: WorkspaceMaker = "removed_person") => {
+  world.host.identity.signsIn("ada", "removed");
+  return world.core((core, host, context) => {
+    const id = core.commandId(run);
+    if (!id.ok) throw new Error("A test's run id is a command id");
+    return core.removeFromWorkspace(host, { to: OWNER, run: id.value, workspace: WORKSPACE, maker, context });
+  });
+};
+
+const opened = (commandId: string) => world.post("open_workspace", { commandId }, DEPLOYMENT_OWNER);
+
+const of = async (type: string) =>
+  (await world.log()).filter((event) => event.type === type).map((event) => event.payload);
+
+describe("a removal in a workspace the removed person made", () => {
+  it("closes it, asserted by the control plane, where no topology keeps an owner who can sign in", async () => {
+    await applied("build");
+    await applied("docs");
+
+    expect(await removed()).toEqual({ kind: "closes", positionsHeard: 0 });
+    expect(await of("WorkspaceClosed")).toEqual([{ closedBy: { kind: "control_plane" } }]);
+    expect(await of("RoleReassigned")).toEqual([]);
+  });
+
+  it("keeps it open where another owner can sign in, at the bound, taking over nothing there", async () => {
+    await applied("build");
+    await bind("build", "bea");
+
+    expect(await removed()).toEqual({ kind: "takes_over", takeOvers: [] });
+    expect(await of("WorkspaceClosed")).toEqual([]);
+  });
+
+  it("keeps it open where one topology of several keeps an owner, taking over the rest", async () => {
+    await applied("build");
+    await applied("docs");
+    await bind("docs", "bea");
+
+    expect(await removed()).toEqual({
+      kind: "takes_over",
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+    expect(await of("WorkspaceClosed")).toEqual([]);
+  });
+
+  it("keeps it open where the deployment's owner owns a topology already, since she can sign in", async () => {
+    await applied("build");
+    await applied("docs");
+    await bind("docs", OWNER);
+
+    expect(await removed()).toEqual({
+      kind: "takes_over",
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+    expect(await of("WorkspaceClosed")).toEqual([]);
+  });
+
+  it("closes nothing where no topology was applied, so an empty log gets no WorkspaceClosed", async () => {
+    expect(await removed()).toEqual({ kind: "takes_over", takeOvers: [] });
+    expect(await world.log()).toEqual([]);
+  });
+
+  it("changes nothing when the removal is sent again under its own id", async () => {
+    await applied("build");
+    await removed();
+    const log = await world.log();
+
+    expect(await removed()).toEqual({ kind: "closes", positionsHeard: 0 });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("counts a workspace closed already, by whoever, as closed, appending nothing for a new removal", async () => {
+    await applied("build");
+    expect((await world.post("close_workspace", { commandId: "close" }, DEPLOYMENT_OWNER)).status).toBe(200);
+    const log = await world.log();
+
+    expect(await removed("removal-2")).toEqual({ kind: "closes", positionsHeard: 0 });
+    expect(await world.log()).toEqual(log);
+  });
+});
+
+describe("a removal in a workspace someone else made", () => {
+  it("closes nothing and takes over each topology no owner can manage", async () => {
+    await applied("build");
+
+    expect(await removed("removal-1", "someone_else")).toEqual({
+      kind: "takes_over",
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+    expect(await of("WorkspaceClosed")).toEqual([]);
+    expect(await of("RoleReassigned")).toHaveLength(1);
+  });
+});
+
+describe("the preview of a removal", () => {
+  it("names the closing, with no takeover, and writes nothing", async () => {
+    await applied("build");
+    const [log, outcomes] = [await world.log(), await world.outcomeIds()];
+
+    expect(await preview()).toEqual({ kind: "closes", positionsHeard: 0 });
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomeIds()).toEqual(outcomes);
+  });
+
+  it("names the takeovers where someone else made the workspace", async () => {
+    await applied("build");
+
+    expect(await preview("someone_else")).toEqual({
+      kind: "takes_over",
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+  });
+
+  it("counts a bound session heard from a day ago, at the bound", async () => {
+    await reportedIn(APPLIED_AT);
+
+    expect(await preview("removed_person", APPLIED_AT + DAY)).toEqual({ kind: "closes", positionsHeard: 1 });
+  });
+
+  it("does not count one heard from a millisecond longer ago, past the bound", async () => {
+    await reportedIn(APPLIED_AT);
+
+    expect(await preview("removed_person", APPLIED_AT + DAY + 1)).toEqual({ kind: "closes", positionsHeard: 0 });
+  });
+});
+
+describe("opening a workspace a removal closed", () => {
+  it("opens it and makes the deployment's owner an owner of each topology no owner can manage", async () => {
+    await applied("build");
+    await applied("docs");
+    await removed();
+
+    expect((await opened("open")).status).toBe(200);
+    expect(await of("WorkspaceOpened")).toEqual([{ openedBy: { kind: "person", id: OWNER } }]);
+    expect(await of("RoleReassigned")).toEqual([
+      { role: "owner", from: "ada", to: OWNER, reason: "removed" },
+      { role: "owner", from: "ada", to: OWNER, reason: "removed" },
+    ]);
+  });
+
+  it("makes the takeovers still missing at an open refused as already open", async () => {
+    await applied("build");
+    await removed();
+    // An opening whose takeovers were cut off: opened, with none made.
+    const cutOff = new Error("cut off");
+    await expect(
+      world.core((core, host, context) => {
+        const id = core.commandId("open-cut-off");
+        if (!id.ok) throw new Error("A test's id is a command id");
+        const identity = {
+          identify: (request: Request) => host.identity.identify(request),
+          canSignIn: () => Promise.reject(cutOff),
+        };
+        return core.openTheWorkspace(
+          { storage: host.storage, wake: host.wake, identity },
+          { command: { commandId: id.value, openedBy: { kind: "person", id: OWNER } }, context },
+        );
+      }),
+    ).rejects.toBe(cutOff);
+    expect(await of("WorkspaceOpened")).toHaveLength(1);
+    expect(await of("RoleReassigned")).toEqual([]);
+
+    expect((await opened("open-again")).status).toBe(409);
+    expect(await of("RoleReassigned")).toHaveLength(1);
+  });
+
+  it("takes over nothing where every topology keeps an owner who can sign in", async () => {
+    await applied("build");
+    expect((await world.post("close_workspace", { commandId: "close" }, DEPLOYMENT_OWNER)).status).toBe(200);
+
+    expect((await opened("open")).status).toBe(200);
+    expect(await of("RoleReassigned")).toEqual([]);
+  });
+});

@@ -655,3 +655,10 @@ export {
   type WorkspacePosition,
   type WorkspacePositions,
 } from "./workspace-positions/workspace-positions.ts";
+export {
+  CLOSING_HEARD_WITHIN,
+  previewWorkspaceRemoval,
+  removeFromWorkspace,
+  type WorkspaceMaker,
+  type WorkspaceRemoval,
+} from "./workspace-removal/workspace-removal.ts";

@@ -778,6 +778,9 @@ async function everyPage(
 function removalText(given: { readonly answer: RemovalAnswer; readonly made: "would" | "did" }): string {
   const { answer, made } = given;
   const who = `${visibleLine(answer.name)} (${answer.person})`;
+  const closings = answer.workspaces.flatMap(({ workspace, closes }) =>
+    closes === undefined ? [] : [`  workspace ${visibleLine(workspace)}: ${heardText(closes.positionsHeard)}`],
+  );
   const moves = answer.workspaces.flatMap((workspace) =>
     workspace.takeOvers.map(
       (takeOver) =>
@@ -786,19 +789,34 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
         }`,
     ),
   );
+  const closing =
+    closings.length === 0
+      ? []
+      : [
+          made === "would"
+            ? "These workspaces they made would close, as no topology there would keep an owner who can sign in; `workspace open` opens one again:"
+            : "Closed these workspaces they made, as no topology there kept an owner who can sign in; `workspace open` opens one again:",
+          ...closings,
+        ];
   const head =
     made === "would"
       ? [
           `Removing ${who} stops their token at once.`,
-          moves.length === 0
-            ? "No topology moves: each one they own has another owner who can sign in."
-            : "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:",
+          ...closing,
+          moves.length > 0
+            ? "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:"
+            : closings.length > 0
+              ? "No other topology moves."
+              : "No topology moves: each one they own has another owner who can sign in.",
         ]
       : [
           `Removed ${who}: their token no longer works.`,
-          moves.length === 0
-            ? "No topology moved."
-            : "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:",
+          ...closing,
+          moves.length > 0
+            ? "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:"
+            : closings.length > 0
+              ? "No other topology moved."
+              : "No topology moved.",
         ];
   const unanswered =
     answer.unanswered.length === 0
@@ -808,4 +826,10 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
           ...(made === "did" ? ["Run person remove again to finish there."] : []),
         ];
   return [...head, ...moves, ...unanswered, ""].join("\n");
+}
+
+// How many of a closing workspace's positions have a session heard from in the last day.
+function heardText(count: number): string {
+  if (count === 0) return "no position has a session heard from in the last day";
+  return `${count} position${count === 1 ? "" : "s"} with a session heard from in the last day`;
 }

@@ -10,6 +10,7 @@ import {
   Secret,
   type TopologyName,
   topologyName,
+  type WorkspaceRemoval,
 } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
@@ -840,6 +841,38 @@ describe("removing a person (#462 part 4)", () => {
     });
   });
 
+  it("closes a workspace the person made where no owner can still sign in, makes no takeover there, and closes it once (#470 part 3)", async () => {
+    const rio = addedOf(await addPerson("Rio", "add-rio"));
+    await ownedBy("rio-made", rio.person);
+    await ownedBy("rio-joined", rio.person);
+    const sol = addedOf(await addPerson("Sol", "add-sol"));
+    await sql("UPDATE workspaces SET maker = ? WHERE name = 'rio-made'", [rio.person]);
+    await sql("UPDATE workspaces SET maker = ? WHERE name = 'rio-joined'", [sol.person]);
+    const closes = { workspace: "rio-made", takeOvers: [], closes: { positionsHeard: 0 } };
+
+    expect(ofWorkspace(await preview(rio.person), "rio-made")).toEqual(closes);
+    const removed = await remove(rio.person, "remove-rio");
+
+    expect(ofWorkspace(removed, "rio-made")).toEqual(closes);
+    // A workspace someone else made is taken over, as before.
+    expect(ofWorkspace(removed, "rio-joined")).toEqual({
+      workspace: "rio-joined",
+      takeOvers: [{ topology: "t", from: rio.person, reason: "removed" }],
+    });
+    const closedLog = await runInDurableObject(env.WORKSPACE.getByName("rio-made"), (instance: WorkspaceObject) =>
+      instance.storage.transaction((tx) =>
+        tx.query("SELECT type FROM events WHERE type IN ('WorkspaceClosed', 'RoleReassigned')", []),
+      ),
+    );
+    expect(closedLog).toEqual([{ type: "WorkspaceClosed" }]);
+    // Sent again under a new id, it finds the workspace closed already and closes nothing more.
+    expect(ofWorkspace(await remove(rio.person, "remove-rio-again"), "rio-made")).toEqual(closes);
+    const again = await runInDurableObject(env.WORKSPACE.getByName("rio-made"), (instance: WorkspaceObject) =>
+      instance.storage.transaction((tx) => tx.query("SELECT type FROM events WHERE type = 'WorkspaceClosed'", [])),
+    );
+    expect(again).toHaveLength(1);
+  });
+
   it("asks only the workspaces after the request's after, in the preview and the removal", async () => {
     const rae = addedOf(await addPerson("Rae", "add-rae"));
     await ownedBy("rae-1-ws", rae.person);
@@ -896,13 +929,14 @@ describe("removing a person (#462 part 4)", () => {
 
 describe("removalOf", () => {
   const PERSON = { id: NOBODY, name: "Rae", removed: true };
+  const NOTHING: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
   const names = (count: number) => Array.from({ length: count }, (_, index) => `w-${String(index).padStart(3, "0")}`);
 
   it(`asks ${USAGE_ASKED_MAX} workspaces a page, names the last as next where more remain, and pages through them all`, async () => {
     const asked: string[] = [];
     const ask = async (workspace: string) => {
       asked.push(workspace);
-      return [];
+      return NOTHING;
     };
 
     const atBound = await removalOf({ person: PERSON, workspaces: names(USAGE_ASKED_MAX), ask });
@@ -930,7 +964,7 @@ describe("removalOf", () => {
   });
 
   it("asks only the workspaces after the one named, by code unit, whether or not that one is still noted", async () => {
-    const ask = async () => [];
+    const ask = async () => NOTHING;
     const page = await removalOf({ person: PERSON, workspaces: ["B", "a", "b", "c"], after: "a-gone", ask });
 
     expect(page.workspaces.map(({ workspace }) => workspace)).toEqual(["b", "c"]);
@@ -947,7 +981,14 @@ describe("removalOf", () => {
           if (workspace === "w-down") return Promise.reject(new Error("broken"));
           const after = workspace === "w-late" ? USAGE_WAIT_MS + 1 : USAGE_WAIT_MS - 1;
           return new Promise((resolve) =>
-            setTimeout(() => resolve([{ topology: topologyNamed("t"), from: NOBODY, reason: "removed" }]), after),
+            setTimeout(
+              () =>
+                resolve({
+                  kind: "takes_over",
+                  takeOvers: [{ topology: topologyNamed("t"), from: NOBODY, reason: "removed" }],
+                }),
+              after,
+            ),
           );
         },
       });
@@ -963,6 +1004,19 @@ describe("removalOf", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("answers a workspace the removal closes with its count of positions heard, and no takeover", async () => {
+    const page = await removalOf({
+      person: PERSON,
+      workspaces: ["w-closes", "w-takes"],
+      ask: async (workspace) => (workspace === "w-closes" ? { kind: "closes", positionsHeard: 2 } : NOTHING),
+    });
+
+    expect(page.workspaces).toEqual([
+      { workspace: "w-closes", takeOvers: [], closes: { positionsHeard: 2 } },
+      { workspace: "w-takes", takeOvers: [] },
+    ]);
   });
 });
 
