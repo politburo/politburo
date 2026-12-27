@@ -90,6 +90,46 @@ function errorOf(answer: Awaited<ReturnType<typeof opened>>): z.infer<typeof alr
   return alreadyOpen.parse(answer.body).error;
 }
 
+type Loaded = Parameters<Parameters<HttpWorld["core"]>[0]>[0];
+type CoreHost = Parameters<Parameters<HttpWorld["core"]>[0]>[1];
+type CoreContext = Parameters<Parameters<HttpWorld["core"]>[0]>[2];
+
+// The host, but for an identity that, asked about ada for the `asked`th
+// time, has her bind bea as an owner of build before it answers: a binding
+// made while the takeover asks about the owners it read, whom it never asks
+// about. A removal judges once before its takeover does, so it asks twice.
+function bindingBeaWhileAsked(core: Loaded, host: CoreHost, given: { context: CoreContext; asked: number }): CoreHost {
+  const { context, asked } = given;
+  let times = 0;
+  const id = core.commandId("bind-bea-meanwhile");
+  const topology = core.topologyName("build");
+  if (!id.ok || !topology.ok) throw new Error("A test's ids parse");
+  return {
+    ...host,
+    identity: {
+      identify: (request) => host.identity.identify(request),
+      canSignIn: async (person) => {
+        if (person === "ada") times += 1;
+        if (person === "ada" && times === asked) {
+          const binding = await core.handle(host.storage, {
+            handler: core.bindRole,
+            command: {
+              commandId: id.value,
+              topology: topology.value,
+              person: "bea",
+              role: "owner",
+              boundBy: { kind: "person", id: "ada" },
+            },
+            context,
+          });
+          if (!binding.ok) throw new Error(`The binding meanwhile was refused as ${binding.error.code}`);
+        }
+        return host.identity.canSignIn(person);
+      },
+    },
+  };
+}
+
 const of = async (type: string) =>
   (await world.log()).filter((event) => event.type === type).map((event) => event.payload);
 
@@ -133,6 +173,26 @@ describe("a removal in a workspace the removed person made", () => {
       takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
     });
     expect(await of("WorkspaceClosed")).toEqual([]);
+  });
+
+  it("takes over no topology whose owners changed while it asked about them, in a workspace someone else made", async () => {
+    await applied("build");
+    world.host.identity.signsIn("ada", "removed");
+
+    const removal = await world.core(async (core, host, context) => {
+      const id = core.commandId("removal-1");
+      if (!id.ok) throw new Error("A test's id parses");
+      return core.removeFromWorkspace(bindingBeaWhileAsked(core, host, { context, asked: 2 }), {
+        to: OWNER,
+        run: id.value,
+        workspace: WORKSPACE,
+        maker: "someone_else",
+        context,
+      });
+    });
+
+    expect(removal).toEqual({ kind: "takes_over", takeOvers: [] });
+    expect(await of("RoleReassigned")).toEqual([]);
   });
 
   it("closes nothing where no topology was applied, so an empty log gets no WorkspaceClosed", async () => {
@@ -336,6 +396,25 @@ describe("opening a workspace a removal closed", () => {
       ],
     });
     expect(await of("RoleReassigned")).toHaveLength(2);
+  });
+
+  it("takes over no topology whose owners changed while it asked about them, as an owner bound meanwhile can sign in", async () => {
+    await applied("build");
+    expect((await world.post("close_workspace", { commandId: "close" }, DEPLOYMENT_OWNER)).status).toBe(200);
+    world.host.identity.signsIn("ada", "removed");
+
+    const answer = await world.core(async (core, host, context) => {
+      const id = core.commandId("open");
+      if (!id.ok) throw new Error("A test's id parses");
+      return core.openTheWorkspace(bindingBeaWhileAsked(core, host, { context, asked: 1 }), {
+        command: { commandId: id.value, openedBy: { kind: "person", id: OWNER } },
+        context,
+      });
+    });
+
+    expect(answer.ok && answer.value.takeOvers).toEqual([]);
+    expect(await of("RoleReassigned")).toEqual([]);
+    expect(await of("RoleBound")).toContainEqual(expect.objectContaining({ person: "bea" }));
   });
 
   it("names no takeover another opening made, under another id", async () => {

@@ -103,6 +103,8 @@ type Given = {
   readonly stdinIsTerminal?: boolean;
   /** What the person types at the question; `undefined` when standard input ends first. Absent: the Io cannot ask. */
   readonly answer?: { readonly typed: string | undefined };
+  /** Standard output is closed, so a print is refused with EPIPE. */
+  readonly outputClosed?: boolean;
 };
 
 let ids = 0;
@@ -135,6 +137,7 @@ async function cli(argv: readonly string[], given: Given = {}): Promise<Ran> {
       stdout += text;
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       stdout += text;
       return Promise.resolve("written");
     },
@@ -384,6 +387,40 @@ describe("workspace open", () => {
     const ran = await cli(["workspace", "open"]);
 
     expect(ran.stderr).toContain("Every topology there has an owner who can sign in.\n");
+  });
+
+  it("names the takeovers in the JSON error when the answer could not be written, as a takeover is never silent", async () => {
+    expect((await cli(["workspace", "close", "--yes"])).exit).toBe(EXIT.ok);
+    server.world("acme").host.identity.signsIn("ada", "removed");
+
+    const ran = await cli(["workspace", "open", "--json"], { outputClosed: true });
+
+    expect([ran.exit, JSON.parse(ran.stderr)]).toEqual([
+      EXIT.fault,
+      {
+        error: {
+          openedAt: NOW,
+          takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+          code: "output_closed",
+          reason: "EPIPE",
+        },
+      },
+    ]);
+  });
+
+  it("says, on an open refused as open already by a server that names no takeovers, that it cannot tell whether a role changed", async () => {
+    interceptions.push((seen) =>
+      seen.path.endsWith("/open_workspace")
+        ? { kind: "answer", status: 409, body: JSON.stringify({ error: { code: "workspace_already_open" } }) }
+        : undefined,
+    );
+
+    const ran = await cli(["workspace", "open"]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain(REFUSAL_SENTENCES.workspace_already_open);
+    expect(ran.stderr).toContain("This server does not say whether the opening changed a role.\n");
+    expect(ran.stderr).not.toContain("Every topology there has an owner who can sign in.");
   });
 
   it("says it cannot tell whether a role changed when the server names no takeovers", () => {

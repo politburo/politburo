@@ -142,16 +142,24 @@ export const roleBindingsError: z.ZodType<RoleBindingsError> = z.discriminatedUn
   z.strictObject({ code: z.literal("role_binding_last_owner") }),
 ]);
 
-/** Why a binding cannot be reassigned. */
-export type ReassignError = Extract<
-  RoleBindingsError,
-  { readonly code: "role_binding_person_invalid" | "role_binding_not_bound" | "role_binding_already_bound" }
->;
+/**
+ * Why a binding cannot be reassigned. `role_binding_owners_moved` is a
+ * takeover's alone, which no route makes, so it reaches no caller: the owners
+ * bound now are not the ones the takeover was judged on, since a binding or
+ * an unbind came while the host was asked about them.
+ */
+export type ReassignError =
+  | Extract<
+      RoleBindingsError,
+      { readonly code: "role_binding_person_invalid" | "role_binding_not_bound" | "role_binding_already_bound" }
+    >
+  | { readonly code: "role_binding_owners_moved" };
 
 export const reassignError: z.ZodType<ReassignError> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("role_binding_person_invalid") }),
   z.strictObject({ code: z.literal("role_binding_not_bound") }),
   z.strictObject({ code: z.literal("role_binding_already_bound") }),
+  z.strictObject({ code: z.literal("role_binding_owners_moved") }),
 ]);
 
 /** Why the first owner cannot be bound: the stream is open already. Only a policy binds the first owner, so this is a bug where it is seen. */
@@ -187,7 +195,8 @@ export type BindFirstOwner = Command & { readonly topology: TopologyName; readon
  * Reassign `from`'s `role` in `topology` to `to`, the deployment's owner, for
  * `reason`. Issued by the control plane once it judged that `from` no
  * longer counts and no other owner who counts remains, never by a caller: the
- * model holds no fact of who counts, so it trusts that judgement.
+ * model holds no fact of who counts, so it trusts that judgement, but only
+ * for `judged`, the holders of the role it was made on, in the order bound.
  */
 export type ReassignRole = Command & {
   readonly topology: TopologyName;
@@ -195,6 +204,7 @@ export type ReassignRole = Command & {
   readonly from: string;
   readonly to: string;
   readonly reason: ReassignReason;
+  readonly judged: readonly string[];
 };
 
 type Decision<E extends DomainError> = Result<readonly RoleBindingsEvent[], E>;
@@ -327,12 +337,19 @@ export class RoleBindings {
    * plane asserts. A topology at its most bindings takes it too, since the
    * count does not rise. A `from` who no longer holds the role is refused, so
    * a takeover run again after being cut off changes nothing; so is a `to` who
-   * holds it already, who counts and leaves nothing to take over.
+   * holds it already, who counts and leaves nothing to take over. Holders
+   * other than those judged are refused too: the judgement is made outside
+   * this transaction, asking the host about each, and one bound meanwhile,
+   * who may sign in, was never asked (CodeRabbit's review of PR #478).
    */
   reassign(command: ReassignRole, context: CallContext): Decision<ReassignError> {
     if (!isPersonId(command.to)) return err({ code: "role_binding_person_invalid" });
     if (!this.holds(command.from, command.role)) return err({ code: "role_binding_not_bound" });
     if (this.holds(command.to, command.role)) return err({ code: "role_binding_already_bound" });
+    const holders = this.holdersOf(command.role);
+    if (holders.length !== command.judged.length || holders.some((holder, index) => holder !== command.judged[index])) {
+      return err({ code: "role_binding_owners_moved" });
+    }
     const payload: RoleReassignedPayload = {
       role: command.role,
       from: command.from,

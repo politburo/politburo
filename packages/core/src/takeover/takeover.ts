@@ -53,6 +53,18 @@ export async function ownersJudged(
   host: Pick<Host, "storage" | "identity">,
   given: { readonly to: string; readonly removing?: string },
 ): Promise<{ readonly needed: readonly TakeOver[]; readonly kept: number }> {
+  const { needed, kept } = await judged(host, given);
+  return { needed: needed.map(({ topology, from, reason }) => ({ topology, from, reason })), kept };
+}
+
+// A takeover as judged, with the owners it was judged on, which its command
+// carries so a binding made while the host was asked refuses it.
+type Judged = TakeOver & { readonly owners: readonly string[] };
+
+async function judged(
+  host: Pick<Host, "storage" | "identity">,
+  given: { readonly to: string; readonly removing?: string },
+): Promise<{ readonly needed: readonly Judged[]; readonly kept: number }> {
   const { to, removing } = given;
   const owned = await host.storage.transaction(async (tx) => {
     const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
@@ -78,11 +90,11 @@ export async function ownersJudged(
     asked.set(person, answer);
     return answer;
   };
-  const needed: TakeOver[] = [];
+  const needed: Judged[] = [];
   for (const { topology, owners } of owned) {
     if (owners.includes(to)) continue;
     const lost = await firstLost(owners, signIn);
-    if (lost !== undefined) needed.push({ topology, ...lost });
+    if (lost !== undefined) needed.push({ topology, ...lost, owners });
   }
   return { needed, kept: owned.length - needed.length };
 }
@@ -113,7 +125,10 @@ async function firstLost(
  * The answer is read back from the RoleReassigned events whose command id is
  * one of this run's, so a run sent again after its answer was lost, or after
  * a fault partway, names what its first try gave as well as what it gives
- * now (the owners' ruling on PR #478). A new run has a new id, so it judges
+ * now (the owners' ruling on PR #478). Each command carries the owners it
+ * was judged on, and is refused where others are bound, so an owner bound
+ * while the host was asked, who was never asked, keeps the topology from
+ * being taken over. A new run has a new id, so it judges
  * each topology again and makes its own commands: a takeover the bindings
  * refused, since they changed between the judging and the command, appends
  * nothing, so it is left out of the answer and tried afresh by the next run,
@@ -125,10 +140,18 @@ export async function takeOver(
   given: { readonly to: string; readonly run: CommandId; readonly context: CallContext },
 ): Promise<readonly TakeOver[]> {
   const { to, run, context } = given;
-  for (const { topology, from, reason } of await takeOversNeeded(host, { to })) {
+  for (const { topology, from, reason, owners } of (await judged(host, { to })).needed) {
     await handle(host.storage, {
       handler: reassignRole,
-      command: { commandId: await reassignId({ run, topology, from }), topology, role: "owner", from, to, reason },
+      command: {
+        commandId: await reassignId({ run, topology, from }),
+        topology,
+        role: "owner",
+        from,
+        to,
+        reason,
+        judged: owners,
+      },
       context,
     });
   }

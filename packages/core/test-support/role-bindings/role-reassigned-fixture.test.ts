@@ -31,7 +31,15 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   );
   if (!applied.ok) throw new Error(`Expected an apply, got ${applied.error.code}`);
   const reassigned = await world.reassign(
-    { commandId: command("reassign"), topology: BUILD, role: "owner", from: "ada", to: "owner", reason: "removed" },
+    {
+      commandId: command("reassign"),
+      topology: BUILD,
+      role: "owner",
+      from: "ada",
+      to: "owner",
+      reason: "removed",
+      judged: ["ada"],
+    },
     noNewIds(AT + 60_000),
   );
   if (!reassigned.ok) throw new Error(`Expected a reassignment, got ${reassigned.error.code}`);

@@ -140,10 +140,14 @@ async function open(io: PrintingIo, args: readonly string[]): Promise<ExitCode> 
     const exit = failCall(io, { json, failure: result, caller: "person", sentences: WORKSPACE_SENTENCES });
     // A refusal as open already still made the takeovers missing there, and
     // names them (the owners' ruling on PR #478); the JSON error has them
-    // among its fields already.
+    // among its fields already. A server from before the ruling names none,
+    // and is not taken to have made none.
     if (!json && result.kind === "refused" && result.code === "workspace_already_open") {
-      const named = z.array(takeOverAnswer).safeParse(result.fields.takeOvers);
-      if (named.success) io.stderr(takenOverText(named.data));
+      if (result.fields.takeOvers === undefined) io.stderr(UNTOLD_ROLES);
+      else {
+        const named = z.array(takeOverAnswer).safeParse(result.fields.takeOvers);
+        if (named.success) io.stderr(takenOverText(named.data));
+      }
     }
     return exit;
   }
@@ -161,10 +165,13 @@ async function open(io: PrintingIo, args: readonly string[]): Promise<ExitCode> 
           ? ""
           : `, and made the deployment's owner an owner of ${takeOvers.map(({ topology }) => `topology ${visibleLine(topology)}`).join(", ")}`
       }. Running workspace open again is refused, since it is open already.`,
-      fields: { openedAt },
+      fields: { openedAt, ...given },
     },
   });
 }
+
+/** What the owner is told where a server from before the owners' ruling on PR #478 names no takeovers. */
+const UNTOLD_ROLES = "This server does not say whether the opening changed a role.\n";
 
 /**
  * What the owner is told of the topologies an opening gave to the
@@ -201,10 +208,7 @@ export function openedText(given: {
   readonly takeOvers?: readonly TakeOverAnswer[];
 }): string {
   const { cli, workspace: name, openedAt, takeOvers } = given;
-  const roles =
-    takeOvers === undefined
-      ? "This server does not say whether the opening changed a role.\n"
-      : takenOverText(takeOvers);
+  const roles = takeOvers === undefined ? UNTOLD_ROLES : takenOverText(takeOvers);
   return [
     `Opened workspace ${name} at ${when(openedAt)}. The opening wakes nobody: run ${cli} positions --as-person --waiting for each topology to see whose mail waits with no session listening.\n`,
     roles,

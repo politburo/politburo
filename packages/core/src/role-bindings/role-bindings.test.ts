@@ -119,7 +119,8 @@ function unbound(person: string, by: RecordedPerson = ADA, commandId = `unbind-$
 /** The deployment's owner, to whom a takeover reassigns a lost owner's binding. */
 const OWNER = "owner";
 
-function reassign(from: string, overrides: Partial<ReassignRole> = {}): ReassignRole {
+// A takeover of `from`'s binding, judged on the topology's owners `judged`.
+function reassign(from: string, judged: readonly string[], overrides: Partial<ReassignRole> = {}): ReassignRole {
   return {
     commandId: command("reassign"),
     topology: BUILD,
@@ -127,6 +128,7 @@ function reassign(from: string, overrides: Partial<ReassignRole> = {}): Reassign
     from,
     to: OWNER,
     reason: "removed",
+    judged,
     ...overrides,
   };
 }
@@ -507,7 +509,7 @@ describe("reassigning a lost owner's binding to the deployment's owner", () => {
     async (reason) => {
       await world.given(firstOwner(), bound("bea"));
 
-      const result = await world.reassign(reassign("ada", { reason }), noNewIds(5_000));
+      const result = await world.reassign(reassign("ada", ["ada", "bea"], { reason }), noNewIds(5_000));
 
       expect(
         result.ok && result.value.map(({ type, v, assertedBy, payload }) => ({ type, v, assertedBy, payload })),
@@ -528,7 +530,7 @@ describe("reassigning a lost owner's binding to the deployment's owner", () => {
   it("takes over the topology's only owner, so it holds an owner before and after", async () => {
     await world.given(firstOwner());
 
-    expect((await world.reassign(reassign("ada"), noNewIds(5_000))).ok).toBe(true);
+    expect((await world.reassign(reassign("ada", ["ada"]), noNewIds(5_000))).ok).toBe(true);
 
     expect((await world.loadRoleBindings(BUILD)).model.state).toEqual(owners(OWNER));
   });
@@ -536,8 +538,9 @@ describe("reassigning a lost owner's binding to the deployment's owner", () => {
   it(`takes over in a topology that holds its ${ROLE_BINDINGS_MAX} bindings, which it keeps`, async () => {
     const others = Array.from({ length: ROLE_BINDINGS_MAX - 1 }, (_unused, index) => bound(`person-${index}`));
     await world.given(firstOwner(), ...others);
+    const judged = ["ada", ...others.map((event) => event.payload.person)];
 
-    expect((await world.reassign(reassign("ada"), noNewIds(5_000))).ok).toBe(true);
+    expect((await world.reassign(reassign("ada", judged), noNewIds(5_000))).ok).toBe(true);
 
     const { model } = await world.loadRoleBindings(BUILD);
     expect(model.state.status === "bound" && model.state.bindings).toHaveLength(ROLE_BINDINGS_MAX);
@@ -548,8 +551,14 @@ describe("reassigning a lost owner's binding to the deployment's owner", () => {
   it("refuses a person who does not hold the role, so a takeover run again after it was taken changes nothing", async () => {
     await world.given(firstOwner(), bound("bea"), reassigned("ada"));
 
-    const again = await world.reassign(reassign("ada", { commandId: command("again") }), noNewIds(5_000));
-    const never = await world.reassign(reassign("cal", { commandId: command("never") }), noNewIds(6_000));
+    const again = await world.reassign(
+      reassign("ada", ["bea", OWNER], { commandId: command("again") }),
+      noNewIds(5_000),
+    );
+    const never = await world.reassign(
+      reassign("cal", ["bea", OWNER], { commandId: command("never") }),
+      noNewIds(6_000),
+    );
 
     expect(again).toEqual(err({ code: "role_binding_not_bound" }));
     expect(never).toEqual(err({ code: "role_binding_not_bound" }));
@@ -557,14 +566,29 @@ describe("reassigning a lost owner's binding to the deployment's owner", () => {
   });
 
   it("refuses in a topology never applied, appending nothing", async () => {
-    expect(await world.reassign(reassign("ada"), noNewIds(5_000))).toEqual(err({ code: "role_binding_not_bound" }));
+    expect(await world.reassign(reassign("ada", []), noNewIds(5_000))).toEqual(err({ code: "role_binding_not_bound" }));
     expect(await world.log()).toHaveLength(0);
   });
 
   it("refuses when the deployment's owner holds the role already, who counts and leaves nothing to take over", async () => {
     await world.given(firstOwner(), bound(OWNER));
 
-    expect(await world.reassign(reassign("ada"), noNewIds(5_000))).toEqual(err({ code: "role_binding_already_bound" }));
+    expect(await world.reassign(reassign("ada", ["ada", OWNER]), noNewIds(5_000))).toEqual(
+      err({ code: "role_binding_already_bound" }),
+    );
+    expect(await world.log()).toHaveLength(2);
+  });
+
+  it.each<{ readonly name: string; readonly judged: readonly string[] }>([
+    { name: "an owner bound since", judged: ["ada"] },
+    { name: "an owner unbound since", judged: ["ada", "bea", "cal"] },
+    { name: "the same owners in another order", judged: ["bea", "ada"] },
+  ])("refuses a takeover judged on owners other than those bound now, $name, appending nothing", async ({ judged }) => {
+    await world.given(firstOwner(), bound("bea"));
+
+    expect(await world.reassign(reassign("ada", judged), noNewIds(5_000))).toEqual(
+      err({ code: "role_binding_owners_moved" }),
+    );
     expect(await world.log()).toHaveLength(2);
   });
 
@@ -573,19 +597,22 @@ describe("reassigning a lost owner's binding to the deployment's owner", () => {
     const refused = ["", "o".repeat(PERSON_ID_MAX_LENGTH + 1), "owner\uD800"];
 
     for (const [index, to] of refused.entries()) {
-      const result = await world.reassign(reassign("ada", { to, commandId: command(`to-${index}`) }), noNewIds(5_000));
+      const result = await world.reassign(
+        reassign("ada", ["ada"], { to, commandId: command(`to-${index}`) }),
+        noNewIds(5_000),
+      );
       expect(result).toEqual(err({ code: "role_binding_person_invalid" }));
     }
     expect(await world.log()).toHaveLength(1);
     const longest = "o".repeat(PERSON_ID_MAX_LENGTH);
-    expect((await world.reassign(reassign("ada", { to: longest }), noNewIds(6_000))).ok).toBe(true);
+    expect((await world.reassign(reassign("ada", ["ada"], { to: longest }), noNewIds(6_000))).ok).toBe(true);
   });
 
   it("returns the first outcome when retried, reassigning once", async () => {
     await world.given(firstOwner());
-    const first = await world.reassign(reassign("ada"), noNewIds(5_000));
+    const first = await world.reassign(reassign("ada", ["ada"]), noNewIds(5_000));
 
-    const again = await world.reassign(reassign("ada"), noNewIds(6_000));
+    const again = await world.reassign(reassign("ada", ["ada"]), noNewIds(6_000));
 
     expect(again).toEqual(first);
     expect(await world.log()).toHaveLength(2);
@@ -593,10 +620,10 @@ describe("reassigning a lost owner's binding to the deployment's owner", () => {
 
   it("throws on its command id retried for another topology", async () => {
     await world.given(firstOwner());
-    expect((await world.reassign(reassign("ada"), noNewIds(5_000))).ok).toBe(true);
+    expect((await world.reassign(reassign("ada", ["ada"]), noNewIds(5_000))).ok).toBe(true);
     const other = made(topologyName("other"));
 
-    await expect(world.reassign(reassign("ada", { topology: other }), noNewIds(6_000))).rejects.toThrow(
+    await expect(world.reassign(reassign("ada", ["ada"], { topology: other }), noNewIds(6_000))).rejects.toThrow(
       /Command id reassign was handled by ReassignRole for another command/,
     );
   });
@@ -628,6 +655,8 @@ describe("one owner at least, after any sequence of commands", () => {
     person: fc.constantFrom(...PEOPLE),
     // Whom the host said can still sign in, for an unbind.
     counting: fc.subarray([...PEOPLE]),
+    // Whether a takeover was judged on owners other than those bound.
+    stale: fc.boolean(),
   });
 
   it("keeps an owner, decides as the rules say, and folds into what the events say", () => {
@@ -635,7 +664,7 @@ describe("one owner at least, after any sequence of commands", () => {
       fc.property(fc.array(step, { maxLength: 40 }), (steps) => {
         let events: readonly RoleBindingsEvent[] = [firstOwner()];
         let expected: readonly string[] = ["ada"];
-        steps.forEach(({ kind, by, person, counting }, index) => {
+        steps.forEach(({ kind, by, person, counting, stale }, index) => {
           const bindings = RoleBindings.fromEvents(stored(events));
           const actor: RoleBinder = { kind: "person", id: by };
           const commandId = command(`step-${index}`);
@@ -646,7 +675,10 @@ describe("one owner at least, after any sequence of commands", () => {
               ? bindings.bind(bind(person, actor, { commandId }), now)
               : kind === "unbind"
                 ? bindings.unbind(unbind(person, actor, { commandId, counting }), now)
-                : bindings.reassign(reassign(person, { to: by, commandId }), now);
+                : bindings.reassign(
+                    reassign(person, stale ? [...expected, "eve"] : expected, { to: by, commandId }),
+                    now,
+                  );
           const holds = expected.includes(person);
           const rule =
             kind === "reassign"
@@ -654,7 +686,9 @@ describe("one owner at least, after any sequence of commands", () => {
                 ? "role_binding_not_bound"
                 : expected.includes(by)
                   ? "role_binding_already_bound"
-                  : "accepted"
+                  : stale
+                    ? "role_binding_owners_moved"
+                    : "accepted"
               : !expected.includes(by)
                 ? "role_binding_not_owner"
                 : kind === "bind"

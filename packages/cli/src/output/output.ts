@@ -9,7 +9,8 @@ import { visibleJson } from "../visible/visible.ts";
  */
 export type Taken = {
   readonly said: string;
-  readonly fields: Readonly<Record<string, string | number | boolean>>;
+  /** Plain values, or a list of records of text, such as the topologies an opening took over. */
+  readonly fields: Readonly<Record<string, string | number | boolean | readonly Readonly<Record<string, string>>[]>>;
 };
 
 /**
