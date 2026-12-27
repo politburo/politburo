@@ -335,9 +335,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             classifier then judges none of them, so the text of a message
             a session sends is not looked at before it goes. The rules
             allow a session's commands, which can act as a person where an
-            owner token is in its environment or in a file it can read, so
-            keep an owner token out of the environment of a session that
-            runs under these rules, and out of any file it can read.
+            owner token or a person token is in its environment or in a
+            file it can read, so keep both kinds out of the environment of
+            a session that runs under these rules, and out of any file it
+            can read.
             They never allow the commands that change the team or write
             settings: apply, plan, issue-code, bind-role, unbind-role,
             end-drain and init. Rules an earlier init wrote stay where
@@ -584,8 +585,8 @@ const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
   --position <id>     Which enrolled position to act as, when a workspace
                       has several: its id, or its key, such as
                       app/workers-1. Default: POLITBURO_POSITION, which
-                      takes an id alone. An owner token in the environment
-                      never makes it act as a person.
+                      takes an id alone. An owner token or person token in
+                      the environment never makes it act as a person.
 `;
 
 /**

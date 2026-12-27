@@ -102,7 +102,7 @@ A position an apply no longer holds while a session is bound to it drains: its s
 
 ### A person: their own mail
 
-A person sends and reads their own mail with the session's mail commands and `--as-person`, which acts as the person the owner token names, in the topology from `--topology` or `POLITBURO_TOPOLOGY`. It is never assumed: without `--as-person` the commands act as an enrolled session, even in a shell that holds an owner token.
+A person sends and reads their own mail with the session's mail commands and `--as-person`, which acts as the person the owner token or person token names, in the topology from `--topology` or `POLITBURO_TOPOLOGY`. It is never assumed: without `--as-person` the commands act as an enrolled session, even in a shell that holds an owner token.
 
 ```sh
 politburo send --as-person --to <position id> --body "Cut the release."

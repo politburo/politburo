@@ -2917,6 +2917,7 @@ describe("plan's route_unknown (#420)", () => {
     expect(PLAN_ROUTE_UNKNOWN).not.toBe(REFUSAL_SENTENCES.route_unknown);
     expect(PLAN_ROUTE_UNKNOWN).toContain("a first apply needs no plan");
     // A mistyped workspace is checked before apply is named, and apply is the deployment owner's.
+    expect(PLAN_ROUTE_UNKNOWN).toContain("names the workspace you mean");
     expect(PLAN_ROUTE_UNKNOWN.indexOf("names the workspace you mean")).toBeLessThan(
       PLAN_ROUTE_UNKNOWN.indexOf("politburo apply"),
     );

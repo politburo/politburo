@@ -15,9 +15,10 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 // the environment, and the person's token, the deployment owner's or one the
 // deployment gave a person (#420). A token that begins as a person token does
 // is sent as `Authorization: Person <token>`, any other as `Owner <token>`,
-// which is all a host from before person tokens takes. An owner token never
-// begins so: the host's README makes it as hex and the deploy command as
-// base64url, and neither alphabet has a full stop. The token comes from
+// which is all a host from before person tokens takes. An owner token made by
+// the host's README or the deploy command never begins so: one is hex and the
+// other base64url, and neither alphabet has a full stop. One the owner chose
+// may, and needs a host that takes person tokens. The token comes from
 // the environment or standard input, never an argument, which other processes
 // can read, and it is printed nowhere.
 

@@ -132,7 +132,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   request_body_not_json: "The server did not read the call as JSON, which this CLI always sends: report it as a bug.",
   request_invalid:
     "The server did not take a value in the call, at the path shown: check the ids and options given, or update the CLI to the server's version.",
-  caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${REPORT_IN_AGAIN}; a person checks the token given in POLITBURO_OWNER_TOKEN or on standard input, and that a person token goes to a server of a version that takes them, since an older one takes only the owner token, or asks the deployment's owner whether the token still holds.`,
+  caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${REPORT_IN_AGAIN}; a person checks the token given in POLITBURO_OWNER_TOKEN or on standard input, and that a person token goes to a server of a version that takes them, since an older one takes only the owner token. A person whose person token is still refused asks the deployment's owner whether it still holds.`,
   caller_not_allowed:
     "The server does not take this kind of caller on this route: check that it runs the version of Politburo this CLI was made for, or report it as a bug.",
   session_token_invalid: `The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session reported in at, or ${REPORT_IN_AGAIN}.`,
@@ -156,7 +156,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   position_not_draining:
     "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and an owner finds the positions that drain with politburo positions --as-person.",
   drain_end_not_owner:
-    "Only an owner of the topology may end a drain: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner of the topology to end it.",
+    "Only an owner of the topology may end a drain: check --topology or POLITBURO_TOPOLOGY and the owner token or person token, or ask an owner of the topology to end it.",
   message_sender_earlier_session:
     "An earlier session of this position used the same command id, and the message was not sent: run the command again, which sends it under a new id.",
   message_recipient_unknown:
@@ -222,7 +222,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   enrolment_code_lifetime_out_of_range:
     "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
   role_binding_not_owner:
-    "Only an owner of the topology may bind and unbind its roles: check --topology or POLITBURO_TOPOLOGY, and the owner token.",
+    "Only an owner of the topology may bind and unbind its roles: check --topology or POLITBURO_TOPOLOGY, and the owner token or person token.",
   role_binding_person_invalid:
     "The person is not a workspace user id the server takes: give 1 to 256 characters of well-formed text.",
   role_binding_already_bound: "The person already holds that role in this topology: nothing more is needed.",
@@ -231,7 +231,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   role_binding_last_owner:
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
   position_list_not_owner:
-    "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token, or ask an owner to bind you with politburo bind-role.",
+    "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token or person token, or ask an owner to bind you with politburo bind-role.",
   role_invite_not_owner:
     "Only an owner of the topology may issue its role invites: check --topology or POLITBURO_TOPOLOGY, or ask an owner to bind you with politburo bind-role.",
   role_unknown:
@@ -307,7 +307,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   send_limit_reached:
     "A person's sends are not counted towards the limits on sending, so this is the server's fault: report it as a bug.",
   mailbox_unknown:
-    "You hold no role in this topology, so you have no mailbox in it: check --topology or POLITBURO_TOPOLOGY and the owner token, or ask an owner to bind you with politburo bind-role.",
+    "You hold no role in this topology, so you have no mailbox in it: check --topology or POLITBURO_TOPOLOGY and the owner token or person token, or ask an owner to bind you with politburo bind-role.",
   mailbox_session_not_current: SESSION_ONLY,
   receive_cursor_invalid:
     "The cursor is not one the server takes: run politburo inbox --as-person without --after to list from the start.",
