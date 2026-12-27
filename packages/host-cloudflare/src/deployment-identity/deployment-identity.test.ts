@@ -460,7 +460,10 @@ function noteFailingWith(answering: PeopleDirectory, error: Error): PeopleDirect
   };
 }
 
-function identityTelling(directory: () => PeopleDirectory, told: { again: unknown[]; missed: unknown[] }) {
+// What identity told the object: each first error it asked again after, and each note an owner's apply went on without.
+type Told = { readonly again: unknown[]; readonly missed: unknown[] };
+
+function identityTelling(directory: () => PeopleDirectory, told: Told) {
   return new DeploymentIdentity({
     owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
     ownerPersonId: "owner",
@@ -512,7 +515,7 @@ describe("the note of each workspace, written by identity before the core (#420 
     const answering = directoryOf(people);
     // The owner's standing takes the first stub, the note the second, and the note's second try the third.
     const stubs = stubsInTurn([answering, noteFailingWith(answering, reset), answering]);
-    const told = { again: [] as unknown[], missed: [] as unknown[] };
+    const told: Told = { again: [], missed: [] };
 
     expect(await identityTelling(stubs.make, told).identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).toEqual(
       OWNER,
@@ -524,7 +527,7 @@ describe("the note of each workspace, written by identity before the core (#420 
 
   it("makes a bind or an unbind, and any call of a person's, wait when the note cannot be written, and lets the owner's apply go on, telling why", async () => {
     const down = stubError("Durable Object reset because its code was updated.", { retryable: true });
-    const told = { again: [] as unknown[], missed: [] as unknown[] };
+    const told: Told = { again: [], missed: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), down), told);
 
     for (const route of ["bind_role", "unbind_role"]) {
@@ -546,7 +549,7 @@ describe("the note of each workspace, written by identity before the core (#420 
 
   it("keeps an error in the note the platform marks neither way a fault, for the owner's apply too", async () => {
     const fault = new Error("The directory's schema step 2 differs from the step recorded");
-    const told = { again: [] as unknown[], missed: [] as unknown[] };
+    const told: Told = { again: [], missed: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), fault), told);
 
     for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
