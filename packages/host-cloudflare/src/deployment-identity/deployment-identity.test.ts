@@ -509,6 +509,17 @@ describe("the note of each workspace, written by identity before the core (#420 
     }
   });
 
+  it("notes nothing for a removed person's token of their own generation on the noted routes", async () => {
+    const gone = "p-gone";
+    const token = await tokenOf(gone, 1);
+    for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
+      const directory = directoryOf({ ...people, [gone]: { generation: 1, removed: true } });
+
+      expect(await identityWith(directory).identify(requestWith(`Person ${token}`, route))).toEqual(NOBODY);
+      expect({ route, noted: directory.noted, asked: directory.asked }).toEqual({ route, noted: [], asked: [gone] });
+    }
+  });
+
   it("asks a new stub once more when the note is cut off by a reset, telling it first", async () => {
     const reset = stubError("Durable Object reset because its code was updated.", { retryable: true });
     const answering = directoryOf(people);

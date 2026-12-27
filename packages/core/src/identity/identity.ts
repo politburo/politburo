@@ -74,10 +74,9 @@ export function isPersonId(id: string): boolean {
  * sign-in the host revokes or reassigns counts from the next request it
  * identifies. The core asks once per request and keeps nothing. It throws
  * when the host cannot check, such as when a key it needs cannot be fetched,
- * and when a host must record something about a caller it has checked before
- * the core decides, and cannot: the Cloudflare host notes the workspace
- * before an apply, bind or unbind, and throws when the note cannot be
- * written. Either way nothing is stored.
+ * and may throw when a host that records something about a caller it has
+ * checked, before the core decides, cannot record it; each host's identity
+ * says when. Either way the core stores nothing.
  */
 export interface Identity {
   identify(request: Request): Promise<Caller>;
