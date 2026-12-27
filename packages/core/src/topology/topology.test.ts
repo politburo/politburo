@@ -2039,8 +2039,7 @@ describe("the diff a plan and an apply share", () => {
 
   // A team's limits are kept apart from the teams, which feed a charter, so a
   // change to limits alone is never a change to the teams, the memberships or
-  // the roles (#381, step 3). The diff names no change of limits yet: the
-  // reader that enforces them brings that change with it.
+  // the roles (#381, step 3), and a change of limits is named on its own.
   it("names a change of limits alone, and no change of teams, memberships or roles, for a document that changes only its limits", () => {
     const limited = {
       ...DOCUMENT,

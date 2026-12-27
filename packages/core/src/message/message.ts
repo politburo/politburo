@@ -378,7 +378,7 @@ export class Message {
     if (reference !== undefined && !isMessageReference(reference)) {
       return refuse({ code: "message_reference_invalid" });
     }
-    const limited = judgedLimits(command, { reading, judged: judged.value, now: context.now });
+    const limited = judgedLimits(command, { reading, judged: judged.value, from: from.value, now: context.now });
     if (!limited.ok) return refuse(limited.error);
 
     const payload: MessageStoredPayload = {
@@ -443,10 +443,11 @@ function judgedLimits(
   given: {
     readonly reading: SendReading;
     readonly judged: { readonly source: AuthoritySource; readonly send: Send };
+    readonly from: Side<Sender>;
     readonly now: Instant;
   },
 ): Result<undefined, SendLimitReached> {
-  const { reading, judged, now } = given;
+  const { reading, judged, from, now } = given;
   if (command.sender.kind === "person") {
     if (reading.counts !== undefined) throw new Error("A person's send was read counts, though it is not limited");
     return ok(undefined);
@@ -477,27 +478,27 @@ function judgedLimits(
     recipients,
     deliveries: counts.deliveries,
     at: now,
-    limits: senderLimits(reading.topology, judged),
+    limits: senderLimits(reading.topology, from),
   });
 }
 
 /**
- * The limits the sending position is held to, by the document of the version
- * its send is judged at, nearest its team first (#381, step 3): the current
- * version's, so an apply that changes them holds the sender at once, but for
- * a draining sender, held to the limits of the version it drains from, as
- * its grants are. The team is the sender's first membership, the one a
- * position holds today.
+ * The limits the sending position is held to, nearest its team first (#381,
+ * step 3), by the sender's own side and never the recipient's: the current
+ * version's document, so an apply that changes them holds the sender at
+ * once, but for a draining sender the document of the version it drains
+ * from, as its grants are. A send to a draining position is judged at that
+ * position's last version, and its sender is still held to its own limits,
+ * so a sender's hourly and daily limits never depend on whom it writes to.
+ * The team is the sender's first membership, the one a position holds today.
  */
-function senderLimits(
-  topology: Topology,
-  judged: { readonly source: AuthoritySource; readonly send: Send },
-): SendLimits {
-  const { sender } = judged.send;
+function senderLimits(topology: Topology, from: Side<Sender>): SendLimits {
+  const version = from.kind === "draining" ? from.party.topologyVersion : topology.version;
+  const sender = senderAt(topology, { side: from, version });
   if (sender.kind !== "position") throw new Error("A send's limits were asked of a sender that is not a position");
   const [primary] = sender.memberships;
   if (primary === undefined) throw new Error("A position sends with no membership");
-  return limitsFor(sourceAt(topology, judged.source.version).document, primary.team);
+  return limitsFor(sourceAt(topology, version).document, primary.team);
 }
 
 /**

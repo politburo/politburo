@@ -5,6 +5,8 @@ import {
   CHARTER_HEADER,
   CHARTER_READS,
   issuedMailboxTokenAnswer,
+  LIMITS_HEADER,
+  LIMITS_READS,
   NAMES_HEADER,
   NAMES_READS,
   RETURNS_HEADER,
@@ -341,6 +343,12 @@ describe("the client", () => {
     await apply("c-sessions");
 
     expect(server.seen.at(-1)?.headers[SESSIONS_HEADER]).toBe(SESSIONS_READS);
+  });
+
+  it("says in every request that it reads a plan's change of limits, so a plan names it (#381, step 3)", async () => {
+    await apply("c-limits");
+
+    expect(server.seen.at(-1)?.headers[LIMITS_HEADER]).toBe(LIMITS_READS);
   });
 
   it("reads a code of the core's shape, up to the bound, and of digits too", async () => {

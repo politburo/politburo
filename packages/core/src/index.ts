@@ -238,6 +238,8 @@ export {
   DRAIN_READS,
   DRAIN_TOLD,
   type InputPath,
+  LIMITS_HEADER,
+  LIMITS_READS,
   type MailWait,
   NAMES_HEADER,
   NAMES_READS,
@@ -520,6 +522,8 @@ export {
 } from "./topology/topology.ts";
 export { type AppliedTopology, applyTopology } from "./topology/topology-handlers.ts";
 export {
+  LIMIT_NAMES,
+  type LimitName,
   type NormalisedPosition,
   type NormalisedTeam,
   type NormalisedTopology,

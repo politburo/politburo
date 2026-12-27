@@ -1581,7 +1581,7 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
 const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
   caller: PERSON,
   input: planTopologyRequest,
-  run: async (host, { caller, input, readsCharter }) => {
+  run: async (host, { caller, input, readsCharter, readsLimits }) => {
     const request = {
       topology: input.topology,
       caller,
@@ -1589,7 +1589,11 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
       ...(input.terminate === undefined ? {} : { terminate: input.terminate }),
       ...(input.drainLimit === undefined ? {} : { drainLimit: input.drainLimit }),
     };
-    const plan = await planTopology(host, { request });
+    const planned = await planTopology(host, { request });
+    // A change of limits came after the released CLIs up to 0.9.0, which read
+    // each change with a closed list and would refuse the whole plan: it goes
+    // only to a client whose request says it reads it.
+    const plan = !planned.ok || readsLimits ? planned : ok(withoutLimitsChange(planned.value));
     // `draining`, and a position's `uncollected`, `ending` and
     // `lastHeardAt`, came after the released CLIs up to 0.5.0, which read
     // this answer with a strict schema and would refuse the keys: they go
@@ -1599,6 +1603,11 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
   },
   answer: (plan: TopologyPlan | ReleasedPlan): TopologyPlanAnswer => plan,
 });
+
+/** A plan without its change of limits, as a client that does not read that change is given it. */
+function withoutLimitsChange(plan: TopologyPlan): TopologyPlan {
+  return { ...plan, changes: plan.changes.filter((each) => each.change !== "limits") };
+}
 
 /** A plan as the released CLIs up to 0.5.0 read it: without the positions that drain, how each removed one ends, or what it has not collected. */
 type ReleasedPlan = Omit<TopologyPlan, "consequences"> & {

@@ -141,6 +141,19 @@ export const SESSIONS_HEADER = "politburo-sessions";
 export const SESSIONS_READS = "reads";
 
 /**
+ * The header by which a request says, with the value {@link LIMITS_READS},
+ * that its client reads a plan's `limits` change. A plan names that change
+ * only to such a request: a CLI up to 0.9.0 reads each change with a closed
+ * list and would refuse the whole plan, so it is told of every other change
+ * and not of the limits, and an apply with its plan's hash goes through as
+ * before (27 Dec 2026, #381, step 3).
+ */
+export const LIMITS_HEADER = "politburo-limits";
+
+/** The value of {@link LIMITS_HEADER} on a request whose client reads a plan's change of limits. */
+export const LIMITS_READS = "reads";
+
+/**
  * What a route answers: the `result` to send, the wait to hold first when
  * there is one, whether the calling session is told its charter changed,
  * and whether it is told its position drains.
@@ -191,6 +204,8 @@ export type RouteCall<C, I> = {
   readonly readsNames: boolean;
   /** Whether the request says, by {@link SESSIONS_HEADER}, that its client reads mail sent to one session. */
   readonly readsSessions: boolean;
+  /** Whether the request says, by {@link LIMITS_HEADER}, that its client reads a plan's change of limits. */
+  readonly readsLimits: boolean;
   /** The calling session's link, from `SESSION_LINK_HEADER`; absent when the request carries none that checks. */
   readonly sessionLink?: SessionLink;
 };
@@ -229,6 +244,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const readsReturns = request.headers.get(RETURNS_HEADER) === RETURNS_READS;
       const readsNames = request.headers.get(NAMES_HEADER) === NAMES_READS;
       const readsSessions = request.headers.get(SESSIONS_HEADER) === SESSIONS_READS;
+      const readsLimits = request.headers.get(LIMITS_HEADER) === LIMITS_READS;
       const link = sessionLinkOf(request);
       const call = {
         operation,
@@ -239,6 +255,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
         readsReturns,
         readsNames,
         readsSessions,
+        readsLimits,
         ...(link === undefined ? {} : { sessionLink: link }),
       };
       const done = await definition.run(host, call);

@@ -1,0 +1,81 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { CHARTER_HEADER, CHARTER_READS, LIMITS_HEADER, LIMITS_READS } from "../http-route/http-route.ts";
+import { topologyPlanAnswer } from "./http-operations.ts";
+
+// Given a topology ada applied with send limits, when she plans a file that
+// changes them, then the plan names the change of limits only to a client
+// whose request says it reads it, as a released CLI reads each change with a
+// closed list and would refuse the whole plan (#381, step 3).
+
+let world: HttpWorld;
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn("ada-credential", "ada");
+});
+afterEach(() => world.dispose());
+
+const ADA = { person: "ada-credential" } as const;
+const TEAM = { lead: { role: "lead" }, worker: { role: "worker" } };
+const LIMITED = { topology: "build", limits: { pair_per_hour: 60 }, teams: { payments: TEAM } };
+
+async function planned(document: object, headers: Readonly<Record<string, string>>) {
+  const applied = await world.post(
+    "apply_topology",
+    { commandId: "apply-1", topology: "build", baseVersion: 0, document: LIMITED },
+    ADA,
+  );
+  expect(applied.status).toBe(200);
+  return topologyPlanAnswer.parse(
+    resultOf(await world.post("plan_topology", { topology: "build", document }, { ...ADA, headers })),
+  );
+}
+
+describe("a plan that changes a topology's send limits", () => {
+  const READS_BOTH = { [CHARTER_HEADER]: CHARTER_READS, [LIMITS_HEADER]: LIMITS_READS };
+
+  it("names the change to a client that reads it, with or without the charter header", async () => {
+    const changed = { ...LIMITED, limits: { pair_per_hour: 30 } };
+
+    const reads = await planned(changed, READS_BOTH);
+    const limitsOnly = await world.post(
+      "plan_topology",
+      { topology: "build", document: changed },
+      { ...ADA, headers: { [LIMITS_HEADER]: LIMITS_READS } },
+    );
+
+    expect(reads.changes.map(({ change }) => change)).toEqual(["limits"]);
+    expect(topologyPlanAnswer.parse(resultOf(limitsOnly)).changes.map(({ change }) => change)).toEqual(["limits"]);
+  });
+
+  it("names no change of limits to a released client, and every other change still", async () => {
+    // A worker more, and the limits gone: the released client is told of the position and not of the limits.
+    const changed = { topology: "build", teams: { payments: { ...TEAM, scribe: { role: "worker" } } } };
+    const both = await planned(changed, READS_BOTH);
+    const charterOnly = await world.post(
+      "plan_topology",
+      { topology: "build", document: changed },
+      { ...ADA, headers: { [CHARTER_HEADER]: CHARTER_READS } },
+    );
+    const none = await world.post("plan_topology", { topology: "build", document: changed }, ADA);
+    const otherValue = await world.post(
+      "plan_topology",
+      { topology: "build", document: changed },
+      { ...ADA, headers: { [LIMITS_HEADER]: "yes" } },
+    );
+
+    const changes = (answer: Awaited<typeof none>) =>
+      topologyPlanAnswer.parse(resultOf(answer)).changes.map(({ change, key }) => [change, key]);
+    expect(both.changes.map(({ change, key }) => [change, key])).toEqual([
+      ["position_added", "payments/scribe"],
+      ["limits", undefined],
+    ]);
+    expect([changes(charterOnly), changes(none), changes(otherValue)]).toEqual([
+      [["position_added", "payments/scribe"]],
+      [["position_added", "payments/scribe"]],
+      [["position_added", "payments/scribe"]],
+    ]);
+    // The hash is the plan's, whoever reads it, so an apply with it is judged the same.
+    expect(topologyPlanAnswer.parse(resultOf(none)).hash).toBe(both.hash);
+  });
+});
