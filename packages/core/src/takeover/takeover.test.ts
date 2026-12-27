@@ -150,13 +150,20 @@ describe("taking over (#462 part 4)", () => {
     expect(await needed()).toEqual([]);
   });
 
-  it("changes nothing when the same run is sent again", async () => {
+  it("appends nothing when the same run is sent again, even where a new run would take over", async () => {
     await applied("build");
     world.host.identity.signsIn("ada", "removed");
-    await takenOver("removal-1");
+    world.host.identity.signIn("owner-credential", OWNER);
+    const made = await takenOver("removal-1");
+    // ada is bound again and the deployment's owner leaves, so the judging
+    // finds the same takeover needed; only the run's own id stops a second.
+    await bind("build", "ada", { person: "owner-credential" });
+    await bind("build", "bea", { person: "owner-credential" });
+    await unbind("build", OWNER, { person: "owner-credential" });
+    world.host.identity.signsIn("bea", "removed");
     const log = await world.log();
 
-    expect(await takenOver("removal-1")).toEqual([]);
+    expect(await takenOver("removal-1")).toEqual(made);
     expect(await world.log()).toEqual(log);
   });
 
