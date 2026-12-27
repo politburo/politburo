@@ -91,4 +91,23 @@ export interface Identity {
    * check.
    */
   ownsDeployment?(request: Request): Promise<boolean>;
+  /**
+   * Whether the person named by `person` can still sign in, as the host
+   * holds its people now (#462 part 4): the core asks it to count the owners
+   * of a topology, since an owner who cannot sign in can manage nothing. A
+   * host that holds no people of its own beyond the one it signs in answers
+   * `signs_in` for every id, as before any host could say otherwise. It
+   * throws when the host cannot tell now, as `identify` does, so the call
+   * waits and stores nothing: a guess could leave a topology with no owner
+   * who can manage it.
+   */
+  canSignIn(person: string): Promise<PersonSignIn>;
 }
+
+/**
+ * Whether a person can still sign in: `signs_in`, `removed` for one the
+ * deployment removed, and `never_held` for an id the host holds nobody by.
+ * Only `signs_in` counts as an owner; the other two say why a takeover took
+ * the role, as its `reason`.
+ */
+export type PersonSignIn = "signs_in" | "removed" | "never_held";

@@ -339,6 +339,37 @@ describe("the deployment's identity", () => {
 // a role is bound or a topology started through (#420 part 3b). Typed over
 // every route, so the compiler asks about a route added, and a route put in
 // the noted set without changing this fails the test below.
+describe("whether a person can still sign in (#462 part 4)", () => {
+  it("says the owner signs in without asking, a person held signs in until removed, and an id never given is nobody's", async () => {
+    const directory = directoryOf({
+      [ALICE]: { generation: 2, removed: false },
+      "p-gone": { generation: 1, removed: true },
+    });
+    const identity = identityWith(directory);
+
+    const answers = [
+      await identity.canSignIn("owner"),
+      await identity.canSignIn(ALICE),
+      await identity.canSignIn("p-gone"),
+      await identity.canSignIn("p-never"),
+    ];
+
+    expect(answers).toEqual(["signs_in", "signs_in", "removed", "never_held"]);
+    expect(directory.asked).toEqual([ALICE, "p-gone", "p-never"]);
+  });
+
+  it("says every id signs in where the deployment has no directory, as before there was one", async () => {
+    expect(await identityWith(undefined).canSignIn("p-never")).toBe("signs_in");
+  });
+
+  it("throws DirectoryUnavailable while the directory cannot answer, and the directory's own fault as it is", async () => {
+    const fault = new Error("A schema step differs");
+
+    await expect(identityWith(DOWN).canSignIn(ALICE)).rejects.toBeInstanceOf(DirectoryUnavailable);
+    await expect(identityWith(failingWith(fault)).canSignIn(ALICE)).rejects.toBe(fault);
+  });
+});
+
 const OWNER_ASKS: Readonly<Record<OperationName, "asks" | "asks_nothing">> = {
   apply_topology: "asks",
   plan_topology: "asks_nothing",

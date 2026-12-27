@@ -337,7 +337,14 @@ describe("the topology moving between the apply's look and its command", () => {
             })
           : await core.handle(host.storage, {
               handler: core.unbindRole,
-              command: { commandId: command(role.id), topology, person: role.person, role: "owner", unboundBy: by },
+              command: {
+                commandId: command(role.id),
+                topology,
+                person: role.person,
+                role: "owner",
+                unboundBy: by,
+                counting: [role.by],
+              },
               context,
             });
       if (!changed.ok) throw new Error(`The ${role.change} refused: ${changed.error.code}`);

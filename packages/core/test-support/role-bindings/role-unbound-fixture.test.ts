@@ -42,7 +42,7 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   );
   if (!bound.ok) throw new Error(`Expected a binding, got ${bound.error.code}`);
   const unbound = await world.unbind(
-    { commandId: command("unbind"), topology: BUILD, person: "ada", role: "owner", unboundBy: bea },
+    { commandId: command("unbind"), topology: BUILD, person: "ada", role: "owner", unboundBy: bea, counting: ["bea"] },
     noNewIds(AT + 120_000),
   );
   if (!unbound.ok) throw new Error(`Expected an unbinding, got ${unbound.error.code}`);

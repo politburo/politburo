@@ -38,6 +38,12 @@ export function describeIdentityContract(name: string, open: () => IdentityUnder
       expect(caller.kind === "person" && Object.hasOwn(caller, "standing")).toBe(standing !== undefined);
     });
 
+    it("says the person a signed-in request comes from can sign in", async () => {
+      const { identity, signedIn } = open();
+
+      expect(await identity.canSignIn(signedIn.personId)).toBe("signs_in");
+    });
+
     it("gives none for a request with no credential", async () => {
       const { identity } = open();
 

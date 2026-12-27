@@ -288,6 +288,7 @@ export {
   type Identity,
   isPersonId,
   PERSON_ID_MAX_LENGTH,
+  type PersonSignIn,
   type PersonStanding,
 } from "./identity/identity.ts";
 export {

@@ -1,4 +1,4 @@
-import type { Caller, Identity, PersonStanding } from "../src/identity/identity.ts";
+import type { Caller, Identity, PersonSignIn, PersonStanding } from "../src/identity/identity.ts";
 
 const PERSON = /^Person (\S+)$/;
 
@@ -14,6 +14,23 @@ const PERSON = /^Person (\S+)$/;
 export class FakeIdentity implements Identity {
   readonly #people = new Map<string, Caller>();
   #owner: string | undefined;
+  readonly #signIns = new Map<string, PersonSignIn | "unavailable">();
+
+  /**
+   * From now on, `canSignIn` answers `answer` for `personId`, or throws for
+   * `unavailable`, as a host that cannot tell now does; until a test says,
+   * every id signs in, as a host that holds no people of its own answers.
+   */
+  signsIn(personId: string, answer: PersonSignIn | "unavailable"): void {
+    this.#signIns.set(personId, answer);
+  }
+
+  canSignIn(person: string): Promise<PersonSignIn> {
+    const answer = this.#signIns.get(person) ?? "signs_in";
+    if (answer === "unavailable")
+      return Promise.reject(new Error(`The fake host cannot tell whether ${person} signs in`));
+    return Promise.resolve(answer);
+  }
 
   /** From now on, a request carrying `credential` comes from the person `personId`. */
   signIn(credential: string, personId: string): void {
