@@ -150,10 +150,10 @@ export type WakeRun =
  * The one wait an alarm's run gives the providers' calls: a signal asked for
  * from `Providers.within` at the run's first call and shared by every wake
  * the run asks for, so however many wakes hang, the run waits at most
- * {@link WAKE_ANSWER_WAIT} for them all, and, while the wakes due fit in one
- * page of the alarm's, a drain or a return due after them waits no longer
- * than that. Past a page, wakes put off keep the earliest places, so work
- * due after them waits one wait for each wake that hangs, until the rest fit.
+ * {@link WAKE_ANSWER_WAIT} for them all, and a drain or a return read in the
+ * same page of the alarm's as the wakes waits no longer than that. Past a
+ * page, wakes put off keep the earliest places, so work due after them waits
+ * one wait for each wake that hangs, until the rest fit.
  * A call begun once the signal has aborted is not made.
  */
 export type WakeWait = { readonly signal: () => AbortSignal };

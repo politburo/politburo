@@ -85,7 +85,8 @@ export async function runDue(
     passedOver(mark);
   };
   // Every wake of the run shares one wait for the providers, so hanging calls hold back the work after them by one
-  // wait at most while the wakes due fit in one page; past it, by one wait for each wake that hangs (#457, step 4).
+  // wait at most for the work read in the same page as the wakes; past it, by one wait for each wake that hangs
+  // (#457, step 4).
   const wait = wakeWait(host);
   for (const work of due) {
     const seen: HostFaults = { met: false };
