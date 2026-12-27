@@ -23,7 +23,7 @@ export const HOLDS_PER_POSITION_MAX = 4;
 
 /**
  * The header by which the Worker marks a receive the object may hold over a
- * WebSocket (#472, the trial). The Worker sets it, with `Upgrade: websocket`,
+ * WebSocket (#472). The Worker sets it, with `Upgrade: websocket`,
  * only on the first ask of a receive and on the one it asks again after a
  * cut-off, and removes it from every request it takes, so no client can set
  * it. The core reads no header of that name.

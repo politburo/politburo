@@ -53,7 +53,7 @@ const NOTHING_MOVES: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
  *
  * It keeps nothing of the workspace in memory. A receive it holds is a
  * hibernatable WebSocket the platform keeps, tagged with its position, so the
- * object may sleep while one is open (#472, the trial). The platform may
+ * object may sleep while one is open (#472). The platform may
  * evict or restart the object between any two calls, and a new instance
  * reads only what was committed. `storage` and `holds` are fields, not methods, so they
  * are not callable over RPC; the Worker reaches the object by `fetch`.
@@ -90,7 +90,7 @@ export class WorkspaceObject extends DurableObject {
    *
    * A receive that asked to wait and found nothing, and that the Worker
    * marked as one it may hold (`HOLD_HEADER`), is held over a hibernatable
-   * WebSocket, by `holdReceive` (#472, the trial): the object accepts its
+   * WebSocket, by `holdReceive` (#472): the object accepts its
    * end, tagged with the position, serves the receive again in the same
    * request and, still empty, answers 101 with the Worker's end and has
    * nothing more to do. A notice for the position sends one word on the
