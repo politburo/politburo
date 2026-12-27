@@ -772,6 +772,54 @@ describe("a topology that sets its own limits (#381, step 3)", () => {
     });
   });
 
+  it("holds a send to the owners to the team's pair_per_hour, not the default: the 4th of the hour is refused at 3", async () => {
+    const [worker] = await staffed(
+      {
+        teams: {
+          payments: { limits: { pair_per_hour: 3 }, lead: { role: "lead" }, worker: { role: "worker" } },
+        },
+      },
+      ["payments/worker"],
+    );
+    if (worker === undefined) throw new Error("The worker was not staffed");
+    const ended = await playing(async (exchange) => {
+      for (let sent = 1; sent <= 10; sent += 1) {
+        const result = await exchange.send(worker, { to: TO_OWNERS, kind: "inform", at: START + sent * 20 * SECOND });
+        if (!result.ok) return { sent, error: result.error };
+      }
+      return { sent: 10 };
+    });
+    expect(ended).toMatchObject({
+      sent: 4,
+      error: { code: "send_limit_reached", limit: "pair_per_hour", bound: 3, recipient: TO_OWNERS },
+    });
+  });
+
+  it("holds each side of a pair across two teams to its own team's day on the count of both, so one is refused while the other goes on", async () => {
+    const [ada, bea] = await staffed(
+      {
+        roles: { peer: { grants: [{ may: "message", over: "topology", to: ["peer"] }] } },
+        teams: {
+          tight: { limits: { pair_per_day: 3 }, ada: { role: "peer" } },
+          loose: { limits: { pair_per_day: 6 }, bea: { role: "peer" } },
+        },
+      },
+      ["tight/ada", "loose/bea"],
+    );
+    if (ada === undefined || bea === undefined) throw new Error("The teams were not staffed");
+    expect(await sendsUntilRefused(ada, bea, { most: 10, from: START })).toMatchObject({
+      sent: 4,
+      error: { code: "send_limit_reached", limit: "pair_per_day", bound: 3 },
+    });
+    // The pair's count is three now: bea, at six, may send three more.
+    expect(await sendsUntilRefused(bea, ada, { most: 10, from: START + HOUR })).toMatchObject({
+      sent: 4,
+      error: { code: "send_limit_reached", limit: "pair_per_day", bound: 6 },
+    });
+    const refusedAgain = await sendsUntilRefused(ada, bea, { most: 1, from: START + 2 * HOUR });
+    expect(refusedAgain).toMatchObject({ sent: 1, error: { limit: "pair_per_day", bound: 3 } });
+  });
+
   it("lets a send through past the default at a bound of none: the 51st delivery not taken passes", async () => {
     const [ada, bea] = await staffed(
       {

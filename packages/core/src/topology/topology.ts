@@ -492,8 +492,9 @@ export type TopologyChange =
   /**
    * The send limits differ, at the top or in a team (#381, step 3). No
    * charter is made from them, so an apply whose only change this is drains
-   * no one and tells no session its charter changed; a plan lists it so a
-   * file that changes only its limits is never shown as no change.
+   * no one and tells no session its charter changed. A plan lists it only
+   * to a client that reads it, so a released CLI, up to 0.19.0, still
+   * shows a file that changes only its limits as no change.
    */
   | { readonly change: "limits" };
 
