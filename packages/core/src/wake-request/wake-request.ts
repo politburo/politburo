@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clearDue, DUE_RETRY, dueAt, markDue, postponeDue } from "../due/due.ts";
+import { clearDue, dueAt, markDue, postponeDue } from "../due/due.ts";
 import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
@@ -138,8 +138,8 @@ const expireWakeHandler: Handler<ExpireWake, StoredWakeRefusal> = {
 
 /**
  * What one run of a `wake` mark did: asked for a wake and recorded its
- * answer; left the mark a retry on, as the run's wait was spent before its
- * call was begun; or asked for none.
+ * answer; left the mark where it was, as the run's wait was spent before
+ * its call was begun; or asked for none.
  */
 export type WakeRun =
   | { readonly kind: "requested"; readonly request: WakeRequestId; readonly method: WakeMethod }
@@ -187,10 +187,11 @@ export function wakeWait(host: Pick<Host, "providers">): WakeWait {
  * nothing before the call can help.
  *
  * Both calls wait only as long as the run's `wait` lasts. Once it is spent,
- * neither is begun and no request is recorded, so no request goes out that
- * nobody waits for: the mark moves a plain retry on, sooner than one whose
- * call hung, so a wake behind a provider that hangs goes first at the next
- * run. A call that throws or is not settled in time is not made again: the
+ * neither is begun, so no request goes out that nobody waits for: before
+ * the request is recorded, the mark is left where it is, due already and
+ * before the marks of calls that hung, so a wake behind providers that hang
+ * is asked for at a later run ahead of them; once it is recorded, the call
+ * throws, and the request expires at its `wake_answer` mark. A call that throws or is not settled in time is not made again: the
  * error is thrown, for the alarm to pass over and the host to log. Offers
  * that fail leave the `wake` mark, which the alarm moves on past the wait
  * (`runDue`); a request that fails expires at its `wake_answer` mark. An
@@ -204,7 +205,7 @@ export async function askWake(
   const { position, context, wait } = call;
   const judged = await judgeWake(host, call);
   if (judged === undefined) return { kind: "none" };
-  if (wait.signal().aborted) return putOff(host, call);
+  if (wait.signal().aborted) return putOff();
   const [method] = await bounded(wait, { work: () => host.providers.offers(judged.target), what: "offers" });
   if (method === undefined) {
     await host.storage.transaction((tx) => clearDue(tx, { kind: "wake", stream: position }));
@@ -215,7 +216,7 @@ export async function askWake(
   const again = await judgeWake(host, call);
   if (again === undefined) return { kind: "none" };
   if (again.kind === "wait") return moveWake(host, { ...call, until: again.until });
-  if (wait.signal().aborted) return putOff(host, call);
+  if (wait.signal().aborted) return putOff();
   const { target, seen } = again;
   const request = newRequestId(context);
   const handled = await handle(host.storage, {
@@ -275,12 +276,16 @@ async function judgeWake(
 }
 
 // The host's call, begun only once the run's signal is in hand, or a throw
-// once it aborts first. Its caller has seen that the signal had not aborted.
+// once it aborts first. A signal aborted already throws before the call is
+// begun, as a listener added then would never be called: a request stored
+// as the wait ended would otherwise go to a provider that nobody waits for,
+// and one that never answers would hold the run open.
 async function bounded<T>(
   wait: WakeWait,
   call: { readonly work: () => Promise<T>; readonly what: string },
 ): Promise<T> {
   const signal = wait.signal();
+  if (signal.aborted) throw new Error(`The run's wait for the providers was spent before their ${call.what}`);
   let stop = (): void => {};
   const aborted = new Promise<never>((_resolve, reject) => {
     stop = () =>
@@ -304,16 +309,13 @@ async function moveWake(
   return { kind: "none" };
 }
 
-// The run's wait was spent, by another wake's call, before this one's call
-// was begun: its mark moves a plain retry on, sooner than the mark of a call
-// that hung, which the alarm moves past the wait, so a wake behind a provider
-// that hangs is asked for first at the next run, and not passed over for as
-// long as the provider hangs.
-async function putOff(
-  host: Pick<Host, "storage">,
-  call: { readonly position: PositionId; readonly context: CallContext },
-): Promise<WakeRun> {
-  await moveWake(host, { ...call, until: addDuration(call.context.now, DUE_RETRY) });
+// The run's wait was spent, by an earlier wake's call or this one's own
+// offers, before this wake's next call was begun: its mark is left where it
+// is, due already, so it keeps its place before the marks of calls that hung,
+// which the alarm moves past the wait. Moved any distance, it would fall
+// behind those of hung calls in a later run, and two providers that hang
+// would take turns ahead of it for as long as they hang.
+function putOff(): WakeRun {
   return { kind: "put_off" };
 }
 

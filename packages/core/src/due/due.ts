@@ -195,9 +195,10 @@ export async function clearDue(
 }
 
 /**
- * Moves the row for `due` to fall due at `until`, once its work has thrown or
- * a host part has failed it, so a later call tries it again. A row the work
- * took away is not there to move.
+ * Moves the row for `due` to fall due at `until`, so a later call runs it
+ * again: once its work has thrown or a host part has failed it, or its work
+ * has found that it falls due later, such as a wake put off for a session
+ * heard from. A row the work took away is not there to move.
  */
 export async function postponeDue(
   tx: StorageTransaction,
