@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
 import {
   addedPersonAnswer,
+  allowanceAnswer,
   type DeploymentOperationName,
   isDeploymentOperation,
   listedPeopleAnswer,
@@ -424,6 +425,7 @@ const DEPLOYMENT_ANSWERS: { readonly [Name in DeploymentOperationName]: z.ZodTyp
   preview_removal: removalAnswer,
   remove_person: removalAnswer,
   renew_person: renewedPersonAnswer,
+  set_allowance: allowanceAnswer,
 };
 
 function answerSchema(name: string): z.ZodType | undefined {

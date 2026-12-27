@@ -415,7 +415,7 @@ export class WorkspaceObject extends DurableObject {
           standingUnknown: (error) =>
             logNotice({
               where: "the workspace object",
-              what: "the deployment's directory could not say whether this workspace's maker may raise the limits on sending; an owner's plan or apply that raises one waits",
+              what: "the deployment's directory could not say whether this workspace's maker may raise the limits on sending; an owner's plan or apply that raises one waits, as an apply by an owner who holds no role in that topology waits as topology_start_unknown",
               error,
               ending: "plain",
             }),

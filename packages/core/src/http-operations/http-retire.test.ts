@@ -513,30 +513,38 @@ describe("the topology moving between the apply's look and its command", () => {
   const MAY_NOT_RAISE = { startsTopology: "yes", makesWorkspaces: "no", raisesLimits: "no" } as const;
   const unbounded = { ...builders(3), limits: { sender_per_day: "none" } };
 
-  it("refuses as topology_version_moved, stored, a raised limit at a base the apply between made current", async () => {
-    await running();
-    const before = (await world.log()).length;
+  // A maker the host cannot judge is refused as one it found may not raise
+  // the limits: either way the decision has not judged the file as it now stands.
+  it.each([
+    ["may not raise them", MAY_NOT_RAISE],
+    ["the host cannot judge", { ...MAY_NOT_RAISE, raisesLimits: "unknown" }],
+  ] as const)(
+    "refuses as topology_version_moved, stored, a raised limit at a base the apply between made current, where %s",
+    async (_, standing) => {
+      await running();
+      const before = (await world.log()).length;
 
-    const { answer, transactions } = await race(
-      { baseVersion: 2, document: unbounded, standing: MAY_NOT_RAISE },
-      applied(1, builders(3)),
-    );
+      const { answer, transactions } = await race(
+        { baseVersion: 2, document: unbounded, standing },
+        applied(1, builders(3)),
+      );
 
-    expect(transactions).toBe(2);
-    expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
-    // Only the apply between was applied: version 3 never was.
-    expect((await world.log()).filter(({ type }, index) => index >= before && type === "TopologyApplied")).toHaveLength(
-      1,
-    );
-    const outcome = await world.core(
-      (_core, host) =>
-        host.storage.transaction(async (tx) =>
-          tx.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [command("raced")]),
-        ),
-      REAPPLIED_AT,
-    );
-    expect(JSON.stringify(outcome)).toContain("topology_version_moved");
-  });
+      expect(transactions).toBe(2);
+      expect(answer).toEqual({ ok: false, error: { code: "topology_version_moved" } });
+      // Only the apply between was applied: version 3 never was.
+      expect(
+        (await world.log()).filter(({ type }, index) => index >= before && type === "TopologyApplied"),
+      ).toHaveLength(1);
+      const outcome = await world.core(
+        (_core, host) =>
+          host.storage.transaction(async (tx) =>
+            tx.query("SELECT outcome FROM command_outcomes WHERE command_id = ?", [command("raced")]),
+          ),
+        REAPPLIED_AT,
+      );
+      expect(JSON.stringify(outcome)).toContain("topology_version_moved");
+    },
+  );
 
   it("refuses as topology_version_moved a raised limit by a caller the look found no owner and who was bound between", async () => {
     await running();

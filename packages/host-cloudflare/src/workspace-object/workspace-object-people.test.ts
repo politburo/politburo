@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { type OperationName, Secret } from "@politburo/core";
+import { type OperationName, PERSON_WORKSPACES_MAX, Secret } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECTORY_NAME, type DirectoryObject, type NotedTopology } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
@@ -319,6 +319,67 @@ describe("a person token through the Worker", () => {
     expect(asked).toEqual([]);
   });
 
+  it("answers route_unknown to a person whose allowance is above zero, at the bound, who applies or plans where nothing is applied (#470 part 4)", async () => {
+    // The allowance is kept for later: until closing on removal lands (#470
+    // part 5), no workspace a person makes is ever without it, so a number
+    // above zero still lets them make none, and a yes raises no limit.
+    const workspace = "people-allowed-none-yet";
+    const person = await directory().addPerson({
+      name: "Alma",
+      workspaces: PERSON_WORKSPACES_MAX,
+      raisesLimits: "yes",
+    });
+    expect(await directory().person(person.id)).toMatchObject({
+      workspaces: PERSON_WORKSPACES_MAX,
+      raisesLimits: "yes",
+    });
+    const asAlma = `Person ${await tokenFor(person.id, 1)}`;
+    const document = { ...TEAM, topology: "alma" };
+
+    const answers = [
+      await answer(`/w/${workspace}/v1/apply_topology`, asAlma, {
+        commandId: "alma-apply",
+        topology: "alma",
+        baseVersion: 0,
+        document,
+      }),
+      await answer(`/w/${workspace}/v1/plan_topology`, asAlma, { topology: "alma", baseVersion: 0, document }),
+    ];
+
+    expect(answers).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
+    expect(await tablesOf(workspace)).toEqual([]);
+    expect(await directory().workspace(workspace)).toBeUndefined();
+  });
+
+  it("answers a person allowed workspaces who holds no role the same from a workspace that exists as from a name nobody opened (#470 part 4)", async () => {
+    // A standing to make workspaces lets the core answer a person as known
+    // in every workspace, which would tell them which ones exist: none is
+    // given until the claim of part 5.
+    const existing = "people-allowed-existing";
+    const unopened = "people-allowed-unopened";
+    await openedBy(existing);
+    const person = await directory().addPerson({ name: "Ada", workspaces: 3, raisesLimits: "yes" });
+    const asAda = `Person ${await tokenFor(person.id, 1)}`;
+    const document = { ...TEAM, topology: "ada" };
+    const routes: readonly (readonly [string, unknown])[] = [
+      ["apply_topology", { commandId: "ada-apply", topology: "ada", baseVersion: 0, document }],
+      ["plan_topology", { topology: "ada", baseVersion: 0, document }],
+      ["list_positions", {}],
+      ["bind_role", { commandId: "ada-bind", topology: "build", person: person.id, role: "owner" }],
+    ];
+    const answersIn = async (workspace: string) => {
+      const answers = [];
+      for (const [route, body] of routes) answers.push(await answer(`/w/${workspace}/v1/${route}`, asAda, body));
+      return answers;
+    };
+
+    const there = await answersIn(existing);
+    const nowhere = await answersIn(unopened);
+
+    expect(there).toEqual(nowhere);
+    expect(there).toEqual([ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN, ROUTE_UNKNOWN]);
+  });
+
   it("answers route_unknown to all but the owner's apply where no topology is applied, the owner's list too, and leaves no table", async () => {
     const workspace = "people-unopened-owner";
     const { calls } = await countingDown(workspace);
@@ -551,7 +612,7 @@ describe("the directory's note of a workspace", () => {
       // The owner's standing, then the note, then the opened mark, each asked once more after the first reset;
       // the standing, left unknown, says why.
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
-      "Politburo: a notice from the workspace object: the deployment's directory could not say whether this workspace's maker may raise the limits on sending; an owner's plan or apply that raises one waits",
+      "Politburo: a notice from the workspace object: the deployment's directory could not say whether this workspace's maker may raise the limits on sending; an owner's plan or apply that raises one waits, as an apply by an owner who holds no role in that topology waits as topology_start_unknown",
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",
       "Politburo: a notice from the workspace object: the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
       "Politburo: a notice from the workspace object: the deployment's directory was cut off during a person's request; asking it once more",

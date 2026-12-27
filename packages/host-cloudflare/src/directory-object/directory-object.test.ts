@@ -1,6 +1,6 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { Secret } from "@politburo/core";
+import { PERSON_WORKSPACES_MAX, Secret } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import type { DirectoryObject } from "./directory-object.ts";
@@ -35,7 +35,7 @@ describe("the deployment's directory", () => {
 
     expect(added.generation).toBe(1);
     expect(added.id).toMatch(/^p-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(await stub.person(added.id)).toEqual({ generation: 1, removed: false });
+    expect(await stub.person(added.id)).toEqual({ generation: 1, removed: false, workspaces: 2, raisesLimits: "no" });
     expect(await sql(stub, "SELECT id, name, generation, removed, workspaces FROM people")).toEqual([
       { id: added.id, name: "Alice", generation: 1, removed: 0, workspaces: 2 },
     ]);
@@ -66,7 +66,7 @@ describe("the deployment's directory", () => {
 
     await sql(stub, "UPDATE people SET generation = 4, removed = 1 WHERE id = ?", [added.id]);
 
-    expect(await stub.person(added.id)).toEqual({ generation: 4, removed: true });
+    expect(await stub.person(added.id)).toEqual({ generation: 4, removed: true, workspaces: 0, raisesLimits: "no" });
   });
 
   it("takes another id when the one drawn is the owner's person id or one already given", async () => {
@@ -131,14 +131,24 @@ describe("the deployment's directory", () => {
     const ada = await stub.addPerson({ name: "Ada", workspaces: 0 });
     const ben = await stub.addPerson({ name: "Ben", workspaces: 0 });
 
-    expect(await stub.removePerson(ada.id)).toEqual({ id: ada.id, name: "Ada", removed: true });
-    expect(await stub.removePerson(ada.id)).toEqual({ id: ada.id, name: "Ada", removed: true });
+    expect(await stub.removePerson(ada.id)).toEqual({
+      id: ada.id,
+      name: "Ada",
+      removed: true,
+      allowance: { workspaces: 0, raisesLimits: "no" },
+    });
+    expect(await stub.removePerson(ada.id)).toEqual({
+      id: ada.id,
+      name: "Ada",
+      removed: true,
+      allowance: { workspaces: 0, raisesLimits: "no" },
+    });
     expect(await stub.removePerson("p-never-given")).toBeUndefined();
     await evictDurableObject(stub);
 
     // Raised once: the removal sent again changes nothing, so a token is never signed at a generation it skipped.
-    expect(await stub.person(ada.id)).toEqual({ generation: 2, removed: true });
-    expect(await stub.person(ben.id)).toEqual({ generation: 1, removed: false });
+    expect(await stub.person(ada.id)).toEqual({ generation: 2, removed: true, workspaces: 0, raisesLimits: "no" });
+    expect(await stub.person(ben.id)).toEqual({ generation: 1, removed: false, workspaces: 0, raisesLimits: "no" });
     expect(await sql(stub, "SELECT count(*) AS n FROM people")).toEqual([{ n: 2 }]);
   });
 
@@ -278,7 +288,14 @@ describe("the deployment's directory", () => {
     expect(runs.filter(holds)).toEqual([]);
     // A token's hash, or a key, is no run of the code: the people table's columns are what keep those out.
     const columns = await sql(stub, "SELECT name FROM pragma_table_info('people') ORDER BY cid");
-    expect(columns.map((column) => column.name)).toEqual(["id", "name", "generation", "removed", "workspaces"]);
+    expect(columns.map((column) => column.name)).toEqual([
+      "id",
+      "name",
+      "generation",
+      "removed",
+      "workspaces",
+      "raises_limits",
+    ]);
   });
 
   it("keeps each bound of its people at the bound and refuses one past it", async () => {
@@ -297,10 +314,186 @@ describe("the deployment's directory", () => {
     await expect(insert("p-removed-2", 1, 2, 0)).rejects.toThrow("CHECK constraint failed");
     await expect(insert("p-removed-minus-1", 1, -1, 0)).rejects.toThrow("CHECK constraint failed");
     await expect(insert("p-workspaces-minus-1", 1, 0, -1)).rejects.toThrow("CHECK constraint failed");
-    // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
     await expect(
-      runInDurableObject(stub, (instance: DirectoryObject) => instance.addPerson({ name: "Bob", workspaces: -1 })),
+      sql(
+        stub,
+        "INSERT INTO people (id, name, generation, removed, workspaces, raises_limits) VALUES ('p-r2', 'P', 1, 0, 0, 2)",
+      ),
     ).rejects.toThrow("CHECK constraint failed");
-    expect(await sql(stub, "SELECT id FROM people WHERE name IN ('P', 'Bob')")).toEqual([{ id: "p-at-bounds" }]);
+    // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
+    await runInDurableObject(stub, (instance: DirectoryObject) =>
+      instance.addPerson({ name: "Bob", workspaces: PERSON_WORKSPACES_MAX }),
+    );
+    for (const workspaces of [-1, PERSON_WORKSPACES_MAX + 1, 1.5]) {
+      await expect(
+        runInDurableObject(stub, (instance: DirectoryObject) => instance.addPerson({ name: "Bob", workspaces })),
+      ).rejects.toThrow(`A person may make 0 to ${PERSON_WORKSPACES_MAX} workspaces`);
+    }
+    expect(await sql(stub, "SELECT id, workspaces FROM people WHERE name IN ('P', 'Bob')")).toEqual([
+      { id: "p-at-bounds", workspaces: 0 },
+      { id: expect.stringMatching(/^p-/), workspaces: PERSON_WORKSPACES_MAX },
+    ]);
+  });
+
+  it("adds a person with the allowance it is sent, none where absent, and gives back on a retry the allowance the add was sent with (#470 part 4)", async () => {
+    const stub = newDirectory();
+    const plain = await stub.addPerson({ name: "Plain", workspaces: 0 });
+    const allowed = await stub.addPerson({
+      name: "Allowed",
+      workspaces: 3,
+      raisesLimits: "yes",
+      commandId: "add-allowed",
+    });
+
+    expect(await stub.person(plain.id)).toEqual({ generation: 1, removed: false, workspaces: 0, raisesLimits: "no" });
+    expect(await stub.person(allowed.id)).toEqual({
+      generation: 1,
+      removed: false,
+      workspaces: 3,
+      raisesLimits: "yes",
+    });
+    expect(allowed.sentWith).toEqual({ workspaces: 3, raisesLimits: "yes" });
+    await stub.setAllowance({ person: allowed.id, workspaces: 1, raisesLimits: "no", commandId: "allow-after-add" });
+    // The retry finds its person, and what its add was sent with, not the allowance now.
+    expect(await stub.addPerson({ name: "Allowed", workspaces: 0, commandId: "add-allowed" })).toEqual({
+      id: allowed.id,
+      name: "Allowed",
+      generation: 1,
+      removed: false,
+      sentWith: { workspaces: 3, raisesLimits: "yes" },
+    });
+    expect(await stub.person(allowed.id)).toEqual({ generation: 1, removed: false, workspaces: 1, raisesLimits: "no" });
+  });
+
+  it("sets what it is sent and leaves the rest, and a retry under the same id gives the allowance now and undoes no later change (#470 part 4)", async () => {
+    const stub = newDirectory();
+    const ada = await stub.addPerson({ name: "Ada", workspaces: 0 });
+
+    expect(await stub.setAllowance({ person: ada.id, workspaces: 5, commandId: "allow-5" })).toEqual({
+      kind: "set",
+      id: ada.id,
+      name: "Ada",
+      allowance: { workspaces: 5, raisesLimits: "no" },
+    });
+    expect(await stub.setAllowance({ person: ada.id, raisesLimits: "yes", commandId: "allow-yes" })).toEqual({
+      kind: "set",
+      id: ada.id,
+      name: "Ada",
+      allowance: { workspaces: 5, raisesLimits: "yes" },
+    });
+    await stub.setAllowance({ person: ada.id, workspaces: 3, commandId: "allow-3" });
+    // The allow of 5 arriving late, after the allow of 3, changes nothing.
+    expect(await stub.setAllowance({ person: ada.id, workspaces: 5, commandId: "allow-5" })).toEqual({
+      kind: "set",
+      id: ada.id,
+      name: "Ada",
+      allowance: { workspaces: 3, raisesLimits: "yes" },
+    });
+    expect(await stub.person(ada.id)).toEqual({ generation: 1, removed: false, workspaces: 3, raisesLimits: "yes" });
+    expect(await stub.people()).toEqual([
+      { id: ada.id, name: "Ada", removed: false, allowance: { workspaces: 3, raisesLimits: "yes" } },
+    ]);
+  });
+
+  it("refuses an allowance under an id that set another's or other values, for a person it never gave, and for one removed (#470 part 4)", async () => {
+    const stub = newDirectory();
+    const ada = await stub.addPerson({ name: "Ada", workspaces: 0 });
+    const ben = await stub.addPerson({ name: "Ben", workspaces: 0 });
+    await stub.setAllowance({ person: ada.id, workspaces: 2, commandId: "allow-ada" });
+
+    const refused = (code: string) => ({ kind: "refused", code });
+    expect(await stub.setAllowance({ person: ben.id, workspaces: 2, commandId: "allow-ada" })).toEqual(
+      refused("command_id_reused"),
+    );
+    expect(await stub.setAllowance({ person: ada.id, workspaces: 4, commandId: "allow-ada" })).toEqual(
+      refused("command_id_reused"),
+    );
+    expect(
+      await stub.setAllowance({ person: ada.id, workspaces: 2, raisesLimits: "no", commandId: "allow-ada" }),
+    ).toEqual(refused("command_id_reused"));
+    expect(await stub.setAllowance({ person: "p-never", workspaces: 1, commandId: "allow-never" })).toEqual(
+      refused("person_unknown"),
+    );
+    await stub.removePerson(ada.id);
+    expect(await stub.setAllowance({ person: ada.id, workspaces: 2, commandId: "allow-ada" })).toEqual(
+      refused("person_removed"),
+    );
+    expect(await stub.setAllowance({ person: ada.id, raisesLimits: "yes", commandId: "allow-gone" })).toEqual(
+      refused("person_removed"),
+    );
+    expect(await stub.person(ben.id)).toEqual({ generation: 1, removed: false, workspaces: 0, raisesLimits: "no" });
+    expect(await sql(stub, "SELECT command_id FROM allowances_set ORDER BY command_id")).toEqual([
+      { command_id: "allow-ada" },
+    ]);
+  });
+
+  it("sets no allowance that names nothing, under an empty command id, or past its bound (#470 part 4)", async () => {
+    const stub = newDirectory();
+    const ada = await stub.addPerson({ name: "Ada", workspaces: 0 });
+    const setting = (given: Parameters<DirectoryObject["setAllowance"]>[0]) =>
+      // Inside the object: a throw over RPC is also reported as uncaught there, which fails the run.
+      runInDurableObject(stub, (instance: DirectoryObject) => instance.setAllowance(given));
+
+    await expect(setting({ person: ada.id, commandId: "allow-nothing" })).rejects.toThrow("names the workspaces");
+    await expect(setting({ person: ada.id, workspaces: 1, commandId: "" })).rejects.toThrow("not empty");
+    await expect(
+      setting({ person: ada.id, workspaces: PERSON_WORKSPACES_MAX + 1, commandId: "allow-101" }),
+    ).rejects.toThrow(`A person may make 0 to ${PERSON_WORKSPACES_MAX} workspaces`);
+    await expect(setting({ person: ada.id, workspaces: -1, commandId: "allow-minus" })).rejects.toThrow(
+      `A person may make 0 to ${PERSON_WORKSPACES_MAX} workspaces`,
+    );
+    expect(await setting({ person: ada.id, workspaces: PERSON_WORKSPACES_MAX, commandId: "allow-100" })).toMatchObject({
+      allowance: { workspaces: PERSON_WORKSPACES_MAX },
+    });
+    expect(await sql(stub, "SELECT command_id FROM allowances_set")).toEqual([{ command_id: "allow-100" }]);
+  });
+
+  it("reads the people a directory held before #470 part 4 as allowed nothing, and an add of theirs sent again as sent with no allowance it kept, whatever it is sent with", async () => {
+    // The first four steps as a directory from before this one recorded them, read from one opened now.
+    const opened = newDirectory();
+    await opened.people();
+    const steps = await sql(
+      opened,
+      "SELECT step, statements FROM directory_schema_steps WHERE step <= 4 ORDER BY step",
+    );
+    expect(steps).toHaveLength(4);
+    const older = newDirectory();
+    await runInDurableObject(older, (instance: DirectoryObject) =>
+      instance.storage.transaction(async (tx) => {
+        await tx.exec(
+          "CREATE TABLE directory_schema_steps (step INTEGER PRIMARY KEY, statements TEXT NOT NULL) STRICT",
+          [],
+        );
+        for (const { step, statements } of steps) {
+          if (typeof step !== "number" || typeof statements !== "string") throw new Error("a step row is not one");
+          const parsed: unknown = JSON.parse(statements);
+          if (!Array.isArray(parsed)) throw new Error("a step's statements are not a list");
+          for (const statement of parsed) await tx.exec(String(statement), []);
+          await tx.exec("INSERT INTO directory_schema_steps (step, statements) VALUES (?, ?)", [step, statements]);
+        }
+        await tx.exec(
+          "INSERT INTO people (id, name, generation, removed, workspaces) VALUES ('p-old', 'Old', 1, 0, 0)",
+          [],
+        );
+        await tx.exec("INSERT INTO people_added (command_id, person) VALUES ('add-old', 'p-old')", []);
+      }),
+    );
+
+    expect(await older.person("p-old")).toEqual({ generation: 1, removed: false, workspaces: 0, raisesLimits: "no" });
+    expect(await older.people()).toEqual([
+      { id: "p-old", name: "Old", removed: false, allowance: { workspaces: 0, raisesLimits: "no" } },
+    ]);
+    for (const sent of [{ workspaces: 0 }, { workspaces: 3, raisesLimits: "yes" }] satisfies readonly {
+      readonly workspaces: number;
+      readonly raisesLimits?: "yes" | "no";
+    }[]) {
+      expect(await older.addPerson({ name: "Old", ...sent, commandId: "add-old" })).toEqual({
+        id: "p-old",
+        name: "Old",
+        generation: 1,
+        removed: false,
+      });
+    }
+    expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 5 }]);
   });
 });

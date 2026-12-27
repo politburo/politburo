@@ -10,6 +10,7 @@ import {
   type RemovalAnswer,
   removePersonRequest,
   renewPersonRequest,
+  setAllowanceRequest,
 } from "@politburo/core";
 import {
   type Interception,
@@ -23,7 +24,7 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import { visibleLine } from "../visible/visible.ts";
-import { PEOPLE_SENTENCES } from "./people.ts";
+import { KEPT_FOR_LATER, PEOPLE_SENTENCES } from "./people.ts";
 
 // `person add`, `person list` and `person renew` against the deployment's own
 // routes, which the loopback server does not serve: each test's interception
@@ -130,7 +131,10 @@ function directory(): {
   readonly people: Map<string, { readonly person: string; readonly name: string; readonly token: string }>;
   readonly renewals: Map<string, { readonly person: string; readonly name: string; readonly token: string }>;
   readonly removed: Set<string>;
+  readonly allowances: Map<string, { readonly workspaces: number; readonly raisesLimits: "yes" | "no" }>;
 } {
+  const allowances = new Map<string, { readonly workspaces: number; readonly raisesLimits: "yes" | "no" }>();
+  const allowed = new Map<string, string>();
   const people = new Map<string, { readonly person: string; readonly name: string; readonly token: string }>();
   const renewals = new Map<string, { readonly person: string; readonly name: string; readonly token: string }>();
   const generations = new Map<string, number>();
@@ -141,6 +145,13 @@ function directory(): {
     if (seen.path === "/d/v1/add_person") {
       const request = addPersonRequest.parse(JSON.parse(seen.body));
       const made = people.get(request.commandId) ?? personNumbered(people.size + 1, request.name);
+      const sent = { workspaces: request.workspaces ?? 0, raisesLimits: request.raisesLimits ?? "no" } as const;
+      const first = allowed.get(`add:${request.commandId}`);
+      if (first !== undefined && first !== JSON.stringify(sent)) {
+        return answer(409, { error: { code: "command_id_reused" } });
+      }
+      allowed.set(`add:${request.commandId}`, JSON.stringify(sent));
+      if (!people.has(request.commandId)) allowances.set(made.person, sent);
       people.set(request.commandId, made);
       return answer(200, { result: made });
     }
@@ -157,18 +168,43 @@ function directory(): {
       renewals.set(request.commandId, made);
       return answer(200, { result: made });
     }
+    if (seen.path === "/d/v1/set_allowance") {
+      const request = setAllowanceRequest.parse(JSON.parse(seen.body));
+      const held = [...people.values()].find(({ person }) => person === request.person);
+      const key = JSON.stringify({ person: request.person, w: request.workspaces, r: request.raisesLimits });
+      const first = allowed.get(`set:${request.commandId}`);
+      if (first !== undefined && first !== key) return answer(409, { error: { code: "command_id_reused" } });
+      if (held === undefined) return answer(404, { error: { code: "person_unknown" } });
+      if (removed.has(held.person)) return answer(409, { error: { code: "person_removed" } });
+      const now = allowances.get(held.person) ?? { workspaces: 0, raisesLimits: "no" };
+      const next =
+        first === undefined
+          ? {
+              workspaces: request.workspaces ?? now.workspaces,
+              raisesLimits: request.raisesLimits ?? now.raisesLimits,
+            }
+          : now;
+      allowed.set(`set:${request.commandId}`, key);
+      allowances.set(held.person, next);
+      return answer(200, { result: { person: held.person, name: held.name, ...next } });
+    }
     if (seen.path === "/d/v1/list_people") {
       listPeopleRequest.parse(JSON.parse(seen.body));
       return answer(200, {
         result: {
-          people: [...people.values()].map(({ person, name }) => ({ person, name, removed: false })),
+          people: [...people.values()].map(({ person, name }) => ({
+            person,
+            name,
+            removed: false,
+            ...(allowances.get(person) ?? { workspaces: 0, raisesLimits: "no" }),
+          })),
           workspaces: [],
         },
       });
     }
     return answer(404, { error: { code: "route_unknown" } });
   });
-  return { people, renewals, removed };
+  return { people, renewals, removed, allowances };
 }
 
 function personNumbered(
@@ -1115,11 +1151,378 @@ describe("person renew", () => {
   });
 });
 
+describe("a person's allowance (#470 part 4)", () => {
+  const BEA = "p-00000000-0000-4000-8000-000000000001";
+
+  it("adds a person with an allowance, sends it as given, and says it is kept for later", async () => {
+    const { allowances } = directory();
+
+    const ran = await cli(["person", "add", "--workspaces", "3", "--raise-limits", "yes", "Bea"]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(deploymentCalls("add_person")[0]?.body ?? "")).toEqual({
+      name: "Bea",
+      commandId: `command-${ids}`,
+      workspaces: 3,
+      raisesLimits: "yes",
+    });
+    expect(allowances.get(BEA)).toEqual({ workspaces: 3, raisesLimits: "yes" });
+    expect(ran.stdout).toContain(
+      `only politburo person add --command-id command-${ids} --workspace acme --workspaces 3 --raise-limits yes -- Bea shows it again:`,
+    );
+    expect(
+      ran.stdout.endsWith(
+        [
+          "This run was sent with 3 workspaces of their own, and raising the limits in them: yes. person list shows their allowance as it is now.",
+          KEPT_FOR_LATER,
+          "",
+        ].join("\n"),
+      ),
+    ).toBe(true);
+  });
+
+  it("sends no allowance, and says nothing of one, where none was given, so an older server still adds the person", async () => {
+    directory();
+
+    const ran = await cli(["person", "add", "Bea"]);
+
+    expect(JSON.parse(deploymentCalls("add_person")[0]?.body ?? "")).toEqual({
+      name: "Bea",
+      commandId: `command-${ids}`,
+    });
+    expect(ran.stdout).not.toContain("allowance");
+    expect(ran.stdout).not.toContain("Kept for later");
+  });
+
+  it("sends only the value given, and fills the other with its default where it shows the allowance", async () => {
+    directory();
+
+    const ran = await cli(["person", "add", "--raise-limits", "no", "Bea"]);
+
+    expect(JSON.parse(deploymentCalls("add_person")[0]?.body ?? "")).toEqual({
+      name: "Bea",
+      commandId: `command-${ids}`,
+      raisesLimits: "no",
+    });
+    expect(ran.stdout).toContain(`--workspace acme --raise-limits no -- Bea shows it again:`);
+    expect(ran.stdout).toContain(
+      "This run was sent with 0 workspaces of their own, and raising the limits in them: no. person list shows their allowance as it is now.",
+    );
+  });
+
+  it("says, run again after a person allow, what the run was sent with, and not that it is their allowance now", async () => {
+    const { allowances } = directory();
+    const add = ["person", "add", "--command-id", "add-bea", "--workspaces", "3", "--raise-limits", "yes", "Bea"];
+    await cli(add);
+    await cli(["person", "allow", "--workspaces", "0", "--raise-limits", "no", BEA]);
+
+    const again = await cli(add);
+
+    expect(allowances.get(BEA)).toEqual({ workspaces: 0, raisesLimits: "no" });
+    expect(again.stdout).toContain("This run was sent with 3 workspaces of their own");
+    expect(again.stdout).not.toContain("Their allowance:");
+  });
+
+  it("names an older server where an add sent with an allowance is refused request_invalid, and keeps the plain sentence for one sent with none", async () => {
+    interceptions.push((seen) =>
+      seen.path === "/d/v1/add_person" ? answer(400, { error: { code: "request_invalid" } }) : undefined,
+    );
+
+    const allowed = await cli(["person", "add", "--workspaces", "1", "Bea"]);
+    const plain = await cli(["person", "add", "Bea"]);
+
+    expect(allowed.stderr).toContain("from before person add took --workspaces and --raise-limits");
+    expect(plain.stderr).not.toContain("from before person add took");
+    expect(plain.stderr).toMatch(/^politburo: refused: request_invalid\n/);
+  });
+
+  it("takes a number of workspaces at the bound, and refuses one past it, before any call, without repeating it", async () => {
+    directory();
+    expect((await cli(["person", "add", "--workspaces", "100", "Bea"])).exit).toBe(EXIT.ok);
+    expect((await cli(["person", "add", "--workspaces", "0", "Cy"])).exit).toBe(EXIT.ok);
+    const before = server.seen.length;
+
+    for (const workspaces of ["101", "-1", "1.5", "1e2", "", "0x10", "pasted-secret"]) {
+      const ran = await cli(["person", "add", `--workspaces=${workspaces}`, "Bea"]);
+      expect([ran.exit, ran.stderr]).toEqual([
+        EXIT.usage,
+        "politburo: --workspaces is a whole number from 0 to 100.\n",
+      ]);
+    }
+    for (const raise of ["Yes", "true", "", "pasted-secret"]) {
+      const ran = await cli(["person", "allow", "--raise-limits", raise, BEA]);
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.usage, "politburo: --raise-limits is yes or no.\n"]);
+    }
+    expect(server.seen).toHaveLength(before);
+  });
+
+  it("refuses, printing no token, a used --command-id whose add was sent with another allowance, and names how to run it again", async () => {
+    directory();
+    const first = await cli(["person", "add", "--command-id", "add-bea", "--workspaces", "2", "Bea"]);
+    expect(first.exit).toBe(EXIT.ok);
+
+    const ran = await cli(["person", "add", "--command-id", "add-bea", "--workspaces", "3", "Bea"]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toContain("That --command-id added a person with another --workspaces or --raise-limits");
+    // Run with the options its first run printed, it gives the person back.
+    const again = await cli([
+      "person",
+      "add",
+      "--command-id",
+      "add-bea",
+      "--workspace",
+      "acme",
+      "--workspaces",
+      "2",
+      "--",
+      "Bea",
+    ]);
+    expect(again.stdout).toBe(first.stdout);
+  });
+
+  it("names, when every answer was lost, an add to run again that carries the allowance as it was sent", async () => {
+    directory();
+    interceptions.unshift((seen) => (seen.path === "/d/v1/add_person" ? { kind: "drop" } : undefined));
+
+    const ran = await cli([
+      "person",
+      "add",
+      "--command-id",
+      "lost-add",
+      "--workspaces",
+      "4",
+      "--raise-limits",
+      "no",
+      "Bea",
+    ]);
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain(
+      "politburo person add --command-id lost-add --workspace acme --workspaces 4 --raise-limits no -- Bea",
+    );
+  });
+
+  it("sets a person's allowance, changing only what it names, and says it is kept for later", async () => {
+    const { allowances } = directory();
+    await cli(["person", "add", "--workspaces", "2", "--raise-limits", "yes", "Bea"]);
+
+    const ran = await cli(["person", "allow", "--workspaces", "5", BEA]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(JSON.parse(deploymentCalls("set_allowance")[0]?.body ?? "")).toEqual({
+      person: BEA,
+      commandId: `command-${ids}`,
+      workspaces: 5,
+    });
+    expect(allowances.get(BEA)).toEqual({ workspaces: 5, raisesLimits: "yes" });
+    expect(ran.stdout).toBe(
+      [
+        `Set the allowance of Bea, person ${BEA}.`,
+        "Their allowance: 5 workspaces of their own, and raising the limits in them: yes.",
+        KEPT_FOR_LATER,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says, where it takes a yes back, that it holds from the next plan or apply, and only then", async () => {
+    directory();
+    await cli(["person", "add", "--raise-limits", "yes", "Bea"]);
+
+    const no = await cli(["person", "allow", "--raise-limits", "no", BEA]);
+    const yes = await cli(["person", "allow", "--raise-limits", "yes", BEA]);
+    const number = await cli(["person", "allow", "--workspaces", "1", BEA]);
+
+    const tookBack = "taking it back holds from the next plan or apply in a workspace they made";
+    expect(no.stdout).toContain(tookBack);
+    expect(yes.stdout).not.toContain(tookBack);
+    expect(number.stdout).not.toContain(tookBack);
+  });
+
+  it("says, run again under an earlier id after a later allow, that it changed nothing, and takes no yes back that holds", async () => {
+    directory();
+    await cli(["person", "add", "--raise-limits", "yes", "Bea"]);
+    const first = ["person", "allow", "--command-id", "allow-no", "--raise-limits", "no", BEA];
+    await cli(first);
+    await cli(["person", "allow", "--raise-limits", "yes", BEA]);
+
+    const again = await cli(first);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toBe(
+      [
+        `That --command-id set the allowance of Bea, person ${BEA}, before, and a later person allow changed it since, so this run changed nothing. It now holds:`,
+        "Their allowance: 0 workspaces of their own, and raising the limits in them: yes.",
+        KEPT_FOR_LATER,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("prints the allowance in --json with the command id that sends it again", async () => {
+    directory();
+    await cli(["person", "add", "Bea"]);
+
+    const ran = await cli(["person", "allow", "--json", "--command-id", "allow-bea", "--workspaces", "1", BEA]);
+
+    expect(JSON.parse(ran.stdout)).toEqual({
+      person: BEA,
+      name: "Bea",
+      workspaces: 1,
+      raisesLimits: "no",
+      commandId: "allow-bea",
+    });
+  });
+
+  it("needs a value to set, and refuses an id that is not a person's, before any call, without repeating it", async () => {
+    const none = await cli(["person", "allow", BEA]);
+    expect([none.exit, none.stderr]).toEqual([
+      EXIT.usage,
+      "politburo: Name what to allow: --workspaces <n>, --raise-limits yes|no, or both.\n",
+    ]);
+    const bad = await cli(["person", "allow", "--workspaces", "1", "pasted-secret-by-mistake"]);
+    expect(bad.exit).toBe(EXIT.usage);
+    expect(bad.stderr).not.toContain("pasted-secret-by-mistake");
+    expect(server.seen).toHaveLength(0);
+  });
+
+  it("names, when every answer was lost, the allow to run again, and to run it only where no later allow was made", async () => {
+    directory();
+    interceptions.unshift((seen) => (seen.path === "/d/v1/set_allowance" ? { kind: "drop" } : undefined));
+
+    const ran = await cli([
+      "person",
+      "allow",
+      "--command-id",
+      "lost",
+      "--workspaces",
+      "2",
+      "--raise-limits",
+      "yes",
+      BEA,
+    ]);
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain(
+      `run politburo person allow --command-id lost --workspace acme --workspaces 2 --raise-limits yes ${BEA}, which changes nothing more if it was, but only if no person allow was made for them since`,
+    );
+  });
+
+  it("changes nothing more run again under the same --command-id, even after a later allow", async () => {
+    const { allowances } = directory();
+    await cli(["person", "add", "Bea"]);
+    await cli(["person", "allow", "--command-id", "first", "--workspaces", "2", BEA]);
+    await cli(["person", "allow", "--command-id", "second", "--workspaces", "7", BEA]);
+
+    const ran = await cli(["person", "allow", "--command-id", "first", "--workspaces", "2", BEA]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(allowances.get(BEA)).toEqual({ workspaces: 7, raisesLimits: "no" });
+  });
+
+  it("says why it set nothing for a person the directory does not hold, one removed, and a command id used for another", async () => {
+    const { removed } = directory();
+    await cli(["person", "add", "Bea"]);
+    await cli(["person", "add", "Cy"]);
+    removed.add("p-00000000-0000-4000-8000-000000000002");
+
+    const unknown = await cli(["person", "allow", "--workspaces", "1", "p-00000000-0000-4000-8000-000000000009"]);
+    const gone = await cli(["person", "allow", "--workspaces", "1", "p-00000000-0000-4000-8000-000000000002"]);
+    await cli(["person", "allow", "--command-id", "used", "--workspaces", "1", BEA]);
+    const reused = await cli(["person", "allow", "--command-id", "used", "--workspaces", "4", BEA]);
+
+    expect([unknown.exit, gone.exit, reused.exit]).toEqual([EXIT.refused, EXIT.refused, EXIT.refused]);
+    expect(unknown.stderr).toContain(PEOPLE_SENTENCES.person_unknown);
+    expect(gone.stderr).toContain("That person was removed, so nothing of theirs could use an allowance");
+    expect(reused.stderr).toContain("That --command-id set an allowance for another person, or other values");
+    expect([unknown.stdout, gone.stdout, reused.stdout]).toEqual(["", "", ""]);
+  });
+
+  it("says that only the deployment's owner reaches its people, or the server is older, when a guest's token is answered so", async () => {
+    directory();
+    const ran = await cli(["person", "allow", "--workspaces", "1", BEA], {
+      env: { POLITBURO_OWNER_TOKEN: GUEST_TOKEN },
+    });
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain("Only the deployment's owner token reaches its people");
+    expect(ran.stderr).toContain("from before person allow");
+  });
+
+  it("lists each person's allowance as kept for later, with how many workspaces they made", async () => {
+    interceptions.push((seen) =>
+      seen.path === "/d/v1/list_people"
+        ? answer(200, {
+            result: {
+              people: [
+                { person: BEA, name: "Bea", removed: false, workspaces: 3, raisesLimits: "yes" },
+                {
+                  person: "p-00000000-0000-4000-8000-000000000002",
+                  name: "Cy",
+                  removed: true,
+                  workspaces: 1,
+                  raisesLimits: "no",
+                },
+              ],
+              workspaces: [{ workspace: "bea-work", maker: BEA, opened: true }],
+            },
+          })
+        : undefined,
+    );
+
+    const ran = await cli(["person", "list"]);
+
+    expect(ran.stdout).toBe(
+      [
+        `${BEA} Bea: made 1; kept for later, 3 workspaces and raising the limits yes`,
+        "p-00000000-0000-4000-8000-000000000002 Cy (removed): made 0; kept for later, 1 workspace and raising the limits no",
+        KEPT_FOR_LATER,
+        "",
+        "Workspaces others made:",
+        `  bea-work made by ${BEA}, open: did not answer`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says nothing any person may do now, in what person add, person allow and person list print", async () => {
+    directory();
+    const added = await cli(["person", "add", "--workspaces", "3", "--raise-limits", "yes", "Bea"]);
+    const allowed = await cli(["person", "allow", "--workspaces", "4", BEA]);
+    const listed = await cli(["person", "list"]);
+
+    for (const ran of [added, allowed, listed]) {
+      expect(ran.stdout).toContain(KEPT_FOR_LATER);
+      // What it says of the deployment's owner aside, nothing says what a person may do.
+      expect(ran.stdout.replaceAll(KEPT_FOR_LATER, "")).not.toMatch(/may (now )?make|can (now )?make|may raise/i);
+    }
+    expect(KEPT_FOR_LATER).toContain("only the deployment's owner can make a workspace yet");
+  });
+
+  it("is refused by person list, person renew and person remove, which set no allowance", async () => {
+    for (const argv of [
+      ["person", "list", "--workspaces", "1"],
+      ["person", "renew", "--raise-limits", "yes", BEA],
+      ["person", "remove", "--workspaces", "1", BEA],
+    ]) {
+      const ran = await cli(argv);
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toContain(
+        "sets no allowance: --workspaces and --raise-limits go with person add or person allow.",
+      );
+    }
+    expect(server.seen).toHaveLength(0);
+  });
+});
+
 describe("person", () => {
-  it("names what it does when given none of add, list, renew and remove, without repeating what it was given", async () => {
+  it("names what it does when given none of add, allow, list, renew and remove, without repeating what it was given", async () => {
     const ran = await cli(["person", "pasted-secret-by-mistake"]);
     expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stderr).toContain("person add <name>, person list, person renew <person>, or person remove <person>");
+    expect(ran.stderr).toContain(
+      "person add <name>, person allow <person>, person list, person renew <person>, or person remove <person>",
+    );
     expect(ran.stderr).not.toContain("pasted-secret-by-mistake");
   });
 });

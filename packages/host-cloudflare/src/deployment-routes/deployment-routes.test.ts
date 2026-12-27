@@ -4,6 +4,7 @@ import {
   isPersonName,
   listedPeopleAnswer,
   PERSON_NAME_MAX_LENGTH,
+  PERSON_WORKSPACES_MAX,
   REQUEST_BODY_MAX_BYTES,
   removalAnswer,
   Secret,
@@ -415,6 +416,154 @@ describe("renew_person", () => {
   });
 });
 
+function setAllowance(body: Record<string, unknown>, authorization: string = AS_OWNER): Promise<Answer> {
+  return call({ path: "/d/v1/set_allowance", authorization, body });
+}
+
+function allowanceOf(person: string): Promise<unknown> {
+  return sql("SELECT workspaces, raises_limits FROM people WHERE id = ?", [person]);
+}
+
+describe("a person's allowance (#470 part 4)", () => {
+  it("is given with add_person, none where absent, and a retry with another allowance is refused while one after a change is not", async () => {
+    const none = addedOf(await addPerson("Ivo", "add-ivo"));
+    const body = { name: "Juno", commandId: "add-juno", workspaces: 3, raisesLimits: "yes" };
+    const juno = addedOf(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body }));
+
+    expect(await allowanceOf(none.person)).toEqual([{ workspaces: 0, raises_limits: 0 }]);
+    expect(await allowanceOf(juno.person)).toEqual([{ workspaces: 3, raises_limits: 1 }]);
+    for (const other of [
+      { workspaces: 2 },
+      { raisesLimits: "no" },
+      { workspaces: undefined, raisesLimits: undefined },
+    ]) {
+      const sent = JSON.parse(JSON.stringify({ ...body, ...other }));
+      expect(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body: sent })).toEqual({
+        status: 409,
+        body: { error: { code: "command_id_reused" } },
+      });
+    }
+    expect(await setAllowance({ person: juno.person, workspaces: 1, commandId: "allow-juno" })).toMatchObject({
+      status: 200,
+    });
+    expect(addedOf(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body }))).toEqual(juno);
+    expect(await allowanceOf(juno.person)).toEqual([{ workspaces: 1, raises_limits: 1 }]);
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Juno'")).toEqual([{ n: 1 }]);
+  });
+
+  it("gives back an add with an allowance that a directory from before stored just after a deploy, at once and when sent again", async () => {
+    // A directory from before #470 part 4 answers with no allowance beside the person, and keeps none under the id.
+    const older = { ...env };
+    const stub = {
+      addPerson: async (given: Parameters<DirectoryObject["addPerson"]>[0]) => {
+        const added = await directory().addPerson({ name: given.name, workspaces: given.workspaces });
+        await sql("INSERT INTO people_added (command_id, person) VALUES (?, ?)", [String(given.commandId), added.id]);
+        return { id: added.id, name: added.name, generation: added.generation, removed: added.removed };
+      },
+    };
+    Object.defineProperty(older, "DIRECTORY", { value: { idFromName: () => DIRECTORY_NAME, get: () => stub } });
+    const body = { name: "Window", commandId: "add-window", workspaces: 3, raisesLimits: "yes" };
+
+    const first = addedOf(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body }, older));
+    const again = addedOf(await call({ path: "/d/v1/add_person", authorization: AS_OWNER, body }));
+
+    expect(again).toEqual(first);
+    expect(await sql("SELECT workspaces, raises_limits FROM people_added WHERE command_id = 'add-window'")).toEqual([
+      { workspaces: null, raises_limits: null },
+    ]);
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Window'")).toEqual([{ n: 1 }]);
+  });
+
+  it("refuses an add whose allowance is past its bound or not one, and adds nobody", async () => {
+    for (const [index, allowance] of [
+      { workspaces: PERSON_WORKSPACES_MAX + 1 },
+      { workspaces: -1 },
+      { workspaces: 1.5 },
+      { workspaces: "3" },
+      { raisesLimits: "maybe" },
+      { raisesLimits: true },
+    ].entries()) {
+      expect(
+        await call({
+          path: "/d/v1/add_person",
+          authorization: AS_OWNER,
+          body: { name: "Kai", commandId: `add-kai-${index}`, ...allowance },
+        }),
+      ).toEqual({ status: 400, body: { error: { code: "request_invalid" } } });
+    }
+    expect(await sql("SELECT count(*) AS n FROM people WHERE name = 'Kai'")).toEqual([{ n: 0 }]);
+    const most = addedOf(
+      await call({
+        path: "/d/v1/add_person",
+        authorization: AS_OWNER,
+        body: { name: "Kai", commandId: "add-kai-most", workspaces: PERSON_WORKSPACES_MAX },
+      }),
+    );
+    expect(await allowanceOf(most.person)).toEqual([{ workspaces: PERSON_WORKSPACES_MAX, raises_limits: 0 }]);
+  });
+
+  it("is set by set_allowance, which answers it as it then is and changes only what it names", async () => {
+    const lyle = addedOf(await addPerson("Lyle", "add-lyle"));
+
+    expect(await setAllowance({ person: lyle.person, workspaces: 4, commandId: "allow-lyle-4" })).toEqual({
+      status: 200,
+      body: { person: lyle.person, name: "Lyle", workspaces: 4, raisesLimits: "no" },
+    });
+    expect(await setAllowance({ person: lyle.person, raisesLimits: "yes", commandId: "allow-lyle-yes" })).toEqual({
+      status: 200,
+      body: { person: lyle.person, name: "Lyle", workspaces: 4, raisesLimits: "yes" },
+    });
+    expect(await setAllowance({ person: lyle.person, workspaces: 2, commandId: "allow-lyle-2" })).toMatchObject({
+      status: 200,
+    });
+    // The allow of 4 sent again, after the allow of 2, answers the allowance now and undoes nothing.
+    expect(await setAllowance({ person: lyle.person, workspaces: 4, commandId: "allow-lyle-4" })).toEqual({
+      status: 200,
+      body: { person: lyle.person, name: "Lyle", workspaces: 2, raisesLimits: "yes" },
+    });
+    expect(await allowanceOf(lyle.person)).toEqual([{ workspaces: 2, raises_limits: 1 }]);
+  });
+
+  it("refuses a person the directory does not hold, one removed, and a command id that set another's", async () => {
+    const mae = addedOf(await addPerson("Mae", "add-mae"));
+    const ned = addedOf(await addPerson("Ned", "add-ned"));
+    expect(await setAllowance({ person: mae.person, workspaces: 1, commandId: "allow-mae" })).toMatchObject({
+      status: 200,
+    });
+
+    expect(await setAllowance({ person: NOBODY, workspaces: 1, commandId: "allow-nobody" })).toEqual({
+      status: 404,
+      body: { error: { code: "person_unknown" } },
+    });
+    expect(await setAllowance({ person: ned.person, workspaces: 1, commandId: "allow-mae" })).toEqual({
+      status: 409,
+      body: { error: { code: "command_id_reused" } },
+    });
+    await sql("UPDATE people SET removed = 1, generation = 2 WHERE id = ?", [ned.person]);
+    expect(await setAllowance({ person: ned.person, workspaces: 1, commandId: "allow-ned" })).toEqual({
+      status: 409,
+      body: { error: { code: "person_removed" } },
+    });
+    expect(await allowanceOf(ned.person)).toEqual([{ workspaces: 0, raises_limits: 0 }]);
+  });
+
+  it("refuses a body that names neither, has a key more, or a value that is not one", async () => {
+    const oak = addedOf(await addPerson("Oak", "add-oak"));
+    for (const body of [
+      { person: oak.person, commandId: "allow-oak" },
+      { person: oak.person, commandId: "allow-oak", workspaces: 1, name: "Oak" },
+      { person: oak.person, commandId: "allow-oak", workspaces: PERSON_WORKSPACES_MAX + 1 },
+      { person: oak.person, commandId: "allow-oak", raisesLimits: "maybe" },
+      { person: "owner", commandId: "allow-oak", workspaces: 1 },
+      { person: oak.person, commandId: "-allow", workspaces: 1 },
+      { person: oak.person, workspaces: 1 },
+    ]) {
+      expect(await setAllowance(body)).toEqual({ status: 400, body: { error: { code: "request_invalid" } } });
+    }
+    expect(await allowanceOf(oak.person)).toEqual([{ workspaces: 0, raises_limits: 0 }]);
+  });
+});
+
 describe("list_people", () => {
   it("shows each person the directory holds, a removed one marked so", async () => {
     const kept = addedOf(await addPerson("Gil", "add-gil"));
@@ -426,8 +575,8 @@ describe("list_people", () => {
     expect(listed.status).toBe(200);
     expect(listed.body).toMatchObject({
       people: expect.arrayContaining([
-        { person: kept.person, name: "Gil", removed: false },
-        { person: removed.person, name: "Hal", removed: true },
+        { person: kept.person, name: "Gil", removed: false, workspaces: 0, raisesLimits: "no" },
+        { person: removed.person, name: "Hal", removed: true, workspaces: 0, raisesLimits: "no" },
       ]),
     });
     expect(JSON.stringify(listed.body)).not.toContain(kept.token);
@@ -905,6 +1054,7 @@ describe("who reaches the deployment's routes", () => {
       "/d/v1/preview_removal",
       "/d/v1/remove_person",
       "/d/v1/renew_person",
+      "/d/v1/set_allowance",
       "/d/v1/no_such",
     ]) {
       expect(
@@ -913,12 +1063,16 @@ describe("who reaches the deployment's routes", () => {
           authorization: asGuest,
           body: path.endsWith("add_person")
             ? { name: "Lee", commandId: `guest-${path.length}` }
-            : { person: guest.person, commandId: `guest-${path.length}` },
+            : path.endsWith("set_allowance")
+              ? { person: guest.person, workspaces: 5, raisesLimits: "yes", commandId: "guest-allow" }
+              : { person: guest.person, commandId: `guest-${path.length}` },
         }),
       ).toEqual({ status: 404, body: { error: { code: "route_unknown" } } });
     }
     expect(await sql("SELECT count(*) AS n FROM people")).toEqual(before);
-    expect(await sql("SELECT removed FROM people WHERE id = ?", [guest.person])).toEqual([{ removed: 0 }]);
+    expect(await sql("SELECT removed, workspaces, raises_limits FROM people WHERE id = ?", [guest.person])).toEqual([
+      { removed: 0, workspaces: 0, raises_limits: 0 },
+    ]);
   });
 
   it("answers no credential, and a wrong owner token, the same", async () => {

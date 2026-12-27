@@ -1,17 +1,22 @@
 import {
   type AddedPersonAnswer,
+  type AllowanceAnswer,
   addedPersonAnswer,
+  allowanceAnswer,
   isPersonName,
   type ListedPeopleAnswer,
   type ListedWorkspaceAnswer,
   listedPeopleAnswer,
   PERSON_NAME_MAX_LENGTH,
+  PERSON_WORKSPACES_MAX,
   previewRemovalRequest,
+  type RaisesLimits,
   type RemovalAnswer,
   removalAnswer,
   renewedPersonAnswer,
   renewPersonRequest,
   Secret,
+  setAllowanceRequest,
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arguments.ts";
@@ -37,20 +42,89 @@ import { givenCommandId, openOwner } from "./owner.ts";
 // same command id shows it again. It is the second secret the CLI prints,
 // after `issue-code`'s invite. `person remove <person>` shows what removing a
 // person would move, asks for a yes on standard input, then removes them
-// (#462 part 4).
+// (#462 part 4). `person add --workspaces <n> --raise-limits yes|no` and
+// `person allow <person>` set the two things the directory keeps on a
+// person's row for when a person may make a workspace (#470 part 4), which
+// nothing reads yet, so every line that shows them says they are kept for
+// later.
 
 const OPTIONS = {
   url: { type: "string" },
   workspace: { type: "string" },
   json: { type: "boolean" },
   "command-id": { type: "string" },
+  workspaces: { type: "string" },
+  "raise-limits": { type: "string" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
 export const PERSON_OPTIONS: Options = OPTIONS;
 
 const SUBCOMMANDS =
-  "Name what to do: person add <name>, person list, person renew <person>, or person remove <person>.";
+  "Name what to do: person add <name>, person allow <person>, person list, person renew <person>, or person remove <person>.";
+
+/**
+ * What each line that shows a person's allowance says of it: no person may
+ * make a workspace yet, whatever their number, so the number and the yes or
+ * no are kept for the change that lets them (#470 part 5), and none of it
+ * reads as something they may do now.
+ */
+export const KEPT_FOR_LATER =
+  "Kept for later: only the deployment's owner can make a workspace yet, so neither the number nor the yes or no lets them do anything today.";
+
+type Allowance = { readonly workspaces?: number; readonly raisesLimits?: RaisesLimits };
+
+/**
+ * The allowance given as options, each only where it was given: a whole
+ * number of workspaces from 0 to the bound, and yes or no for raising the
+ * limits. Neither value is repeated in a refusal, since an option's value
+ * may be a secret typed in the wrong place.
+ */
+function givenAllowance(values: {
+  readonly workspaces?: string | boolean | undefined;
+  readonly "raise-limits"?: string | boolean | undefined;
+}):
+  | { readonly ok: true; readonly value: Allowance }
+  | { readonly ok: false; readonly error: { readonly message: string } } {
+  const { workspaces, "raise-limits": raise } = values;
+  let number: number | undefined;
+  if (workspaces !== undefined) {
+    number = typeof workspaces === "string" && /^[0-9]{1,3}$/.test(workspaces) ? Number(workspaces) : Number.NaN;
+    if (!(number <= PERSON_WORKSPACES_MAX)) {
+      return {
+        ok: false,
+        error: { message: `--workspaces is a whole number from 0 to ${PERSON_WORKSPACES_MAX}.` },
+      };
+    }
+  }
+  if (raise !== undefined && raise !== "yes" && raise !== "no") {
+    return { ok: false, error: { message: "--raise-limits is yes or no." } };
+  }
+  return {
+    ok: true,
+    value: {
+      ...(number === undefined ? {} : { workspaces: number }),
+      ...(raise === undefined ? {} : { raisesLimits: raise }),
+    },
+  };
+}
+
+/** The options that set an allowance, as a shell runs them again, each only where it was sent. */
+function allowanceWords(allowance: Allowance): string {
+  return `${allowance.workspaces === undefined ? "" : ` --workspaces ${allowance.workspaces}`}${
+    allowance.raisesLimits === undefined ? "" : ` --raise-limits ${allowance.raisesLimits}`
+  }`;
+}
+
+/** A refusal of options that only person add and person allow take, for the commands that take neither. */
+function allowanceGivenTo(
+  command: string,
+  values: { readonly workspaces?: unknown; readonly "raise-limits"?: unknown },
+): { readonly message: string } | undefined {
+  return values.workspaces === undefined && values["raise-limits"] === undefined
+    ? undefined
+    : { message: `${command} sets no allowance: --workspaces and --raise-limits go with person add or person allow.` };
+}
 
 /**
  * What the command says of a refusal its routes mean in their own way. A
@@ -70,11 +144,12 @@ export const PEOPLE_SENTENCES: Readonly<Record<string, string>> = {
     "That --command-id renewed another person's token, so it renews nothing here: run again without --command-id, or with the one that renewal printed for this person.",
 };
 
-/** `person add`, `person list`, `person renew` or `person remove`, by the first argument. */
+/** `person add`, `person allow`, `person list`, `person renew` or `person remove`, by the first argument. */
 export async function person(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
   const json = args.includes("--json");
   if (which === "add") return addPerson(io, rest);
+  if (which === "allow") return allowPerson(io, rest);
   if (which === "list") return listPeople(io, rest);
   if (which === "remove") return removePerson(io, rest);
   if (which === "renew") return renewPerson(io, rest);
@@ -115,14 +190,22 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
   }
   const given = givenCommandId(values["command-id"]);
   if (!given.ok) return failUsage(io, { json, message: given.error.message });
+  const allowance = givenAllowance(values);
+  if (!allowance.ok) return failUsage(io, { json, message: allowance.error.message });
   const owner = await openOwner(io, values);
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
   const { server, credential } = owner.value;
 
   const commandId = given.value ?? io.newCommandId();
-  const where = { workspace: server.workspace, ...(values.url === undefined ? {} : { url: server.base }) };
+  const where = {
+    workspace: server.workspace,
+    allowance: allowance.value,
+    ...(values.url === undefined ? {} : { url: server.base }),
+  };
+  // The allowance is sent only where it was given, so a server from before
+  // #470 part 4, whose request refuses a key more, still adds a person given none.
   const result = await callRetrying(
-    { server, operation: "add_person", body: { name, commandId }, credential, answer: added },
+    { server, operation: "add_person", body: { name, commandId, ...allowance.value }, credential, answer: added },
     io.sleep,
   );
   if (result.kind !== "ok") {
@@ -130,7 +213,10 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
       json,
       failure: result,
       caller: "person",
-      sentences: PEOPLE_SENTENCES,
+      sentences:
+        allowance.value.workspaces === undefined && allowance.value.raisesLimits === undefined
+          ? ADD_SENTENCES
+          : ADD_WITH_ALLOWANCE_SENTENCES,
       // Named as this run was given it, which a name the core accepts prints
       // as it is, so the command runs as printed whatever workspace the next
       // shell's POLITBURO_WORKSPACE names, and whatever server its
@@ -165,6 +251,7 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
         server,
         again,
         cli: io.cli,
+        allowance: allowance.value,
         ...(values.url === undefined ? {} : { urlGiven: true }),
       });
   // The token is the command's whole point: if it never left the process, say how to see it.
@@ -193,12 +280,136 @@ function addAgainCommand(given: {
   readonly name: string;
   readonly commandId: string;
   readonly workspace: string;
+  /** As the add was sent, since the same id with another allowance is refused. */
+  readonly allowance: Allowance;
   readonly url?: string;
 }): string {
   const { cli, name, commandId, workspace, url } = given;
   const where = `--workspace ${shellWord(workspace)}${url === undefined ? "" : ` --url ${shellWord(url)}`}`;
   // The name comes last, after `--`, so one that begins with a dash is read as the name, not as an option.
-  return `${cli} person add --command-id ${shellWord(commandId)} ${where} -- ${shellWord(name)}`;
+  return `${cli} person add --command-id ${shellWord(commandId)} ${where}${allowanceWords(given.allowance)} -- ${shellWord(name)}`;
+}
+
+/**
+ * What person add says of a refusal: as every person command does, but for
+ * a used command id, which it is refused for once the add it made was sent
+ * with another allowance (#470 part 4); one that made a person by another
+ * name is answered, not refused, and told apart from the answer.
+ */
+const ADD_SENTENCES: Readonly<Record<string, string>> = {
+  ...PEOPLE_SENTENCES,
+  command_id_reused:
+    "That --command-id added a person with another --workspaces or --raise-limits, so it added no one now and prints no token: run again with the options that add was first sent with, which its run printed, or without --command-id to add a person.",
+};
+
+/**
+ * What person add says of a refusal where an allowance was given: a server
+ * from before #470 part 4 refuses a request with a key more, and an add
+ * with none is never refused so by it.
+ */
+const ADD_WITH_ALLOWANCE_SENTENCES: Readonly<Record<string, string>> = {
+  ...ADD_SENTENCES,
+  request_invalid:
+    "The server refused the request, as one that runs a version of Politburo from before person add took --workspaces and --raise-limits does: add the person without them, then set their allowance with person allow once the server is updated. If it is up to date, check the options you gave.",
+};
+
+/**
+ * Sets a person's allowance, as the deployment's owner: the number of
+ * workspaces they may make, whether they may raise the limits in them, or
+ * both, and changes only what it names. It goes under a command id, a new one
+ * each run unless `--command-id` names one, which the directory keeps with
+ * the change, so a retry that arrives after a later allow undoes nothing.
+ * Nothing reads the allowance yet, and what it prints says so.
+ */
+async function allowPerson(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptionsAndOne({ args, options: OPTIONS, what: "the person's id" });
+  const json = options.ok ? options.value.values.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const { values, argument: person } = options.value;
+  const given = givenCommandId(values["command-id"]);
+  if (!given.ok) return failUsage(io, { json, message: given.error.message });
+  const allowance = givenAllowance(values);
+  if (!allowance.ok) return failUsage(io, { json, message: allowance.error.message });
+  if (allowance.value.workspaces === undefined && allowance.value.raisesLimits === undefined) {
+    return failUsage(io, { json, message: "Name what to allow: --workspaces <n>, --raise-limits yes|no, or both." });
+  }
+  const commandId = given.value ?? io.newCommandId();
+  const request = setAllowanceRequest.safeParse({ person, commandId, ...allowance.value });
+  // The id is not repeated: it was given as an argument, and may be a token pasted in the wrong place.
+  if (!request.success) {
+    return failUsage(io, { json, message: "A person's id is p- and a UUID, as person add and person list print it." });
+  }
+  const owner = await openOwner(io, values);
+  if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
+  const { server, credential } = owner.value;
+  const url = values.url === undefined ? "" : ` --url ${shellWord(server.base)}`;
+  const again = `${io.cli} person allow --command-id ${shellWord(commandId)} --workspace ${shellWord(server.workspace)}${url}${allowanceWords(allowance.value)} ${request.data.person}`;
+
+  const result = await callRetrying(
+    { server, operation: "set_allowance", body: request.data, credential, answer: allowanceAnswer },
+    io.sleep,
+  );
+  if (result.kind !== "ok") {
+    return failCall(io, {
+      json,
+      failure: result,
+      caller: "person",
+      sentences: ALLOW_SENTENCES,
+      // The id guards only a change the directory stored: one whose every
+      // answer was lost before it may never have landed, so sent again after a
+      // later allow it would set its values over that one's.
+      sameId: {
+        commandId,
+        sentence: `The allowance may have been set: run ${again}, which changes nothing more if it was, but only if no person allow was made for them since, since one that never landed would then undo that later change.`,
+      },
+    });
+  }
+  return printAnswer(io, {
+    text: json
+      ? `${visibleJson({ ...result.value, commandId })}\n`
+      : allowedText({ answer: result.value, sent: allowance.value }),
+    json,
+  });
+}
+
+/** What person allow says of a refusal: as every person command does, in words of its own where a token is not what it is about. */
+const ALLOW_SENTENCES: Readonly<Record<string, string>> = {
+  ...PEOPLE_SENTENCES,
+  route_unknown:
+    "Only the deployment's owner token reaches its people, and the server answers any other token so, as it does a server that runs a version of Politburo from before person allow: check POLITBURO_OWNER_TOKEN, then that POLITBURO_URL is the server's base URL.",
+  person_removed:
+    "That person was removed, so nothing of theirs could use an allowance, and none was set: to let them back in, add them again, with the allowance, under a new command id.",
+  command_id_reused:
+    "That --command-id set an allowance for another person, or other values, so it set nothing here: run again without --command-id.",
+};
+
+/**
+ * What person allow prints: whose allowance it is and what it now holds,
+ * that it is kept for later, and, where a no is what they now hold and was
+ * sent, that a yes taken back holds from the next plan or apply in a
+ * workspace of theirs, since a limit already applied stays until then. Run
+ * again under an earlier id after a later allow, it changes nothing and the
+ * answer holds the later values, so it says so where they differ from what
+ * was sent.
+ */
+function allowedText(given: { readonly answer: AllowanceAnswer; readonly sent: Allowance }): string {
+  const { answer, sent } = given;
+  const changedSince =
+    (sent.workspaces !== undefined && sent.workspaces !== answer.workspaces) ||
+    (sent.raisesLimits !== undefined && sent.raisesLimits !== answer.raisesLimits);
+  return [
+    changedSince
+      ? `That --command-id set the allowance of ${visibleLine(answer.name)}, person ${answer.person}, before, and a later person allow changed it since, so this run changed nothing. It now holds:`
+      : `Set the allowance of ${visibleLine(answer.name)}, person ${answer.person}.`,
+    allowanceText(answer),
+    KEPT_FOR_LATER,
+    ...(sent.raisesLimits === "no" && answer.raisesLimits === "no"
+      ? [
+          "Where they had a yes, taking it back holds from the next plan or apply in a workspace they made: the limits applied there before stay until then.",
+        ]
+      : []),
+    "",
+  ].join("\n");
 }
 
 /**
@@ -214,6 +425,8 @@ async function renewPerson(io: PrintingIo, args: readonly string[]): Promise<Exi
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument: person } = options.value;
+  const notHere = allowanceGivenTo("person renew", values);
+  if (notHere !== undefined) return failUsage(io, { json, message: notHere.message });
   const given = givenCommandId(values["command-id"]);
   if (!given.ok) return failUsage(io, { json, message: given.error.message });
   const commandId = given.value ?? io.newCommandId();
@@ -310,9 +523,10 @@ function handOver(given: {
   /** The command that shows the token again, as {@link addAgainCommand} writes it. */
   readonly again: string;
   readonly cli: string;
+  readonly allowance: Allowance;
   readonly urlGiven?: true;
 }): string {
-  const { person, server, again, cli } = given;
+  const { person, server, again, cli, allowance } = given;
   const { base, workspace } = server;
   const name = visibleLine(person.name);
   // The line is run in the owner's shell, where POLITBURO_WORKSPACE may name
@@ -334,7 +548,21 @@ function handOver(given: {
     "",
     "Politburo's page for a guest, docs/guest.md in its repository, says what you can see of their work. Pass it on with the token.",
     "",
+    // Said only where an allowance was given, so an add without one prints what it always did.
+    ...(allowance.workspaces === undefined && allowance.raisesLimits === undefined
+      ? []
+      : [
+          // What this run was sent with: an add from before may have kept none, and a person allow since may have changed it, which person list shows.
+          `This run was sent with ${count(allowance.workspaces ?? 0, "workspace")} of their own, and raising the limits in them: ${allowance.raisesLimits ?? "no"}. person list shows their allowance as it is now.`,
+          KEPT_FOR_LATER,
+          "",
+        ]),
   ].join("\n");
+}
+
+/** A person's allowance in a few words, as each command that shows one prints it. */
+function allowanceText(allowance: { readonly workspaces: number; readonly raisesLimits: RaisesLimits }): string {
+  return `Their allowance: ${count(allowance.workspaces, "workspace")} of their own, and raising the limits in them: ${allowance.raisesLimits}.`;
 }
 
 /**
@@ -350,6 +578,8 @@ async function listPeople(io: PrintingIo, args: readonly string[]): Promise<Exit
   if (values["command-id"] !== undefined) {
     return failUsage(io, { json, message: "person list changes nothing, so it takes no --command-id." });
   }
+  const notHere = allowanceGivenTo("person list", values);
+  if (notHere !== undefined) return failUsage(io, { json, message: notHere.message });
   const owner = await openOwner(io, values);
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
   const { server, credential } = owner.value;
@@ -365,10 +595,20 @@ async function listPeople(io: PrintingIo, args: readonly string[]): Promise<Exit
 }
 
 function listed(answer: ListedPeopleAnswer): string {
+  const made = (person: string): number => answer.workspaces.filter((workspace) => workspace.maker === person).length;
   const people =
     answer.people.length === 0
       ? ["No one but you has been added."]
-      : answer.people.map((each) => `${each.person} ${visibleLine(each.name)}${each.removed ? " (removed)" : ""}`);
+      : answer.people.map(
+          (each) =>
+            `${each.person} ${visibleLine(each.name)}${each.removed ? " (removed)" : ""}${
+              // A host from before #470 part 4 sends no allowance, so none is shown.
+              each.workspaces === undefined || each.raisesLimits === undefined
+                ? ""
+                : `: made ${made(each.person)}; kept for later, ${count(each.workspaces, "workspace")} and raising the limits ${each.raisesLimits}`
+            }`,
+        );
+  const later = answer.people.some((each) => each.workspaces !== undefined) ? [KEPT_FOR_LATER] : [];
   const workspaces =
     answer.workspaces.length === 0
       ? ["No one else has made a workspace."]
@@ -381,7 +621,7 @@ function listed(answer: ListedPeopleAnswer): string {
       : [
           `Only the first ${answer.stoppedShort.asked} of ${answer.stoppedShort.of} workspaces were asked what they use.`,
         ];
-  return [...people, "", "Workspaces others made:", ...workspaces, ...short, ""].join("\n");
+  return [...people, ...later, "", "Workspaces others made:", ...workspaces, ...short, ""].join("\n");
 }
 
 function workspaceLine(workspace: ListedWorkspaceAnswer, notAsked: boolean): string {
@@ -418,6 +658,8 @@ async function removePerson(io: PrintingIo, args: readonly string[]): Promise<Ex
   if (!previewRemovalRequest.safeParse({ person }).success) {
     return failUsage(io, { json, message: "A person's id is one person list names, as p- and then a UUID." });
   }
+  const notHere = allowanceGivenTo("person remove", values);
+  if (notHere !== undefined) return failUsage(io, { json, message: notHere.message });
   const given = givenCommandId(values["command-id"]);
   if (!given.ok) return failUsage(io, { json, message: given.error.message });
   const set = io.env[ENV.ownerToken];

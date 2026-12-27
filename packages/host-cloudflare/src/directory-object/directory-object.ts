@@ -1,13 +1,33 @@
 import { DurableObject } from "cloudflare:workers";
-import { type Storage, type StorageRow, type StorageTransaction, unreachable } from "@politburo/core";
+import {
+  PERSON_WORKSPACES_MAX,
+  type RaisesLimits,
+  type Storage,
+  type StorageRow,
+  type StorageTransaction,
+  unreachable,
+} from "@politburo/core";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
 
 /** The name the deployment's one directory is got by. */
 export const DIRECTORY_NAME = "deployment";
 
-/** A person the directory holds, as identity reads them: their generation, and whether they were removed. */
-export type DirectoryPerson = { readonly generation: number; readonly removed: boolean };
+/**
+ * A person the directory holds, as identity reads them: their generation,
+ * whether they were removed, how many workspaces they may make, and whether
+ * a topology in a workspace they made may raise the limits on sending above
+ * their defaults (#470), both of which the deployment's owner sets.
+ */
+export type DirectoryPerson = {
+  readonly generation: number;
+  readonly removed: boolean;
+  readonly workspaces: number;
+  readonly raisesLimits: RaisesLimits;
+};
+
+/** What the deployment's owner lets a person do: make up to `workspaces` workspaces, and whether their topologies may raise the limits. */
+export type Allowance = { readonly workspaces: number; readonly raisesLimits: RaisesLimits };
 
 /**
  * A workspace the directory has noted: who made it, where that is someone
@@ -41,7 +61,22 @@ export type AddedPerson = {
   readonly generation: number;
   /** Whether the person was removed since: only a retry under an earlier add's command id finds one so. */
   readonly removed: boolean;
+  /**
+   * The allowance the add that made the person was sent with (#470), which a
+   * retry is compared with: not the person's allowance now, so the add run
+   * again after a `person allow` still finds its person. Absent for an add a
+   * directory from before #470 part 4 recorded, which kept none.
+   */
+  readonly sentWith?: Allowance;
 };
+
+/**
+ * What `setAllowance` gives: the person's allowance as it now is, or why
+ * nothing was set (#470).
+ */
+export type SetAllowance =
+  | { readonly kind: "set"; readonly id: string; readonly name: string; readonly allowance: Allowance }
+  | { readonly kind: "refused"; readonly code: "person_unknown" | "person_removed" | "command_id_reused" };
 
 /**
  * What `renewPerson` gives: the person at their new generation, who is never
@@ -51,8 +86,13 @@ export type RenewedPerson =
   | { readonly kind: "renewed"; readonly id: string; readonly name: string; readonly generation: number }
   | { readonly kind: "refused"; readonly code: "person_unknown" | "person_removed" | "command_id_reused" };
 
-/** A person as `person list` shows them: their id, the name shown, and whether they were removed. */
-export type ListedPerson = { readonly id: string; readonly name: string; readonly removed: boolean };
+/** A person as `person list` shows them: their id, the name shown, whether they were removed, and their allowance. */
+export type ListedPerson = {
+  readonly id: string;
+  readonly name: string;
+  readonly removed: boolean;
+  readonly allowance: Allowance;
+};
 
 /** A workspace as `person list` reads it from the directory: its name, its maker where not the owner, and whether it is opened. */
 export type ListedWorkspace = { readonly name: string } & DirectoryWorkspace;
@@ -101,6 +141,29 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
       person TEXT NOT NULL REFERENCES people (id)
     ) STRICT`,
   ],
+  // What the deployment's owner lets each person do (#470 part 4): beside
+  // how many workspaces they may make, whether a topology in one they made
+  // may raise the limits on sending, no for everyone until the owner says
+  // yes. An add keeps the allowance it was sent with beside its command id,
+  // which a retry is compared with; an add from before kept none, so its
+  // columns are left empty, and a retry of it is given back whatever it is
+  // sent with, since what it was sent with is not known: an add answered by
+  // a directory from before, just after a deploy, is stored by it with no
+  // allowance under its id. A change of allowance
+  // keeps its command id with what it set, so a retry that arrives after a
+  // later change undoes nothing.
+  [
+    "ALTER TABLE people ADD COLUMN raises_limits INTEGER NOT NULL DEFAULT 0 CHECK (raises_limits IN (0, 1))",
+    "ALTER TABLE people_added ADD COLUMN workspaces INTEGER CHECK (workspaces IS NULL OR workspaces >= 0)",
+    "ALTER TABLE people_added ADD COLUMN raises_limits INTEGER CHECK (raises_limits IS NULL OR raises_limits IN (0, 1))",
+    `CREATE TABLE allowances_set (
+      command_id TEXT PRIMARY KEY CHECK (length(command_id) > 0),
+      person TEXT NOT NULL REFERENCES people (id),
+      workspaces INTEGER CHECK (workspaces IS NULL OR workspaces >= 0),
+      raises_limits INTEGER CHECK (raises_limits IS NULL OR raises_limits IN (0, 1)),
+      CHECK (workspaces IS NOT NULL OR raises_limits IS NOT NULL)
+    ) STRICT`,
+  ],
 ];
 
 /**
@@ -112,7 +175,8 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
  * never gives twice, and never one equal to `OWNER_PERSON_ID`, since the core
  * compares a person's id as text; the name shown; a generation, which removal
  * and renewal raise so that every token issued before reads as nobody;
- * whether they were removed; and how many workspaces they may make. Nothing
+ * whether they were removed; how many workspaces they may make, and whether
+ * a topology in one they made may raise the limits on sending. Nothing
  * secret: a person's token is computed from their id and generation, never
  * stored.
  *
@@ -135,7 +199,9 @@ export class DirectoryObject extends DurableObject {
   /** The person the directory holds under `id`, or absent for an id it never gave. */
   async person(id: string): Promise<DirectoryPerson | undefined> {
     return this.#open(async (tx) => {
-      const [row] = await tx.query("SELECT generation, removed FROM people WHERE id = ?", [id]);
+      const [row] = await tx.query("SELECT generation, removed, workspaces, raises_limits FROM people WHERE id = ?", [
+        id,
+      ]);
       return row === undefined ? undefined : personOf(row);
     });
   }
@@ -202,18 +268,25 @@ export class DirectoryObject extends DurableObject {
    * answered twice gives the same token, and says whether that person was
    * removed since, so no token is given for them (#462 part 4). A call with
    * no id records nothing,
-   * as tests make people. Throws for an empty name, or one that is not well
-   * formed, which SQLite would keep as U+FFFD and so give back as another
-   * name, and for an empty command id.
+   * as tests make people. The person may make `workspaces` workspaces and
+   * raise the limits as `raisesLimits` says, no where it is absent (#470);
+   * the add's command id keeps both, and a retry gives them back as
+   * `sentWith` for the caller to compare with what it was sent. Throws for
+   * an empty name, or one that is not well formed, which SQLite would keep
+   * as U+FFFD and so give back as another name, for an empty command id,
+   * and for a number of workspaces outside 0 to {@link PERSON_WORKSPACES_MAX}.
    */
   async addPerson(person: {
     readonly name: string;
     readonly workspaces: number;
+    readonly raisesLimits?: RaisesLimits;
     readonly commandId?: string;
   }): Promise<AddedPerson> {
     if (person.name.length === 0 || !person.name.isWellFormed()) {
       throw new Error("A person is added only under a name that is not empty and is well formed");
     }
+    checkWorkspaces(person.workspaces);
+    const sentWith: Allowance = { workspaces: person.workspaces, raisesLimits: person.raisesLimits ?? "no" };
     const { commandId } = person;
     if (commandId !== undefined && (commandId.length === 0 || !commandId.isWellFormed())) {
       throw new Error("A person is added only under a command id that is not empty and is well formed");
@@ -221,24 +294,31 @@ export class DirectoryObject extends DurableObject {
     return this.#open(async (tx) => {
       if (commandId !== undefined) {
         const [earlier] = await tx.query(
-          "SELECT people.id AS id, people.name AS name, people.generation AS generation, people.removed AS removed FROM people_added JOIN people ON people.id = people_added.person WHERE people_added.command_id = ?",
+          "SELECT people.id AS id, people.name AS name, people.generation AS generation, people.removed AS removed, people_added.workspaces AS workspaces, people_added.raises_limits AS raises_limits FROM people_added JOIN people ON people.id = people_added.person WHERE people_added.command_id = ?",
           [commandId],
         );
-        if (earlier !== undefined) return addedOf(earlier);
+        if (earlier !== undefined) {
+          // Both columns are empty for an add recorded before #470 part 4, or both hold a value.
+          if (earlier.workspaces === null && earlier.raises_limits === null) return addedOf(earlier);
+          return { ...addedOf(earlier), sentWith: allowanceOf(earlier) };
+        }
       }
       for (;;) {
         const id = `p-${crypto.randomUUID()}`;
         if (id === this.env.OWNER_PERSON_ID) continue;
         if ((await tx.query("SELECT 1 FROM people WHERE id = ?", [id])).length > 0) continue;
-        await tx.exec("INSERT INTO people (id, name, generation, removed, workspaces) VALUES (?, ?, 1, 0, ?)", [
-          id,
-          person.name,
-          person.workspaces,
-        ]);
+        const raises = sentWith.raisesLimits === "yes" ? 1 : 0;
+        await tx.exec(
+          "INSERT INTO people (id, name, generation, removed, workspaces, raises_limits) VALUES (?, ?, 1, 0, ?, ?)",
+          [id, person.name, sentWith.workspaces, raises],
+        );
         if (commandId !== undefined) {
-          await tx.exec("INSERT INTO people_added (command_id, person) VALUES (?, ?)", [commandId, id]);
+          await tx.exec(
+            "INSERT INTO people_added (command_id, person, workspaces, raises_limits) VALUES (?, ?, ?, ?)",
+            [commandId, id, sentWith.workspaces, raises],
+          );
         }
-        return { id, name: person.name, generation: 1, removed: false };
+        return { id, name: person.name, generation: 1, removed: false, sentWith };
       }
     });
   }
@@ -265,7 +345,7 @@ export class DirectoryObject extends DurableObject {
     return this.#open(async (tx) => {
       const [row] = await tx.query("SELECT id, name, generation, removed FROM people WHERE id = ?", [person]);
       if (row === undefined) return { kind: "refused", code: "person_unknown" };
-      const held = personOf(row);
+      const held = generationOf(row);
       if (held.removed) return { kind: "refused", code: "person_removed" };
       const { id, name } = addedOf(row);
       const [earlier] = await tx.query("SELECT person FROM people_renewed WHERE command_id = ?", [commandId]);
@@ -282,10 +362,77 @@ export class DirectoryObject extends DurableObject {
     });
   }
 
+  /**
+   * Sets what the person may do, for the deployment owner's `set_allowance`
+   * (#470): the number of workspaces they may make, whether their topologies
+   * may raise the limits, or both, leaving what is absent as it is, and
+   * gives back the allowance as it then is. A second call with the same
+   * command id sets nothing and gives back the allowance as it is now, so a
+   * retry that arrives after a later change undoes nothing; one whose
+   * command id set another person's, or other values, is
+   * `command_id_reused`. A person the directory does not hold is
+   * `person_unknown`, and one removed is `person_removed`, the retry of a
+   * change made before the removal included, since nothing of theirs can use
+   * an allowance. Throws for an empty command id, for a change that names
+   * neither, and for a number outside 0 to {@link PERSON_WORKSPACES_MAX}.
+   */
+  async setAllowance(given: {
+    readonly person: string;
+    readonly workspaces?: number;
+    readonly raisesLimits?: RaisesLimits;
+    readonly commandId: string;
+  }): Promise<SetAllowance> {
+    const { person, workspaces, raisesLimits, commandId } = given;
+    if (commandId.length === 0 || !commandId.isWellFormed()) {
+      throw new Error("An allowance is set only under a command id that is not empty and is well formed");
+    }
+    if (workspaces === undefined && raisesLimits === undefined) {
+      throw new Error("An allowance is set only where it names the workspaces, whether the limits are raised, or both");
+    }
+    if (workspaces !== undefined) checkWorkspaces(workspaces);
+    const raises = raisesLimits === undefined ? null : raisesLimits === "yes" ? 1 : 0;
+    return this.#open(async (tx) => {
+      const [row] = await tx.query(
+        "SELECT id, name, generation, removed, workspaces, raises_limits FROM people WHERE id = ?",
+        [person],
+      );
+      if (row === undefined) return { kind: "refused", code: "person_unknown" };
+      if (generationOf(row).removed) return { kind: "refused", code: "person_removed" };
+      const { id, name } = addedOf(row);
+      const [earlier] = await tx.query(
+        "SELECT person, workspaces, raises_limits FROM allowances_set WHERE command_id = ?",
+        [commandId],
+      );
+      if (earlier !== undefined) {
+        const same =
+          earlier.person === id && earlier.workspaces === (workspaces ?? null) && earlier.raises_limits === raises;
+        if (!same) return { kind: "refused", code: "command_id_reused" };
+        return { kind: "set", id, name, allowance: allowanceOf(row) };
+      }
+      const now = allowanceOf(row);
+      const allowance: Allowance = {
+        workspaces: workspaces ?? now.workspaces,
+        raisesLimits: raisesLimits ?? now.raisesLimits,
+      };
+      await tx.exec("UPDATE people SET workspaces = ?, raises_limits = ? WHERE id = ?", [
+        allowance.workspaces,
+        allowance.raisesLimits === "yes" ? 1 : 0,
+        id,
+      ]);
+      await tx.exec("INSERT INTO allowances_set (command_id, person, workspaces, raises_limits) VALUES (?, ?, ?, ?)", [
+        commandId,
+        id,
+        workspaces ?? null,
+        raises,
+      ]);
+      return { kind: "set", id, name, allowance };
+    });
+  }
+
   /** Every person the directory holds, removed ones included, in the order they were added. */
   async people(): Promise<readonly ListedPerson[]> {
     return this.#open(async (tx) => {
-      const rows = await tx.query("SELECT id, name, removed FROM people ORDER BY rowid", []);
+      const rows = await tx.query("SELECT id, name, removed, workspaces, raises_limits FROM people ORDER BY rowid", []);
       return rows.map(listedPersonOf);
     });
   }
@@ -304,12 +451,14 @@ export class DirectoryObject extends DurableObject {
   async removePerson(id: string): Promise<ListedPerson | undefined> {
     return this.#open(async (tx) => {
       const [held] = await tx.query("SELECT generation, removed FROM people WHERE id = ?", [id]);
-      const person = held === undefined ? undefined : personOf(held);
+      const person = held === undefined ? undefined : generationOf(held);
       if (person !== undefined && !person.removed) {
         await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
         await this.#raiseGeneration(tx, { id, generation: person.generation });
       }
-      const [row] = await tx.query("SELECT id, name, removed FROM people WHERE id = ?", [id]);
+      const [row] = await tx.query("SELECT id, name, removed, workspaces, raises_limits FROM people WHERE id = ?", [
+        id,
+      ]);
       return row === undefined ? undefined : listedPersonOf(row);
     });
   }
@@ -392,6 +541,10 @@ export class DirectoryObject extends DurableObject {
 }
 
 function personOf(row: StorageRow): DirectoryPerson {
+  return { ...generationOf(row), ...allowanceOf(row) };
+}
+
+function generationOf(row: StorageRow): Pick<DirectoryPerson, "generation" | "removed"> {
   const { generation, removed } = row;
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1) {
     throw new Error("A person's row in the directory holds a generation that is not one");
@@ -401,11 +554,30 @@ function personOf(row: StorageRow): DirectoryPerson {
   return { generation, removed: removed === 1 };
 }
 
-function addedOf(row: StorageRow): AddedPerson {
+function addedOf(row: StorageRow): Omit<AddedPerson, "sentWith"> {
   const { id, name } = row;
   if (typeof id !== "string") throw new Error("A person's row in the directory holds an id that is not one");
   if (typeof name !== "string") throw new Error("A person's row in the directory holds a name that is not one");
-  return { id, name, ...personOf(row) };
+  return { id, name, ...generationOf(row) };
+}
+
+function allowanceOf(row: StorageRow): Allowance {
+  const { workspaces, raises_limits } = row;
+  if (typeof workspaces !== "number" || !Number.isSafeInteger(workspaces) || workspaces < 0) {
+    throw new Error("A person's row in the directory holds a number of workspaces that is not one");
+  }
+  if (raises_limits !== 0 && raises_limits !== 1) {
+    throw new Error("A person's row in the directory holds a yes or no to raising the limits that is not one");
+  }
+  return { workspaces, raisesLimits: raises_limits === 1 ? "yes" : "no" };
+}
+
+// The bound a boundary parser holds the owner to, kept here too, since a
+// number past it means the caller skipped the parser.
+function checkWorkspaces(workspaces: number): void {
+  if (!Number.isSafeInteger(workspaces) || workspaces < 0 || workspaces > PERSON_WORKSPACES_MAX) {
+    throw new Error(`A person may make 0 to ${PERSON_WORKSPACES_MAX} workspaces`);
+  }
 }
 
 function listedPersonOf(row: StorageRow): ListedPerson {
@@ -415,7 +587,7 @@ function listedPersonOf(row: StorageRow): ListedPerson {
   }
   if (removed !== 0 && removed !== 1)
     throw new Error("A person's row in the directory holds a removal that is not one");
-  return { id, name, removed: removed === 1 };
+  return { id, name, removed: removed === 1, allowance: allowanceOf(row) };
 }
 
 function workspaceOf(row: StorageRow): DirectoryWorkspace {
