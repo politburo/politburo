@@ -1,3 +1,22 @@
 # yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
 reviews:
   profile: chill
+# A folder's AGENTS.md reaches a review only for files under that folder, and
+# tools/check/AGENTS.md rules on files outside its own. The schema takes one
+# glob in each applyTo, so each path has an entry, and the folder's own is named
+# too, since nothing says a mapping keeps the file's scope (issue #445).
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - files: "tools/check/AGENTS.md"
+        applyTo: "tools/check/**"
+      - files: "tools/check/AGENTS.md"
+        applyTo: "biome.json"
+      - files: "tools/check/AGENTS.md"
+        applyTo: "lint/**"
+      - files: "tools/check/AGENTS.md"
+        applyTo: "enola-intent.yaml"
+      - files: "tools/check/AGENTS.md"
+        applyTo: "tools/ripgrep/**"
+      - files: "tools/check/AGENTS.md"
+        applyTo: "pnpm-workspace.yaml"
