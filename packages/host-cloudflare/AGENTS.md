@@ -9,6 +9,7 @@ Rules for changing the Cloudflare host (`@politburo/host-cloudflare`), beyond th
 
 ## Tests
 
+- **A session link that passed `sessionLink` may still hold `|`, `<`, `>` and `&`,** since that check takes any visible ASCII after the host. In a chat link, `<address|words>`, the first `|` ends the address and begins the words, so `chat-text/` makes no link of such an address and escapes the other three; a test gives it a link holding each. A test of the chat text gives the webhook a `clock` of its own, since its times are read at the host's clock when it tells, not from the telling.
 - **A fake of another tool's output is written from that tool's output.** The deploy command matched a code its own Wrangler never prints for a missing Worker, and its tests passed on a fake written from a guess, so no new name could deploy (#436). Run the pinned tool and copy what it says, as `wrangler-answers.test.ts` runs Wrangler against a local server and a refusing proxy; a fake whose words the code never reads says so beside it.
 
 ## Tooling

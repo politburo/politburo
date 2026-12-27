@@ -15,6 +15,9 @@ import {
 
 const ADDRESS = "https://chat.example/hooks/secret-path-0123456789abcdef";
 
+// When the sample telling's oldest unread message arrived, as `sampleTelling` gives it.
+const SAMPLE_UNREAD_SINCE = 10_000;
+
 type Sent = { readonly input: string; readonly init: RequestInit };
 
 function workspace(): WorkspaceId {
@@ -48,6 +51,7 @@ function webhook(given: {
     address: new Secret(given.address ?? ADDRESS),
     workspace: given.named === "unnamed" ? undefined : workspace(),
     fetch: given.fetch,
+    clock: () => SAMPLE_UNREAD_SINCE + 35 * 60_000,
     ...(given.timeoutMs === undefined ? {} : { timeoutMs: given.timeoutMs }),
   });
 }
@@ -67,7 +71,7 @@ describeTellPeopleContract("the webhook", () =>
 );
 
 describe("the webhook's telling", () => {
-  it("posts JSON whose one key is text, holding the workspace and the core's line", async () => {
+  it("posts JSON whose one key is text, the telling as a chat shows it, ending with the workspace", async () => {
     const { fetch, sent } = answering(() => new Response(null, { status: 204 }));
     const telling = sampleTelling("build");
 
@@ -79,17 +83,33 @@ describe("the webhook's telling", () => {
     expect(only?.init.method).toBe("POST");
     expect(new Headers(only?.init.headers).get("content-type")).toBe("application/json");
     expect(only?.init.redirect).toBe("manual");
-    expect(only?.init.body).toBe(JSON.stringify({ text: `Politburo workspace acme: ${telling.text}` }));
+    expect(only?.init.body).toBe(
+      JSON.stringify({
+        text: [
+          "📬 *1 position has mail nobody is reading*",
+          "• *payments/lead*: 2 unread, the oldest for 35 min. Not heard from yet; it may be waiting for you",
+          "`acme / build`",
+        ].join("\n"),
+      }),
+    );
     expect(Object.keys(JSON.parse(String(only?.init.body)))).toEqual(["text"]);
+    expect(String(only?.init.body)).not.toContain(telling.text);
   });
 
   it("leaves the workspace out of the text where the host could not read its name", async () => {
     const { fetch, sent } = answering(() => new Response(null, { status: 200 }));
-    const telling = sampleTelling("build");
 
-    await webhook({ fetch, named: "unnamed" }).tell(telling);
+    await webhook({ fetch, named: "unnamed" }).tell(sampleTelling("build"));
 
-    expect(sent.map((one) => one.init.body)).toEqual([JSON.stringify({ text: `Politburo: ${telling.text}` })]);
+    expect(sent.map((one) => JSON.parse(String(one.init.body)))).toEqual([
+      {
+        text: [
+          "📬 *1 position has mail nobody is reading*",
+          "• *payments/lead*: 2 unread, the oldest for 35 min. Not heard from yet; it may be waiting for you",
+          "`build`",
+        ].join("\n"),
+      },
+    ]);
   });
 
   it("takes any answer from 200 to 299", async () => {

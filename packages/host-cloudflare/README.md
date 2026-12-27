@@ -55,7 +55,7 @@ Each secret is set with `wrangler secret put`, which reads the value from its in
   pnpm --dir packages/host-cloudflare exec wrangler secret put OWNER_TOKEN --config ~/politburo-deploy/politburo.jsonc < ~/politburo-deploy/owner-token
   ```
 
-- **`TELL_WEBHOOK_URL`**, optional: the `https://` address of a chat webhook through which a person is told of positions whose mail nobody has asked for, and of a send refused at a limit on sending. Each telling is a `POST` of JSON with one key, `{"text": "Politburo workspace <id>: <line>"}` (or `{"text": "Politburo: <line>"}` where the platform runs the alarm without giving the workspace's name), which incoming webhooks of the common chat services take as a message. The address is a credential, since anyone holding it can post to the channel, so set it as a secret, typing or pasting it when Wrangler asks:
+- **`TELL_WEBHOOK_URL`**, optional: the `https://` address of a chat webhook through which a person is told of positions whose mail nobody has asked for, and of a send refused at a limit on sending. Each telling is a `POST` of JSON with one key, `{"text": "..."}`, which incoming webhooks of the common chat services take as a message: a bold first line with an emoji, a line for each position or limit, and the workspace and topology last, as `` `acme / build` `` (the topology alone where the platform runs the alarm without giving the workspace's name), in the marks those services share (`*bold*`, a backtick, `•`, `<address|words>`). The address is a credential, since anyone holding it can post to the channel, so set it as a secret, typing or pasting it when Wrangler asks:
 
   ```sh
   pnpm --dir packages/host-cloudflare exec wrangler secret put TELL_WEBHOOK_URL --config ~/politburo-deploy/politburo.jsonc
