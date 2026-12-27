@@ -465,6 +465,25 @@ describe("a held receive ended by an apply's notice, after its commit (#259)", (
   }, 20_000);
 });
 
+describe("a held receive in a workspace the deployment's owner closes (#455, part 2)", () => {
+  it("is refused at its next ask as workspace_closed, told as a stop, and held no more", async () => {
+    const workspace = "held-closed";
+    const { listen } = await world(workspace);
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, 1);
+
+    const closed = await post(workspace, {
+      operation: "close_workspace",
+      authorization: `Owner ${ownerToken()}`,
+      body: { commandId: "close" },
+    });
+    expect(closed.status).toBe(200);
+
+    expect(await listening).toEqual({ status: 403, body: { error: { code: "workspace_closed", stop: true } } });
+    expect(await holdsOf(workspace)).toBe(0);
+  }, 20_000);
+});
+
 describe("a held receive cut off by a reset the platform marks retryable", () => {
   it("is asked again of the new instance, which holds it until the mail comes", async () => {
     const workspace = "reset-alpha";

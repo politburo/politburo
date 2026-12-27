@@ -247,7 +247,8 @@ async function reportInCutAfterBinding(code: string, now: number): Promise<unkno
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ commandId: "report-cut", code }),
         }),
-        host: { ...host, storage: cutFrom(host.storage, 2) },
+        // The first transaction reads whether the workspace is closed (#455), the second binds.
+        host: { ...host, storage: cutFrom(host.storage, 3) },
         context,
       }),
     now,

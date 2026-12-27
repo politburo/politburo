@@ -35,11 +35,14 @@ async function ownerBinding(route: "bind_role" | "unbind_role", person: string, 
  * the stored outcome once it has asked again whether the person holds the
  * role (`replays_person_command`), or it stores no outcome a person could
  * replay, so every call is judged afresh (`judges_afresh`), or no person calls
- * it (`not_person`). Written out over every route, so a route added without a
+ * it (`not_person`), or only the deployment's owner calls it, whom the host
+ * is asked about at every call, the retry included, so one it no longer names
+ * is refused before any stored outcome is read (`asks_deployment_owner`,
+ * shown in `http-workspace-closing.test.ts`). Written out over every route, so a route added without a
  * class here does not compile, and a route that replays a person's command
  * has a scenario below.
  */
-type RetryClass = "replays_person_command" | "judges_afresh" | "not_person";
+type RetryClass = "replays_person_command" | "judges_afresh" | "not_person" | "asks_deployment_owner";
 
 const RETRY_CLASSES = {
   apply_topology: "replays_person_command",
@@ -63,6 +66,8 @@ const RETRY_CLASSES = {
   list_positions: "judges_afresh",
   hand_over: "not_person",
   end_drain: "replays_person_command",
+  close_workspace: "asks_deployment_owner",
+  open_workspace: "asks_deployment_owner",
 } as const satisfies { readonly [Name in OperationName]: RetryClass };
 
 type Replaying = {
@@ -174,7 +179,9 @@ describe("the class of each route for a person's command sent again", () => {
     for (const name of Object.keys(OPERATIONS).filter((each): each is OperationName =>
       Object.hasOwn(OPERATIONS, each),
     )) {
-      const byPerson = ["person", "person_or_session", "receiver"].includes(OPERATIONS[name].caller);
+      const byPerson = ["person", "deployment_owner", "person_or_session", "receiver"].includes(
+        OPERATIONS[name].caller,
+      );
       expect(RETRY_CLASSES[name] !== "not_person", name).toBe(byPerson);
     }
   });

@@ -13,6 +13,7 @@ const PERSON = /^Person (\S+)$/;
  */
 export class FakeIdentity implements Identity {
   readonly #people = new Map<string, Caller>();
+  #owner: string | undefined;
 
   /** From now on, a request carrying `credential` comes from the person `personId`. */
   signIn(credential: string, personId: string): void {
@@ -33,6 +34,23 @@ export class FakeIdentity implements Identity {
   /** From now on, `credential` is not accepted. */
   signOut(credential: string): void {
     this.#people.delete(credential);
+  }
+
+  /**
+   * From now on, a request carrying `credential` comes from the deployment's
+   * owner too, as a host with an owner token says of it; until a test names
+   * one, nobody owns the deployment, as on a host that leaves
+   * `ownsDeployment` out.
+   */
+  ownDeployment(credential: string): void {
+    if (this.#people.get(credential)?.kind !== "person")
+      throw new Error("The deployment's owner is a credential signed in");
+    this.#owner = credential;
+  }
+
+  ownsDeployment(request: Request): Promise<boolean> {
+    const credential = PERSON.exec(request.headers.get("authorization") ?? "")?.[1];
+    return Promise.resolve(credential !== undefined && credential === this.#owner && this.#people.has(credential));
   }
 
   identify(request: Request): Promise<Caller> {

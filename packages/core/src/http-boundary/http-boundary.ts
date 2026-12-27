@@ -137,6 +137,9 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   delivery_processing_already_acked: { status: 409 },
   position_list_not_owner: { status: 403 },
   position_list_session_unknown: { status: 404 },
+  workspace_closed: { status: 403, stop: true },
+  workspace_already_closed: { status: 409 },
+  workspace_already_open: { status: 409 },
 };
 
 const PATH = /^\/v1\/(?<operation>[a-z_]+)$/;

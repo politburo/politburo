@@ -59,6 +59,7 @@ const VALUES = [
   "SCHEMA_STEPS",
   "SESSIONS_HEADER",
   "SESSIONS_READS",
+  "SESSIONS_REPORT_IN_AGAIN",
   "SESSION_LINK_HEADER",
   "SESSION_LINK_MAX_LENGTH",
   "Secret",
@@ -81,6 +82,7 @@ const VALUES = [
   "buildCharter",
   "checkEnrolmentCode",
   "checkMailboxToken",
+  "closeTheWorkspace",
   "commandId",
   "deliveryId",
   "drainEndedAnswer",
@@ -139,6 +141,7 @@ const VALUES = [
   "ok",
   "openEventStore",
   "openProjections",
+  "openTheWorkspace",
   "openWorkspace",
   "parsePlainJson",
   "parsePlainJsonObject",
@@ -184,6 +187,9 @@ const VALUES = [
   "unbindRoleRequest",
   "unreachable",
   "wakeMethod",
+  "workspaceClosedAnswer",
+  "workspaceClosingRequest",
+  "workspaceOpenedAnswer",
 ];
 
 describe("the core's entry point", () => {

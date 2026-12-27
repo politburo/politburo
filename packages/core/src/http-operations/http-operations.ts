@@ -25,6 +25,7 @@ import type { Host } from "../host/host.ts";
 import {
   type CallerRefusal,
   CREDENTIAL_IN_BODY,
+  DEPLOYMENT_OWNER,
   type DrainingSessionCall,
   heardFrom,
   type ListenerCaller,
@@ -40,6 +41,7 @@ import {
 } from "../http-caller/http-caller.ts";
 import { type CommandCall, type MailWait, type Route, route } from "../http-route/http-route.ts";
 import { ID_MAX_LENGTH, type Id, type IdConstructor } from "../id/id.ts";
+import type { RecordedPerson } from "../identity/identity.ts";
 import {
   type Addressing,
   listPositions,
@@ -120,6 +122,18 @@ import {
   type TopologyPlanError,
 } from "../topology-plan/plan-topology.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import {
+  closedNow,
+  WORKSPACE_CLOSED,
+  type WorkspaceClosedRefusal,
+} from "../workspace-closing/workspace-closed-refusal.ts";
+import type { WorkspaceClosingError } from "../workspace-closing/workspace-closing.ts";
+import {
+  closeTheWorkspace,
+  openTheWorkspace,
+  type WorkspaceClosedAt,
+  type WorkspaceOpenedAt,
+} from "../workspace-closing/workspace-closing-operations.ts";
 
 // The operations the HTTP boundary serves, one row each: the route's name,
 // which is its path under `/v1/`, who may call it, the schema its body parses
@@ -563,18 +577,22 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
   ]),
 });
 
-const reportInRoute: Route<ReportInError> = route({
+const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
   caller: CREDENTIAL_IN_BODY,
   input: reportInRequest,
   run: async (
     host,
     { operation, input, context, readsReturns, sessionLink },
-  ): Promise<Result<ReportedIn, ReportInError>> => {
+  ): Promise<Result<ReportedIn, ReportInError | WorkspaceClosedRefusal>> => {
     // The text is an enrolment code or a role invite, told by which kind it
     // checks as. A text that checks as neither stores nothing, and is
     // refused as a code, as it was before invites came.
     const presented = await presentedCredential(host, input.code);
     if (presented === undefined) return err({ code: "enrolment_code_invalid" });
+    // A closed workspace binds no session (#455, part 2): refused before the
+    // command is handled, so it stores nothing, a code stays unredeemed and
+    // an invite keeps its uses, and a retry is answered alike while closed.
+    if (await closedNow(host)) return err(WORKSPACE_CLOSED);
     // The command belongs to the credential it presents, named by its id,
     // which is not secret and is the same on a retry. A code is redeemed
     // once, so its id alone scopes the command; an invite is redeemed by
@@ -1959,6 +1977,80 @@ const endDrainRoute: Route<CallerRefusal | EndDrainRefusal> = route({
   answer: (ended: DrainEnded) => ({ position: ended.position, retiredIn: ended.retiredIn }),
 });
 
+// --- closing a workspace ----------------------------------------------------
+
+/**
+ * The deployment's owner closes the workspace, or opens it again (#455, part
+ * 2). The command id alone is given; the owner is the caller.
+ */
+export type WorkspaceClosingRequest = { readonly commandId: CommandId };
+
+export const workspaceClosingRequest: z.ZodType<WorkspaceClosingRequest> = z.strictObject({
+  commandId: givenCommandId,
+});
+
+/** When the workspace was closed. */
+export type WorkspaceClosedAnswer = { readonly closedAt: number };
+
+export const workspaceClosedAnswer: z.ZodType<WorkspaceClosedAnswer> = answerObject({ closedAt: z.int() });
+
+/**
+ * What every session the closing stopped must do now that the workspace is
+ * open: report in again with a new enrolment code or invite. Each released
+ * CLI, 0.4.1 to 0.20.0, was told the closing as a stop and keeps it beside
+ * its state until it reports in again; `join --again` does not end it, as the
+ * check on issue #455 showed (27 Dec 2026), so the owner is told which.
+ */
+export const SESSIONS_REPORT_IN_AGAIN = "report_in_with_new_code_or_invite";
+
+/** When the workspace was opened again, and what its stopped sessions must do. */
+export type WorkspaceOpenedAnswer = {
+  readonly openedAt: number;
+  readonly sessions: typeof SESSIONS_REPORT_IN_AGAIN;
+};
+
+export const workspaceOpenedAnswer: z.ZodType<WorkspaceOpenedAnswer> = answerObject({
+  openedAt: z.int(),
+  sessions: z.literal(SESSIONS_REPORT_IN_AGAIN),
+});
+
+// The workspace is the only thing either is about, and the owner is its caller.
+const workspaceClosingCommand = ({
+  operation,
+  caller,
+  input,
+}: CommandCall<PersonCaller, WorkspaceClosingRequest>): Promise<CommandId> =>
+  storedCommandId({ operation, owner: ownerOf(caller), given: input.commandId });
+
+const closeWorkspaceRoute: Route<CallerRefusal | WorkspaceClosingError> = route({
+  caller: DEPLOYMENT_OWNER,
+  input: workspaceClosingRequest,
+  command: workspaceClosingCommand,
+  run: async (host, call) =>
+    closeTheWorkspace(host, {
+      command: { commandId: await workspaceClosingCommand(call), closedBy: recordedPerson(call.caller) },
+      context: call.context,
+    }),
+  answer: (closed: WorkspaceClosedAt) => ({ closedAt: closed.closedAt }),
+});
+
+const openWorkspaceRoute: Route<CallerRefusal | WorkspaceClosingError> = route({
+  caller: DEPLOYMENT_OWNER,
+  input: workspaceClosingRequest,
+  command: workspaceClosingCommand,
+  run: async (host, call) =>
+    openTheWorkspace(host, {
+      command: { commandId: await workspaceClosingCommand(call), openedBy: recordedPerson(call.caller) },
+      context: call.context,
+    }),
+  answer: (opened: WorkspaceOpenedAt) => ({ openedAt: opened.openedAt, sessions: SESSIONS_REPORT_IN_AGAIN }),
+});
+
+// A person as an event keeps them: kind and id alone, never the standing the host gave the call.
+function recordedPerson(caller: PersonCaller): RecordedPerson {
+  return { kind: "person", id: caller.id };
+}
+
 // --- the table --------------------------------------------------------------
 
 /**
@@ -1971,7 +2063,7 @@ export type Operations = {
   readonly plan_topology: Route<CallerRefusal | TopologyPlanError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly issue_role_invite: Route<CallerRefusal | RoleInviteIssueError>;
-  readonly report_in: Route<ReportInError>;
+  readonly report_in: Route<ReportInError | WorkspaceClosedRefusal>;
   readonly bind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly unbind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession>;
@@ -1988,6 +2080,8 @@ export type Operations = {
   readonly list_positions: Route<CallerRefusal | PositionListError>;
   readonly hand_over: Route<CallerRefusal | HandOverRefusal>;
   readonly end_drain: Route<CallerRefusal | EndDrainRefusal>;
+  readonly close_workspace: Route<CallerRefusal | WorkspaceClosingError>;
+  readonly open_workspace: Route<CallerRefusal | WorkspaceClosingError>;
 };
 
 export type OperationName = keyof Operations;
@@ -2014,6 +2108,8 @@ export const OPERATIONS: Operations = {
   list_positions: listPositionsRoute,
   hand_over: handOverRoute,
   end_drain: endDrainRoute,
+  close_workspace: closeWorkspaceRoute,
+  open_workspace: openWorkspaceRoute,
 };
 
 /**
@@ -2054,6 +2150,8 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   list_positions: "allowed",
   hand_over: "allowed",
   end_drain: "refused",
+  close_workspace: "refused",
+  open_workspace: "refused",
 };
 
 /** Every refusal any operation in the table can give, the route's own included. */
