@@ -292,7 +292,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             instructions and the listener to arm, or how to report in;
             tool-use starts a heartbeat at most once a minute, detached,
             tells the agent after every tool call once one learned the
-            session was replaced or its position retired, and tells it,
+            session was replaced, its position retired or its workspace
+            closed, and tells it,
             once a hook a minute and a half after the first still finds
             it so, then again each ten minutes, when its listener has
             not written when it said it would; prompt-submit tells only that
