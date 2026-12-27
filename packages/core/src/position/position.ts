@@ -276,7 +276,7 @@ export type WakeAccepted = NewEvent<"WakeAccepted", 1, WakeAcceptedPayload>;
 /** Whether a wake is to be asked for a position now, as `Position.wakeJudgement` reads it. */
 export type WakeJudgement =
   | { readonly kind: "ask"; readonly target: WakeTarget }
-  | { readonly kind: "wait"; readonly until: Instant }
+  | { readonly kind: "wait"; readonly target: WakeTarget; readonly until: Instant }
   | { readonly kind: "none" };
 
 /**
@@ -314,8 +314,8 @@ export type WakeExpiredPayload = {
 /**
  * Asserted by the control plane: a wake request had no answer after
  * {@link WAKE_ANSWER_WAIT}. The call may have been made, so it is not tried
- * again. An answer that comes after it is still recorded, as a fact that
- * arrives late.
+ * again. No answer follows it: the core waits for the provider's answer only
+ * within the run that asked, so one that comes later is not kept.
  */
 export type WakeExpired = NewEvent<"WakeExpired", 1, WakeExpiredPayload>;
 
@@ -529,10 +529,9 @@ export type BoundSession = SessionBoundPayload & {
  * The last wake asked for the position, as its {@link WakeRequested}
  * recorded it, with when it was recorded and what became of it: the
  * provider's answer, once one is recorded, and when it was recorded as
- * expired, once it was. An answer may follow the expiry, as a fact that
- * arrives late, but never a second answer. It outlives the binding it was
- * for, and the position's retirement, so an answer that comes late is still
- * recorded against it.
+ * expired, once it was. It outlives the binding it was for, and the
+ * position's retirement, which the run that asked may record before the
+ * answer it is waiting for.
  */
 export type WakeHeld = WakeRequestedPayload & {
   readonly requestedAt: Instant;
@@ -1459,26 +1458,17 @@ export class Position {
     readonly now: Instant;
   }): WakeJudgement {
     if (this.state.status !== "bound") return { kind: "none" };
+    const { topology, key, team, role, session } = this.state;
+    const target = { position: seen.position, topology, key, team, role, generation: session.generation };
     const wanted = this.#wakeWanted(seen);
-    if (wanted.ok) {
-      const { topology, key, team, role } = this.state;
-      const target = {
-        position: seen.position,
-        topology,
-        key,
-        team,
-        role,
-        generation: wanted.value.session.generation,
-      };
-      return { kind: "ask", target };
-    }
+    if (wanted.ok) return { kind: "ask", target };
     // `position_present` is also the refusal for a lapse recorded with its session present, which no wait mends.
     if (wanted.error.code !== "position_present" || this.state.session.askLapsed?.present !== false) {
       return { kind: "none" };
     }
     const { lastHeardAt } = presenceOf({ generation: this.state.session.generation, heard: seen.heard, now: seen.now });
     if (lastHeardAt === undefined) throw new Error(`Position ${seen.position} is present and was never heard from`);
-    return { kind: "wait", until: presenceEnds(lastHeardAt) };
+    return { kind: "wait", target, until: presenceEnds(lastHeardAt) };
   }
 
   // The session and lapse a wake is to be asked for, or why none is.
@@ -1525,8 +1515,10 @@ export class Position {
   /**
    * Record the provider's answer to the position's last wake request,
    * asserted by the provider its method names. An answer is recorded once,
-   * and still after the request expired, or after the binding it was for
-   * ended, since a fact that arrives late is recorded when it arrives.
+   * and still after the binding it was for ended, which may happen while
+   * the run that asked waits for it. The model would take one after the
+   * request expired too, but the core brings none: an answer that comes
+   * after the run's wait is not kept.
    */
   answerWake(command: AnswerWake, context: CallContext): Decision {
     const held = this.#wakeHeld(command.request);

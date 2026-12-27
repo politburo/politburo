@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clearDue, dueAt, markDue, postponeDue } from "../due/due.ts";
+import { clearDue, DUE_RETRY, dueAt, markDue, postponeDue } from "../due/due.ts";
 import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
@@ -17,7 +17,7 @@ import {
   wakeRequestId,
 } from "../providers/providers.ts";
 import { err } from "../result/result.ts";
-import { addDuration } from "../time/time.ts";
+import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Asking for a wake (#14, step 3). A lapse recorded with no session present
@@ -136,9 +136,14 @@ const expireWakeHandler: Handler<ExpireWake, StoredWakeRefusal> = {
   },
 };
 
-/** What one run of a `wake` mark did: asked for a wake and recorded its answer, or asked for none. */
+/**
+ * What one run of a `wake` mark did: asked for a wake and recorded its
+ * answer; left the mark a retry on, as the run's wait was spent before its
+ * call was begun; or asked for none.
+ */
 export type WakeRun =
   | { readonly kind: "requested"; readonly request: WakeRequestId; readonly method: WakeMethod }
+  | { readonly kind: "put_off" }
   | { readonly kind: "none" };
 
 /**
@@ -167,27 +172,30 @@ export function wakeWait(host: Pick<Host, "providers">): WakeWait {
  * transaction of its own judges, as `Position.wakeJudgement` does, whether a
  * wake is to be asked for: a lapse that still stands, recorded with no
  * session present, of a position that does not drain, with no wake asked for
- * it, and no session heard from since. Where a session was heard from within
- * the presence window and has not asked, the mark moves to the window's end,
- * to be judged again then; where no wake is to be asked at all, the mark goes.
- * Otherwise the host is asked which methods it offers, outside any
- * transaction; none, as with `noProviders`, takes the mark away and records
- * nothing. The contact is read again after the offers, which may take long,
- * and judged afresh; the request for the first method is a command of its
- * own, which takes the mark away and marks `wake_answer` in its transaction.
- * Then the provider is called, outside any transaction, and its answer
- * recorded, which takes `wake_answer` away. A session heard from after the
- * second read may still be woken, which nothing before the call can help.
+ * it, and no session heard from since; or put off, where a session was
+ * heard from within the presence window and has not asked; where neither,
+ * the mark goes. Otherwise the host is asked which methods it offers,
+ * outside any transaction; none, as with `noProviders`, takes the mark away
+ * and records nothing, put off or not, so a host with no method spends one
+ * alarm call for each lapse. A wake put off moves its mark to the window's
+ * end, to be judged again then. The contact is read again after the offers,
+ * which may take long, and judged afresh; the request for the first method
+ * is a command of its own, which takes the mark away and marks
+ * `wake_answer` in its transaction. Then the provider is called, outside any
+ * transaction, and its answer recorded, which takes `wake_answer` away. A
+ * session heard from after the second read may still be woken, which
+ * nothing before the call can help.
  *
- * Both calls wait only as long as the run's `wait` lasts, and neither is
- * begun once it is spent; a request is not recorded then either, so no
- * request goes out that nobody waits for. A call that throws or is not
- * settled in time is not made again: the error is thrown, for the alarm to
- * pass over and the host to log. Offers that fail leave the `wake` mark,
- * which the alarm moves on past the wait (`runDue`); a request that fails
- * expires at its `wake_answer` mark. An answer that comes after the wait is
- * not kept: nothing is left waiting for it once the run ends, so the request
- * is recorded as expired.
+ * Both calls wait only as long as the run's `wait` lasts. Once it is spent,
+ * neither is begun and no request is recorded, so no request goes out that
+ * nobody waits for: the mark moves a plain retry on, sooner than one whose
+ * call hung, so a wake behind a provider that hangs goes first at the next
+ * run. A call that throws or is not settled in time is not made again: the
+ * error is thrown, for the alarm to pass over and the host to log. Offers
+ * that fail leave the `wake` mark, which the alarm moves on past the wait
+ * (`runDue`); a request that fails expires at its `wake_answer` mark. An
+ * answer that comes after the wait is not kept: nothing is left waiting for
+ * it once the run ends, so the request is recorded as expired.
  */
 export async function askWake(
   host: Pick<Host, "storage" | "providers">,
@@ -196,14 +204,18 @@ export async function askWake(
   const { position, context, wait } = call;
   const judged = await judgeWake(host, call);
   if (judged === undefined) return { kind: "none" };
+  if (wait.signal().aborted) return putOff(host, call);
   const [method] = await bounded(wait, { work: () => host.providers.offers(judged.target), what: "offers" });
   if (method === undefined) {
     await host.storage.transaction((tx) => clearDue(tx, { kind: "wake", stream: position }));
     return { kind: "none" };
   }
+  // Put off only once the host is known to offer a method, so a host with none takes the mark away whoever was heard.
+  if (judged.kind === "wait") return moveWake(host, { ...call, until: judged.until });
   const again = await judgeWake(host, call);
   if (again === undefined) return { kind: "none" };
-  if (wait.signal().aborted) throw spent("request");
+  if (again.kind === "wait") return moveWake(host, { ...call, until: again.until });
+  if (wait.signal().aborted) return putOff(host, call);
   const { target, seen } = again;
   const request = newRequestId(context);
   const handled = await handle(host.storage, {
@@ -231,13 +243,17 @@ export async function askWake(
   return { kind: "requested", request, method };
 }
 
-// Whether a wake is to be asked for the position now, read in a transaction of
-// its own with the contact kept; where none is, the `wake` mark goes, and
-// where a session heard from puts it off, the mark moves to when it is not.
+// Whether a wake is to be asked for the position now, or put off to when its
+// session was last heard from a presence window ago, read in a transaction
+// of its own with the contact kept; where neither, the `wake` mark goes.
 async function judgeWake(
   host: Pick<Host, "storage">,
   call: { readonly position: PositionId; readonly context: CallContext },
-): Promise<{ readonly target: WakeTarget; readonly seen: { readonly heard?: LastHeard } } | undefined> {
+): Promise<
+  | { readonly kind: "ask"; readonly target: WakeTarget; readonly seen: { readonly heard?: LastHeard } }
+  | { readonly kind: "wait"; readonly target: WakeTarget; readonly until: Instant }
+  | undefined
+> {
   const { position, context } = call;
   return host.storage.transaction(async (tx) => {
     const { model } = await load(tx, Position, position);
@@ -246,10 +262,9 @@ async function judgeWake(
     const judged = model.wakeJudgement({ position, ...seen, now: context.now });
     switch (judged.kind) {
       case "ask":
-        return { target: judged.target, seen };
+        return { kind: "ask", target: judged.target, seen };
       case "wait":
-        await postponeDue(tx, { due: { kind: "wake", position, at: context.now }, until: judged.until });
-        return undefined;
+        return { kind: "wait", target: judged.target, until: judged.until };
       case "none":
         await clearDue(tx, { kind: "wake", stream: position });
         return undefined;
@@ -259,14 +274,13 @@ async function judgeWake(
   });
 }
 
-// The host's call, begun only once the run's signal is in hand and has not
-// aborted, or a throw once it aborts first.
+// The host's call, begun only once the run's signal is in hand, or a throw
+// once it aborts first. Its caller has seen that the signal had not aborted.
 async function bounded<T>(
   wait: WakeWait,
   call: { readonly work: () => Promise<T>; readonly what: string },
 ): Promise<T> {
   const signal = wait.signal();
-  if (signal.aborted) throw spent(call.what);
   let stop = (): void => {};
   const aborted = new Promise<never>((_resolve, reject) => {
     stop = () =>
@@ -280,8 +294,27 @@ async function bounded<T>(
   }
 }
 
-function spent(what: string): Error {
-  return new Error(`The run's wait of ${WAKE_ANSWER_WAIT} ms for the providers was spent before their ${what}`);
+// The `wake` mark moved to `until`, when its session's presence ends.
+async function moveWake(
+  host: Pick<Host, "storage">,
+  call: { readonly position: PositionId; readonly context: CallContext; readonly until: Instant },
+): Promise<WakeRun> {
+  const { position, context, until } = call;
+  await host.storage.transaction((tx) => postponeDue(tx, { due: { kind: "wake", position, at: context.now }, until }));
+  return { kind: "none" };
+}
+
+// The run's wait was spent, by another wake's call, before this one's call
+// was begun: its mark moves a plain retry on, sooner than the mark of a call
+// that hung, which the alarm moves past the wait, so a wake behind a provider
+// that hangs is asked for first at the next run, and not passed over for as
+// long as the provider hangs.
+async function putOff(
+  host: Pick<Host, "storage">,
+  call: { readonly position: PositionId; readonly context: CallContext },
+): Promise<WakeRun> {
+  await moveWake(host, { ...call, until: addDuration(call.context.now, DUE_RETRY) });
+  return { kind: "put_off" };
 }
 
 /** What one run of a `wake_answer` mark did: recorded the expiry, moved the mark to `until`, or took it away. */

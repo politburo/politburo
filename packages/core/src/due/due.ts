@@ -45,7 +45,8 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * position's asks lapsed with no session present, and a wake is to be asked
  * for, as `askWake` does (#14, step 3); the lapse writes it, due at once, and
  * the run takes it away in the transaction that records the request, or
- * once it finds none to make. `wake_answer`: a wake request is waiting for
+ * once it finds none to make, and moves it to the end of the session's
+ * presence where a session heard from puts the wake off. `wake_answer`: a wake request is waiting for
  * its answer, and is to be recorded as expired once `WAKE_ANSWER_WAIT` has
  * passed, as `expireWakeAnswer` does; the request writes it, and recording
  * the answer takes it away.

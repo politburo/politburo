@@ -155,7 +155,8 @@ function hostFault(fault: {
 }): Error {
   const { work, error, moved } = fault;
   const said = error instanceof Error ? error.message : typeof error;
-  const move = moved === "moved" ? "moved a retry on" : "not moved, as its move failed too";
+  const retry = work.kind === "wake" ? "a retry past the providers' wait" : "a retry";
+  const move = moved === "moved" ? `moved ${retry} on` : "not moved, as its move failed too";
   return new Error(`A host part failed the work due of kind ${work.kind} for ${work.position}, ${move}: ${said}`, {
     cause: error,
   });

@@ -363,6 +363,18 @@ describe("a session that came back", () => {
     ]);
   });
 
+  it("takes the mark away in one run on a host with no method, though a session heard from would put it off", async () => {
+    await lapsed();
+    resultOf(await world.post("heartbeat", {}, { authorization: `Bearer ${worker.token}`, now: MAIL_DUE }));
+
+    expect(await alarm(MAIL_DUE)).toEqual([]);
+
+    // Asked once which methods it offers, and none: the default costs one alarm call for the lapse, and no more.
+    expect(world.host.providers.offered.map(({ position }) => position)).toEqual([worker.position]);
+    expect(await wakeEvents()).toEqual([]);
+    expect(await marks("wake")).toEqual([]);
+  });
+
   it("is not woken once it asks for its mail, after a heartbeat put the wake off", async () => {
     await lapsed();
     world.host.providers.offer([METHOD]);
@@ -423,12 +435,12 @@ describe("a position drained while its wake was judged", () => {
 });
 
 describe("a run's wait for the providers", () => {
-  it("records no request once it is spent before the request, and leaves the wake mark to be tried again", async () => {
+  it("records no request once it is spent before the request, and puts the wake off a plain retry", async () => {
     await lapsed();
     world.host.providers.offer([METHOD]);
 
-    await expect(
-      world.core(
+    expect(
+      await world.core(
         (_core, host, context) =>
           askWake(
             {
@@ -439,11 +451,11 @@ describe("a run's wait for the providers", () => {
           ),
         MAIL_DUE,
       ),
-    ).rejects.toThrow("was spent before their request");
+    ).toEqual({ kind: "put_off" });
 
     expect(world.host.providers.requested).toEqual([]);
     expect(await wakeEvents()).toEqual([]);
-    expect(await marks("wake")).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE }]);
+    expect(await marks("wake")).toEqual([{ stream_id: worker.position, due_at: MAIL_DUE + DUE_RETRY }]);
   });
 });
 
@@ -586,8 +598,12 @@ describe("a request with no answer", () => {
         markDue(tx, { kind: "drain", position: made(positionId(lead.position)), at: made(instant(MAIL_DUE + 1)) }),
       ),
     );
+    // Marks due together run in the order of their positions, so the one whose provider hangs is the first.
+    const [hanging, healthy] = [lead.position, worker.position].sort();
+    if (hanging === undefined || healthy === undefined) throw new Error("Two positions are expected");
     const offered = new Promise<void>((resolve) => {
-      world.host.providers.offerWith(() => {
+      world.host.providers.offerWith((target) => {
+        if (target.position !== hanging) return Promise.resolve([METHOD]);
         resolve();
         return new Promise(() => {});
       });
@@ -599,14 +615,20 @@ describe("a request with no answer", () => {
     const passed = await running;
 
     // The second wake's offers are never begun, as the run's one wait is spent, and the drain runs in the same run.
-    expect(passed.map(({ kind }) => kind)).toEqual(["wake", "wake"]);
-    expect(world.host.providers.offered.length).toBe(1);
+    expect(passed.map(({ kind, position }) => [kind, position])).toEqual([["wake", hanging]]);
+    expect(world.host.providers.offered.map(({ position }) => position)).toEqual([hanging]);
     expect(world.host.providers.waits).toEqual([WAKE_ANSWER_WAIT]);
     expect(await marks("drain")).toEqual([]);
-    const retry = MAIL_DUE + 1 + WAKE_ANSWER_WAIT + DUE_RETRY;
-    expect([...(await marks("wake"))].sort((a, b) => a.stream_id.localeCompare(b.stream_id))).toEqual(
-      [lead.position, worker.position].sort().map((stream_id) => ({ stream_id, due_at: retry })),
-    );
+    // The wake never begun goes a plain retry on, before the one that hung, so the next run asks for it first.
+    const next = MAIL_DUE + 1 + DUE_RETRY;
+    expect([...(await marks("wake"))].sort((a, b) => a.due_at - b.due_at)).toEqual([
+      { stream_id: healthy, due_at: next },
+      { stream_id: hanging, due_at: MAIL_DUE + 1 + WAKE_ANSWER_WAIT + DUE_RETRY },
+    ]);
+
+    expect(await alarm(next)).toEqual([]);
+    expect(world.host.providers.requested.map(({ position }) => position)).toEqual([healthy]);
+    expect(await marks("wake")).toEqual([{ stream_id: hanging, due_at: MAIL_DUE + 1 + WAKE_ANSWER_WAIT + DUE_RETRY }]);
   });
 
   it("moves its mark to the wait, and asks the host to call then, when the mark is run early", async () => {
