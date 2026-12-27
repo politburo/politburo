@@ -1,12 +1,34 @@
 import { type Caller, type Identity, type PersonStanding, Secret } from "@politburo/core";
-import type { DirectoryPerson } from "../directory-object/directory-object.ts";
+import type { DirectoryPerson, DirectoryWorkspace } from "../directory-object/directory-object.ts";
 import { afterThrow } from "../object-call/object-call.ts";
 import type { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 
-/** What identity asks the directory: the person it holds under an id, or absent. */
+/**
+ * What identity asks the directory: the person it holds under an id and the
+ * workspace it noted under a name, and what it tells it: that a call that may
+ * bind a role is about to reach a workspace.
+ */
 export interface PeopleDirectory {
   person(id: string): Promise<DirectoryPerson | undefined>;
+  workspace(name: string): Promise<DirectoryWorkspace | undefined>;
+  noteWorkspace(name: string): Promise<void>;
+}
+
+/**
+ * The routes on which the deployment owner's call waits on the directory,
+ * and on which identity notes the workspace before the core is called (#420
+ * part 3b): a person comes to hold a role in a topology only through one of
+ * them, so a workspace noted before each is one removal can find. Every other
+ * route of the owner's, and every session's, never reaches the directory.
+ */
+export const NOTED_ROUTES: ReadonlySet<string> = new Set(["apply_topology", "bind_role", "unbind_role"]);
+
+const ROUTE = /^\/v1\/(?<operation>[a-z_]+)$/;
+
+/** The route a request to the workspace's object names, as the core reads it, or absent for none. */
+export function routeOf(request: Request): string | undefined {
+  return ROUTE.exec(new URL(request.url).pathname)?.groups?.operation;
 }
 
 /**
@@ -27,11 +49,14 @@ export class DirectoryUnavailable extends Error {
   }
 }
 
-// Until makers are recorded, every workspace is the deployment owner's (the
-// owners' ruling on PR #409): the owner starts a topology anywhere and makes
-// workspaces, and a person does neither.
+// The owner makes workspaces, and a person does not until `person add` says
+// what they may. Who starts a topology in a workspace is its maker's, which
+// the directory holds; the owner's standing off the routes that read it, and
+// a person's, are fixed.
 const OWNER_STANDING: PersonStanding = { startsTopology: "yes", makesWorkspaces: "yes" };
+const OWNER_UNKNOWN: PersonStanding = { startsTopology: "unknown", makesWorkspaces: "yes" };
 const PERSON_STANDING: PersonStanding = { startsTopology: "no", makesWorkspaces: "no" };
+const PERSON_MAKER: PersonStanding = { startsTopology: "yes", makesWorkspaces: "no" };
 
 // The scheme in any case, then the token, as the owner's is read.
 const PERSON = /^person +(?<token>\S+)$/i;
@@ -55,9 +80,38 @@ const NOBODY: Caller = { kind: "none" };
  * earlier generation or of a person removed, and every person token where
  * the deployment has no directory, as before there was one.
  *
- * Every person comes with a standing. Only a person token's request reaches
- * the directory, so no session and none of the owner's calls wait on it;
- * while it cannot answer, `identify` throws {@link DirectoryUnavailable}.
+ * Every person comes with a standing. A person token's request reaches the
+ * directory, and so does the owner's on the {@link NOTED_ROUTES} alone, so no
+ * session and no other call of the owner's waits on it. There the owner may
+ * start a topology when the workspace's maker is the owner, whom an absent
+ * note or maker means, or a person removed or never held, since the right
+ * then passes to the owner (the owners' ruling on PR #409); a person may
+ * when they are its maker. While the directory cannot answer, an owner's
+ * apply is told the standing is `unknown`, which the core refuses as a wait
+ * only where the owner holds no owner's role in the topology, so an owner
+ * applies again to a topology that exists; an owner's bind or unbind, and
+ * every person token's request, throw {@link DirectoryUnavailable}, so no
+ * role is bound or unbound in a workspace the directory has not noted.
+ *
+ * Once a caller is known to be the owner or a person the directory holds, a
+ * call on one of the {@link NOTED_ROUTES} notes the workspace before identity
+ * answers, and so before the core decides, so a note cannot be lost after
+ * the answer, while a note left by a call the core then refuses costs one
+ * look at removal (the lead's ruling on PR #439). It is written whether or
+ * not the workspace was opened before: a bind that waits while the
+ * workspace's first apply is answered would otherwise reach a topology with
+ * no note. A caller identity answers as nobody causes no note: one with no
+ * credential, a session's token or a token nobody signed never reaches the
+ * directory, and a token of a person removed, or of an earlier generation,
+ * reaches it only for the read that finds them not held. The
+ * note follows the rules of every question to the directory: a reset is
+ * asked once more, one it cannot write throws {@link DirectoryUnavailable},
+ * and any other error is a fault. The owner's apply alone goes on without
+ * its note, told through `noteMissed`: the most it can bind is the
+ * deployment's owner, by a topology's first apply where the directory
+ * answered the standing a moment before, and the owner is no person a
+ * removal looks for. A person's first apply binds the person, so a person's
+ * call waits for its note.
  */
 export class DeploymentIdentity implements Identity {
   readonly #owner: OwnerIdentity;
@@ -65,6 +119,8 @@ export class DeploymentIdentity implements Identity {
   readonly #deploymentSecret: Secret<string> | undefined;
   readonly #directory: (() => PeopleDirectory) | undefined;
   readonly #askingAgain: (first: unknown) => void;
+  readonly #noteMissed: (error: unknown) => void;
+  readonly #workspace: string;
 
   constructor(given: {
     readonly owner: OwnerIdentity;
@@ -79,17 +135,28 @@ export class DeploymentIdentity implements Identity {
      * calls. Identity logs nothing itself; the workspace's object logs it.
      */
     readonly askingAgain: (first: unknown) => void;
+    /** Told why an owner's apply goes on without its note, which the next noted call writes. */
+    readonly noteMissed: (error: unknown) => void;
+    /** The workspace whose object asks, by the name the directory notes it under. */
+    readonly workspace: string;
   }) {
     this.#owner = given.owner;
     this.#ownerPersonId = given.ownerPersonId;
     this.#deploymentSecret = given.deploymentSecret;
     this.#directory = given.directory;
     this.#askingAgain = given.askingAgain;
+    this.#noteMissed = given.noteMissed;
+    this.#workspace = given.workspace;
   }
 
   async identify(request: Request): Promise<Caller> {
+    const route = routeOf(request);
     const owner = await this.#owner.identify(request);
-    if (owner.kind === "person") return { kind: "person", id: owner.id, standing: OWNER_STANDING };
+    if (owner.kind === "person") {
+      const standing = await this.#ownerStanding(route);
+      await this.#note(route, "owner");
+      return { kind: "person", id: owner.id, standing };
+    }
     const presented = PERSON.exec(request.headers.get("authorization") ?? "")?.groups?.token;
     const directory = this.#directory;
     if (presented === undefined || directory === undefined) return NOBODY;
@@ -99,24 +166,73 @@ export class DeploymentIdentity implements Identity {
     }
     const subject = await (await PersonTokenKey.derive(secret)).verify(new Secret(presented));
     if (subject === undefined || subject.person === this.#ownerPersonId) return NOBODY;
-    const held = await heldBy({ directory, askingAgain: this.#askingAgain }, subject.person);
+    const held = await this.#ask((asked) => asked.person(subject.person));
     if (held === undefined || held.removed || held.generation !== subject.generation) return NOBODY;
-    return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+    await this.#note(route, "person");
+    if (route !== "apply_topology") return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+    const made = await this.#ask((asked) => asked.workspace(this.#workspace));
+    return {
+      kind: "person",
+      id: subject.person,
+      standing: made?.maker === subject.person ? PERSON_MAKER : PERSON_STANDING,
+    };
+  }
+
+  // The owner's standing: asked of the directory on the noted routes alone,
+  // and without one, as before there was one.
+  async #ownerStanding(route: string | undefined): Promise<PersonStanding> {
+    if (this.#directory === undefined || route === undefined || !NOTED_ROUTES.has(route)) return OWNER_STANDING;
+    try {
+      const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
+      if (maker === undefined) return OWNER_STANDING;
+      const held = await this.#ask((asked) => asked.person(maker));
+      return held === undefined || held.removed ? OWNER_STANDING : { ...OWNER_STANDING, startsTopology: "no" };
+    } catch (error) {
+      if (error instanceof DirectoryUnavailable && route === "apply_topology") return OWNER_UNKNOWN;
+      throw error;
+    }
+  }
+
+  // Notes the workspace before the core is called, on the noted routes alone
+  // and where the deployment has a directory. Only the owner's apply goes on
+  // when the note cannot be written.
+  async #note(route: string | undefined, caller: "owner" | "person"): Promise<void> {
+    if (this.#directory === undefined || route === undefined || !NOTED_ROUTES.has(route)) return;
+    try {
+      await this.#ask((asked) => asked.noteWorkspace(this.#workspace));
+    } catch (error) {
+      if (!(error instanceof DirectoryUnavailable && caller === "owner" && route === "apply_topology")) throw error;
+      this.#noteMissed(error);
+    }
+  }
+
+  #ask<T>(question: (directory: PeopleDirectory) => Promise<T>): Promise<T> {
+    const directory = this.#directory;
+    if (directory === undefined) throw new Error("Identity asks the directory only where the deployment has one");
+    return askDirectory({ directory, askingAgain: this.#askingAgain }, question);
   }
 }
 
-async function heldBy(
-  given: { readonly directory: () => PeopleDirectory; readonly askingAgain: (first: unknown) => void },
-  id: string,
-): Promise<DirectoryPerson | undefined> {
+/**
+ * Asks the directory a question by the rules of {@link DirectoryUnavailable}:
+ * an error the platform marks `retryable`, and not `overloaded`, is told to
+ * `askingAgain` and asked once more of a new stub; a marked error that is
+ * left throws `DirectoryUnavailable`, and any other is thrown as it is, a
+ * fault. Identity's questions and the workspace's object's opened mark both
+ * go this way, so the directory's errors read alike wherever they are met.
+ */
+export async function askDirectory<D, T>(
+  given: { readonly directory: () => D; readonly askingAgain: (first: unknown) => void },
+  question: (directory: D) => Promise<T>,
+): Promise<T> {
   const { directory, askingAgain } = given;
   try {
-    return await directory().person(id);
+    return await question(directory());
   } catch (first) {
     if (afterThrow(first) === "answer") throw unavailableOr(first);
     askingAgain(first);
     try {
-      return await directory().person(id);
+      return await question(directory());
     } catch (second) {
       throw unavailableOr(second);
     }

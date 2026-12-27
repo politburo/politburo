@@ -72,9 +72,11 @@ export function isPersonId(id: string): boolean {
  * do. The answer is the host's at the time it is asked: asking twice about
  * one request gives the same answer unless the host changed in between, and a
  * sign-in the host revokes or reassigns counts from the next request it
- * identifies. The core asks once per request and keeps nothing. It throws only
- * when the host cannot check at all, such as when a key it needs cannot be
- * fetched.
+ * identifies. The core asks once per request and keeps nothing. It throws
+ * when the host cannot check, such as when a key it needs cannot be fetched,
+ * and may throw when a host that records something about a caller it has
+ * checked, before the core decides, cannot record it; each host's identity
+ * says when. Either way the core stores nothing.
  */
 export interface Identity {
   identify(request: Request): Promise<Caller>;

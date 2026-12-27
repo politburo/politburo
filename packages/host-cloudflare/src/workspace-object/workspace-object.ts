@@ -14,7 +14,12 @@ import {
   type TellPeople,
   unavailableRunner,
 } from "@politburo/core";
-import { DeploymentIdentity, DirectoryUnavailable } from "../deployment-identity/deployment-identity.ts";
+import {
+  askDirectory,
+  DeploymentIdentity,
+  DirectoryUnavailable,
+  routeOf,
+} from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
@@ -83,30 +88,47 @@ export class WorkspaceObject extends DurableObject {
    * A throw is a fault. It is logged here, where it was met, and answered
    * 500 with a fixed body, so no detail of it leaves the object. The one
    * throw that is no fault of the call is the directory's not answering a
-   * person token's request, after it was asked once more where the platform
+   * person's request, after it was asked once more where the platform
    * allows: logged as a notice, as the Worker logs a reset of this object,
    * it is answered 503 `host_unavailable`, so the person asks again.
    *
    * A workspace never opened is opened only by the owner, read without the
    * directory, so no person token reaches the directory for a workspace that
    * is not there.
+   *
+   * Identity notes the workspace in the directory before the core is
+   * called, on the routes through which a person comes to hold a role
+   * (#420 part 3b), and only once it knows the caller. This object marks the
+   * workspace opened after an apply answered 200, the fact a stranger will
+   * be answered by, since only such an apply says a topology is there. The
+   * mark follows the directory's rules for a reset, but takes back no answer
+   * the core gave: one the directory cannot write now is logged as a notice,
+   * and any other error as a fault, and the next apply answered 200 writes
+   * it. A workspace applied to before this change reads as not opened until
+   * then.
    */
   override async fetch(request: Request): Promise<Response> {
     try {
       const host = this.#hostFor(this.#workspace());
       // Read first, so a bad value from the Worker faults before any work.
       const spent = waitSpent(request.headers);
-      if (!(await this.#opened()) && (await this.#owner().identify(request)).kind !== "person") {
+      const opened = await this.#opened();
+      if (!opened && (await this.#owner().identify(request)).kind !== "person") {
         return routeUnknown();
       }
       await openWorkspace(this.storage, { at: callContext().now });
-      return await holdReceive({
+      const route = routeOf(request);
+      const response = await holdReceive({
         ask: await askFor(request, host),
         holds: this.holds,
         limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
         spent,
         signal: request.signal,
       });
+      if (route === "apply_topology" && response.status === 200) {
+        await this.#markOpened(this.#workspace());
+      }
+      return response;
     } catch (error) {
       if (!(error instanceof DirectoryUnavailable)) {
         logFault("the workspace object", error);
@@ -114,7 +136,7 @@ export class WorkspaceObject extends DurableObject {
       }
       logNotice({
         where: "the workspace object",
-        what: "the deployment's directory could not answer a person token's request",
+        what: "the deployment's directory could not answer a person's request",
         error,
         ending: "points_to_readme",
       });
@@ -195,6 +217,47 @@ export class WorkspaceObject extends DurableObject {
     return tables.length > 0;
   }
 
+  // Marks the workspace opened in the directory, where the deployment has
+  // one, once an apply there was answered 200, asking once more after a
+  // reset as identity does. A mark it cannot write now is logged, a notice
+  // when the directory could not answer and a fault otherwise, and the
+  // core's answer stands: the next apply answered 200 writes it.
+  async #markOpened(workspace: WorkspaceId): Promise<void> {
+    const { DIRECTORY } = this.env;
+    if (DIRECTORY === undefined) return;
+    try {
+      await askDirectory(
+        {
+          directory: () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+          askingAgain: (first) => this.#askingAgain(first),
+        },
+        (directory) => directory.noteOpened(workspace),
+      );
+    } catch (error) {
+      if (!(error instanceof DirectoryUnavailable)) {
+        // Named apart from a call answered 500: this apply was answered 200.
+        logFault("the workspace object's opened mark, after an apply answered 200", error);
+        return;
+      }
+      logNotice({
+        where: "the workspace object",
+        what: "the deployment's directory could not mark this workspace opened; the next apply answered 200 marks it",
+        error,
+        ending: "plain",
+      });
+    }
+  }
+
+  // Told before the directory is asked once more, from identity or the mark.
+  #askingAgain(first: unknown): void {
+    logNotice({
+      where: "the workspace object",
+      what: "the deployment's directory was cut off during a person's request; asking it once more",
+      error: first,
+      ending: "plain",
+    });
+  }
+
   #owner(): OwnerIdentity {
     const { OWNER_TOKEN, OWNER_PERSON_ID } = this.env;
     return new OwnerIdentity({ token: secretOf(OWNER_TOKEN), personId: OWNER_PERSON_ID });
@@ -215,13 +278,15 @@ export class WorkspaceObject extends DurableObject {
         ownerPersonId: this.env.OWNER_PERSON_ID,
         deploymentSecret: secretOf(DEPLOYMENT_SECRET),
         directory: DIRECTORY === undefined ? undefined : () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
-        askingAgain: (first) =>
+        askingAgain: (first) => this.#askingAgain(first),
+        noteMissed: (error) =>
           logNotice({
             where: "the workspace object",
-            what: "the deployment's directory was cut off during a person token's request; asking it once more",
-            error: first,
+            what: "the deployment's directory could not note this workspace before an owner's apply; the next apply, bind or unbind notes it",
+            error,
             ending: "plain",
           }),
+        workspace,
       }),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(DEPLOYMENT_SECRET) }),
       runner: unavailableRunner,

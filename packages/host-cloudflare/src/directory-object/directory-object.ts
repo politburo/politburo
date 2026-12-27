@@ -9,6 +9,22 @@ export const DIRECTORY_NAME = "deployment";
 /** A person the directory holds, as identity reads them: their generation, and whether they were removed. */
 export type DirectoryPerson = { readonly generation: number; readonly removed: boolean };
 
+/**
+ * A workspace the directory has noted: who made it, where that is someone
+ * other than the deployment's owner, and whether a topology was applied
+ * there. An absent maker means the owner, the only one who can make a
+ * workspace until the step with who may make a workspace, and so the maker of
+ * every workspace made before the note existed (the owners' ruling on PR
+ * #409). `opened` is set only once an apply there was answered 200: identity
+ * writes the note before an apply, bind or unbind by the owner or a person
+ * the directory holds reaches the core, so a refused call can leave one, and
+ * only the mark says a topology is there (the lead's ruling on PR #439).
+ * `opened` false says only that no apply is known to have been answered 200
+ * there: a workspace applied to before the mark existed, or whose mark could
+ * not be written, reads false until its next apply answered 200.
+ */
+export type DirectoryWorkspace = { readonly maker?: string; readonly opened: boolean };
+
 /** A person just added: the id the directory made, and the generation their first token names. */
 export type AddedPerson = { readonly id: string; readonly generation: number };
 
@@ -23,6 +39,16 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
       generation INTEGER NOT NULL CHECK (generation >= 1),
       removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
       workspaces INTEGER NOT NULL CHECK (workspaces >= 0)
+    ) STRICT`,
+  ],
+  // The note of each workspace a role may be bound in (#420 part 3b), written
+  // before the owner's or a held person's apply, bind or unbind reaches the
+  // core, so removal can find every workspace it must look in.
+  [
+    `CREATE TABLE workspaces (
+      name TEXT PRIMARY KEY,
+      maker TEXT CHECK (maker IS NULL OR length(maker) > 0),
+      opened INTEGER NOT NULL DEFAULT 0 CHECK (opened IN (0, 1))
     ) STRICT`,
   ],
 ];
@@ -62,6 +88,39 @@ export class DirectoryObject extends DurableObject {
       const [row] = await tx.query("SELECT generation, removed FROM people WHERE id = ?", [id]);
       return row === undefined ? undefined : personOf(row);
     });
+  }
+
+  /** The workspace the directory noted under `name`, or absent for one it never noted. */
+  async workspace(name: string): Promise<DirectoryWorkspace | undefined> {
+    return this.#open(async (tx) => {
+      const [row] = await tx.query("SELECT maker, opened FROM workspaces WHERE name = ?", [name]);
+      return row === undefined ? undefined : workspaceOf(row);
+    });
+  }
+
+  /**
+   * Notes the workspace `name`, made by the deployment's owner, unless it is
+   * noted already, whose maker it keeps: who made a workspace is a fact, and
+   * a second note changes nothing. Safe to call again, which is how a note
+   * an owner's apply could not write is written by the next call that notes.
+   */
+  async noteWorkspace(name: string): Promise<void> {
+    checkWorkspaceName(name);
+    await this.#open((tx) => tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]));
+  }
+
+  /**
+   * Marks the workspace `name` opened, noting it first where it is not noted,
+   * as {@link noteWorkspace} would: called only once an apply there was
+   * answered 200, so the mark says a topology is there. Safe to call again.
+   */
+  async noteOpened(name: string): Promise<void> {
+    checkWorkspaceName(name);
+    await this.#open((tx) =>
+      tx.exec("INSERT INTO workspaces (name, opened) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET opened = 1", [
+        name,
+      ]),
+    );
   }
 
   /**
@@ -125,4 +184,24 @@ function personOf(row: StorageRow): DirectoryPerson {
   if (removed !== 0 && removed !== 1)
     throw new Error("A person's row in the directory holds a removal that is not one");
   return { generation, removed: removed === 1 };
+}
+
+function workspaceOf(row: StorageRow): DirectoryWorkspace {
+  const { maker, opened } = row;
+  if (opened !== 0 && opened !== 1) {
+    throw new Error("A workspace's row in the directory holds an opened mark that is not one");
+  }
+  if (maker === null) return { opened: opened === 1 };
+  if (typeof maker !== "string" || maker.length === 0) {
+    throw new Error("A workspace's row in the directory holds a maker that is not one");
+  }
+  return { maker, opened: opened === 1 };
+}
+
+// SQLite would keep a name that is not well formed as U+FFFD, and so note
+// another workspace than the one named.
+function checkWorkspaceName(name: string): void {
+  if (name.length === 0 || !name.isWellFormed()) {
+    throw new Error("A workspace is noted only under a name that is not empty and is well formed");
+  }
 }
