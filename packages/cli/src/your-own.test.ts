@@ -69,10 +69,16 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
  * Nothing here catches a line the source and the page agree on and the pinned
  * version prints otherwise, since the test runs the source: an entry missing
  * from this list passes. A change to a line the page shows is checked by hand
- * against the pinned tag's source, as `git diff cli-v0.19.0..HEAD --
+ * against the pinned tag's source, as `git diff cli-v0.20.0..HEAD --
  * packages/cli/src` shows it.
  */
-const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [];
+const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [
+  {
+    source: / {2}(no deliveries|\d+ deliver(y|ies)) sent in the last day(?= {2})/g,
+    pinned: "",
+    why: "#453 added the owner's count of a day's deliveries to each row of `positions --as-person` after 0.20.0 was tagged",
+  },
+];
 
 type Block = { readonly lang: string; readonly text: string; readonly line: number };
 
