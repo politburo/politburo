@@ -183,8 +183,8 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
 /**
  * `person add` as a shell runs it again to show the same token: the name the
  * directory keeps and the command id, which together give back that person,
- * with the workspace and, where the run was given one, the server, so the
- * owner's shell cannot send it elsewhere. Each value is one shell word, and
+ * with the workspace. The command keeps an explicit `--url` or
+ * goes where POLITBURO_URL points at the next run. Each value is one shell word, and
  * prints as it is, since a name the core accepts holds no character that
  * `visibleLine` escapes.
  */
