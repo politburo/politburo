@@ -178,6 +178,8 @@ const VALUES = [
   "refuseTransactionControl",
   "removalAnswer",
   "removePersonRequest",
+  "renewPersonRequest",
+  "renewedPersonAnswer",
   "reportIn",
   "reportInRequest",
   "reportedInAnswer",

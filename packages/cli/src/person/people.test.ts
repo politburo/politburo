@@ -9,6 +9,7 @@ import {
   previewRemovalRequest,
   type RemovalAnswer,
   removePersonRequest,
+  renewPersonRequest,
 } from "@politburo/core";
 import {
   type Interception,
@@ -24,9 +25,10 @@ import { run } from "../run/run.ts";
 import { visibleLine } from "../visible/visible.ts";
 import { PEOPLE_SENTENCES } from "./people.ts";
 
-// `person add` and `person list` against the deployment's own routes, which
-// the loopback server does not serve: each test's interception answers
-// `/d/v1/add_person` and `/d/v1/list_people` as the host's route does, from
+// `person add`, `person list` and `person renew` against the deployment's own
+// routes, which the loopback server does not serve: each test's interception
+// answers `/d/v1/add_person`, `/d/v1/list_people` and `/d/v1/renew_person` as
+// the host's route does, from
 // a directory of its own, so the CLI's side of the wire is what is tested.
 // The host's own tests cover the route behind it.
 
@@ -35,8 +37,9 @@ const OWNER_TOKEN = "deployment-owner-token-for-tests-only-4e1a9c";
 const GUEST_TOKEN =
   "pbp1.p-00000000-0000-4000-8000-000000000001.1.6b1f0e4c2a9d8e7f3c5b1a0d9e8f7c6b5a4d3e2f1c0b9a8d7e6f5c4b3a2d1e0f";
 
-// Every byte written but `person add`'s standard output, which holds the
-// token on purpose, and every token, for the search at the end.
+// Every byte written but the standard output of `person add` and `person
+// renew`, which holds the token on purpose, and every token, for the search
+// at the end.
 const written: string[] = [];
 const secrets = new Set<string>([OWNER_TOKEN, GUEST_TOKEN]);
 
@@ -71,7 +74,7 @@ async function cli(
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
-  const searched = !(argv[0] === "person" && argv[1] === "add");
+  const searched = !(argv[0] === "person" && (argv[1] === "add" || argv[1] === "renew"));
   const io: Io = {
     argv,
     env: {
@@ -122,8 +125,13 @@ async function cli(
  */
 function directory(): {
   readonly people: Map<string, { readonly person: string; readonly name: string; readonly token: string }>;
+  readonly renewals: Map<string, { readonly person: string; readonly name: string; readonly token: string }>;
+  readonly removed: Set<string>;
 } {
   const people = new Map<string, { readonly person: string; readonly name: string; readonly token: string }>();
+  const renewals = new Map<string, { readonly person: string; readonly name: string; readonly token: string }>();
+  const generations = new Map<string, number>();
+  const removed = new Set<string>();
   interceptions.push((seen) => {
     if (!seen.path.startsWith("/d/v1/")) return undefined;
     if (seen.headers.authorization !== `Owner ${OWNER_TOKEN}`) return answer(404, { error: { code: "route_unknown" } });
@@ -131,6 +139,19 @@ function directory(): {
       const request = addPersonRequest.parse(JSON.parse(seen.body));
       const made = people.get(request.commandId) ?? personNumbered(people.size + 1, request.name);
       people.set(request.commandId, made);
+      return answer(200, { result: made });
+    }
+    if (seen.path === "/d/v1/renew_person") {
+      const request = renewPersonRequest.parse(JSON.parse(seen.body));
+      const earlier = renewals.get(request.commandId);
+      if (earlier !== undefined) return answer(200, { result: earlier });
+      const held = [...people.values()].find(({ person }) => person === request.person);
+      if (held === undefined) return answer(404, { error: { code: "person_unknown" } });
+      if (removed.has(held.person)) return answer(409, { error: { code: "person_removed" } });
+      const generation = (generations.get(held.person) ?? 1) + 1;
+      generations.set(held.person, generation);
+      const made = { ...held, token: tokenOf(held.person, generation) };
+      renewals.set(request.commandId, made);
       return answer(200, { result: made });
     }
     if (seen.path === "/d/v1/list_people") {
@@ -144,7 +165,7 @@ function directory(): {
     }
     return answer(404, { error: { code: "route_unknown" } });
   });
-  return { people };
+  return { people, renewals, removed };
 }
 
 function personNumbered(
@@ -152,9 +173,15 @@ function personNumbered(
   name: string,
 ): { readonly person: string; readonly name: string; readonly token: string } {
   const person = `p-00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-  const token = `pbp1.${person}.1.${n.toString(16).padStart(2, "0").repeat(32)}`;
+  return { person, name, token: tokenOf(person, 1) };
+}
+
+/** A token as the host signs one, made up here from the person and the generation, and kept for the search at the end. */
+function tokenOf(person: string, generation: number): string {
+  const n = Number.parseInt(person.slice(-12), 10);
+  const token = `pbp1.${person}.${generation}.${(n * 16 + generation).toString(16).padStart(4, "0").repeat(16)}`;
   secrets.add(token);
-  return { person, name, token };
+  return token;
 }
 
 function answer(status: number, body: unknown): Interception {
@@ -803,17 +830,193 @@ describe("person remove", () => {
   });
 });
 
+describe("person renew", () => {
+  it("prints the person's new token once, on standard output alone, and says every earlier one now reads as nobody", async () => {
+    const { people } = directory();
+    await cli(["person", "add", "Bea"]);
+    const bea = [...people.values()][0];
+    if (bea === undefined) throw new Error("Bea was not added");
+
+    const ran = await cli(["person", "renew", bea.person]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const token = tokenOf(bea.person, 2);
+    expect(ran.stdout.split(token).length).toBe(2);
+    expect(ran.stdout).not.toContain(bea.token);
+    expect(ran.stdout).toBe(
+      [
+        `Renewed the token of Bea, person ${bea.person}. Every token of theirs from before now reads as nobody.`,
+        "",
+        `Their new token. Nothing keeps it: only politburo person renew --command-id command-${ids} ${bea.person} shows it again:`,
+        token,
+        "",
+        "Hand Bea the new token, by a way only they read, with where to use it, as before:",
+        `  POLITBURO_URL=${server.url}`,
+        "  POLITBURO_WORKSPACE=acme",
+        "  POLITBURO_OWNER_TOKEN=<the token above>",
+        "",
+        "Their roles, mail and workspaces are as they were: only the token changed.",
+        "",
+      ].join("\n"),
+    );
+    expect(deploymentCalls("renew_person").map((seen) => JSON.parse(seen.body))).toEqual([
+      { person: bea.person, commandId: `command-${ids}` },
+    ]);
+  });
+
+  it("gives the token the first call made after its answer was lost, and renews once, since the retry carries the same command id", async () => {
+    const { people, renewals } = directory();
+    await cli(["person", "add", "Bea"]);
+    const bea = [...people.values()][0];
+    if (bea === undefined) throw new Error("Bea was not added");
+    let lost = false;
+    interceptions.unshift((seen) => {
+      if (seen.path !== "/d/v1/renew_person" || lost) return undefined;
+      lost = true;
+      const request = renewPersonRequest.parse(JSON.parse(seen.body));
+      renewals.set(request.commandId, { ...bea, token: tokenOf(bea.person, 2) });
+      return { kind: "drop" };
+    });
+
+    const ran = await cli(["person", "renew", bea.person]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    const calls = deploymentCalls("renew_person");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.body).toBe(calls[0]?.body);
+    expect(ran.stdout).toContain(`\n${tokenOf(bea.person, 2)}\n`);
+  });
+
+  it("prints the same token run again with the same --command-id, and renews again without one", async () => {
+    const { people } = directory();
+    await cli(["person", "add", "Bea"]);
+    const bea = [...people.values()][0];
+    if (bea === undefined) throw new Error("Bea was not added");
+
+    const first = await cli(["person", "renew", bea.person, "--command-id", "renew-bea"]);
+    const again = await cli(["person", "renew", bea.person, "--command-id", "renew-bea"]);
+    const other = await cli(["person", "renew", bea.person]);
+
+    expect([first.exit, again.exit, other.exit]).toEqual([EXIT.ok, EXIT.ok, EXIT.ok]);
+    expect(again.stdout).toBe(first.stdout);
+    expect(first.stdout).toContain(tokenOf(bea.person, 2));
+    expect(other.stdout).toContain(tokenOf(bea.person, 3));
+  });
+
+  it("quotes a --url that a shell would cut, in each line it prints to run", async () => {
+    const url = `${server.url}/p;a=1`;
+    const person = personNumbered(9, "Bea").person;
+    interceptions.push((seen) =>
+      seen.path === "/p;a=1/d/v1/renew_person"
+        ? answer(200, { result: { ...personNumbered(9, "Bea"), token: tokenOf(person, 2) } })
+        : undefined,
+    );
+
+    const ran = await cli(["person", "renew", person, "--url", url, "--command-id", "renew-bea"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    const again = shellWords(/only (.+) shows it again:/.exec(ran.stdout)?.[1] ?? "");
+    expect(again.slice(-6)).toEqual(["renew", "--command-id", "renew-bea", "--url", url, person]);
+    const assignment = ran.stdout.split("\n").find((line) => line.trim().startsWith("POLITBURO_URL=")) ?? "";
+    expect(shellWords(assignment.trim())).toEqual([`POLITBURO_URL=${url}`]);
+  });
+
+  it("renews a person by their id whatever name the directory keeps, and escapes that name where it prints it", async () => {
+    // A name kept before the rule on names changed, or one a terminal would act on, is the directory's to give back.
+    const person = personNumbered(9, "Bea").person;
+    interceptions.push((seen) =>
+      seen.path === "/d/v1/renew_person"
+        ? answer(200, { result: { person, name: "Bea\u202e", token: tokenOf(person, 2) } })
+        : undefined,
+    );
+
+    const ran = await cli(["person", "renew", person]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).not.toContain("\u202e");
+    expect(ran.stdout).toContain(`Renewed the token of Bea\\u202e, person ${person}.`);
+    expect(ran.stdout).toContain(`\n${tokenOf(person, 2)}\n`);
+  });
+
+  it("says why it renewed nothing for a person removed, one the directory does not hold, and a command id used for another", async () => {
+    const { people, removed } = directory();
+    await cli(["person", "add", "Bea"]);
+    await cli(["person", "add", "Cy"]);
+    const [bea, cy] = [...people.values()];
+    if (bea === undefined || cy === undefined) throw new Error("Bea and Cy were not added");
+    interceptions.unshift((seen) => {
+      if (seen.path !== "/d/v1/renew_person") return undefined;
+      const request = renewPersonRequest.parse(JSON.parse(seen.body));
+      return request.commandId === "used" ? answer(409, { error: { code: "command_id_reused" } }) : undefined;
+    });
+    removed.add(bea.person);
+
+    const ofRemoved = await cli(["person", "renew", bea.person]);
+    const unknown = await cli(["person", "renew", "p-00000000-0000-4000-8000-00000000dead"]);
+    const reused = await cli(["person", "renew", cy.person, "--command-id", "used"]);
+
+    for (const [ran, code] of [
+      [ofRemoved, "person_removed"],
+      [unknown, "person_unknown"],
+      [reused, "command_id_reused"],
+    ] as const) {
+      expect({ code, exit: ran.exit, stdout: ran.stdout, stderr: ran.stderr }).toEqual({
+        code,
+        exit: EXIT.refused,
+        stdout: "",
+        stderr: `politburo: refused: ${code}\n${PEOPLE_SENTENCES[code]}\n`,
+      });
+    }
+  });
+
+  it("refuses an id that is not a person's before any call, without repeating it", async () => {
+    directory();
+
+    const ran = await cli(["person", "renew", GUEST_TOKEN]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
+    expect(ran.stderr).toContain("A person's id is p- and a UUID");
+    expect(ran.stderr).not.toContain(GUEST_TOKEN.slice(5, 20));
+    expect(deploymentCalls("renew_person")).toHaveLength(0);
+  });
+
+  it("says, when the token could not be written, how to see it again, and never prints it elsewhere", async () => {
+    const { people } = directory();
+    await cli(["person", "add", "Bea"]);
+    const bea = [...people.values()][0];
+    if (bea === undefined) throw new Error("Bea was not added");
+
+    const ran = await cli(["person", "renew", bea.person], { stdoutClosed: true });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toBe(
+      `politburo: the token of person ${bea.person} was renewed, but the new one could not be written to standard output (EPIPE). Run politburo person renew --command-id command-${ids} ${bea.person} to see it.\n`,
+    );
+  });
+
+  it("says that only the deployment's owner reaches its people when the server answers a guest's token so", async () => {
+    directory();
+
+    const ran = await cli(["person", "renew", "p-00000000-0000-4000-8000-000000000001"], {
+      env: { POLITBURO_OWNER_TOKEN: GUEST_TOKEN },
+    });
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+    expect(ran.stderr).toBe(`politburo: refused: route_unknown\n${PEOPLE_SENTENCES.route_unknown}\n`);
+  });
+});
+
 describe("person", () => {
-  it("names what it does when given none of add, list and remove, without repeating what it was given", async () => {
+  it("names what it does when given none of add, list, renew and remove, without repeating what it was given", async () => {
     const ran = await cli(["person", "pasted-secret-by-mistake"]);
     expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stderr).toContain("person add <name>, person list, or person remove <person>");
+    expect(ran.stderr).toContain("person add <name>, person list, person renew <person>, or person remove <person>");
     expect(ran.stderr).not.toContain("pasted-secret-by-mistake");
   });
 });
 
 // The search covers every byte every test above wrote to either stream, but
-// what person add printed to standard output on purpose, the token it hands
+// what person add and person renew printed to standard output on purpose, the token it hands
 // over, which the tests above check is there once and only there. Every token
 // the directory signed is in it, with the owner's and a guest's, and so is
 // every run of 16 hex digits of their codes.

@@ -10,7 +10,13 @@ import type { ReassignReason } from "../role-bindings/role-bindings.ts";
 // read one schema, as they do the core's own operations'.
 
 /** The deployment's own operations, which a host serves at `/d/v1/<operation>`. */
-export const DEPLOYMENT_OPERATIONS = ["add_person", "list_people", "preview_removal", "remove_person"] as const;
+export const DEPLOYMENT_OPERATIONS = [
+  "add_person",
+  "list_people",
+  "preview_removal",
+  "remove_person",
+  "renew_person",
+] as const;
 
 /** One of {@link DEPLOYMENT_OPERATIONS}. */
 export type DeploymentOperationName = (typeof DEPLOYMENT_OPERATIONS)[number];
@@ -65,6 +71,18 @@ export const addPersonRequest: z.ZodType<AddPersonRequest> = z.strictObject({
   commandId: z.string().refine((text) => commandId(text).ok),
 });
 
+export type RenewPersonRequest = { readonly person: string; readonly commandId: string };
+
+/**
+ * `renew_person`'s request (#462 part 3): the person whose token to renew,
+ * and the command's id, which makes a retry give back the token the first
+ * call made rather than renew a second time.
+ */
+export const renewPersonRequest: z.ZodType<RenewPersonRequest> = z.strictObject({
+  person: personIdText,
+  commandId: z.string().refine((text) => commandId(text).ok),
+});
+
 export type ListPeopleRequest = Readonly<Record<string, never>>;
 
 /** `list_people`'s request, which names nothing. */
@@ -82,6 +100,12 @@ export const addedPersonAnswer: z.ZodType<AddedPersonAnswer> = z.object({
   name: z.string(),
   token: personTokenText,
 });
+
+/**
+ * `renew_person`'s answer, of the same shape as `add_person`'s: the person,
+ * the name the directory keeps, and their new token, which nothing keeps.
+ */
+export const renewedPersonAnswer: z.ZodType<AddedPersonAnswer> = addedPersonAnswer;
 
 export type ListedPersonAnswer = { readonly person: string; readonly name: string; readonly removed: boolean };
 

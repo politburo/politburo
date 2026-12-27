@@ -513,6 +513,16 @@ const PERSON_SECTIONS: readonly Section[] = [
             remove them only if it says yes. Their token stops at once.
             The owner token comes from POLITBURO_OWNER_TOKEN alone. Run
             again, it finishes a removal cut off, moving nothing twice.
+  person renew <person>
+            Print a new token for a person, as the deployment's owner,
+            once: every token of theirs from before then reads as
+            nobody, and their roles, mail and workspaces stay. Refused
+            for a person who was removed.
+              --workspace <name>   As for person add.
+              --command-id <id>    Run again with the same id, it renews
+                                   nothing more and prints their current
+                                   token. Default: a new id, which renews
+                                   again.
 `,
   },
   {

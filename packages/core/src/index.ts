@@ -74,6 +74,9 @@ export {
   removePersonRequest,
   type TakeOverAnswer,
   type WorkspaceTakeOversAnswer,
+  type RenewPersonRequest,
+  renewedPersonAnswer,
+  renewPersonRequest,
   type WorkspaceUsageAnswer,
 } from "./deployment-people/deployment-people.ts";
 export {

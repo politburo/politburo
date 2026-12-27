@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
+  isPersonName,
   listedPeopleAnswer,
   PERSON_NAME_MAX_LENGTH,
   REQUEST_BODY_MAX_BYTES,
@@ -11,7 +12,7 @@ import {
 } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
-import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
+import { DIRECTORY_NAME, type DirectoryObject, type RenewedPerson } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { worker } from "../worker/worker.ts";
 import { USAGE_DAY, type WorkspaceObject, type WorkspaceUsage } from "../workspace-object/workspace-object.ts";
@@ -235,6 +236,185 @@ describe("add_person", () => {
   });
 });
 
+function renewPerson(person: string, commandId: string, authorization: string = AS_OWNER): Promise<Answer> {
+  return call({ path: "/d/v1/renew_person", authorization, body: { person, commandId } });
+}
+
+/** A workspace with topology `build` applied by the owner and `person` bound as its owner. */
+async function boundIn(workspace: string, person: string): Promise<void> {
+  const applied = await call({
+    path: `/w/${workspace}/v1/apply_topology`,
+    authorization: AS_OWNER,
+    body: {
+      commandId: "apply",
+      topology: "build",
+      baseVersion: 0,
+      document: { topology: "build", teams: { t: { lead: { role: "lead" } } } },
+    },
+  });
+  expect(applied.status).toBe(200);
+  const bound = await call({
+    path: `/w/${workspace}/v1/bind_role`,
+    authorization: AS_OWNER,
+    body: { commandId: `bind-${person}`, topology: "build", person, role: "owner" },
+  });
+  expect(bound.status).toBe(200);
+}
+
+/** What `list_positions` answers a token in `workspace`: 200 for a person served, `caller_unidentified` for nobody. */
+async function listedAs(workspace: string, token: string): Promise<Answer> {
+  return call({
+    path: `/w/${workspace}/v1/list_positions`,
+    authorization: `Person ${token}`,
+    body: { topology: "build", after: 0 },
+  });
+}
+
+describe("renew_person", () => {
+  it("answers a new token for the same person, after which every earlier token reads as nobody", async () => {
+    const added = addedOf(await addPerson("Nia", "add-nia"));
+    await boundIn("nia-bound", added.person);
+    expect((await listedAs("nia-bound", added.token)).status).toBe(200);
+
+    const renewed = addedOf(await renewPerson(added.person, "renew-nia"));
+
+    expect(renewed.person).toBe(added.person);
+    expect(renewed.name).toBe("Nia");
+    expect(renewed.token).not.toBe(added.token);
+    expect(await (await keyOf()).verify(new Secret(renewed.token))).toEqual({ person: added.person, generation: 2 });
+    expect((await listedAs("nia-bound", renewed.token)).status).toBe(200);
+    expect(await listedAs("nia-bound", added.token)).toEqual({
+      status: 401,
+      body: { error: { code: "caller_unidentified" } },
+    });
+  });
+
+  it("renews a person by their id whatever name the directory keeps, one the rule on names refuses today too", async () => {
+    // A name kept under an earlier rule stays the person's: renewing takes the id alone and never judges it.
+    const added = addedOf(await addPerson("Kit", "add-kit"));
+    const kept = "Kit\u202e;\n";
+    expect(isPersonName(kept)).toBe(false);
+    await sql("UPDATE people SET name = ? WHERE id = ?", [kept, added.person]);
+
+    const renewed = addedOf(await renewPerson(added.person, "renew-kit"));
+
+    expect([renewed.person, renewed.name]).toEqual([added.person, kept]);
+    expect(await (await keyOf()).verify(new Secret(renewed.token))).toEqual({ person: added.person, generation: 2 });
+  });
+
+  it("with no DEPLOYMENT_SECRET, raises nothing, so every token of theirs still works, and answers the fault logged", async () => {
+    const added = addedOf(await addPerson("Noa", "add-noa"));
+    const { DEPLOYMENT_SECRET: _secret, ...withoutSecret } = env;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const answer = await call(
+      { path: "/d/v1/renew_person", authorization: AS_OWNER, body: { person: added.person, commandId: "renew-noa" } },
+      withoutSecret,
+    );
+
+    expect(answer).toEqual({ status: 500, body: { error: { code: "fault" } } });
+    expect(String(logged.mock.calls[0]?.[0])).toContain("the deployment's routes");
+    expect(await sql("SELECT generation FROM people WHERE id = ?", [added.person])).toEqual([{ generation: 1 }]);
+    expect(await sql("SELECT count(*) AS n FROM people_renewed WHERE command_id = 'renew-noa'")).toEqual([{ n: 0 }]);
+  });
+
+  it("sent again with the same command id, renews nothing more and answers the same token", async () => {
+    const added = addedOf(await addPerson("Oz", "add-oz"));
+    const first = addedOf(await renewPerson(added.person, "renew-oz"));
+    const again = addedOf(await renewPerson(added.person, "renew-oz"));
+
+    expect(again).toEqual(first);
+    expect(await sql("SELECT generation FROM people WHERE id = ?", [added.person])).toEqual([{ generation: 2 }]);
+  });
+
+  it("sent again with an earlier renewal's command id after a later renewal, answers the newest token, which works", async () => {
+    const added = addedOf(await addPerson("Vic", "add-vic"));
+    await boundIn("vic-bound", added.person);
+    addedOf(await renewPerson(added.person, "renew-vic-1"));
+    const later = addedOf(await renewPerson(added.person, "renew-vic-2"));
+
+    const again = addedOf(await renewPerson(added.person, "renew-vic-1"));
+
+    expect(again).toEqual(later);
+    expect((await listedAs("vic-bound", again.token)).status).toBe(200);
+    expect(await sql("SELECT generation FROM people WHERE id = ?", [added.person])).toEqual([{ generation: 3 }]);
+  });
+
+  it("run again with a new command id, renews again and ends the token before", async () => {
+    const added = addedOf(await addPerson("Pia", "add-pia"));
+    await boundIn("pia-bound", added.person);
+    const first = addedOf(await renewPerson(added.person, "renew-pia-1"));
+    const second = addedOf(await renewPerson(added.person, "renew-pia-2"));
+
+    expect(await (await keyOf()).verify(new Secret(second.token))).toEqual({ person: added.person, generation: 3 });
+    expect((await listedAs("pia-bound", first.token)).status).toBe(401);
+    expect((await listedAs("pia-bound", second.token)).status).toBe(200);
+  });
+
+  it("refuses a person who was removed, the retry of a renewal made before the removal too, and raises nothing", async () => {
+    const added = addedOf(await addPerson("Quin", "add-quin"));
+    const before = addedOf(await renewPerson(added.person, "renew-quin-before"));
+    await sql("UPDATE people SET removed = 1 WHERE id = ?", [added.person]);
+
+    for (const commandId of ["renew-quin-after", "renew-quin-before"]) {
+      expect(await renewPerson(added.person, commandId)).toEqual({
+        status: 409,
+        body: { error: { code: "person_removed" } },
+      });
+    }
+    expect(await sql("SELECT generation FROM people WHERE id = ?", [added.person])).toEqual([{ generation: 2 }]);
+    expect(before.person).toBe(added.person);
+  });
+
+  it("refuses a person the directory does not hold, and a command id that renewed another person", async () => {
+    const rae = addedOf(await addPerson("Rae", "add-rae"));
+    const sol = addedOf(await addPerson("Sol", "add-sol"));
+    addedOf(await renewPerson(rae.person, "renew-shared"));
+
+    expect(await renewPerson("p-00000000-0000-4000-8000-00000000dead", "renew-nobody")).toEqual({
+      status: 404,
+      body: { error: { code: "person_unknown" } },
+    });
+    expect(await renewPerson(sol.person, "renew-shared")).toEqual({
+      status: 409,
+      body: { error: { code: "command_id_reused" } },
+    });
+    expect(await sql("SELECT generation FROM people WHERE id = ?", [sol.person])).toEqual([{ generation: 1 }]);
+  });
+
+  it("refuses a body with a key more or less, or a person that is not a person's id", async () => {
+    const added = addedOf(await addPerson("Tam", "add-tam"));
+    for (const body of [
+      { person: added.person },
+      { commandId: "renew-tam" },
+      { person: added.person, commandId: "renew-tam", name: "Tam" },
+      { person: "owner", commandId: "renew-tam" },
+      { person: added.person, commandId: "-renew" },
+    ]) {
+      expect(await call({ path: "/d/v1/renew_person", authorization: AS_OWNER, body })).toEqual({
+        status: 400,
+        body: { error: { code: "request_invalid" } },
+      });
+    }
+    expect(await sql("SELECT generation FROM people WHERE id = ?", [added.person])).toEqual([{ generation: 1 }]);
+  });
+
+  it("keeps the new token nowhere: no row of the directory and no log holds it", async () => {
+    const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "error"), vi.spyOn(console, "warn")];
+    const added = addedOf(await addPerson("Uma", "add-uma"));
+
+    const renewed = addedOf(await renewPerson(added.person, "renew-uma"));
+
+    const tables = await sql("SELECT name FROM sqlite_schema WHERE type = 'table'");
+    if (!Array.isArray(tables)) throw new Error("No tables read");
+    for (const table of tables) {
+      const rows = await sql(`SELECT * FROM "${String(Reflect.get(table, "name"))}"`);
+      expect(JSON.stringify(rows)).not.toContain(renewed.token.split(".").at(-1));
+    }
+    for (const log of logs) expect(JSON.stringify(log.mock.calls)).not.toContain(renewed.token);
+  });
+});
+
 describe("list_people", () => {
   it("shows each person the directory holds, a removed one marked so", async () => {
     const kept = addedOf(await addPerson("Gil", "add-gil"));
@@ -335,6 +515,8 @@ function failingDirectory(failures: unknown[]): Cloudflare.Env {
   };
   const stub = {
     addPerson: (given: Parameters<DirectoryObject["addPerson"]>[0]) => thrown(() => directory().addPerson(given)),
+    renewPerson: (given: Parameters<DirectoryObject["renewPerson"]>[0]) =>
+      thrown<RenewedPerson>(() => directory().renewPerson(given)),
     people: () => thrown(() => directory().people()),
     othersWorkspaces: () => thrown(() => directory().othersWorkspaces()),
   };
@@ -361,6 +543,22 @@ describe("a directory that is reset", () => {
     expect(String(told.mock.calls[0]?.[0])).toContain("cut off during add_person; asking it once more");
     expect(faults).not.toHaveBeenCalled();
     expect(await sql("SELECT count(*) AS n FROM people_added WHERE command_id = 'add-reset'")).toEqual([{ n: 1 }]);
+  });
+
+  it("is asked once more, logged as a notice, and the renewal raises the generation once", async () => {
+    const added = addedOf(await addPerson("Ren", "add-ren"));
+    const told = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const faults = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const answer = await call(
+      { path: "/d/v1/renew_person", authorization: AS_OWNER, body: { person: added.person, commandId: "renew-ren" } },
+      failingDirectory([reset()]),
+    );
+
+    expect(addedOf(answer).person).toBe(added.person);
+    expect(String(told.mock.calls[0]?.[0])).toContain("cut off during renew_person; asking it once more");
+    expect(faults).not.toHaveBeenCalled();
+    expect(await sql("SELECT generation FROM people WHERE id = ?", [added.person])).toEqual([{ generation: 2 }]);
   });
 
   it("reset again is answered 503 host_unavailable, logged as a notice and not a fault", async () => {
@@ -706,6 +904,7 @@ describe("who reaches the deployment's routes", () => {
       "/d/v1/list_people",
       "/d/v1/preview_removal",
       "/d/v1/remove_person",
+      "/d/v1/renew_person",
       "/d/v1/no_such",
     ]) {
       expect(
@@ -807,6 +1006,7 @@ describe("who reaches the deployment's routes", () => {
       "/d/v1/list_people": {},
       "/d/v1/preview_removal": { person: NOBODY },
       "/d/v1/remove_person": { person: NOBODY, commandId: "mo" },
+      "/d/v1/renew_person": { person: "p-00000000-0000-4000-8000-000000000001", commandId: "mo" },
     };
     for (const [path, body] of Object.entries(bodies)) {
       const answer = await call({ path, authorization: AS_OWNER, body }, withoutDirectory);
