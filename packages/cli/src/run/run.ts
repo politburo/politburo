@@ -511,8 +511,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             position has been listed for about 15 minutes, it stays
             listed, its mail read or not, until a listener asks, a new
             session takes the position or the position retires; a
-            session that has just reported in is listed so too, until
-            its listener first asks, since report-in is no ask), or "no
+            session that has just reported in may be listed so at once,
+            for mail that waited before it came, until its listener
+            asks or it acks that mail, since report-in is no ask), or "no
             listener asked since its mail lapsed" when that mail has
             been read since, with what to do: tell a session still
             present to listen, open one

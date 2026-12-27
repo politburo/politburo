@@ -474,11 +474,11 @@ export async function ackProcessing(
  *
  * A caller who loses its standing while a receive is handing over (a later
  * session binds the position, or the person's role is unbound) stops it at
- * the next handover: the receive returns the notices of the deliveries
- * handed over before it and the returns before it, with the cursor after the
- * last, as their handovers record. Refused before any delivery was handed
- * over, the receive is refused with that handover's error, whatever returns
- * came before it, which a receive from the same cursor gives again.
+ * the next handover: the receive returns the notices given before it, those
+ * the session already had among them, and the returns before it, with the
+ * cursor after the last. Refused before it recorded any handover, the
+ * receive is refused with that handover's error, whatever it gave before it,
+ * which a receive from the same cursor gives again (#417).
  */
 export async function receiveMail(
   host: MailboxHost,

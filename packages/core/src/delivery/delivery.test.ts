@@ -368,7 +368,7 @@ describe("the delivery's fold over handovers", () => {
           }
           // The latest session it was handed over to: a person's one, or the highest generation. A higher
           // generation after a lower is the ordinary case, a new session given the mail. A lower after a
-          // higher is in no log, since a replaced session has been refused its handover since #78, but the
+          // higher is in no log, since a replaced session has been refused its handover since the first handover, #76, but the
           // fold never refuses an event, and one would not lower it.
           const latest = Math.max(...handovers.map(([, generation]) => generation));
           expect(state).toEqual({
