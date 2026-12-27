@@ -60,8 +60,8 @@ export type AddedPersonAnswer = { readonly person: string; readonly name: string
 
 /**
  * `add_person`'s answer: the person's id, the name they were added under, and
- * their token, which nothing keeps, so this answer is the one place it is
- * shown. Read like the core's answers, passing over a key it does not know.
+ * their token, which nothing keeps: this answer shows it, and only the same
+ * command id, sent again with the same name, shows it again. Read like the core's answers, passing over a key it does not know.
  */
 export const addedPersonAnswer: z.ZodType<AddedPersonAnswer> = z.object({
   person: personIdText,

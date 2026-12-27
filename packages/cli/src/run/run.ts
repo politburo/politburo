@@ -342,8 +342,9 @@ const SESSION_SECTIONS: readonly Section[] = [
             can read.
             They never allow the commands that change the team, the
             deployment's people or settings: apply, plan, issue-code,
-            bind-role, unbind-role, end-drain, person and init. Rules an earlier init wrote stay where
-            this one writes none, to be removed by hand.
+            bind-role, unbind-role, end-drain, person and init. Rules an
+            earlier init wrote stay where this one writes none, to be
+            removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
             and no rules for ./node_modules/.bin/politburo, and says
             what to add unless --hooks-only was given. --allow-bare
@@ -635,14 +636,14 @@ Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 send, which may then send the message twice, apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied, and person add, which adds a second person unless run again with
-the --command-id its failure names). 4 also ends every command that calls the server when a call that
-succeeded could not be written to standard output, and standard error then
-says what the call did, and what running it again does where that matters;
-issue-code has then issued a code no one saw, which lapses unused unless it
-is run again with the same --command-id. Such a command that would end with
-0 ends with 4 when a line it wrote to standard error was lost; what it
-printed on standard output then stands, and an invite issue-code printed
-is live. listen ends with 0 when interrupted or when the process that
+the same name and the --command-id its failure names). 4 also ends every
+command that calls the server when a call that succeeded could not be
+written to standard output, and standard error then says what the call
+did, and what running it again does where that matters; issue-code has
+then issued a code no one saw, which lapses unused unless it is run again
+with the same --command-id. Such a command that would end with 0 ends with
+4 when a line it wrote to standard error was lost; what it printed on
+standard output then stands, and an invite issue-code printed is live. listen ends with 0 when interrupted or when the process that
 started it again for a proxy ends, its cursor kept, and with 4 at once when
 a line it writes while it goes on listening is lost; it waits out faults
 and network failures instead of ending. status ends with 1 when no session
@@ -729,8 +730,9 @@ export function endsOnSignal(command: string | undefined): boolean {
 
 /**
  * Who runs a command: a session, which `init` writes an allow rule for, a
- * person, whose commands change the team or write settings and so stay with
- * a harness's classifier or the person, or the harness itself, as a hook.
+ * person, whose commands change the team, the deployment's people or
+ * settings and so stay with a harness's classifier or the person, or the
+ * harness itself, as a hook.
  */
 type Caller = "session" | "person" | "harness";
 

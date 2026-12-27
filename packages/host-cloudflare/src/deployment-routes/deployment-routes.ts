@@ -8,9 +8,10 @@ import {
   REQUEST_BODY_MAX_BYTES,
   Secret,
 } from "@politburo/core";
+import { askDirectory } from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_MISSING_NOTE } from "../directory-missing/directory-missing.ts";
-import { DIRECTORY_NAME, type ListedWorkspace } from "../directory-object/directory-object.ts";
-import { logFault, routeUnknown } from "../host-answer/host-answer.ts";
+import { DIRECTORY_NAME, type DirectoryObject, type ListedWorkspace } from "../directory-object/directory-object.ts";
+import { logFault, logNotice, routeUnknown } from "../host-answer/host-answer.ts";
 import { isOwnerRequest } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { readBody } from "../request-body/request-body.ts";
@@ -56,7 +57,23 @@ export async function serveDeployment(given: {
   if (body.kind === "refused") return body.response;
   const { DIRECTORY } = env;
   if (DIRECTORY === undefined) return refusal(409, "directory_missing", DIRECTORY_MISSING_NOTE);
-  const directory = DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME));
+  // Each question goes as identity's do: a reset is asked once more of a new
+  // stub, and one that is left throws DirectoryUnavailable, which the Worker
+  // answers 503 as a notice. Every operation here is safe to ask again.
+  const ask = <T>(question: (directory: DurableObjectStub<DirectoryObject>) => Promise<T>): Promise<T> =>
+    askDirectory(
+      {
+        directory: () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+        askingAgain: (first) =>
+          logNotice({
+            where: "the Worker",
+            what: `the deployment's directory was cut off during ${operation}; asking it once more`,
+            error: first,
+            ending: "plain",
+          }),
+      },
+      question,
+    );
   switch (operation) {
     case "add_person": {
       const read = addPersonRequest.safeParse(body.value);
@@ -64,15 +81,17 @@ export async function serveDeployment(given: {
       const parsed = read.data;
       // The key first: a deployment with no secret to sign with stores no person whose token it cannot give.
       const key = await PersonTokenKey.derive(deploymentSecretOf(env));
-      const added = await directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId });
+      const added = await ask((directory) =>
+        directory.addPerson({ name: parsed.name, workspaces: 0, commandId: parsed.commandId }),
+      );
       const token = await key.sign({ person: added.id, generation: added.generation });
       // The name is the directory's: a retry under the command id with another name finds the first person, by the first name.
       return answered({ person: added.id, name: added.name, token: token.reveal() } satisfies AddedPersonAnswer);
     }
     case "list_people": {
       if (!listPeopleRequest.safeParse(body.value).success) return refusal(400, "request_invalid");
-      const people = await directory.people();
-      const workspaces = await directory.othersWorkspaces();
+      const people = await ask((directory) => directory.people());
+      const workspaces = await ask((directory) => directory.othersWorkspaces());
       const asked = workspaces.slice(0, USAGE_ASKED_MAX);
       const now = Date.now();
       const usages = await Promise.all(

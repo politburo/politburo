@@ -13,6 +13,7 @@ import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arg
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
+import { shellWord } from "../hook/shell-word.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
@@ -109,18 +110,28 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
       sentences: PEOPLE_SENTENCES,
       sameId: {
         commandId,
-        sentence: `The person may have been added: run politburo person add again with --command-id ${commandId}, which gives back that person if they were, since a run without it adds a second person.`,
+        sentence: `The person may have been added: run politburo person add again with the same name and --command-id ${commandId}, which gives back that person if they were, since a run without it adds a second person.`,
       },
     });
   }
   const person = result.value;
+  // The command that shows the token again, under the name the directory
+  // keeps, which a retry must send, and naming where this run reached.
+  const again = addAgainCommand({
+    cli: io.cli,
+    name: person.name,
+    commandId,
+    workspace: server.workspace,
+    ...(values.url === undefined ? {} : { url: server.base }),
+  });
   // A used --command-id gives back the person it added; one added by another
-  // name is not this person, and their token must not be handed to this one.
+  // name may be another person, whose token must not be handed to this one,
+  // or the same one typed another way, who needs the name first given.
   if (person.name !== name) {
     io.stderr(
       json
-        ? `${JSON.stringify({ error: { code: "command_id_reused", person: person.person } })}\n`
-        : `politburo: refused: command_id_reused\nThat --command-id added person ${person.person} by another name, so it added no one now and prints no token: run person add again without --command-id to add this person.\n`,
+        ? `${visibleJson({ error: { code: "command_id_reused", person: person.person, name: person.name } })}\n`
+        : `politburo: refused: command_id_reused\nThat --command-id added person ${person.person} as ${visibleLine(person.name)}, by another name, so it added no one now and prints no token. If that is who you meant, see their token with ${visibleLine(again)}; if not, run person add again without --command-id to add this person.\n`,
     );
     return EXIT.refused;
   }
@@ -129,7 +140,7 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
     : handOver({
         person,
         server,
-        commandId,
+        again,
         cli: io.cli,
         ...(values.url === undefined ? {} : { urlGiven: true }),
       });
@@ -139,7 +150,7 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "not_printed", reason: written.unwritten, commandId } })}\n`
-        : `politburo: person ${person.person} was added, but their token could not be written to standard output (${written.unwritten}). Run person add again with --command-id ${commandId} to see it.\n`,
+        : `politburo: person ${person.person} was added, but their token could not be written to standard output (${written.unwritten}). Run ${visibleLine(again)} to see it.\n`,
     );
     return EXIT.fault;
   }
@@ -147,19 +158,38 @@ async function addPerson(io: PrintingIo, args: readonly string[]): Promise<ExitC
 }
 
 /**
- * What `person add` prints: who was added, the token once, and what to hand
- * over with it. The token is the only line of it that is a secret; the rest
+ * `person add` as a shell runs it again to show the same token: the name the
+ * directory keeps and the command id, which together give back that person,
+ * with the workspace and, where the run was given one, the server, so the
+ * owner's shell cannot send it elsewhere. Each value is one shell word.
+ */
+function addAgainCommand(given: {
+  readonly cli: string;
+  readonly name: string;
+  readonly commandId: string;
+  readonly workspace: string;
+  readonly url?: string;
+}): string {
+  const { cli, name, commandId, workspace, url } = given;
+  const where = `--workspace ${shellWord(workspace)}${url === undefined ? "" : ` --url ${shellWord(url)}`}`;
+  return `${cli} person add ${shellWord(name)} --command-id ${shellWord(commandId)} ${where}`;
+}
+
+/**
+ * What `person add` prints: who was added, the token with the command that
+ * shows it again, and what to hand over with it. The token is the only line of it that is a secret; the rest
  * says where the person reaches the deployment and what they can do there,
  * which is nothing until an owner of a topology binds a role to their id.
  */
 function handOver(given: {
   readonly person: Added;
   readonly server: { readonly base: string; readonly workspace: string };
-  readonly commandId: string;
+  /** The command that shows the token again, as {@link addAgainCommand} writes it. */
+  readonly again: string;
   readonly cli: string;
   readonly urlGiven?: true;
 }): string {
-  const { person, server, commandId, cli } = given;
+  const { person, server, again, cli } = given;
   const { base, workspace } = server;
   const name = visibleLine(person.name);
   // The line is run in the owner's shell, where POLITBURO_WORKSPACE may name
@@ -168,7 +198,7 @@ function handOver(given: {
   return [
     `Added ${name} as person ${person.person}.`,
     "",
-    `Their token. Nothing keeps it: only ${cli} person add --command-id ${commandId} shows it again:`,
+    `Their token. Nothing keeps it: only ${visibleLine(again)} shows it again:`,
     person.token.reveal(),
     "",
     `Hand ${name} the token, by a way only they read, with where to use it:`,

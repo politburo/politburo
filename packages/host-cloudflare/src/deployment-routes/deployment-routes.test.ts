@@ -293,6 +293,74 @@ describe("list_people", () => {
   });
 });
 
+// A directory of the test's own, whose calls throw what `failures` gives
+// until it runs out, and then are the deployment's own directory's.
+function failingDirectory(failures: unknown[]): Cloudflare.Env {
+  const thrown = async <T>(answer: () => Promise<T>): Promise<T> => {
+    const failure = failures.shift();
+    if (failure !== undefined) throw failure;
+    return answer();
+  };
+  const stub = {
+    addPerson: (given: Parameters<DirectoryObject["addPerson"]>[0]) => thrown(() => directory().addPerson(given)),
+    people: () => thrown(() => directory().people()),
+    othersWorkspaces: () => thrown(() => directory().othersWorkspaces()),
+  };
+  const withFake = { ...env };
+  Object.defineProperty(withFake, "DIRECTORY", { value: { idFromName: () => DIRECTORY_NAME, get: () => stub } });
+  return withFake;
+}
+
+function reset(): Error {
+  return Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true });
+}
+
+describe("a directory that is reset", () => {
+  it("is asked once more, logged as a notice, and the add is answered once", async () => {
+    const told = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const faults = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const answer = await call(
+      { path: "/d/v1/add_person", authorization: AS_OWNER, body: { name: "Reset", commandId: "add-reset" } },
+      failingDirectory([reset()]),
+    );
+
+    expect(addedOf(answer).name).toBe("Reset");
+    expect(String(told.mock.calls[0]?.[0])).toContain("cut off during add_person; asking it once more");
+    expect(faults).not.toHaveBeenCalled();
+    expect(await sql("SELECT count(*) AS n FROM people_added WHERE command_id = 'add-reset'")).toEqual([{ n: 1 }]);
+  });
+
+  it("reset again is answered 503 host_unavailable, logged as a notice and not a fault", async () => {
+    const told = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const faults = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const answer = await call(
+      { path: "/d/v1/list_people", authorization: AS_OWNER, body: {} },
+      failingDirectory([reset(), reset()]),
+    );
+
+    expect(answer.status).toBe(503);
+    expect(answer.body).toMatchObject({ error: { code: "host_unavailable" } });
+    expect(String(told.mock.calls[1]?.[0])).toContain("the deployment's directory could not answer");
+    expect(faults).not.toHaveBeenCalled();
+  });
+
+  it("is a fault, answered 500 and asked once only, when its error is not marked retryable", async () => {
+    const faults = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failures: unknown[] = [new Error("a schema step that differs"), reset()];
+
+    const answer = await call(
+      { path: "/d/v1/list_people", authorization: AS_OWNER, body: {} },
+      failingDirectory(failures),
+    );
+
+    expect(answer).toEqual({ status: 500, body: { error: { code: "fault" } } });
+    expect(String(faults.mock.calls[0]?.[0])).toContain("the deployment's routes");
+    expect(failures).toHaveLength(1);
+  });
+});
+
 describe("a workspace's usage", () => {
   function workspace(name: string): DurableObjectStub<WorkspaceObject> {
     return env.WORKSPACE.getByName(name);

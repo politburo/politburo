@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,7 +167,7 @@ describe("person add", () => {
       [
         `Added Bea Smith as person ${made?.person}.`,
         "",
-        `Their token. Nothing keeps it: only politburo person add --command-id command-${ids} shows it again:`,
+        `Their token. Nothing keeps it: only politburo person add 'Bea Smith' --command-id command-${ids} --workspace acme shows it again:`,
         token,
         "",
         "Hand Bea Smith the token, by a way only they read, with where to use it:",
@@ -219,7 +220,7 @@ describe("person add", () => {
     expect([lost.exit, lost.stdout]).toEqual([EXIT.fault, ""]);
     const first = `command-${ids - 1}`;
     expect(lost.stderr).toContain(
-      `The person may have been added: run politburo person add again with --command-id ${first}, which gives back that person if they were, since a run without it adds a second person.`,
+      `The person may have been added: run politburo person add again with the same name and --command-id ${first}, which gives back that person if they were, since a run without it adds a second person.`,
     );
     expect(lost.stderr).not.toContain("Running the command again is safe");
     expect(JSON.parse(lostJson.stderr).error).toMatchObject({ code: "network", commandId: `command-${ids}` });
@@ -230,6 +231,20 @@ describe("person add", () => {
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(people.size).toBe(2);
     expect(again.stdout).toContain(`\n${people.get(first)?.token}\n`);
+  });
+
+  it("says a run again is safe, and names no --command-id, when every answer was a fault that stored nothing", async () => {
+    interceptions.push((seen) =>
+      seen.path === "/d/v1/add_person" ? answer(503, { error: { code: "topology_start_unknown" } }) : undefined,
+    );
+
+    const ran = await cli(["person", "add", "Bea"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
+    expect(ran.stderr).toContain("this answer stored nothing");
+    expect(ran.stderr).toContain("Running the command again is safe.");
+    expect(ran.stderr).not.toContain("--command-id");
+    expect(deploymentCalls("add_person").length).toBeGreaterThan(1);
   });
 
   it("refuses, printing no token, a used --command-id that added someone by another name", async () => {
@@ -243,9 +258,40 @@ describe("person add", () => {
     expect(people.size).toBe(1);
     expect([text.exit, text.stdout, json.exit, json.stdout]).toEqual([EXIT.refused, "", EXIT.refused, ""]);
     expect(text.stderr).toBe(
-      `politburo: refused: command_id_reused\nThat --command-id added person ${bea?.person} by another name, so it added no one now and prints no token: run person add again without --command-id to add this person.\n`,
+      `politburo: refused: command_id_reused\nThat --command-id added person ${bea?.person} as Bea, by another name, so it added no one now and prints no token. If that is who you meant, see their token with politburo person add Bea --command-id one --workspace acme; if not, run person add again without --command-id to add this person.\n`,
     );
-    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "command_id_reused", person: bea?.person } });
+    expect(JSON.parse(json.stderr)).toEqual({ error: { code: "command_id_reused", person: bea?.person, name: "Bea" } });
+  });
+
+  it("prints a command that, run as printed, shows the same person and token, whatever the name holds", async () => {
+    const { people } = directory();
+    const name = "Bea O'Neil; echo $HOME `id`";
+
+    const first = await cli(["person", "add", name, "--workspace", "guests", "--url", server.url]);
+    const printed = /only (.+) shows it again:/.exec(first.stdout)?.[1] ?? "";
+    const words = shellWords(printed);
+    const again = await cli(words.slice(1), {
+      env: { POLITBURO_WORKSPACE: "elsewhere", POLITBURO_URL: "http://127.0.0.1:1" },
+    });
+
+    expect(words.slice(0, 4)).toEqual(["politburo", "person", "add", name]);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toBe(first.stdout);
+    expect(people.size).toBe(1);
+  });
+
+  it("names, to a name typed another way under a used --command-id, the command that shows that person's token", async () => {
+    const { people } = directory();
+    await cli(["person", "add", "Bea Smith", "--command-id", "add-bea"]);
+
+    const typed = await cli(["person", "add", "bea smith", "--command-id", "add-bea"]);
+    const told = /see their token with (.+); if not/.exec(typed.stderr)?.[1] ?? "";
+    const again = await cli(shellWords(told).slice(1));
+
+    expect([typed.exit, typed.stdout]).toEqual([EXIT.refused, ""]);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`\n${people.get("add-bea")?.token}\n`);
+    expect(people.size).toBe(1);
   });
 
   it("gives a working token after the first answer was lost, since the retry carries the same command id", async () => {
@@ -289,7 +335,7 @@ describe("person add", () => {
 
     expect([ran.exit, ran.stdout]).toEqual([EXIT.fault, ""]);
     expect(ran.stderr).toBe(
-      `politburo: person p-00000000-0000-4000-8000-000000000001 was added, but their token could not be written to standard output (EPIPE). Run person add again with --command-id command-${ids} to see it.\n`,
+      `politburo: person p-00000000-0000-4000-8000-000000000001 was added, but their token could not be written to standard output (EPIPE). Run politburo person add Bea --command-id command-${ids} --workspace acme to see it.\n`,
     );
   });
 
@@ -459,3 +505,14 @@ afterAll(() => {
     }
   }
 });
+
+/**
+ * The words a POSIX shell makes of a command, from the shell itself, which
+ * prints each word it would pass; the names the tests print hold nothing
+ * that does more than print if a quote were wrong.
+ */
+function shellWords(command: string): readonly string[] {
+  return execFileSync("sh", ["-c", `printf '%s\\0' ${command}`], { encoding: "utf8" })
+    .split("\0")
+    .slice(0, -1);
+}
