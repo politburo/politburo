@@ -54,9 +54,21 @@ const WITH_WORKER: Teams = { payments: { lead: { role: "lead" }, worker: { role:
 /** A team of its own beside `payments`, which adds positions and changes no payments charter. */
 const WITH_OPS: Teams = { payments: { lead: { role: "lead" } }, ops: { lead: { role: "lead" } } };
 
-/** Version `version` of `build`, holding `teams`, keeping every key of `before` it holds and retiring the rest. */
-function appliedAt(version: number, teams: Teams, before: Teams): TopologyApplied {
-  const document = normaliseTopology({ topology: "build", teams });
+/**
+ * Version `version` of `build`, holding `teams`, keeping every key of `before`
+ * it holds and retiring the rest, with the top level's send limits `limits`.
+ */
+function appliedAt(
+  version: number,
+  teams: Teams,
+  before: Teams,
+  limits: Readonly<Record<string, number | "none">> = {},
+): TopologyApplied {
+  const document = normaliseTopology({
+    topology: "build",
+    teams,
+    ...(Object.keys(limits).length === 0 ? {} : { limits }),
+  });
   if (!document.ok) throw new Error("The given topology does not normalise");
   const keys = document.value.positions.map((position) => position.key);
   const earlier = new Set(normaliseKeys(before));
@@ -195,6 +207,18 @@ describe("a session told its charter changed", () => {
       positionCreated(LEAD),
       bound(LEAD, 1, 1),
       appliedAt(2, WITH_OPS, LEAD_ONLY),
+      movedTo(LEAD, 2),
+    );
+
+    expect(await told(LEAD)).toBe(false);
+  });
+
+  it("is not told once an apply changed only the send limits, which no charter names (#381, step 3)", async () => {
+    await world.given(
+      firstApplied(LEAD_ONLY),
+      positionCreated(LEAD),
+      bound(LEAD, 1, 1),
+      appliedAt(2, LEAD_ONLY, LEAD_ONLY, { pair_per_hour: 5, mail_not_taken: "none" }),
       movedTo(LEAD, 2),
     );
 

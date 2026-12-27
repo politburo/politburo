@@ -1464,6 +1464,23 @@ describe("plan", () => {
     );
   });
 
+  it("names a change to the send limits alone, so a file that changes only its limits is never shown as no change", async () => {
+    await applied();
+    const limited = file("limits.yaml", `${YAML_TEAM}limits: { pair_per_hour: 60 }\n`);
+
+    const planned = await cli(["plan", limited]);
+    const apply = await cli(["apply", limited, "--base-version", "1"]);
+    const again = await cli(["plan", limited]);
+
+    expect(planned.exit).toBe(EXIT.ok);
+    expect(planned.stdout).toContain(
+      ["Changes:", "  the send limits change: taken", "An apply over version 1 takes every change.", ""].join("\n"),
+    );
+    expect(planned.stdout).not.toContain("No change.");
+    expect([apply.exit, apply.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain("over version 2.\nNo change.\n");
+  });
+
   it("names each directive no grant in the file covers by message, positions and time, never its body", async () => {
     const positions = await applied();
     const lead = positions["payments/lead"] ?? "";

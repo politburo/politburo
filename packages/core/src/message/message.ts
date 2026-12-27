@@ -41,9 +41,10 @@ import type { CountedRecipient, SendCounts } from "../send-counts/send-counts.ts
 import {
   type Directing,
   judgeSend,
+  limitsFor,
   type RecipientCounts,
-  SEND_LIMITS,
   type SendLimitReached,
+  type SendLimits,
 } from "../send-limit/send-limit.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
 import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
@@ -476,8 +477,27 @@ function judgedLimits(
     recipients,
     deliveries: counts.deliveries,
     at: now,
-    limits: SEND_LIMITS,
+    limits: senderLimits(reading.topology, judged),
   });
+}
+
+/**
+ * The limits the sending position is held to, by the document of the version
+ * its send is judged at, nearest its team first (#381, step 3): the current
+ * version's, so an apply that changes them holds the sender at once, but for
+ * a draining sender, held to the limits of the version it drains from, as
+ * its grants are. The team is the sender's first membership, the one a
+ * position holds today.
+ */
+function senderLimits(
+  topology: Topology,
+  judged: { readonly source: AuthoritySource; readonly send: Send },
+): SendLimits {
+  const { sender } = judged.send;
+  if (sender.kind !== "position") throw new Error("A send's limits were asked of a sender that is not a position");
+  const [primary] = sender.memberships;
+  if (primary === undefined) throw new Error("A position sends with no membership");
+  return limitsFor(sourceAt(topology, judged.source.version).document, primary.team);
 }
 
 /**

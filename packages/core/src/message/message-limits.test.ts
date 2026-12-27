@@ -692,3 +692,117 @@ describe("a position that writes to itself", () => {
     expect(ended.error).toMatchObject({ code: "send_limit_reached", limit: "pair_per_day", bound: 2_500 });
   });
 });
+
+describe("a topology that sets its own limits (#381, step 3)", () => {
+  const PAIR = {
+    roles: { peer: { grants: [{ may: "message", over: "team", to: ["peer"] }] } },
+  } as const;
+
+  /** Sends from `from` to `to` 20 seconds apart, `to` taking each, until one is refused or `most` pass. */
+  async function sendsUntilRefused(
+    from: Session,
+    to: Session,
+    options: { readonly most: number; readonly from: number },
+  ) {
+    return playing(async (exchange) => {
+      for (let sent = 1; sent <= options.most; sent += 1) {
+        const at = options.from + (sent - 1) * 20 * SECOND;
+        const result = await exchange.send(from, { to: toPosition(to), kind: "inform", at });
+        if (!result.ok) return { sent, error: result.error };
+        await exchange.take(to, at);
+      }
+      return { sent: options.most };
+    });
+  }
+
+  it("holds a sender to its team's bound: the 3rd send of the hour passes and the 4th is refused at 3", async () => {
+    const [ada, bea] = await staffed(
+      { ...PAIR, teams: { pair: { limits: { pair_per_hour: 3 }, ada: { role: "peer" }, bea: { role: "peer" } } } },
+      ["pair/ada", "pair/bea"],
+    );
+    if (ada === undefined || bea === undefined) throw new Error("The pair was not staffed");
+    const ended = await sendsUntilRefused(ada, bea, { most: 10, from: START });
+    expect(ended).toMatchObject({ sent: 4, error: { code: "send_limit_reached", limit: "pair_per_hour", bound: 3 } });
+  });
+
+  it("takes the nearest setting: a team's own over the top level's, and the top level's for a team that sets none", async () => {
+    const [ada, bea, cal, dee] = await staffed(
+      {
+        ...PAIR,
+        limits: { pair_per_hour: 2 },
+        teams: {
+          near: { limits: { pair_per_hour: 4 }, ada: { role: "peer" }, bea: { role: "peer" } },
+          far: { cal: { role: "peer" }, dee: { role: "peer" } },
+        },
+      },
+      ["near/ada", "near/bea", "far/cal", "far/dee"],
+    );
+    if (ada === undefined || bea === undefined || cal === undefined || dee === undefined) {
+      throw new Error("The teams were not staffed");
+    }
+    expect(await sendsUntilRefused(ada, bea, { most: 10, from: START })).toMatchObject({
+      sent: 5,
+      error: { bound: 4 },
+    });
+    expect(await sendsUntilRefused(cal, dee, { most: 10, from: START })).toMatchObject({
+      sent: 3,
+      error: { bound: 2 },
+    });
+  });
+
+  it("lets a send through past the default at a bound of none: the 51st delivery not taken passes", async () => {
+    const [ada, bea] = await staffed(
+      {
+        ...PAIR,
+        teams: { pair: { limits: { mail_not_taken: "none" }, ada: { role: "peer" }, bea: { role: "peer" } } },
+      },
+      ["pair/ada", "pair/bea"],
+    );
+    if (ada === undefined || bea === undefined) throw new Error("The pair was not staffed");
+    const sent = await playing(async (exchange) => {
+      for (let count = 1; count <= 51; count += 1) {
+        const result = await exchange.send(ada, {
+          to: toPosition(bea),
+          kind: "inform",
+          at: START + count * 3 * SECOND,
+        });
+        if (!result.ok) return { count, error: result.error };
+      }
+      return { count: 51 };
+    });
+    expect(sent).toEqual({ count: 51 });
+  });
+
+  it("holds the sender to an apply that changes only the limits at once, with no drain and no new position", async () => {
+    const document = (perHour: number) => ({
+      ...PAIR,
+      teams: { pair: { limits: { pair_per_hour: perHour }, ada: { role: "peer" }, bea: { role: "peer" } } },
+    });
+    const [ada, bea] = await staffed(document(10), ["pair/ada", "pair/bea"]);
+    if (ada === undefined || bea === undefined) throw new Error("The pair was not staffed");
+    expect(await sendsUntilRefused(ada, bea, { most: 3, from: START })).toEqual({ sent: 3 });
+
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          {
+            commandId: "apply-limits",
+            topology: "build",
+            baseVersion: 1,
+            document: { topology: "build", ...document(4) },
+          },
+          { ...ADA, now: START + MINUTE },
+        ),
+      ),
+    );
+    expect(applied.version).toBe(2);
+    expect(applied.positions.map(({ id }) => id).sort()).toEqual([ada.position, bea.position].sort());
+
+    // Three already sent this hour, so the 4th passes and the 5th is refused at the new bound.
+    expect(await sendsUntilRefused(ada, bea, { most: 10, from: START + 2 * MINUTE })).toMatchObject({
+      sent: 2,
+      error: { code: "send_limit_reached", limit: "pair_per_hour", bound: 4 },
+    });
+  });
+});

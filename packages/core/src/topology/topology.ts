@@ -487,7 +487,14 @@ export type TopologyChange =
   | { readonly change: "position_added"; readonly key: PositionKey }
   | PositionRemoved
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
-  | CharterSourceChange;
+  | CharterSourceChange
+  /**
+   * The send limits differ, at the top or in a team (#381, step 3). No
+   * charter is made from them, so an apply whose only change this is drains
+   * no one and tells no session its charter changed; a plan lists it so a
+   * file that changes only its limits is never shown as no change.
+   */
+  | { readonly change: "limits" };
 
 /** One fault of a document by its code alone. */
 export type IssueCode = { readonly code: TopologyIssueCode };
@@ -1030,6 +1037,11 @@ export function topologyDiff(before: NormalisedTopology, after: NormalisedTopolo
   // a refusal named before #207 took both; no refusal names either since.
   if (memberships(before) !== memberships(after)) changes.push({ change: "memberships" });
   if (JSON.stringify(before.roles) !== JSON.stringify(after.roles)) changes.push({ change: "roles" });
+  // Both normalised, so absent and in one order: a set of limits moved from a
+  // team to the top, or the reverse, is a change, as the send reads it otherwise.
+  const limitsOf = (document: NormalisedTopology): string =>
+    JSON.stringify([document.limits ?? null, document.teamLimits ?? null]);
+  if (limitsOf(before) !== limitsOf(after)) changes.push({ change: "limits" });
   return changes;
 }
 
@@ -1057,6 +1069,7 @@ export function reapplyRefusal(change: TopologyChange, holds: AddedBackHolds): R
     case "teams":
     case "memberships":
     case "roles":
+    case "limits":
       return undefined;
     default:
       return unreachable(change);

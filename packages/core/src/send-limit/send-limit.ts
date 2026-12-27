@@ -3,6 +3,13 @@ import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { PersonRole } from "../role-bindings/role-bindings.ts";
 import { addDuration, type Duration, duration, type Instant, instant } from "../time/time.ts";
+import {
+  LIMIT_NAMES,
+  type LimitName,
+  type Limits,
+  type NormalisedTopology,
+} from "../topology-document/topology-document.ts";
+import type { TeamPath } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The limits on what a session sends (#25, #377, #381): whether one send
@@ -37,6 +44,42 @@ export const SEND_LIMITS = {
 
 /** The bounds, as {@link judgeSend} is given them: {@link SEND_LIMITS} but in tests. */
 export type SendLimits = { readonly [Bound in keyof typeof SEND_LIMITS]: number };
+
+/** The name each limit a topology may set takes in {@link SEND_LIMITS}. */
+const BOUND_OF: Readonly<Record<LimitName, Exclude<keyof SendLimits, "senderPerMinute">>> = {
+  pair_per_hour: "pairPerHour",
+  pair_per_day: "pairPerDay",
+  sender_per_hour: "senderPerHour",
+  sender_per_day: "senderPerDay",
+  mail_not_taken: "mailNotTaken",
+};
+
+/**
+ * The bounds a session in `team` is held to by `document`: for each limit,
+ * the nearest setting wins, the team's own, then each team above it, then
+ * the document's top level, then {@link SEND_LIMITS} (#381, step 3). `none`
+ * is no bound, which no count reaches. The minute's bound is never set, so it
+ * is always the constant's. The team is matched by path alone, so a team the
+ * document no longer holds, as a draining sender's may be, still finds the
+ * limits of the teams above it that remain.
+ */
+export function limitsFor(document: Pick<NormalisedTopology, "limits" | "teamLimits">, team: TeamPath): SendLimits {
+  const byTeam = new Map((document.teamLimits ?? []).map((each): [string, Limits] => [each.team, each.limits]));
+  const parts = team.split("/");
+  // Nearest first: the team, each team above, then the top level.
+  const settings: Limits[] = [];
+  for (let length = parts.length; length > 0; length -= 1) {
+    const own = byTeam.get(parts.slice(0, length).join("/"));
+    if (own !== undefined) settings.push(own);
+  }
+  if (document.limits !== undefined) settings.push(document.limits);
+  const limits: { -readonly [Bound in keyof SendLimits]: number } = { ...SEND_LIMITS };
+  for (const name of LIMIT_NAMES) {
+    const value = settings.find((each) => each[name] !== undefined)?.[name];
+    if (value !== undefined) limits[BOUND_OF[name]] = value === "none" ? Number.POSITIVE_INFINITY : value;
+  }
+  return limits;
+}
 
 /** The clock's minute the minute's bound counts in, and the stretch the counts are kept by. */
 export const LIMIT_MINUTE: Duration = fixed(duration(60 * 1_000));

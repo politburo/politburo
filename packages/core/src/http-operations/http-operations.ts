@@ -1532,6 +1532,7 @@ const CHANGES: Readonly<Record<TopologyChange["change"], TopologyChange["change"
   teams: "teams",
   memberships: "memberships",
   roles: "roles",
+  limits: "limits",
 };
 
 /** Every mark a plan gives a change, a `Record` so the compiler finds one missing. */

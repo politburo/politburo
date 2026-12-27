@@ -2041,7 +2041,7 @@ describe("the diff a plan and an apply share", () => {
   // change to limits alone is never a change to the teams, the memberships or
   // the roles (#381, step 3). The diff names no change of limits yet: the
   // reader that enforces them brings that change with it.
-  it("gives no change of teams, memberships or roles for a document that changes only its limits", () => {
+  it("names a change of limits alone, and no change of teams, memberships or roles, for a document that changes only its limits", () => {
     const limited = {
       ...DOCUMENT,
       limits: { pair_per_hour: 60 },
@@ -2054,8 +2054,29 @@ describe("the diff a plan and an apply share", () => {
       },
     };
 
-    expect(topologyDiff(normalised(DOCUMENT), normalised(limited))).toEqual([]);
-    expect(topologyDiff(normalised(limited), normalised(DOCUMENT))).toEqual([]);
+    expect(topologyDiff(normalised(DOCUMENT), normalised(limited))).toEqual([{ change: "limits" }]);
+    expect(topologyDiff(normalised(limited), normalised(DOCUMENT))).toEqual([{ change: "limits" }]);
+    expect(topologyDiff(normalised(limited), normalised(limited))).toEqual([]);
+  });
+
+  it("names a change of limits for a set moved between the top level and a team, and for one team's alone", () => {
+    const atTop = { ...DOCUMENT, limits: { pair_per_hour: 60 } };
+    const inTeam = {
+      ...DOCUMENT,
+      teams: { payments: { ...DOCUMENT.teams.payments, limits: { pair_per_hour: 60 } } },
+    };
+    const inOtherTeam = {
+      ...DOCUMENT,
+      teams: {
+        payments: {
+          ...DOCUMENT.teams.payments,
+          teams: { api: { ...DOCUMENT.teams.payments.teams.api, limits: { pair_per_hour: 60 } } },
+        },
+      },
+    };
+
+    expect(topologyDiff(normalised(atTop), normalised(inTeam))).toEqual([{ change: "limits" }]);
+    expect(topologyDiff(normalised(inTeam), normalised(inOtherTeam))).toEqual([{ change: "limits" }]);
   });
 
   // A later key removed as well: the detail is the first such key in key
