@@ -6,9 +6,18 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pinnedEnola } from "./enola.ts";
+import { PART_USAGE, partAsked, runsStatic, runsTests } from "./part.ts";
 import { checkActionPins, checkDependencyPins, checkReleaseAge, checkShrinkwrap, type PinProblem } from "./pins.ts";
 
 const root = join(import.meta.dirname, "..", "..");
+
+const asked = partAsked(process.argv.slice(2));
+if (asked === undefined) {
+  process.stderr.write(`${PART_USAGE}\n`);
+  process.exit(2);
+}
+const staticAsked = runsStatic(asked.part);
+const testsAsked = runsTests(asked.part);
 type Outcome = { readonly step: string; readonly passed: boolean };
 const outcomes: Outcome[] = [];
 
@@ -53,28 +62,30 @@ function manifests(): readonly string[] {
   return ["package.json", ...nested];
 }
 
-guarded("dependency pins", () => report("dependency pins", checkDependencyPins(root, manifests())));
-guarded("minimum release age", () => report("minimum release age", checkReleaseAge(root)));
-guarded("CI action pins", () => report("CI action pins", checkActionPins(root)));
-guarded("CLI shrinkwrap", () => report("CLI shrinkwrap", checkShrinkwrap(root)));
+if (staticAsked) {
+  guarded("dependency pins", () => report("dependency pins", checkDependencyPins(root, manifests())));
+  guarded("minimum release age", () => report("minimum release age", checkReleaseAge(root)));
+  guarded("CI action pins", () => report("CI action pins", checkActionPins(root)));
+  guarded("CLI shrinkwrap", () => report("CLI shrinkwrap", checkShrinkwrap(root)));
 
-guarded("enola pin", () => {
-  const enola = pinnedEnola(root);
-  heading("enola pin");
-  process.stdout.write("problem" in enola ? `${enola.problem}\n` : `ok: ${enola.path}\n`);
-  outcomes.push({ step: "enola pin", passed: "path" in enola });
-});
+  guarded("enola pin", () => {
+    const enola = pinnedEnola(root);
+    heading("enola pin");
+    process.stdout.write("problem" in enola ? `${enola.problem}\n` : `ok: ${enola.path}\n`);
+    outcomes.push({ step: "enola pin", passed: "path" in enola });
+  });
 
-run("types", "pnpm", ["typecheck"]);
-run("lint", "pnpm", ["lint"]);
-run("tests", "pnpm", ["test"]);
+  run("types", "pnpm", ["typecheck"]);
+  run("lint", "pnpm", ["lint"]);
+}
+if (testsAsked) run("tests", "pnpm", ["test", ...asked.vitest]);
 
 // The binary is verified and extracted again here, right before it runs, so
 // nothing the steps above ran (scripts and tests from the checkout) can swap
 // the file between its check and its use.
 // Compared with HEAD, so the verdict covers the whole graph however the branch
 // relates to main. Every rule is strict, so a breach already committed fails too.
-const enola = guarded("enola", () => pinnedEnola(root));
+const enola = staticAsked ? guarded("enola", () => pinnedEnola(root)) : undefined;
 if (enola !== undefined) {
   if ("path" in enola) {
     run("enola", enola.path, ["check", "--base=HEAD", "--fail-on=constraints,cycles", "."]);
