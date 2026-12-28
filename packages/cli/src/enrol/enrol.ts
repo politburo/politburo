@@ -25,6 +25,7 @@ import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, tol
 import { CHARTER_FORMAT, charterText, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { type KeptBeside, keptByCode, type ReportInCommand, type ReportInKeeping } from "../state/kept-report-in.ts";
+import { isClaimWaitEnded, keepingFix } from "../state/kept-standing.ts";
 import {
   errorCode,
   readStateAt,
@@ -359,13 +360,34 @@ async function keepingReportIn(
     await keeping.keep(commandId, kept);
     return true;
   } catch (error) {
-    if (!isFileSystemError(error)) throw error;
+    if (!isFileSystemError(error) && !isClaimWaitEnded(error)) throw error;
     io.stderr(
       json
         ? `${JSON.stringify({ warning: { code: "report_in_position_not_kept", reason: errorCode(error) } })}\n`
         : `politburo: the position could not be kept beside the report-in's command id in ${home} (${errorCode(error)}), so once it retires its state is not taken away here: remove it then.\n`,
     );
     return false;
+  }
+}
+
+/**
+ * Forgets a refused report-in's id, or says it could not and goes on, so the
+ * refusal is still told: a run again from this home then gets it once more.
+ */
+async function forgettingReportIn(
+  io: PrintingIo,
+  given: { readonly home: string; readonly json: boolean; readonly keeping: ReportInKeeping },
+): Promise<void> {
+  const { home, json, keeping } = given;
+  try {
+    await keeping.forget();
+  } catch (error) {
+    if (!isFileSystemError(error) && !isClaimWaitEnded(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "report_in_refusal_kept", reason: errorCode(error) } })}\n`
+        : `politburo: the refused report-in's command id could not be taken away in ${home} (${errorCode(error)}), so a run again from this home is refused the same way.\n`,
+    );
   }
 }
 
@@ -388,7 +410,7 @@ async function changingReportIn(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
-        : `politburo: the report-in's command id could not be changed in ${home} (${reason}), so the same answer would come back. Make the folder writable and ${sameAgain}.\n`,
+        : `politburo: the report-in's command id could not be changed in ${home} (${reason}), so the same answer would come back. ${keepingFix(error)} and ${sameAgain}.\n`,
     );
     return ended(EXIT.fault);
   }
@@ -479,7 +501,7 @@ export async function redeem(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
-        : `politburo: the report-in's command id could not be kept in ${home} (${reason}), so nothing was sent. Make the folder writable and ${sameAgain}.\n`,
+        : `politburo: the report-in's command id could not be kept in ${home} (${reason}), so nothing was sent. ${keepingFix(error)} and ${sameAgain}.\n`,
     );
     return ended(EXIT.fault);
   }
@@ -537,7 +559,7 @@ export async function redeem(
   // A refusal is stored under the id, and would come back to every later
   // report-in with this credential from this home; any other ending keeps
   // it, so a re-run, even after a success, gets the same session back.
-  if (result.kind === "refused") await reportIn.forget();
+  if (result.kind === "refused") await forgettingReportIn(io, { home, json, keeping: reportIn });
   if (result.kind === "refused" && given.own !== undefined && result.code === given.own.code)
     return ended(await given.own.goOn());
   if (result.kind !== "ok") {

@@ -106,6 +106,20 @@ export const CLAIM_UNCOUNTED_MAX = 30;
 export const CLAIM_WAIT_ENDED = "standing_claim_held";
 
 /**
+ * Whether `error` is the fault a run ends its wait for the claim with. It is no
+ * file system's, so a command that goes on past a file it could not keep goes on
+ * past this too, rather than ending with it raw (lead's ruling on round two).
+ */
+export function isClaimWaitEnded(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === CLAIM_WAIT_ENDED;
+}
+
+/** What a person does about `error` from keeping a report-in's id: a claim another run holds is no folder to fix. */
+export function keepingFix(error: unknown): string {
+  return isClaimWaitEnded(error) ? "Let the other run of this conversation end" : "Make the folder writable";
+}
+
+/**
  * Runs `decide` while this run holds the claim beside the join's file, made
  * by an exclusive create, so the read of a kept command id and the write of
  * a new one are never split by another run's: two runs that start together

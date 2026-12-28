@@ -56,7 +56,13 @@ import { BINDING_CLAIM_LIFETIME_MS, claimWaits, keepBindingClaim, readBinding } 
 import { charterText, readCharters } from "../state/kept-charter.ts";
 import { dropStop, isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
-import { keepStandingSession, keptByHarness, keptInCommand, type StandingKeeping } from "../state/kept-standing.ts";
+import {
+  keepingFix,
+  keepStandingSession,
+  keptByHarness,
+  keptInCommand,
+  type StandingKeeping,
+} from "../state/kept-standing.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
@@ -256,8 +262,10 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
         }
         return true;
       } catch (error) {
+        // The session is the answer's whatever goes wrong here, so the line names its position (lead's ruling on
+        // round two).
         io.stderr(
-          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and ${goOnWith(state.position)}.\n`,
+          `politburo: the session reported in as position ${state.position}, but where it joined could not be kept in ${kept} (${errorCode(error)}). ${keepingFix(error)} and ${goOnWith(state.position)}.\n`,
         );
         return false;
       }

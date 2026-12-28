@@ -468,6 +468,139 @@ describe("join --standing", () => {
     expect(existsSync(`${claim}.taking`)).toBe(false);
   });
 
+  it("tells the session its position when its claim's wait ends after the server answered (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    // The claim is free while the command id is taken, and held once the server has the report-in, by a run whose
+    // tries all come too slow to count: the 31st ends the wait, and the claim is gone for whatever comes after.
+    let held = false;
+    let slow = 0;
+    let now = 10_000;
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/v1/report_in") && !held) {
+        held = true;
+        writeFileSync(claim, "0\n");
+      }
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], settings, {
+      sleep: () => {
+        if (!held) return;
+        slow += 1;
+        if (slow === 31) rmSync(claim);
+      },
+      now: () => {
+        if (held && slow <= 31) now += 10_000;
+        return now;
+      },
+    });
+
+    expect([ran.exit, joinedAs(ran)], ran.stderr).toEqual([EXIT.ok, "payments/worker-1"]);
+    expect([slow, ran.stderr]).toEqual([31, expect.stringContaining("standing_claim_held")]);
+  });
+
+  it("sends nothing and says to let the other run end when the claim stays held before the call (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    mkdirSync(standingFolder(home), { recursive: true });
+    writeFileSync(`${standingFileFor("build")}.claim`, "0\n");
+    let now = 10_000;
+
+    const ran = await cli(["join", "--standing"], settings, {
+      now: () => {
+        now += 10_000;
+        return now;
+      },
+    });
+
+    expect([ran.exit, reportIns().length]).toEqual([EXIT.fault, 0]);
+    expect(ran.stderr).toContain(
+      "(standing_claim_held), so nothing was sent. Let the other run of this conversation end and run",
+    );
+  });
+
+  it("names the position the session joined when the claim stays held through every keeping after the answer (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    let held = false;
+    let now = 10_000;
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/v1/report_in") && !held) {
+        held = true;
+        writeFileSync(claim, "0\n");
+      }
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], settings, {
+      now: () => {
+        if (held) now += 10_000;
+        return now;
+      },
+    });
+
+    const position = /reported in as position (\S+),/u.exec(ran.stderr)?.[1];
+    expect([ran.exit, position !== undefined], ran.stderr).toEqual([EXIT.fault, true]);
+    expect(ran.stderr).toContain("(standing_claim_held). Let the other run of this conversation end and run");
+    expect(ran.stderr).not.toContain("Make the folder writable");
+  });
+
+  it("tells the refusal when its claim's wait ends after the server refused (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    let held = false;
+    let slow = 0;
+    let now = 10_000;
+    const refused = refusing("invite_exhausted");
+    interceptions.push((seen) => {
+      const answer = refused(seen);
+      if (answer !== undefined && !held) {
+        held = true;
+        writeFileSync(claim, "0\n");
+      }
+      return answer;
+    });
+
+    const ran = await cli(["join", "--standing"], settings, {
+      sleep: () => {
+        if (!held) return;
+        slow += 1;
+        if (slow === 31) rmSync(claim);
+      },
+      now: () => {
+        if (held && slow <= 31) now += 10_000;
+        return now;
+      },
+    });
+
+    expect(ran.exit).not.toBe(EXIT.ok);
+    expect(ran.stderr).toContain("could not be taken away");
+    expect(ran.stderr).toContain("invite_exhausted");
+  });
+
+  it("sends the command id another run kept first after a retired replay, which keep answers (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const file = standingFileFor("build");
+    let first = true;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/v1/report_in") || !first) return undefined;
+      first = false;
+      // Another run of the conversation replayed the same retired session and kept its new id first.
+      const kept: { join: Record<string, unknown> } = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...kept, join: { ...kept.join, commandId: "cli-other-run" } }));
+      return {
+        kind: "answer",
+        status: 409,
+        body: JSON.stringify({ error: { code: "session_position_retired", stop: true } }),
+      } as const;
+    });
+
+    const ran = await cli(["join", "--standing"], settings);
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(reportIns().map((seen) => bodyOf(seen).commandId)[1]).toBe("cli-other-run");
+  });
+
   it("sends one command id for four joins of one conversation that start together on a claim a run left, round after round (second review)", async () => {
     const rounds = 40;
     const settings = { POLITBURO_STANDING_INVITE: await realInvite(rounds) };
