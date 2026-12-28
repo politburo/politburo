@@ -12,6 +12,7 @@ import {
   listedSentAnswer,
   RETURNS_HEADER,
   RETURNS_READS,
+  type RemovalAnswer,
   type ReportedInAnswer,
   receivedAnswer,
   removalAnswer,
@@ -56,6 +57,14 @@ const LISTEN_WAIT_MS = 30_000;
  * the suite meets, three seconds in the tests, tells a wake from no wake.
  */
 const WAKE_BOUND_MS = 1_000;
+/**
+ * How long a CLI's listener is given to start and take its hold before the
+ * lead sends to it. Without it the CLI finds the mail already waiting, and a
+ * send that wakes nobody passes. Well under the shortest hold the suite meets,
+ * five seconds in the tests, so a listener the send did not wake is answered
+ * by the hold's end, past {@link WAKE_BOUND_MS}.
+ */
+const CLI_LISTEN_SETTLE_MS = 3_000;
 /**
  * Where in the server's clock minute the limit's burst may start. The limit
  * counts the server's clock minute, not the last sixty seconds, so a burst
@@ -105,8 +114,9 @@ export const CHECKS = ["smoke", "session", "drain", "limit", "close", "people", 
 /**
  * The oldest CLIs a session may still be running, each with its flag for the
  * ack that it is done with a message: 0.4.1, the oldest the host keeps
- * working (the owners' ruling of 28 Dec 2026), and 0.12.0, the first with
- * `--done`. The newest is asked of npm at run time, so it is never stale.
+ * working (the owners' ruling of 28 Dec 2026), and 0.12.0, one from between
+ * it and the newest that takes `--done`, which 0.10.0 was the first to. The
+ * newest is asked of npm at run time, so it is never stale.
  */
 export const OLDER_CLIS = [
   { version: "0.4.1", done: "--finished" },
@@ -254,7 +264,7 @@ export async function runSuite(settings: SuiteSettings): Promise<SuiteOutcome> {
   );
   if (chosen.includes("people")) {
     print(
-      `The people check's second workspace, suite-${run}-people-2, holds it too, and the person it added and removed stays listed as removed.`,
+      `The people check's second workspace, suite-${run}-people-2, holds it too where the check made it, and the person it added stays listed as removed, unless its record says the removal failed.`,
     );
   }
   // After the record's last line, as the smoke run does, so the record can be selected without it.
@@ -922,111 +932,123 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         addedPersonAnswer,
       ),
     );
-    await t.step("The owner allows the person one workspace, and no raising of the limits", async () => {
-      const allowed = resultOf(
-        await t.post(as, {
-          at: "deployment",
-          operation: "set_allowance",
-          body: { person: added.person, commandId: t.id("allow-one"), workspaces: 1, raisesLimits: "no" },
-        }),
-        allowanceAnswer,
-      );
-      check(
-        allowed.workspaces === 1 && allowed.raisesLimits === "no",
-        `expected one workspace and no raising, got ${allowed.workspaces} and ${allowed.raisesLimits}`,
-      );
-    });
-    const first = person(added.token);
-    await t.step("The person makes a workspace by applying a topology where none is", async () => {
-      const applied = resultOf(
-        await personApply(t, first, { workspace: t.workspace, baseVersion: 0, key: "make" }),
-        appliedTopologyAnswer,
-      );
-      check(applied.version === 1, `expected version 1, got ${applied.version}`);
-    });
-    await t.step("A second workspace is refused, past the person's allowance", async () => {
-      const answer = await personApply(t, first, { workspace: second, baseVersion: 0, key: "second" });
-      check(
-        answer.status === 403 && errorCode(answer.body) === "workspace_allowance_reached",
-        `expected 403 workspace_allowance_reached, got ${describe(answer)}`,
-      );
-    });
-    await t.step("Raising a limit is refused, as the person may not raise one", async () => {
-      const answer = await personApply(t, first, {
-        workspace: t.workspace,
-        baseVersion: 1,
-        limits: RAISED_LIMITS,
-        key: "raise",
+    // Removed even where a step fails, so the run leaves no person active on the deployment.
+    let removed = false;
+    try {
+      await t.step("The owner allows the person one workspace, and no raising of the limits", async () => {
+        const allowed = resultOf(
+          await t.post(as, {
+            at: "deployment",
+            operation: "set_allowance",
+            body: { person: added.person, commandId: t.id("allow-one"), workspaces: 1, raisesLimits: "no" },
+          }),
+          allowanceAnswer,
+        );
+        check(
+          allowed.workspaces === 1 && allowed.raisesLimits === "no",
+          `expected one workspace and no raising, got ${allowed.workspaces} and ${allowed.raisesLimits}`,
+        );
       });
-      check(
-        answer.status === 403 && errorCode(answer.body) === "limit_not_yours_to_raise",
-        `expected 403 limit_not_yours_to_raise, got ${describe(answer)}`,
-      );
-    });
-    await t.step("The owner allows the person two workspaces, and raising the limits", async () => {
-      const allowed = resultOf(
-        await t.post(as, {
-          at: "deployment",
-          operation: "set_allowance",
-          body: { person: added.person, commandId: t.id("allow-two"), workspaces: 2, raisesLimits: "yes" },
-        }),
-        allowanceAnswer,
-      );
-      check(
-        allowed.workspaces === 2 && allowed.raisesLimits === "yes",
-        `expected two workspaces and raising, got ${allowed.workspaces} and ${allowed.raisesLimits}`,
-      );
-    });
-    await t.step("The person makes the second workspace", async () => {
-      const applied = resultOf(
-        await personApply(t, first, { workspace: second, baseVersion: 0, key: "second-again" }),
-        appliedTopologyAnswer,
-      );
-      check(applied.version === 1, `expected version 1, got ${applied.version}`);
-    });
-    await t.step("The person raises the limit", async () => {
-      const applied = resultOf(
-        await personApply(t, first, {
+      const first = person(added.token);
+      await t.step("The person makes a workspace by applying a topology where none is", async () => {
+        const applied = resultOf(
+          await personApply(t, first, { workspace: t.workspace, baseVersion: 0, key: "make" }),
+          appliedTopologyAnswer,
+        );
+        check(applied.version === 1, `expected version 1, got ${applied.version}`);
+      });
+      await t.step("A second workspace is refused, past the person's allowance", async () => {
+        const answer = await personApply(t, first, { workspace: second, baseVersion: 0, key: "second" });
+        check(
+          answer.status === 403 && errorCode(answer.body) === "workspace_allowance_reached",
+          `expected 403 workspace_allowance_reached, got ${describe(answer)}`,
+        );
+      });
+      await t.step("Raising a limit is refused, as the person may not raise one", async () => {
+        const answer = await personApply(t, first, {
           workspace: t.workspace,
           baseVersion: 1,
           limits: RAISED_LIMITS,
-          key: "raise-again",
-        }),
-        appliedTopologyAnswer,
-      );
-      check(applied.version === 2, `expected version 2, got ${applied.version}`);
-    });
-    const renewed = await t.step("The owner renews the person's token", async () =>
-      resultOf(
-        await t.post(as, {
-          at: "deployment",
-          operation: "renew_person",
-          body: { person: added.person, commandId: t.id("renew") },
-        }),
-        renewedPersonAnswer,
-      ),
-    );
-    const now = person(renewed.token);
-    await t.step("The earlier token reads as nobody's", () => readsAsNobody(t, first, t.workspace));
-    await t.step("The renewed token lists the person's positions", async () => {
-      const answer = await t.post(now, {
-        operation: "list_positions",
-        body: { topology: t.topology, after: 0 },
+          key: "raise",
+        });
+        check(
+          answer.status === 403 && errorCode(answer.body) === "limit_not_yours_to_raise",
+          `expected 403 limit_not_yours_to_raise, got ${describe(answer)}`,
+        );
       });
-      check(answer.status === 200, `expected 200, got ${describe(answer)}`);
-    });
-    await t.step("The owner removes the person", async () => {
-      const removed = resultOf(
-        await t.post(as, {
-          at: "deployment",
-          operation: "remove_person",
-          body: { person: added.person, commandId: t.id("remove") },
-        }),
-        removalAnswer,
+      await t.step("The owner allows the person two workspaces, and raising the limits", async () => {
+        const allowed = resultOf(
+          await t.post(as, {
+            at: "deployment",
+            operation: "set_allowance",
+            body: { person: added.person, commandId: t.id("allow-two"), workspaces: 2, raisesLimits: "yes" },
+          }),
+          allowanceAnswer,
+        );
+        check(
+          allowed.workspaces === 2 && allowed.raisesLimits === "yes",
+          `expected two workspaces and raising, got ${allowed.workspaces} and ${allowed.raisesLimits}`,
+        );
+      });
+      await t.step("The person makes the second workspace", async () => {
+        const applied = resultOf(
+          await personApply(t, first, { workspace: second, baseVersion: 0, key: "second-again" }),
+          appliedTopologyAnswer,
+        );
+        check(applied.version === 1, `expected version 1, got ${applied.version}`);
+      });
+      await t.step("The person raises the limit", async () => {
+        const applied = resultOf(
+          await personApply(t, first, {
+            workspace: t.workspace,
+            baseVersion: 1,
+            limits: RAISED_LIMITS,
+            key: "raise-again",
+          }),
+          appliedTopologyAnswer,
+        );
+        check(applied.version === 2, `expected version 2, got ${applied.version}`);
+      });
+      const renewed = await t.step("The owner renews the person's token", async () =>
+        resultOf(
+          await t.post(as, {
+            at: "deployment",
+            operation: "renew_person",
+            body: { person: added.person, commandId: t.id("renew") },
+          }),
+          renewedPersonAnswer,
+        ),
       );
-      check(removed.person === added.person, "the removal named another person");
-    });
-    await t.step("The removed person's token reads as nobody's", () => readsAsNobody(t, now, t.workspace));
+      const now = person(renewed.token);
+      await t.step("The earlier token reads as nobody's", () => readsAsNobody(t, first, t.workspace));
+      await t.step("The renewed token lists the person's positions", async () => {
+        const answer = await t.post(now, {
+          operation: "list_positions",
+          body: { topology: t.topology, after: 0 },
+        });
+        check(answer.status === 200, `expected 200, got ${describe(answer)}`);
+      });
+      await t.step("The owner removes the person, and the removal closes both its workspaces", async () => {
+        removed = true;
+        const answer = await removeEveryPage(t, as, added.person);
+        check(answer.person === added.person, "the removal named another person");
+        check(answer.unanswered.length === 0, `${answer.unanswered.length} workspaces did not answer the removal`);
+        for (const workspace of [t.workspace, second]) {
+          check(
+            answer.workspaces.some((each) => each.workspace === workspace && each.closes !== undefined),
+            `the removal does not close ${workspace}, which only the person owned`,
+          );
+        }
+      });
+      await t.step("The removed person's token reads as nobody's", () => readsAsNobody(t, now, t.workspace));
+    } finally {
+      if (!removed) {
+        await t.step("The owner removes the person the failed check added", async () => {
+          const answer = await removeEveryPage(t, as, added.person);
+          check(answer.unanswered.length === 0, `${answer.unanswered.length} workspaces did not answer the removal`);
+        });
+      }
+    }
   },
   older: async (t, as) => {
     const clis = t.clis;
@@ -1087,18 +1109,27 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
       const waiting = run(["listen", "--once"], {
         signal: AbortSignal.any([listening.signal, AbortSignal.timeout(LISTEN_WAIT_MS)]),
       }).then(
-        (ran) => ran,
-        (error: unknown) => ({ code: -1, out: reasonOf(error) }),
+        (ran) => ({ ...ran, at: performance.now() }),
+        (error: unknown) => ({ code: -1, out: reasonOf(error), at: performance.now() }),
       );
       try {
+        await t.sleep(CLI_LISTEN_SETTLE_MS);
         const body = `Release suite ${t.topology}: to CLI ${version}.`;
-        const delivery = await t.step(`The lead sends to the session on CLI ${version}`, () =>
-          sent(t, lead, { to: position, kind: "direct", body, key: `to-${key}` }),
+        const { delivery, sentAt } = await t.step(
+          `The lead sends to the session on CLI ${version} while its listener waits`,
+          async () => ({
+            delivery: await sent(t, lead, { to: position, kind: "direct", body, key: `to-${key}` }),
+            sentAt: performance.now(),
+          }),
         );
-        await t.step(`CLI ${version}'s listener names the delivery`, async () => {
-          const { code: exit, out } = await waiting;
+        await t.step(`CLI ${version}'s listener is woken by the send and names the delivery`, async () => {
+          const { code: exit, out, at } = await waiting;
           check(exit === 0, `expected listen --once to exit 0, got ${exit}: ${redacted(out, [code])}`);
           check(out.split(/\s+/).includes(delivery), "the listener's line does not name the delivery sent");
+          check(
+            at - sentAt <= WAKE_BOUND_MS,
+            `the listener ended ${Math.round(at - sentAt)} ms after the send, more than ${WAKE_BOUND_MS} ms: the send did not wake it`,
+          );
         });
         await t.step(`CLI ${version} reads the message`, async () => {
           const out = await cli("read", ["read", delivery]);
@@ -1151,6 +1182,36 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
     }
   },
 };
+
+/**
+ * A removal of `person`, asked page by page under one command id, each after
+ * the workspace the page before named as `next`, joined into one answer, as
+ * the CLI's `person remove` does: a removal asks a bounded number of noted
+ * workspaces a page, so on a deployment kept for the suite this run's own
+ * come after many runs' others.
+ */
+async function removeEveryPage(t: Steps, as: string, person: string): Promise<RemovalAnswer> {
+  const commandId = t.id("remove");
+  const workspaces: RemovalAnswer["workspaces"][number][] = [];
+  const unanswered: string[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = resultOf(
+      await t.post(as, {
+        at: "deployment",
+        operation: "remove_person",
+        body: { person, commandId, ...(after === undefined ? {} : { after }) },
+      }),
+      removalAnswer,
+    );
+    workspaces.push(...page.workspaces);
+    unanswered.push(...page.unanswered);
+    if (page.next === undefined) return { person: page.person, name: page.name, workspaces, unanswered };
+    if (after !== undefined && page.next <= after)
+      throw new StepFailed("a page of the removal named no workspace after the last");
+    after = page.next;
+  }
+}
 
 /** A CLI's output for a failure line: every code it was given, and any run of 32 or more token characters, redacted. */
 function redacted(out: string, codes: readonly string[]): string {

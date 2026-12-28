@@ -3,13 +3,14 @@
 // registry into a folder of its own, with its own home, so no CLI reads
 // another's state or the machine's own configuration.
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CliRun, Clis } from "./suite-run.ts";
 
 const REGISTRY = "https://registry.npmjs.org/";
+
+const SUITE_SETTINGS: ReadonlySet<string> = new Set(["POLITBURO_BASE_URL", "POLITBURO_OWNER_TOKEN"]);
 
 /** npm's own settings for each call: the public registry, no user configuration, no install scripts. */
 const NPM = [`--registry=${REGISTRY}`, "--userconfig=/dev/null", "--no-audit", "--no-fund"] as const;
@@ -44,11 +45,23 @@ export async function runProgram({
   child.stderr.on("data", (chunk: Buffer) => {
     out += chunk.toString();
   });
-  // An abort ends the child with an AbortError on its error event, which `close` follows.
-  child.on("error", () => {});
-  child.stdin.end(input);
-  const [code] = await once(child, "close");
-  return { code: typeof code === "number" ? code : -1, out, stdout };
+  const code = await new Promise<number>((resolve, reject) => {
+    // Waiting for `close`, never `error` alone, keeps what a child printed before an abort ended it, which
+    // says why it hung, and sees it gone before its folder is removed. An abort's error is followed by
+    // `close`; any other, such as a program that is not there, may not be.
+    child.on("error", (error) => {
+      if (error.name !== "AbortError") reject(error);
+    });
+    child.on("close", (exit: number | null) => resolve(exit ?? -1));
+    // A CLI that ends before reading its input, as a version failing at start does, closes the pipe under
+    // the write: its exit and output say what happened, and the write's EPIPE is no news. Without a
+    // listener the stream's error would end the suite, and every other check's record with it.
+    child.stdin.on("error", (error) => {
+      if (Reflect.get(error, "code") !== "EPIPE") reject(error);
+    });
+    child.stdin.end(input);
+  });
+  return { code, out, stdout };
 }
 
 /** A run of the CLI at `main` with its own home, so it reads no state but its own. */
@@ -61,8 +74,11 @@ export function cliAt(main: string, home: string): CliRun {
 export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
   const folders: string[] = [];
   // npm takes this machine's environment, its proxy and certificates included; only the CLI under test is kept apart.
+  // The suite's own settings are left out: npm has no use for the owner token or the deployment's address.
   const env = Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined && !SUITE_SETTINGS.has(entry[0]),
+    ),
   );
   return {
     newest: async () => {
@@ -71,7 +87,7 @@ export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
         args: ["view", "@politburo/cli", "version", ...NPM],
         env,
       });
-      if (code !== 0) throw new Error(`npm could not name the newest CLI, exit ${code}: ${lastLine(out)}`);
+      if (code !== 0) throw new Error(`npm could not name the newest CLI, exit ${code}: ${npmCause(out)}`);
       // From standard output alone, as npm prints its notices and warnings to standard error.
       return stdout.trim();
     },
@@ -86,7 +102,7 @@ export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
         // In its own folder, or npm installs into whatever project the suite was run from.
         cwd: folder,
       });
-      if (code !== 0) throw new Error(`npm could not install CLI ${version}, exit ${code}: ${lastLine(out)}`);
+      if (code !== 0) throw new Error(`npm could not install CLI ${version}, exit ${code}: ${npmCause(out)}`);
       const home = path.join(folder, "home");
       return cliAt(path.join(folder, "node_modules/@politburo/cli/dist/main.js"), home);
     },
@@ -96,6 +112,19 @@ export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
   };
 }
 
-function lastLine(out: string): string {
-  return out.trim().split("\n").at(-1) ?? "";
+/**
+ * Why npm failed, from its `npm error` lines: its code first, then what it
+ * said, and never the line naming its log, whose path may hold the home of
+ * whoever ran the suite, in a record made to be pasted.
+ */
+export function npmCause(out: string): string {
+  const said = out
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^npm (error|ERR!) /.test(line) && !/complete log|_logs|debug-\d+\.log/.test(line))
+    .map((line) => line.replace(/^npm (error|ERR!) /, ""));
+  const code = said.filter((line) => line.startsWith("code "));
+  const rest = said.filter((line) => !line.startsWith("code ") && line !== "");
+  const cause = [...code, ...rest.slice(0, 1)].join("; ");
+  return cause === "" ? "npm gave no cause" : cause;
 }

@@ -15,7 +15,10 @@
 // listening, reading, acking and sending. The host's readme says what each guards. The workspaces
 // keep the run's data, so give it a deployment kept for such runs: a
 // staging deployment, or one run on this machine. It closes one of its own
-// workspaces and opens it again, and touches no other.
+// workspaces and opens it again, and the people check's removal closes for
+// good the two the person it added made, and asks every workspace the
+// deployment noted to apply the removal, which changes nothing in one the
+// person had no part in.
 //
 // It prints a record to paste into a pull request or a release's notes:
 // each check's steps, their results and answers, then a summary. It never

@@ -90,7 +90,7 @@ describe("the release suite's older-sessions check", () => {
     const { outcome, out } = await older(sourceClis());
     expect(outcome, out).toBe("passed");
     for (const version of ["0.4.1", "0.12.0", "9.9.9"]) {
-      expect(out).toContain(`CLI ${version}'s listener names the delivery`);
+      expect(out).toContain(`CLI ${version}'s listener is woken by the send and names the delivery`);
     }
     expect(out).toContain("by --finished");
     expect(out).not.toContain(OWNER_TOKEN);

@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { npmClis } from "./clis.ts";
+import { npmClis, runProgram } from "./clis.ts";
 
 const folders: string[] = [];
 afterEach(() => {
@@ -10,13 +10,21 @@ afterEach(() => {
 });
 
 /** A stand-in for npm that answers as the real one does on a machine where it has a notice to give. */
-function npmThatPrints({ stdout, stderr }: { readonly stdout: string; readonly stderr: string }): string {
+function npmThatPrints({
+  stdout,
+  stderr,
+  exit = 0,
+}: {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exit?: number;
+}): string {
   const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-npm-"));
   folders.push(folder);
   const program = path.join(folder, "npm");
   writeFileSync(
     program,
-    `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(stdout)});\nprocess.stderr.write(${JSON.stringify(stderr)});\n`,
+    `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(stdout)});\nprocess.stderr.write(${JSON.stringify(stderr)});\nprocess.exitCode = ${exit};\n`,
   );
   chmodSync(program, 0o755);
   return program;
@@ -32,5 +40,91 @@ describe("npmClis", () => {
     } finally {
       clis.dispose();
     }
+  });
+
+  // What npm 10 prints for a version that is not there, its log's path last.
+  const E404 = [
+    "npm error code E404",
+    "npm error 404 Not Found - GET https://registry.npmjs.org/@politburo%2fcli - Not found",
+    "npm error 404",
+    "npm error 404  '@politburo/cli@0.0.999' is not in this registry.",
+    "npm error A complete log of this run can be found in: /home/someone/.npm/_logs/2026-12-28T00_00_00_000Z-debug-0.log",
+    "",
+  ].join("\n");
+
+  it("keeps npm's code and first word of a failed install, and never the line naming its log", async () => {
+    const clis = npmClis(npmThatPrints({ stdout: "", stderr: E404, exit: 1 }));
+    try {
+      const failed = clis.install("0.0.999");
+      await expect(failed).rejects.toThrow(
+        "npm could not install CLI 0.0.999, exit 1: code E404; 404 Not Found - GET https://registry.npmjs.org/@politburo%2fcli - Not found",
+      );
+      await expect(failed).rejects.not.toThrow(/_logs|someone/);
+    } finally {
+      clis.dispose();
+    }
+  });
+
+  it("keeps the cause when npm cannot name the newest CLI either", async () => {
+    const clis = npmClis(npmThatPrints({ stdout: "", stderr: E404, exit: 1 }));
+    try {
+      await expect(clis.newest()).rejects.toThrow(
+        "npm could not name the newest CLI, exit 1: code E404; 404 Not Found",
+      );
+    } finally {
+      clis.dispose();
+    }
+  });
+
+  it("gives npm neither the owner token nor the deployment's address", async () => {
+    const saved = { url: process.env.POLITBURO_BASE_URL, token: process.env.POLITBURO_OWNER_TOKEN };
+    process.env.POLITBURO_BASE_URL = "https://deployment.example";
+    process.env.POLITBURO_OWNER_TOKEN = "owner-token";
+    const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-npm-"));
+    folders.push(folder);
+    const program = path.join(folder, "npm");
+    writeFileSync(
+      program,
+      `#!${process.execPath}\nprocess.stdout.write(String(["POLITBURO_BASE_URL", "POLITBURO_OWNER_TOKEN"].filter((k) => k in process.env).length) + ".0.0\\n");\n`,
+    );
+    chmodSync(program, 0o755);
+    const clis = npmClis(program);
+    try {
+      expect(await clis.newest()).toBe("0.0.0");
+    } finally {
+      clis.dispose();
+      for (const [name, value] of [
+        ["POLITBURO_BASE_URL", saved.url],
+        ["POLITBURO_OWNER_TOKEN", saved.token],
+      ] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+});
+
+describe("runProgram", () => {
+  it("answers with the exit of a program that ends before reading its input, and does not end the suite", async () => {
+    const ran = await runProgram({ command: "/bin/true", args: [], env: {}, input: "x".repeat(200_000) });
+
+    expect(ran.code).toBe(0);
+  });
+
+  it("keeps what a program printed before an abort ended it", async () => {
+    const controller = new AbortController();
+    const running = runProgram({
+      command: process.execPath,
+      args: ["-e", 'process.stdout.write("refused: something useful\\n"); setInterval(() => {}, 1000);'],
+      env: {},
+      signal: controller.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    controller.abort();
+
+    const ran = await running;
+
+    expect(ran.out).toContain("refused: something useful");
+    expect(ran.code).not.toBe(0);
   });
 });

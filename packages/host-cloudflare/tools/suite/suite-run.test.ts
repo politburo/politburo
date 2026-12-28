@@ -415,20 +415,45 @@ describe("the release suite", () => {
     expect(failedAt(out)).toContain(
       'Failed at step 4, "A second workspace is refused, past the person\'s allowance": expected 403 workspace_allowance_reached, got 200',
     );
+    expect(out).toMatch(/\| 5 \| The owner removes the person the failed check added \| pass \|/);
+  }, 60_000);
+
+  it("fails the people check when the removal closes neither of the person's workspaces", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) =>
+        operation === "remove_person" && answer.status === 200
+          ? await rewritten(answer, (body) => {
+              if (!isRecord(body.result) || !Array.isArray(body.result.workspaces)) return;
+              const workspaces: unknown[] = body.result.workspaces;
+              body.result = {
+                ...body.result,
+                workspaces: workspaces.map((each) => (isRecord(each) ? { ...each, closes: undefined } : each)),
+              };
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("the removal does not close suite-");
   }, 60_000);
 
   it("fails the people check when a person who may not raise a limit raises one", async () => {
     const { outcome, out } = await suite({
       checks: ["people"],
-      broken: async (operation, _request, answer) =>
-        operation === "apply_topology" && answer.status === 403
-          ? await rewritten(answer, (body) => {
-              body.error = { code: "topology_invalid" };
+      broken: async (operation, _request, answer) => {
+        if (operation !== "apply_topology" || answer.status !== 403) return answer;
+        const body: unknown = await answer.clone().json();
+        return isRecord(body) && isRecord(body.error) && body.error.code === "limit_not_yours_to_raise"
+          ? await rewritten(answer, (changed) => {
+              changed.error = { code: "topology_invalid" };
             })
-          : answer,
+          : answer;
+      },
     });
     expect(outcome).toBe("failed");
-    expect(failedAt(out)).toContain("expected 403 workspace_allowance_reached, got 403 topology_invalid");
+    expect(failedAt(out)).toContain(
+      'Failed at step 5, "Raising a limit is refused, as the person may not raise one": expected 403 limit_not_yours_to_raise, got 403 topology_invalid',
+    );
   }, 60_000);
 
   it("fails the people check when the raise alone is let through", async () => {
