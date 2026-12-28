@@ -106,7 +106,22 @@ export const NOTICE_WORD = "notice";
 export interface HeldSockets {
   acceptWebSocket(socket: WebSocket, tags: string[]): void;
   getWebSockets(tag?: string): WebSocket[];
+  getTags(socket: WebSocket): string[];
 }
+
+/**
+ * How long past its limit a hold's socket keeps its place when the object is
+ * never told its Worker went away (#481). The Worker closes its end at the
+ * limit, and the platform tells the object of a close or a break; a Worker
+ * that ends with neither, such as one the platform stops, leaves an open
+ * socket that would hold one of its position's places for ever. A minute
+ * past the limit covers a Worker's final ask and a slow close, and is short
+ * enough that a listener that lost all its places waits no longer for one.
+ */
+export const HOLD_DEADLINE_GRACE_MS = 60_000;
+
+// The tag that keeps a hold's deadline with its socket, in milliseconds.
+const UNTIL_TAG = "until:";
 
 /**
  * The receives a workspace object holds, as hibernatable WebSockets tagged
@@ -118,9 +133,12 @@ export interface HeldSockets {
  */
 export class SocketHolds implements Notify {
   readonly #sockets: HeldSockets;
+  readonly #now: () => number;
 
-  constructor(sockets: HeldSockets) {
+  /** `now` is the object's clock, in milliseconds, read against each socket's deadline. */
+  constructor(sockets: HeldSockets, now: () => number) {
     this.#sockets = sockets;
+    this.#now = now;
   }
 
   /**
@@ -161,20 +179,38 @@ export class SocketHolds implements Notify {
   /**
    * How many holds are open, in all or for one position. A socket counts
    * only while it is open here: once the object has seen its close, which
-   * the object answers at once, it holds no place.
+   * the object answers at once, it holds no place. Nor does one past its
+   * deadline, which is closed when it is found (#481).
    */
   open(position?: string): number {
     return this.#open(position).length;
   }
 
-  /** Takes a hold for `position` on the object's end of a new socket. */
-  accept(socket: WebSocket, position: string): void {
-    this.#sockets.acceptWebSocket(socket, [position]);
+  /**
+   * Takes a hold for `position` on the object's end of a new socket, which
+   * keeps its place until `until`, in milliseconds on the object's clock.
+   */
+  accept(socket: WebSocket, hold: { readonly position: string; readonly until: number }): void {
+    this.#sockets.acceptWebSocket(socket, [hold.position, `${UNTIL_TAG}${hold.until}`]);
   }
 
   #open(position: string | undefined): readonly WebSocket[] {
     const sockets = position === undefined ? this.#sockets.getWebSockets() : this.#sockets.getWebSockets(position);
-    return sockets.filter((socket) => socket.readyState === WebSocket.OPEN);
+    const now = this.#now();
+    return sockets.filter((socket) => {
+      if (socket.readyState !== WebSocket.OPEN) return false;
+      if (now < this.#until(socket)) return true;
+      socket.close(1001, "the hold outlived its deadline");
+      return false;
+    });
+  }
+
+  // A socket accepted without a deadline, by code from before #481, has
+  // none: closing it would cut a hold that is working at every deploy of
+  // this change, and its Worker closes it at its limit as before.
+  #until(socket: WebSocket): number {
+    const tag = this.#sockets.getTags(socket).find((each) => each.startsWith(UNTIL_TAG));
+    return tag === undefined ? Number.POSITIVE_INFINITY : Number(tag.slice(UNTIL_TAG.length));
   }
 }
 
@@ -234,7 +270,7 @@ export async function holdReceive(held: {
   // with no hold left open behind it, every time it is asked (#480).
   const hostLimit = held.limit();
   const [worker, object] = pairOf();
-  holds.accept(object, position);
+  holds.accept(object, { position, until: now() + hostLimit + HOLD_DEADLINE_GRACE_MS });
   let again: Served;
   try {
     again = await ask();

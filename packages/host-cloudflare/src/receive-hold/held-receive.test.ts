@@ -726,7 +726,7 @@ describe("the cap on holds", () => {
    */
   function fill(workspace: string, count: number): Promise<void> {
     return runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => {
-      for (let index = 0; index < count; index += 1) holds.accept(new WebSocketPair()[1], `elsewhere-${index}`);
+      for (let index = 0; index < count; index += 1) holds.accept(new WebSocketPair()[1], { position: `elsewhere-${index}`, until: Date.now() + 600_000 });
     });
   }
 
