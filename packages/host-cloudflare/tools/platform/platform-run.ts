@@ -69,6 +69,8 @@ export type PlatformSettings = {
   readonly platform: Platform;
   readonly deploy: Deploy;
   readonly suite: Suite;
+  /** Waits the time given, between two reads of the account's list. */
+  readonly pause: (ms: number) => Promise<void>;
   /** The run's id, which names its servers. */
   readonly run: string;
   /** Text the record never holds, such as the account's id: each is printed as `<hidden>`. */
@@ -84,6 +86,36 @@ class NotRunFurther extends Error {}
 
 function reasonIn(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A refusal of the platform's, which the run expects as it expects npm's, as the reason it went no further. */
+function refusedBy(what: string): (error: unknown) => never {
+  return (error) => {
+    throw new NotRunFurther(`the platform refused ${what}: ${reasonIn(error)}`);
+  };
+}
+
+/** How many times the account's list is read before a deleted server still on it counts as left. */
+export const LIST_TRIES = 5;
+/** The pause between two reads: the list may still show a Worker for a moment after its delete has answered. */
+export const LIST_PAUSE_MS = 3_000;
+
+/** Those of the names the account still holds, read again a pause apart while any is listed, up to `LIST_TRIES` reads. */
+async function stillHeld({
+  platform,
+  names,
+  pause,
+}: {
+  readonly platform: Platform;
+  readonly names: readonly string[];
+  readonly pause: (ms: number) => Promise<void>;
+}): Promise<readonly string[]> {
+  for (let read = 1; ; read += 1) {
+    const held = await platform.workers();
+    const left = names.filter((name) => held.includes(name));
+    if (left.length === 0 || read === LIST_TRIES) return left;
+    await pause(LIST_PAUSE_MS);
+  }
 }
 
 function versionOf(installed: string): string {
@@ -150,7 +182,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
   } finally {
     rmSync(folder, { recursive: true, force: true });
     // Whatever the outcome, an exception's included, so no server outlives the run but one the platform kept.
-    if (!(await removeServers({ platform, names: [...started], out }))) outcome = "failed";
+    if (!(await removeServers({ platform, names: [...started], pause: settings.pause, out }))) outcome = "failed";
   }
   return outcome;
 
@@ -186,15 +218,36 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       if (version === previous) return fail(`the tarball is ${PACKAGE} ${version}, the version published already.`);
       out(`Installed ${PACKAGE} ${previous}, the version published before, and ${version}, the tarball.`);
 
-      const earlier = (await platform.workers()).filter((name) => name.startsWith(SERVER_PREFIX));
-      for (const name of earlier) await platform.remove(name);
+      const earlier = await platform
+        .workers()
+        .then(
+          (held) => held.filter((name) => name.startsWith(SERVER_PREFIX)),
+          refusedBy("the list of the account's Workers"),
+        );
+      for (const name of earlier) await platform.remove(name).catch(refusedBy(`the delete of ${name}`));
+      // A delete that answered may not have deleted, as the list shows: then no server is set up beside it.
+      const lingering = await stillHeld({ platform, names: earlier, pause: settings.pause }).catch(
+        refusedBy("the list of the account's Workers"),
+      );
+      if (lingering.length > 0)
+        return fail(
+          `the servers an earlier run left, ${lingering.join(", ")}, are still on the account after their delete.`,
+        );
       out(
         earlier.length === 0
           ? "The account held no server an earlier run left."
           : `Deleted ${earlier.length === 1 ? "the server" : `the ${earlier.length} servers`} an earlier run left: ${earlier.join(", ")}.`,
       );
 
-      const setUp = async (installed: string, name: string, config: string): Promise<void> => {
+      const setUp = async ({
+        installed,
+        name,
+        config,
+      }: {
+        readonly installed: string;
+        readonly name: string;
+        readonly config: string;
+      }): Promise<void> => {
         started.add(name);
         const deployed = await settings.deploy({ installed, name, config });
         if (deployed.code !== 0)
@@ -206,7 +259,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       // The two run side by side, each into a record of its own, printed once both have ended.
       const fresh = async (lines: string[]): Promise<SuiteOutcome> => {
         const config = join(folder, "config-new");
-        await setUp(installedAfter, names.fresh, config);
+        await setUp({ installed: installedAfter, name: names.fresh, config });
         const server = kept(config, names.fresh);
         secret.push(server.baseUrl, server.ownerToken);
         lines.push(`Set up a new server from ${version} with its own deploy command.`);
@@ -224,7 +277,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       };
       const updated = async (lines: string[]): Promise<SuiteOutcome> => {
         const config = join(folder, "config-update");
-        await setUp(installedBefore, names.updated, config);
+        await setUp({ installed: installedBefore, name: names.updated, config });
         const server = kept(config, names.updated);
         secret.push(server.baseUrl, server.ownerToken);
         lines.push(`Set up a server from ${previous}, to be updated to ${version} by its deploy command.`);
@@ -233,7 +286,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
           ownerToken: server.ownerToken,
           checks: [UPDATE_CHECK],
           update: async () => {
-            await setUp(installedAfter, names.updated, config);
+            await setUp({ installed: installedAfter, name: names.updated, config });
             // The same address: a deploy over a Worker keeps it, which the check's requests rely on.
             if (kept(config, names.updated).baseUrl !== server.baseUrl)
               throw new Error("the update's deploy kept another address");
@@ -283,23 +336,22 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
 async function removeServers({
   platform,
   names,
+  pause,
   out,
 }: {
   readonly platform: Platform;
   readonly names: readonly string[];
+  readonly pause: (ms: number) => Promise<void>;
   readonly out: (line: string) => void;
 }): Promise<boolean> {
   if (names.length === 0) return true;
   const faults: string[] = [];
   for (const name of names)
     await platform.remove(name).catch((error: unknown) => faults.push(`${name}: ${reasonIn(error)}`));
-  const left = await platform.workers().then(
-    (held) => names.filter((name) => held.includes(name)),
-    (error: unknown) => {
-      faults.push(`the list of Workers: ${reasonIn(error)}`);
-      return names;
-    },
-  );
+  const left = await stillHeld({ platform, names, pause }).catch((error: unknown) => {
+    faults.push(`the list of Workers: ${reasonIn(error)}`);
+    return names;
+  });
   out("");
   if (left.length === 0) {
     out(`Deleted the run's servers: ${names.join(", ")}.`);

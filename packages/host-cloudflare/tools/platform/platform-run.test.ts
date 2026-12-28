@@ -12,6 +12,8 @@ import {
   type Deploy,
   FAIL_ON_PURPOSE,
   failsOnPurpose,
+  LIST_PAUSE_MS,
+  LIST_TRIES,
   type Platform,
   type PlatformSettings,
   runOnPlatform,
@@ -70,21 +72,31 @@ function world(
     readonly deployFails?: string;
     readonly suiteFails?: RunName;
     readonly removalFails?: string;
+    /** The list is refused. */
+    readonly listFails?: true;
+    /** How many reads of the list still show a server after its delete has answered. */
+    readonly lingers?: number;
   } = {},
 ) {
   const held = new Set(options.held ?? []);
+  const lingering = new Map<string, number>();
   const asked: string[] = [];
   const tokens = new Map<string, string>();
   const suites: Given[] = [];
   const platform: Platform = {
     workers: async () => {
       asked.push("workers");
-      return [...held];
+      if (options.listFails === true) throw new Error("the platform answered 403, code 10000");
+      const shown = [...held, ...lingering.keys()];
+      for (const [name, reads] of lingering)
+        if (reads <= 1) lingering.delete(name);
+        else lingering.set(name, reads - 1);
+      return shown;
     },
     remove: async (name) => {
       asked.push(`remove ${name}`);
       if (name === options.removalFails) throw new Error("the platform answered 500");
-      held.delete(name);
+      if (held.delete(name) && (options.lingers ?? 0) > 0) lingering.set(name, options.lingers ?? 0);
     },
   };
   const deploy: Deploy = async ({ installed, name, config }) => {
@@ -130,6 +142,9 @@ async function runWith(
     platform: given.platform,
     deploy: given.deploy,
     suite: given.suite,
+    pause: async (ms) => {
+      given.asked.push(`pause ${ms}`);
+    },
     run: "1234-1",
     hidden: [ACCOUNT],
     print: (line) => lines.push(line),
@@ -213,6 +228,49 @@ describe("the release suite on the platform", () => {
     const { outcome, record } = await runWith("9.9.1", given);
     expect(outcome).toBe("failed");
     expect(record).toContain(`The run's servers ${UPDATED} may still be on the account, which a later run deletes`);
+  });
+
+  test("goes no further when the platform refuses the list, and says why", async () => {
+    const given = world({ listFails: true, held: [`${SERVER_PREFIX}999-2-new`] });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("failed");
+    expect(record).toContain(
+      "Not run further: the platform refused the list of the account's Workers: the platform answered 403, code 10000",
+    );
+    expect(given.asked).toEqual(["workers"]);
+  });
+
+  test("goes no further when the platform refuses to delete what an earlier run left", async () => {
+    const earlier = `${SERVER_PREFIX}999-2-new`;
+    const given = world({ held: [earlier], removalFails: earlier });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("failed");
+    expect(record).toContain(
+      `Not run further: the platform refused the delete of ${earlier}: the platform answered 500`,
+    );
+    expect(given.asked.some((asked) => asked.startsWith("deploy"))).toBe(false);
+  });
+
+  test(`reads the list again, ${LIST_PAUSE_MS} ms apart, while a deleted server is still shown, up to ${LIST_TRIES} reads`, async () => {
+    const earlier = `${SERVER_PREFIX}999-2-new`;
+    const inTime = world({ held: [earlier], lingers: LIST_TRIES - 1 });
+    expect((await runWith("9.9.1", inTime)).outcome).toBe("passed");
+    expect(inTime.asked.filter((asked) => asked === `pause ${LIST_PAUSE_MS}`)).toHaveLength(2 * (LIST_TRIES - 1));
+
+    const tooLate = world({ held: [earlier], lingers: LIST_TRIES });
+    const { outcome, record } = await runWith("9.9.1", tooLate);
+    expect(outcome).toBe("failed");
+    expect(record).toContain(
+      `the servers an earlier run left, ${earlier}, are still on the account after their delete.`,
+    );
+    expect(tooLate.asked.some((asked) => asked.startsWith("deploy"))).toBe(false);
+  });
+
+  test("fails when its own server is still listed after the last read", async () => {
+    const given = world({ lingers: LIST_TRIES });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("failed");
+    expect(record).toContain("may still be on the account, which a later run deletes.");
   });
 
   test("touches no account for a tarball the build job did not pack", async () => {

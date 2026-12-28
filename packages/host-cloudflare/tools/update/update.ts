@@ -33,7 +33,7 @@ if (given === undefined || rest.length > 0 || statSync(given, { throwIfNoEntry: 
   process.once("exit", () => clis.dispose());
   const outcome = await runUpdate({
     tarball: resolve(given),
-    install: npmInstall,
+    install: (given) => npmInstall({ ...given, scripts: "run" }),
     previous: (home) => npmLatest({ name: "@politburo/host-cloudflare", home }),
     print,
     clis,

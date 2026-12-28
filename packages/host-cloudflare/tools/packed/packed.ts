@@ -27,7 +27,7 @@ function print(line: string): void {
 }
 
 /** npm's own install of the tarball, with a configuration of the run's own, so no login or registry a person keeps is read. */
-const install: Install = ({ tarball, folder, home }) => npmInstall({ from: tarball, folder, home });
+const install: Install = ({ tarball, folder, home }) => npmInstall({ from: tarball, folder, home, scripts: "run" });
 
 const [given, ...rest] = process.argv.slice(2);
 if (given === undefined || rest.length > 0 || statSync(given, { throwIfNoEntry: false })?.isFile() !== true) {

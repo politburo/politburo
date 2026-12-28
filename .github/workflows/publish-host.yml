@@ -94,8 +94,9 @@ jobs:
   # Cloudflare account kept for this alone, then both deleted. The only job
   # that holds the account's token, as two secrets of the host-suite
   # environment, which only host-v* tags may use. It holds no OIDC token and
-  # publishes nothing, and publish runs only once it passes. Its dependencies
-  # are installed in a step that sees no secret.
+  # publishes nothing, and publish runs only once it passes. The checkout's
+  # dependencies are installed in a step that sees no secret, and the run
+  # installs the two packages it deploys with no install scripts.
   platform-suite:
     needs: build
     runs-on: ubuntu-latest
@@ -109,8 +110,10 @@ jobs:
     # from under it. GitHub keeps one waiting run per group and cancels it
     # when another queues, so a tag pushed while two others wait has the
     # middle tag's suite cancelled; that tag is then not published, and a
-    # re-run of its workflow runs it. A run in progress is never cut short,
-    # so its servers are always deleted.
+    # re-run of its workflow runs it. Another tag never cancels a run in
+    # progress. Each deploy stops after ten minutes, so a hung one leaves the
+    # run time to delete its servers; a run the job's limit still kills
+    # leaves them for the next run to delete.
     concurrency:
       group: host-suite
       cancel-in-progress: false

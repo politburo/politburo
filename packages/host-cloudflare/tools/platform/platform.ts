@@ -38,6 +38,9 @@ const [account, token, run] = NAMES.map((name) => process.env[name] ?? "");
 const missing = NAMES.filter((name) => (process.env[name] ?? "") === "");
 const [tarball, digest, ...rest] = process.argv.slice(2);
 
+/** The longest a deploy may take; a first deploy of the host takes about a minute. */
+const DEPLOY_LIMIT_MS = 10 * 60_000;
+
 /** Runs an installed package's deploy command with its own Wrangler, as the guide's `npx` would, and keeps what it printed. */
 const deploy: Deploy = ({ installed, name, config }) =>
   new Promise((done) => {
@@ -46,6 +49,8 @@ const deploy: Deploy = ({ installed, name, config }) =>
       [join(installed, BUILT_COMMAND), "deploy", "--name", name],
       {
         cwd: dirname(config),
+        // Well inside the job's limit, so a deploy that hangs ends with time left to delete the servers.
+        timeout: DEPLOY_LIMIT_MS,
         maxBuffer: 16 * 1024 * 1024,
         env: {
           // The Node this run is on first, as in the packed run.
@@ -60,7 +65,8 @@ const deploy: Deploy = ({ installed, name, config }) =>
       },
       (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
-        done({ code, out: `${stdout}${stderr}` });
+        const stopped = error?.killed === true ? `\nStopped after ${DEPLOY_LIMIT_MS / 60_000} minutes.` : "";
+        done({ code, out: `${stdout}${stderr}${stopped}` });
       },
     );
   });
@@ -105,11 +111,13 @@ if (
   const outcome = await runOnPlatform({
     tarball: resolve(tarball),
     digest,
-    install: npmInstall,
+    // With no install scripts: this process holds the token, which a dependency's script could read from it.
+    install: (given) => npmInstall({ ...given, scripts: "ignored" }),
     previous: (home) => npmLatest({ name: "@politburo/host-cloudflare", home }),
     platform: cloudflareWorkers({ fetch, account: account ?? "", token: token ?? "" }),
     deploy,
     suite,
+    pause: (ms) => new Promise((done) => setTimeout(done, ms)),
     run: run ?? "",
     hidden: [account ?? "", token ?? ""],
     print,
