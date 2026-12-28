@@ -130,6 +130,18 @@ node packages/host-cloudflare/tools/update/update.ts <tarball>
 
 It exits 0 when it passed, 1 when it failed and 2 when no tarball is given. A run takes under a minute. `tools/suite/update.test.ts` runs the check in Node against a Worker run on this machine that is updated in place, and sees it fail when a stored message's body is taken away between the two servers and when the storage is lost; the same on the platform is not run.
 
+### The suite on the platform
+
+A release runs the suite on the platform before it publishes ([#502](https://github.com/politburo/politburo/issues/502)). The publish workflow's `platform-suite` job, between `build` and `publish`, takes the tarball the build job packed, checks it against the sha256 that job recorded, and on a Cloudflare account kept for this alone deploys a new server from it and a server from the version npm's `latest` tag names. It runs the suite's checks on the first and the update check on the second, whose update is the tarball's own `deploy` over it, side by side, then deletes both, passed or not. `publish` runs only once it passes, and checks the same digest first. Each run starts by deleting any `politburo-release-suite-*` Worker an earlier run left, so the account must hold nothing else of that name. A pre-release tag whose version holds `suite-fail`, such as `host-v0.3.0-suite-fail.1`, fails on purpose once its servers are up, which shows that a failed suite publishes nothing. The record names no address, account id or token.
+
+The job needs an environment named `host-suite` whose one deployment rule admits tags matching `host-v*`, with two secrets: `CLOUDFLARE_ACCOUNT_ID`, the account's id, and `CLOUDFLARE_API_TOKEN`, an account API token for that account alone with one permission, Account > Workers Scripts > Edit. The account needs a workers.dev subdomain, where the servers are served. To run it by hand, after a build and a pack, with those two set and an id for the run of lowercase letters, digits and hyphens:
+
+```bash
+POLITBURO_SUITE_RUN=<run> node packages/host-cloudflare/tools/platform/platform.ts <tarball> "$(sha256sum < <tarball> | cut -d ' ' -f 1)"
+```
+
+It exits 0 when it passed, 1 when it failed and 2 when a setting is missing. As the suite's own script, Node's `fetch` ignores `HTTPS_PROXY`, so run it where the platform is reached directly. `tools/platform/platform-run.test.ts` runs it with packages built from the checkout against a fake account, deploy and suite.
+
 ## The platform's daily limits
 
 The rows a workspace's object reads and writes are the limits a growing team meets first, then its requests, and running time is far from its own. Rows ran out first for one deployment on 22 Dec 2026, before a listener wrote as little as it does now. That deployment, two workspaces of 14 sessions, wrote its allowance of 100 000 SQLite rows in nine hours and then answered every call 500 until the allowance came back the next day. The rows each kind of call writes are measured in the design, under "Deploying the Cloudflare host"; since then a listener's held receives write at most one row a minute, and the calls of sessions that are working write about five each, more for a send or an apply.

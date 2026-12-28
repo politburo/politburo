@@ -1,0 +1,79 @@
+import { describe, expect, test } from "vitest";
+import { type ApiFetch, cloudflareWorkers } from "./cloudflare-api.ts";
+
+// The platform's API with a fetch of the test's own, whose answers are in the
+// shape the pinned Wrangler reads (`success`, `result`, `errors`). No answer
+// here was copied from the platform, which no run has reached yet; the words
+// the code reads are those three keys, each Worker's `id` and the status.
+
+const ACCOUNT = "0123456789abcdef0123456789abcdef";
+const TOKEN = "token-of-the-suite-account";
+
+function answering(status: number, body: unknown) {
+  const asked: { readonly url: string; readonly method: string; readonly authorization: string | null }[] = [];
+  const fetch: ApiFetch = async (url, { method, headers }) => {
+    asked.push({ url, method, authorization: headers.get("authorization") });
+    return new Response(JSON.stringify(body), { status });
+  };
+  return { workers: cloudflareWorkers({ fetch, account: ACCOUNT, token: TOKEN }), asked };
+}
+
+describe("the account's Workers through the platform's API", () => {
+  test("lists them by name, with the token in the header alone", async () => {
+    const { workers, asked } = answering(200, { success: true, errors: [], result: [{ id: "one" }, { id: "two" }] });
+    expect(await workers.workers()).toEqual(["one", "two"]);
+    expect(asked).toEqual([
+      {
+        url: `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/scripts`,
+        method: "GET",
+        authorization: `Bearer ${TOKEN}`,
+      },
+    ]);
+  });
+
+  test("deletes one with force, as Wrangler's delete --force does", async () => {
+    const { workers, asked } = answering(200, { success: true, errors: [], result: null });
+    await workers.remove("politburo-release-suite-1-new");
+    expect(asked).toEqual([
+      {
+        url: `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/services/politburo-release-suite-1-new?force=true`,
+        method: "DELETE",
+        authorization: `Bearer ${TOKEN}`,
+      },
+    ]);
+  });
+
+  test("takes a Worker that is not there as deleted", async () => {
+    const { workers } = answering(404, { success: false, errors: [{ code: 10007 }], result: null });
+    await expect(workers.remove("gone")).resolves.toBeUndefined();
+  });
+
+  test("refuses an answer that is not a success, naming its status and codes and never the token", async () => {
+    for (const [status, body] of [
+      [403, { success: false, errors: [{ code: 10000 }], result: null }],
+      [200, { success: false, errors: [{ code: 7003 }], result: [] }],
+      [500, "not JSON"],
+    ] as const) {
+      const { workers } = answering(status, body);
+      const listed = await workers.workers().then(
+        () => "",
+        (error: unknown) => String(error),
+      );
+      expect(listed).toContain(`with ${status}`);
+      expect(listed).not.toContain(TOKEN);
+      expect(listed).not.toContain(ACCOUNT);
+      const removed = await workers.remove("one").then(
+        () => "",
+        (error: unknown) => String(error),
+      );
+      expect(removed).toContain(`the deletion of one with ${status}`);
+    }
+    const { workers } = answering(403, { success: false, errors: [{ code: 10000 }], result: null });
+    await expect(workers.workers()).rejects.toThrow("the list of Workers with 403, codes 10000");
+  });
+
+  test("refuses a list whose Worker has no name", async () => {
+    const { workers } = answering(200, { success: true, errors: [], result: [{ id: 7 }] });
+    await expect(workers.workers()).rejects.toThrow("a Worker with no name");
+  });
+});

@@ -45,6 +45,14 @@ When the team works through Politburo itself, the lead directs a team lead posit
 - **Every review, comment and thread reply a session posts on GitHub begins with its position and what it is doing there,** such as `builders-2, author:` or `reviewer, second review:`. Sessions may post under one account, so without it an author's reply and a reviewer's finding read as one person's. It names the position alone, never a deployment or a person, and earlier comments stay as they are (22 Dec 2026).
 - **A pull request for part of an issue says "Part of #N", not "Closes #N".** GitHub closes an issue when a pull request whose description says "Closes" merges, which would close an issue with work still to do.
 - **Keep a wait on the inbox running while work is in flight,** so a builder's report is not left unread.
+- **A host release runs the release suite on the platform before it publishes** (28 Dec 2026, [#502](https://github.com/politburo/politburo/issues/502)). Only the owners push a `host-v*` tag. The publish workflow then builds and packs the tarball and records its sha256. Its `platform-suite` job, under the `host-suite` environment, which alone holds the platform's token, deploys a new server from that tarball and one of the version before on an account kept for this, runs the suite on both side by side, and deletes them. `publish` waits for it and for the npm environment's approval, and publishes the same tarball, checked by the same digest. What each part guards:
+  - the digest, that what was tested is what is published;
+  - the new server, a first deploy from the guide on the package as published, which the packed runs in CI cannot reach since they deploy nowhere;
+  - the updated server, that an update over a real Worker keeps its address, storage, unread mail and waiting listener;
+  - the deletes at the start and the end, that no run's server is left to cost the account or answer anyone;
+  - the environment, that no pull request, from a fork or not, and no other job can reach the token.
+
+  A failed suite publishes nothing, and its record in the job's log says which check failed with no address, account id or token in it. The lead reads it and directs the fix; a tag is never moved, so the fix goes out under a new version. A suite cancelled because a third tag queued behind two leaves its tag unpublished, and a re-run of that tag's workflow runs it. The host's README, under [the suite on the platform](../packages/host-cloudflare/README.md#the-suite-on-the-platform), says what the environment holds and how to run it by hand.
 
 ## When the control plane is down
 

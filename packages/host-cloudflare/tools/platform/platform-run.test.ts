@@ -1,0 +1,243 @@
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { buildHostPackage } from "../build/build.ts";
+import { tarballDigest } from "../packed/packed-run.ts";
+import { CHECKS, type RunName, UPDATE_CHECK } from "../suite/suite-run.ts";
+import type { Install } from "../update/update-run.ts";
+import {
+  type Deploy,
+  FAIL_ON_PURPOSE,
+  failsOnPurpose,
+  type Platform,
+  type PlatformSettings,
+  runOnPlatform,
+  SERVER_PREFIX,
+  type Suite,
+} from "./platform-run.ts";
+
+// The platform run with no account: packages built from this checkout and
+// packed by the npm the host pins, an account that is a list of names, a
+// deploy that keeps what the package's own deploy keeps, and a suite that
+// says what it was given. What the real ones do is the suite's tests', the
+// deploy command's and the platform's own; what this run decides is here.
+
+const run = promisify(execFile);
+const HOST = join(import.meta.dirname, "..", "..");
+const NPM_BIN = join(HOST, "node_modules", "npm", "bin");
+const scratch = mkdtempSync(join(tmpdir(), "politburo-platform-run-test-"));
+const PUBLISHED = "9.9.0";
+const ACCOUNT = "0123456789abcdef0123456789abcdef";
+const SUBDOMAIN = "kept-for-the-suite";
+const tarballs = new Map<string, string>();
+
+async function packed(version: string): Promise<string> {
+  const out = join(scratch, `host-${version}`);
+  await buildHostPackage({ version, out });
+  const into = join(scratch, `packed-${version}`);
+  mkdirSync(into);
+  const { stdout } = await run(
+    process.execPath,
+    [join(NPM_BIN, "npm-cli.js"), "pack", "--ignore-scripts", "--pack-destination", into],
+    { cwd: out, env: { PATH: process.env.PATH ?? "", HOME: scratch, npm_config_update_notifier: "false" } },
+  );
+  return join(into, stdout.trim().split("\n").at(-1) ?? "");
+}
+
+/** What npm's install leaves, made without the registry. */
+const offline: Install = async ({ from, folder }) => {
+  await run("tar", ["-xzf", tarballs.get(from) ?? from, "-C", folder]);
+  mkdirSync(join(folder, "node_modules", "@politburo"), { recursive: true });
+  renameSync(join(folder, "package"), join(folder, "node_modules", "@politburo", "host-cloudflare"));
+};
+
+beforeAll(async () => {
+  for (const version of [PUBLISHED, "9.9.1", `9.9.1-${FAIL_ON_PURPOSE}.1`])
+    tarballs.set(`@politburo/host-cloudflare@${version}`, await packed(version));
+}, 120_000);
+
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+type Given = { readonly baseUrl: string; readonly ownerToken: string; readonly checks: readonly RunName[] };
+
+/** An account, a deploy and a suite, each recording what it was asked, with one of them failing where a test says. */
+function world(
+  options: {
+    readonly held?: readonly string[];
+    readonly deployFails?: string;
+    readonly suiteFails?: RunName;
+    readonly removalFails?: string;
+  } = {},
+) {
+  const held = new Set(options.held ?? []);
+  const asked: string[] = [];
+  const tokens = new Map<string, string>();
+  const suites: Given[] = [];
+  const platform: Platform = {
+    workers: async () => {
+      asked.push("workers");
+      return [...held];
+    },
+    remove: async (name) => {
+      asked.push(`remove ${name}`);
+      if (name === options.removalFails) throw new Error("the platform answered 500");
+      held.delete(name);
+    },
+  };
+  const deploy: Deploy = async ({ installed, name, config }) => {
+    const manifest: unknown = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
+    const version = String(Reflect.get(Object(manifest), "version"));
+    asked.push(`deploy ${version} as ${name}`);
+    held.add(name);
+    const address = `https://${name}.${SUBDOMAIN}.workers.dev`;
+    if (name === options.deployFails)
+      return { code: 1, out: `Uploaded ${name} to ${address} on account ${ACCOUNT}, then failed.` };
+    const folder = join(config, "politburo", name);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "deployment.json"), JSON.stringify({ name, address, version }));
+    const token = tokens.get(name) ?? `owner-${name}-${"x".repeat(32)}`;
+    tokens.set(name, token);
+    writeFileSync(join(folder, "owner-token"), `${token}\n`);
+    return { code: 0, out: `Deployed to ${address}.` };
+  };
+  const suite: Suite = async ({ baseUrl, ownerToken, checks, update, print }) => {
+    suites.push({ baseUrl, ownerToken, checks });
+    // A suite that printed what it was given, which the real one never does, is hidden all the same.
+    print(`The suite ran ${checks.join(", ")} at ${baseUrl} with ${ownerToken}.`);
+    if (update !== undefined) await update();
+    const name = new URL(baseUrl).hostname.split(".")[0] ?? "";
+    if (ownerToken !== tokens.get(name)) return "failed";
+    return options.suiteFails !== undefined && checks.includes(options.suiteFails) ? "failed" : "passed";
+  };
+  return { platform, deploy, suite, asked, held, suites };
+}
+
+async function runWith(
+  version: string,
+  given: ReturnType<typeof world>,
+  change: Partial<PlatformSettings> = {},
+): Promise<{ readonly outcome: string; readonly record: string }> {
+  const lines: string[] = [];
+  const tarball = tarballs.get(`@politburo/host-cloudflare@${version}`) ?? "";
+  const outcome = await runOnPlatform({
+    tarball,
+    digest: tarballDigest(tarball),
+    install: offline,
+    previous: async () => PUBLISHED,
+    platform: given.platform,
+    deploy: given.deploy,
+    suite: given.suite,
+    run: "1234-1",
+    hidden: [ACCOUNT],
+    print: (line) => lines.push(line),
+    ...change,
+  });
+  return { outcome, record: lines.join("\n") };
+}
+
+const NEW = `${SERVER_PREFIX}1234-1-new`;
+const UPDATED = `${SERVER_PREFIX}1234-1-update`;
+
+describe("the release suite on the platform", () => {
+  test("deletes what an earlier run left, runs both servers' checks and deletes both", async () => {
+    const given = world({ held: [`${SERVER_PREFIX}999-2-new`, "another-worker"] });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("passed");
+    expect(given.asked.slice(0, 2)).toEqual(["workers", `remove ${SERVER_PREFIX}999-2-new`]);
+    expect(given.asked).toContain(`deploy 9.9.1 as ${NEW}`);
+    expect(given.asked).toContain(`deploy ${PUBLISHED} as ${UPDATED}`);
+    // The update deploys the tarball over the server the version before set up, with its kept settings.
+    expect(given.asked.filter((step) => step === `deploy 9.9.1 as ${UPDATED}`)).toHaveLength(1);
+    expect(given.suites.map(({ checks }) => checks)).toEqual(expect.arrayContaining([CHECKS, [UPDATE_CHECK]]));
+    expect([...given.held]).toEqual(["another-worker"]);
+    expect(record).toContain("Deleted the server an earlier run left");
+    expect(record).toContain(`Deleted the run's servers: ${NEW}, ${UPDATED}.`);
+    expect(record).toContain("The release suite on the platform passed for 9.9.1.");
+    // Both servers' owner tokens, which the fake suite printed.
+    expect(record).not.toContain("x".repeat(32));
+  });
+
+  test("prints no address, account or owner token", async () => {
+    const given = world({ deployFails: UPDATED });
+    const { record } = await runWith("9.9.1", given);
+    for (const kept of [SUBDOMAIN, "workers.dev", ACCOUNT, "x".repeat(32)]) expect(record).not.toContain(kept);
+    expect(record).toContain("Uploaded");
+    expect(record).toContain("<hidden>");
+  });
+
+  test("fails, and deletes both servers, when a check fails", async () => {
+    const given = world({ suiteFails: "smoke" });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("failed");
+    expect(given.held.size).toBe(0);
+    expect(record).toContain("The release suite on the platform failed for 9.9.1.");
+  });
+
+  test("fails when the update check fails, the new server's passing", async () => {
+    const given = world({ suiteFails: UPDATE_CHECK });
+    expect((await runWith("9.9.1", given)).outcome).toBe("failed");
+    expect(given.held.size).toBe(0);
+  });
+
+  test("deletes a server whose deploy failed, which may have left a Worker", async () => {
+    const given = world({ deployFails: NEW });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("failed");
+    expect(given.asked).toContain(`remove ${NEW}`);
+    expect(given.held.size).toBe(0);
+    expect(record).toContain("Not run further: the deploy of 9.9.1 exited 1");
+  });
+
+  test("fails on purpose for a pre-release that names it, with its servers set up and deleted", async () => {
+    const given = world();
+    const { outcome, record } = await runWith(`9.9.1-${FAIL_ON_PURPOSE}.1`, given);
+    expect(outcome).toBe("failed");
+    expect(given.asked).toContain(`deploy 9.9.1-${FAIL_ON_PURPOSE}.1 as ${NEW}`);
+    expect(given.held.size).toBe(0);
+    expect(record).toContain(`names ${FAIL_ON_PURPOSE}, so the suite is given an owner token the server does not hold`);
+  });
+
+  test("reads the pre-release that fails on purpose, and no other version", () => {
+    expect(failsOnPurpose(`1.0.0-${FAIL_ON_PURPOSE}.1`)).toBe(true);
+    expect(failsOnPurpose(`1.0.0-rc.${FAIL_ON_PURPOSE}`)).toBe(true);
+    expect(failsOnPurpose("1.0.0")).toBe(false);
+    expect(failsOnPurpose(`1.0.0-${FAIL_ON_PURPOSE}x.1`)).toBe(false);
+    expect(failsOnPurpose("1.0.0-rc.1")).toBe(false);
+  });
+
+  test("fails when a server it made is still on the account", async () => {
+    const given = world({ removalFails: UPDATED });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("failed");
+    expect(record).toContain(`The run's servers ${UPDATED} may still be on the account, which a later run deletes`);
+  });
+
+  test("touches no account for a tarball the build job did not pack", async () => {
+    const given = world();
+    const { outcome, record } = await runWith("9.9.1", given, { digest: "0".repeat(64) });
+    expect(outcome).toBe("failed");
+    expect(given.asked).toEqual([]);
+    expect(record).toContain("the tarball is not the one the build job packed");
+  });
+
+  test("touches no account for the version published already", async () => {
+    const given = world();
+    const { outcome, record } = await runWith(PUBLISHED, given);
+    expect(outcome).toBe("failed");
+    expect(given.asked).toEqual([]);
+    expect(record).toContain(`the version published already`);
+  });
+
+  test("refuses a run's id that cannot name a Worker", async () => {
+    const given = world();
+    for (const id of ["", "Run-1", "1-", "1".repeat(33)]) {
+      const { outcome } = await runWith("9.9.1", given, { run: id });
+      expect(outcome).toBe("failed");
+    }
+    expect((await runWith("9.9.1", world(), { run: "1".repeat(32) })).outcome).toBe("passed");
+    expect(given.asked).toEqual([]);
+  });
+});
