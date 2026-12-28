@@ -53,6 +53,45 @@ const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
 const NOW = Date.UTC(2026, 11, 26, 9, 0, 0);
 
+/** A standing invite's answers, in the shapes the CLI reads until #490 serves them. */
+const STANDING_ANSWERS: { readonly [operation: string]: Tampered } = {
+  list_standing_invites: {
+    status: 200,
+    body: {
+      result: {
+        invites: [
+          {
+            invite: "inv-1",
+            team: "payments",
+            role: "worker",
+            positions: ["p-1"],
+            expiresAt: NOW,
+            lastUsedAt: NOW,
+            replaces: "inv-0",
+            refused: "standing_invite_seats_taken",
+          },
+        ],
+      },
+    },
+  },
+  revoke_standing_invite: { status: 200, body: { result: { invite: "inv-1", revokedAt: NOW } } },
+};
+
+/** How many strings of a standing invite's answers took the hostile text, which the core's tamper does not count. */
+let standingTainted = 0;
+
+function withHostile(value: unknown): unknown {
+  if (typeof value === "string") {
+    standingTainted += 1;
+    return `${value}${HOSTILE}`;
+  }
+  if (Array.isArray(value)) return value.map(withHostile);
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, withHostile(each)]));
+  }
+  return value;
+}
+
 let server: LoopbackServer;
 let root: string;
 let tampering: ((operation: string, answer: Tampered) => Tampered) | undefined;
@@ -76,11 +115,23 @@ afterEach(async () => {
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
 /**
- * The deployment's own routes, which no workspace serves, answered here as
- * the host's route answers its owner, and through the same tampering as a
- * workspace's answers, so `person` is walked as every other command is.
+ * The routes no workspace's core serves yet, answered here through the same
+ * tampering as a workspace's answers, so the commands that call them are
+ * walked as every other command is: the deployment's own, as the host's route
+ * answers its owner, and a standing invite's, which #490 brings.
  */
 function deploymentAnswer(path: string): Interception | undefined {
+  const standing = /^\/w\/acme\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
+  if (standing !== undefined) {
+    const result = STANDING_ANSWERS[standing];
+    if (result === undefined) return undefined;
+    if (tampering === undefined) return { kind: "answer", status: result.status, body: JSON.stringify(result.body) };
+    // A refusal goes as it is; the core's hostile tamper reads an answer by the core's schema, which has none for
+    // these yet, so every string of an answer is tainted here.
+    const answer = tampering(standing, result);
+    const body = answer.status === 200 ? withHostile(answer.body) : answer.body;
+    return { kind: "answer", status: answer.status, body: JSON.stringify(body) };
+  }
   const operation = /^\/d\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
   if (operation !== "list_people") return undefined;
   const plain: Tampered = {
@@ -158,8 +209,10 @@ type Seen = { readonly ran: Ran; readonly tainted: number };
 async function hostileWhile(step: () => Promise<Ran>, ...leave: readonly string[]): Promise<Seen> {
   const answers = hostileAnswers(HOSTILE, leave);
   tampering = answers.tamper;
+  standingTainted = 0;
   try {
-    return { ran: await step(), tainted: answers.tainted() };
+    const ran = await step();
+    return { ran, tainted: answers.tainted() + standingTainted };
   } finally {
     tampering = undefined;
   }
@@ -430,6 +483,8 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
     await drained(world);
     return under(() => asAda(["end-drain", "--position", "payments/worker"]), ...FOUND_BY_KEY);
   },
+  "standing-invites": (under) => under(() => asAda(["standing-invites"])),
+  "revoke-invite": (under) => under(() => asAda(["revoke-invite", "inv-1"])),
   // The list prints the most of the deployment's text; add's one line of it, the name, is walked in its own tests.
   person: (under) => under(() => asAda(["person", "list"])),
   // Close lists the positions it stops, from the server's words, before it closes.
