@@ -218,18 +218,28 @@ describe("issuing a replacement", () => {
     });
   });
 
-  it("refuses one an owner revoked, and one replaced already, before the cover and the lifetime", () => {
+  it("refuses one replaced already before the cover and the lifetime", () => {
     const badly = {
       covers: { kind: "role", team: made(parseTeamPath("payments")), role: made(roleName("worker")), seats: 9 },
       lifetime: made(duration(1)),
     } as const;
-    expect(replacing(invite(issue(workerCovers()), revoke()), { overrides: badly })).toEqual({
-      ok: false,
-      error: { code: "standing_invite_already_revoked", issuer: "ada" },
-    });
     expect(
       replacing(invite(issue(workerCovers()), revoke(made(standingInviteId("standing-9")))), { overrides: badly }),
     ).toEqual({ ok: false, error: { code: "standing_invite_already_replaced", issuer: "ada" } });
+  });
+
+  // The owners' ruling on PR #513: an owner who revokes a leaked text first
+  // and issues second must not find every seat shut to standing invites.
+  it("replaces one its owner revoked, as it would one that expired", () => {
+    expect(replacing(invite(issue(workerCovers()), revoke()))).toMatchObject({
+      ok: true,
+      value: [{ type: "StandingInviteIssued", payload: { replaces: ["standing-1"] } }],
+    });
+    expect(
+      replacing(invite(issue(workerCovers()), revoke()), {
+        overrides: { lifetime: made(duration(1)) },
+      }),
+    ).toMatchObject({ error: { code: "standing_invite_lifetime_out_of_range" } });
   });
 
   it("judges the cover and the lifetime of what it asks before the places it covers", () => {
@@ -264,7 +274,14 @@ describe("an invite revoked by its replacement", () => {
     });
   });
 
-  it("is refused as the issue would be: never issued or another topology's, revoked by an owner, replaced already", () => {
+  it("records the replacement of one its owner revoked, after that revoke", () => {
+    expect(invite(issue(workerCovers()), revoke()).replace(by, context(NOW))).toMatchObject({
+      ok: true,
+      value: [{ type: "StandingInviteRevoked", payload: { revokedBy: ADA, replacedBy: "standing-2" } }],
+    });
+  });
+
+  it("is refused as the issue would be: never issued or another topology's, replaced already", () => {
     expect(StandingInvite.fromEvents([]).replace(by, context(NOW))).toEqual({
       ok: false,
       error: { code: "standing_invite_unknown" },
@@ -273,14 +290,41 @@ describe("an invite revoked by its replacement", () => {
       ok: false,
       error: { code: "standing_invite_unknown" },
     });
-    expect(invite(issue(workerCovers()), revoke()).replace(by, context(NOW))).toEqual({
-      ok: false,
-      error: { code: "standing_invite_already_revoked" },
-    });
     expect(invite(issue(workerCovers()), revoke(FIRST)).replace(by, context(NOW))).toEqual({
       ok: false,
       error: { code: "standing_invite_already_replaced" },
     });
+  });
+});
+
+// StandingInviteRevoked stays version 1: its payload tells an owner's revoke,
+// with no `replacedBy`, from a replacement's, so the fold takes the one second
+// revoke the owners allowed and throws on every other.
+describe("a second revoke in the fold", () => {
+  const owner = revoke();
+  const replaced = revoke(NEW);
+  const later = (event: GivenEvent): GivenEvent => ({
+    ...event,
+    occurredAt: made(instant(3_000)),
+    recordedAt: made(instant(3_000)),
+  });
+
+  it("takes a replacement after an owner's revoke, and keeps both", () => {
+    expect(invite(issue(workerCovers()), owner, later(replaced)).state).toMatchObject({
+      revoked: { kind: "replaced", by: "ada", at: 3_000, replacedBy: "standing-2", revoked: { by: "ada", at: 2_000 } },
+    });
+  });
+
+  it("throws on an owner's revoke after an owner's revoke", () => {
+    expect(() => invite(issue(workerCovers()), owner, later(owner))).toThrow(/revoked already/);
+  });
+
+  it("throws on an owner's revoke after a replacement", () => {
+    expect(() => invite(issue(workerCovers()), replaced, later(owner))).toThrow(/revoked already/);
+  });
+
+  it("throws on a replacement after a replacement", () => {
+    expect(() => invite(issue(workerCovers()), replaced, later(replaced))).toThrow(/replaced already/);
   });
 });
 

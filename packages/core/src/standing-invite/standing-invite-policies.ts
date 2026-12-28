@@ -30,7 +30,7 @@ export const bindStandingSession: Policy<EventBody<StandingInviteEvent>> = {
       }
       case "StandingInviteIssued":
       case "StandingInviteRevoked":
-        // Neither leads to anything; only the handler that joins names this policy.
+        // Neither leads to anything here; only the handler that joins names this policy.
         return { reads: [], writes: [] } satisfies DeclaredStreams;
       default:
         return unreachable(event);
@@ -89,7 +89,7 @@ export const revokeReplacedInvite: Policy<EventBody<StandingInviteEvent>> = {
       }
       case "StandingInviteRedeemed":
       case "StandingInviteRevoked":
-        // Neither leads to anything; only the handler that issues names this policy.
+        // Neither leads to anything here; only the handler that issues names this policy.
         return { reads: [], writes: [] } satisfies DeclaredStreams;
       default:
         return unreachable(event);

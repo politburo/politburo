@@ -26,6 +26,7 @@ import {
   type StandingInviteEvent,
   type StandingInviteIssuedPayload,
   type StandingInviteRedeemedPayload,
+  type StandingInviteRevoked,
   type StandingJoinHarness,
   standingInviteEvents,
 } from "./standing-invite-events.ts";
@@ -99,13 +100,25 @@ export type StandingInviteState =
   | ({ readonly status: "issued" } & StandingInviteIssuedPayload & {
         readonly id: StandingInviteId;
         readonly lastJoins: Readonly<Partial<Record<PositionId, StandingJoin>>>;
-        readonly revoked?: {
-          readonly by: string;
-          readonly at: Instant;
-          /** The invite whose issue revoked this one, when a replacement did. */
-          readonly replacedBy?: StandingInviteId;
-        };
+        readonly revoked?: StandingInviteRevoke;
       });
+
+/**
+ * How an invite came to admit nobody new: its owner revoked it, or the
+ * issue of `replacedBy` did, and that one, since the owners' ruling on
+ * PR #513, may follow an owner's revoke, kept as `revoked`. A replaced
+ * invite is never revoked again, so a chain has one newest invite.
+ */
+export type StandingInviteRevoke =
+  | { readonly kind: "revoked"; readonly by: string; readonly at: Instant }
+  | {
+      readonly kind: "replaced";
+      readonly by: string;
+      readonly at: Instant;
+      readonly replacedBy: StandingInviteId;
+      /** The owner's revoke this replacement followed, when one did. */
+      readonly revoked?: { readonly by: string; readonly at: Instant };
+    };
 
 /** What an owner asks an invite to cover: one position by its key, or a role in a team for some seats. */
 export type StandingInviteAsked =
@@ -166,8 +179,6 @@ export type StandingInviteIssueError =
   | { readonly code: "standing_invite_not_owner" }
   /** The invite named to replace was never issued, or is another topology's, which the answer does not tell apart. */
   | { readonly code: "standing_invite_unknown" }
-  /** The invite named to replace was revoked by an owner: it ends its chain, and a new invite starts one of its own. */
-  | { readonly code: "standing_invite_already_revoked" }
   /** The invite named to replace was replaced already: a chain has one newest invite. */
   | { readonly code: "standing_invite_already_replaced" }
   /**
@@ -211,19 +222,21 @@ export type StandingInviteIssueError =
    */
   | { readonly code: "standing_invite_direct_not_allowed" };
 
-/** A refusal to issue as the invite decides and stores it: the error, with the id of the person who asked. */
-/** Why an invite is not one a replacement may revoke: what an issue that names it is refused first. */
+/**
+ * Why an invite is not one a replacement may revoke: what an issue that
+ * names it is refused first. One its owner revoked may still be replaced.
+ */
 export type StandingInviteReplaceRefusal = {
-  readonly code: "standing_invite_unknown" | "standing_invite_already_revoked" | "standing_invite_already_replaced";
+  readonly code: "standing_invite_unknown" | "standing_invite_already_replaced";
 };
 
+/** A refusal to issue as the invite decides and stores it: the error, with the id of the person who asked. */
 export type IssueStandingInviteRefusal = StandingInviteIssueError & { readonly issuer: string };
 
 const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
 export const issueStandingInviteRefusal: z.ZodType<IssueStandingInviteRefusal> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("standing_invite_not_owner"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_unknown"), issuer: refusedIssuer }),
-  z.strictObject({ code: z.literal("standing_invite_already_revoked"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_already_replaced"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_replacement_elsewhere"), issuer: refusedIssuer }),
   z.strictObject({
@@ -419,8 +432,8 @@ export class StandingInvite {
    * replaces as read, given exactly when the command names one. Judged as a
    * role invite is: one who is not an owner is `standing_invite_not_owner`
    * and learns nothing of the topology; then the invite it replaces, never
-   * issued or another topology's, then revoked by an owner, then replaced
-   * already, so an owner learns of it before anything is judged of what they
+   * issued or another topology's, then replaced already (one its owner
+   * revoked is judged as an expired one is), so an owner learns of it before anything is judged of what they
    * asked; then the role or the position, the seats, the lifetime and
    * whether the role may direct; and last, for a replacement, the places it
    * covers and the seats its chain holds.
@@ -509,8 +522,9 @@ export class StandingInvite {
    * `revokedBy` in `topology` named it to replace. The issue judged this
    * invite in its own transaction, which this runs in, so a refusal here
    * is a bug in what calls it: one never issued, or another topology's, is
-   * unknown, and one revoked or replaced already is refused as the issue
-   * would have been.
+   * unknown, and one replaced already is refused as the issue would have
+   * been. One its owner revoked is replaced after that revoke, which it
+   * keeps.
    */
   replace(
     command: {
@@ -531,14 +545,7 @@ export class StandingInvite {
         return unreachable(state);
     }
     if (state.topology !== command.topology) return err({ code: "standing_invite_unknown" });
-    if (state.revoked !== undefined) {
-      return err({
-        code:
-          state.revoked.replacedBy === undefined
-            ? "standing_invite_already_revoked"
-            : "standing_invite_already_replaced",
-      });
-    }
+    if (state.revoked?.kind === "replaced") return err({ code: "standing_invite_already_replaced" });
     // Copied field by field, as the issue's payload is.
     const payload = {
       revokedBy: { kind: "person", id: command.revokedBy.id },
@@ -560,8 +567,10 @@ export class StandingInvite {
 
   // Whether this invite may be replaced by the issue `command`, with the
   // chain and positions `replaced` read for it: never issued or another
-  // topology's is unknown, as a revoke answers; one an owner revoked ends its
-  // chain, and one replaced already has its newest invite. What it may be
+  // topology's is unknown, as a revoke answers, and one replaced already has
+  // its newest invite. One an owner revoked is judged as an expired one is,
+  // since an owner who revokes a leaked text first and issues second must
+  // still find the seats its sessions hold (the owners' ruling on PR #513). What it may be
   // replaced with gives what the issue judges: what it covers, its id and
   // chain, and how each of its positions stands, with the sessions of its
   // whole chain counted as its own.
@@ -611,18 +620,36 @@ export class StandingInvite {
       throw new Error(`IssueStandingInvite read another chain or other positions than invite ${state.id} recorded`);
     }
     if (state.topology !== command.topology) return err({ code: "standing_invite_unknown" });
-    if (state.revoked !== undefined) {
-      return err({
-        code:
-          state.revoked.replacedBy === undefined
-            ? "standing_invite_already_revoked"
-            : "standing_invite_already_replaced",
-      });
-    }
+    if (state.revoked?.kind === "replaced") return err({ code: "standing_invite_already_replaced" });
     const seats = replaced.positions.map((position, index) =>
       this.#seat({ position, heard: undefined }, recorded[index], now, replaced.chain),
     );
     return ok({ id: state.id, chain: state.replaces, covers: state.covers, seats });
+  }
+
+  // The revoke `event` makes of this invite's: an owner's revoke, or a
+  // replacement, which may follow an owner's revoke and nothing else. A
+  // second owner's revoke, or anything after a replacement, is impossible,
+  // since each decision refuses it.
+  #revokedBy(event: StoredEvent<StandingInviteRevoked>, at: string): StandingInviteRevoke {
+    const earlier = this.state.status === "issued" ? this.state.revoked : undefined;
+    const by = event.payload.revokedBy.id;
+    const replacedBy = event.payload.replacedBy;
+    if (replacedBy === undefined) {
+      if (earlier !== undefined)
+        throw new Error(`StandingInviteRevoked by an owner follows an invite revoked already, ${at}`);
+      return { kind: "revoked", by, at: event.occurredAt };
+    }
+    if (earlier?.kind === "replaced") {
+      throw new Error(`StandingInviteRevoked replacing an invite follows one replaced already, ${at}`);
+    }
+    return {
+      kind: "replaced",
+      by,
+      at: event.occurredAt,
+      replacedBy,
+      ...(earlier === undefined ? {} : { revoked: { by: earlier.by, at: earlier.at } }),
+    };
   }
 
   // This invite's id, for one read as part of a chain, which was issued since a later invite recorded it.
@@ -1030,17 +1057,7 @@ export class StandingInvite {
         if (this.state.status === "absent") {
           throw new Error(`StandingInviteRevoked cannot follow an invite that is absent, ${at}`);
         }
-        if (this.state.revoked !== undefined) {
-          throw new Error(`StandingInviteRevoked follows an invite revoked already, ${at}`);
-        }
-        return new StandingInvite({
-          ...this.state,
-          revoked: {
-            by: event.payload.revokedBy.id,
-            at: event.occurredAt,
-            ...(event.payload.replacedBy === undefined ? {} : { replacedBy: event.payload.replacedBy }),
-          },
-        });
+        return new StandingInvite({ ...this.state, revoked: this.#revokedBy(event, at) });
       default:
         return unreachable(event);
     }

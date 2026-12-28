@@ -268,18 +268,53 @@ describe("issuing a standing invite that replaces another", () => {
     expect(await world.everyValue()).not.toContain("UnjudgedReplacement");
   });
 
-  it("refuses to replace an invite an owner revoked", async () => {
+  // The owners' ruling on PR #513: the likeliest reason to revoke is a leaked
+  // text, and an owner who revokes first and issues second must still find
+  // the seats its sessions hold.
+  it("replaces an invite its owner revoked, and gives the seat's session its seat back by the new invite", async () => {
     const first = await issued();
+    await world.join({ commandId: command("join-a"), invite: first.id, harness }, at(2_000));
     const revoke = {
       commandId: command("revoke"),
       topology: BUILD,
       invite: first.id,
       revokedBy: { kind: "person", id: "ada" },
     } as const;
-    expect((await world.revoke(revoke, at(2_000))).ok).toBe(true);
-    expect(await world.issue({ ...issueCommand("after"), replaces: first.id }, counting(3_000, "after"))).toEqual({
+    expect((await world.revoke(revoke, at(3_000))).ok).toBe(true);
+    const second = await replacing(first.id, "second", 4_000);
+    expect(
+      (await world.log())
+        .filter((event) => event.type === "StandingInviteRevoked")
+        .map((event) => [event.stream.id, event.payload]),
+    ).toEqual([
+      ["invite-1", { revokedBy: { kind: "person", id: "ada" } }],
+      ["invite-1", { revokedBy: { kind: "person", id: "ada" }, replacedBy: second.id }],
+    ]);
+    expect((await world.load(first.id)).model.state).toMatchObject({
+      revoked: { kind: "replaced", at: 4_000, replacedBy: second.id, revoked: { by: "ada", at: 3_000 } },
+    });
+    // The owner's list keeps the owner's own revoke time; the replaced time is #493's second change.
+    const listed = (await world.invites(BUILD)).entries.find((each) => each.invite === first.id);
+    expect(listed?.revokedAt).toBe(3_000);
+
+    // The session's machine was wiped: it holds no kept session, and its harness id is all it brings.
+    const later = 2_000 + PRESENCE_WINDOW + 2 * MINUTE;
+    const again = await world.join({ commandId: command("join-b"), invite: second.id, harness }, at(later));
+    expect(again).toEqual({ ok: true, value: { position: "position-3", generation: 2, charterVersion: 1 } });
+    const { model } = await world.loadPosition(made(positionId("position-3")));
+    expect(model.state.status === "bound" && model.state.session.boundBy).toEqual({
+      kind: "standing_invite",
+      id: second.id,
+    });
+
+    // The leaked text is still refused, and the revoked invite cannot be replaced a second time.
+    expect(await world.join({ commandId: command("join-c"), invite: first.id }, at(later + 1))).toEqual({
       ok: false,
-      error: { code: "standing_invite_already_revoked" },
+      error: { code: "standing_invite_revoked" },
+    });
+    expect(await world.issue({ ...issueCommand("again"), replaces: first.id }, counting(later + 2, "again"))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_replaced" },
     });
   });
 });

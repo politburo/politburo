@@ -195,7 +195,7 @@ describe("issue_standing_invite replacing another", () => {
     ).not.toBe(replacing);
   });
 
-  it("answers a retry of a standing_invite_replacement_not_built refusal stored before #493 as it was", async () => {
+  it("answers a standing_invite_replacement_not_built refusal stored before #493 to its id sent again without replaces", async () => {
     const stored = await storedCommandId({
       operation: "issue_standing_invite",
       owner: { kind: "person", id: "ada" },
