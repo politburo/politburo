@@ -135,10 +135,21 @@ const HARNESS_ID_SYNTAX = /^[!-~]+$/;
 // A name a shell can set: a letter or an underscore, then letters, digits and underscores.
 const HARNESS_VARIABLE_SYNTAX = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+const storedHarnessId = z.string().min(1).max(HARNESS_ID_MAX_LENGTH).regex(HARNESS_ID_SYNTAX);
+
+/**
+ * Whether `report_in` takes this text as a harness id: the one test of it, so
+ * a client that refuses an id before it calls draws the line where the
+ * server does (issue #521).
+ */
+export function isHarnessId(text: string): boolean {
+  return storedHarnessId.safeParse(text).success;
+}
+
 /** A harness id and its variable's name, as an event keeps them and `report_in` takes them. */
 export const storedStandingJoinHarness: z.ZodType<StandingJoinHarness> = z.strictObject({
   variable: z.string().min(1).max(HARNESS_VARIABLE_MAX_LENGTH).regex(HARNESS_VARIABLE_SYNTAX),
-  id: z.string().min(1).max(HARNESS_ID_MAX_LENGTH).regex(HARNESS_ID_SYNTAX),
+  id: storedHarnessId,
 });
 
 export const storedStandingInviteCovers: z.ZodType<StandingInviteCovers> = z.discriminatedUnion("kind", [

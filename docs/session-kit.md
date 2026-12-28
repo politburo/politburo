@@ -138,7 +138,7 @@ In both, the invite admits only the positions it covers, an owner sees each join
 
 **Allow the control plane's host for this secret alone.** A proxy fills a placeholder wherever it stands in a request to the host, so an agent that wrote another secret's placeholder into a message would send that secret's value, which the server keeps and hands to the recipient. The server refuses any text a caller gives, a message's body or a subject among them, that holds a standing invite's whole shape, as `standing_invite_in_text`; it cannot know any other secret.
 
-**Never set `POLITBURO_HARNESS_ID` in an environment's settings.** A join sends the harness's own id for the conversation, from `CLAUDE_CODE_SESSION_ID`, else `CODEX_THREAD_ID`, else `POLITBURO_HARNESS_ID`, so a session that lost its home comes back to its own seat. One id shared by every session there would let a new session take another's silent seat while others are free.
+**Never set `POLITBURO_HARNESS_ID` in an environment's settings.** A join sends the harness's own id for the conversation, from `CLAUDE_CODE_SESSION_ID`, else `CODEX_THREAD_ID`, else `POLITBURO_HARNESS_ID`, so a session that lost its home comes back to its own seat. One id shared by every session there would let a new session take another's silent seat while others are free. An id the server cannot keep, longer than 128 characters or holding a space or a character outside printable ASCII, is refused before any call, with a line that names its variable.
 
 ### Telling a session to join
 

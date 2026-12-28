@@ -1,7 +1,14 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { type ParseArgsConfig, parseArgs } from "node:util";
-import { heartbeatAnswer, Secret, topologyName, unreachable } from "@politburo/core";
+import {
+  HARNESS_ID_MAX_LENGTH,
+  heartbeatAnswer,
+  isHarnessId,
+  Secret,
+  topologyName,
+  unreachable,
+} from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
 import { call } from "../client/client.ts";
 import { ENV, linked, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
@@ -159,10 +166,18 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
   if (!server.ok) return failUsage(io, { json: false, message: server.error.message });
   const topology = topologyName(io.env[ENV.topology] ?? "");
   if (!topology.ok) return failUsage(io, { json: false, message: `${ENV.topology} is not a topology's name.` });
+  // Checked before any call: the server refuses such an id on every run, and its refusal names a path, not the
+  // variable a person or a harness can change (issue #521).
+  const harness = harnessFrom(io.env);
+  if (harness !== undefined && !isHarnessId(harness.id)) {
+    return failUsage(io, {
+      json: false,
+      message: `${harness.variable} holds no harness id a standing join can send: one is 1 to ${HARNESS_ID_MAX_LENGTH} printable ASCII characters, with no space. Set it to such an id, or leave it unset to join without one.`,
+    });
+  }
   const occupied = await joinedElsewhere(io, server.value);
   if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
   const home = stateHome({ env: io.env, home: io.home });
-  const harness = harnessFrom(io.env);
   const keyed = harness === undefined ? undefined : { server: server.value, topology: topology.value, harness };
   let keeping: StandingKeeping;
   try {

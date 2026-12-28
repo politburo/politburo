@@ -435,6 +435,37 @@ describe("join --standing", () => {
     },
   );
 
+  it.each([
+    { id: "a", length: 1 },
+    { id: "x".repeat(128), length: 128 },
+  ])("sends a harness id at the core's bounds, of $length characters (issue #521)", async ({ id }) => {
+    const ran = await cli(["join", "--standing"], {
+      POLITBURO_STANDING_INVITE: await realInvite(1),
+      CLAUDE_CODE_SESSION_ID: id,
+    });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(bodyOf(reportIns()[0]).harness).toEqual({ variable: "CLAUDE_CODE_SESSION_ID", id });
+  });
+
+  it.each([
+    { variable: "CLAUDE_CODE_SESSION_ID", id: "x".repeat(129), what: "129 characters" },
+    { variable: "CLAUDE_CODE_SESSION_ID", id: "an id", what: "a space" },
+    { variable: "CLAUDE_CODE_SESSION_ID", id: "caf\u00e9", what: "a character outside printable ASCII" },
+    { variable: "POLITBURO_HARNESS_ID", id: "an id", what: "a space, in the variable read last" },
+  ])(
+    "refuses a harness id past the core's bounds, $what, naming its variable and calling nothing (issue #521)",
+    async ({ variable, id }) => {
+      const ran = await cli(["join", "--standing"], { CLAUDE_CODE_SESSION_ID: "", [variable]: id });
+
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toBe(
+        `politburo: ${variable} holds no harness id a standing join can send: one is 1 to 128 printable ASCII characters, with no space. Set it to such an id, or leave it unset to join without one.\n`,
+      );
+      expect(server.seen).toEqual([]);
+    },
+  );
+
   it("names every setting it lacks and calls nothing, taking any text at all but an empty one as the invite", async () => {
     const ran = await cli(["join", "--standing"], {
       POLITBURO_STANDING_INVITE: "",

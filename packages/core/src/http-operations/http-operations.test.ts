@@ -83,6 +83,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "holdsStandingInvite",
   "idConstructor",
   "instant",
+  "isHarnessId",
   "isMessageReference",
   "isPersonId",
   "isPersonName",
