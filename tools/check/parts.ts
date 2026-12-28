@@ -85,7 +85,7 @@ if (process.argv[1] === import.meta.filename) {
   process.stdout.write(
     problems.length === 0
       ? `ok: ${reports.length} parts ran every listed test file as often as listed\n`
-      : "The parts do not run every test file once.\n",
+      : "The parts do not run each test file as often as Vitest lists it.\n",
   );
   process.exitCode = problems.length === 0 ? 0 : 1;
 }

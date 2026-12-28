@@ -16,6 +16,9 @@ jobs:
     timeout-minutes: 15
     outputs:
       started: ${{ steps.started.outputs.at }}
+      # A re-run of failed jobs runs static again only when it failed, so the
+      # time says which attempt its clock started in.
+      started_in: ${{ github.run_attempt }}
     steps:
       - id: started
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
@@ -82,7 +85,7 @@ jobs:
   # The one job other tools wait for, by its name. It runs whatever came
   # before, a failure or a cancellation included, since a job skipped would
   # read as passed: it passes only when every part passed and between them
-  # they ran every test file once.
+  # they ran each test file as often as Vitest lists it.
   check:
     needs: [static, tests]
     if: always()
@@ -109,15 +112,16 @@ jobs:
           pattern: tests-*
           path: ${{ runner.temp }}/tests
           merge-multiple: true
-      - name: See the parts ran every test file once
+      - name: See the parts ran each test file as often as Vitest lists it
         run: node tools/check/parts.ts "$GITHUB_WORKSPACE" "$RUNNER_TEMP/tests/listed.json" "$RUNNER_TEMP"/tests/ran-*.json
       # The aim is a check that ends within 6 minutes (#530): said, never failed on.
       - name: Say how long the check took
         if: always() && needs.static.outputs.started != ''
         env:
           STARTED: ${{ needs.static.outputs.started }}
+          STARTED_IN: ${{ needs.static.outputs.started_in }}
           ATTEMPT: ${{ github.run_attempt }}
-        run: node tools/check/took.ts "$STARTED" "$ATTEMPT"
+        run: node tools/check/took.ts "$STARTED" "$STARTED_IN" "$ATTEMPT"
 
   # The host as the publish workflow builds and packs it, under a version no
   # release uses, so the suite runs against the tarball a release would

@@ -54,8 +54,10 @@ describe("the check workflow's parts", () => {
 
   it("say how long the check took with its attempt, whatever else the check job found", () => {
     const time = stepRunning("check", "tools/check/took.ts");
-    expect(run(time)).toBe('node tools/check/took.ts "$STARTED" "$ATTEMPT"');
+    expect(run(time)).toBe('node tools/check/took.ts "$STARTED" "$STARTED_IN" "$ATTEMPT"');
     expect(at(time, "env", "ATTEMPT")).toBe(`$\{{ github.run_attempt }}`);
+    expect(at(time, "env", "STARTED_IN")).toBe(`$\{{ needs.static.outputs.started_in }}`);
+    expect(at(WORKFLOW, "jobs", "static", "outputs", "started_in")).toBe(`$\{{ github.run_attempt }}`);
     expect(at(time, "if")).toBe("always() && needs.static.outputs.started != ''");
   });
 
