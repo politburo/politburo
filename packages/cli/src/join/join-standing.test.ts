@@ -407,4 +407,66 @@ describe("join --standing", () => {
     expect(server.seen).toEqual([]);
     expect(existsSync(standingFolder(home))).toBe(false);
   });
+
+  it("takes a seat a revoked invite stranded back by an ordinary enrolment code for its position, where no new invite can (the owners' condition on #503)", async () => {
+    const world = server.world("acme");
+    world.host.identity.signIn(ADA.person, "ada");
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: commandId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+      ADA,
+    );
+    const [seat] = appliedTopologyAnswer.parse(resultOf(applied)).positions;
+    if (seat === undefined) throw new Error("The team has one position");
+    const invite = async (): Promise<{ readonly id: string; readonly code: string }> =>
+      issuedStandingInviteAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_standing_invite",
+            {
+              commandId: commandId("standing"),
+              topology: "build",
+              covers: { kind: "role", team: "payments", role: "worker", seats: 1 },
+            },
+            ADA,
+          ),
+        ),
+      );
+    const old = await invite();
+    const joined = await cli(["join", "--standing"], { POLITBURO_STANDING_INVITE: old.code });
+    expect(joined.exit, joined.stderr).toBe(EXIT.ok);
+    expect(joined.stdout).toContain(seat.id);
+    resultOf(
+      await world.post(
+        "revoke_standing_invite",
+        { commandId: commandId("revoke"), topology: "build", invite: old.id },
+        ADA,
+      ),
+    );
+    const next = await invite();
+
+    // The seat is closed to the new invite, from this home and from a new one, as the reviewer found.
+    const again = await cli(["join", "--standing"], { POLITBURO_STANDING_INVITE: next.code });
+    expect(again.exit).not.toBe(EXIT.ok);
+    expect(again.stdout + again.stderr).toContain("held_by_another_credential");
+    home = join(root, "other-home");
+    const elsewhere = await cli(["join", "--standing"], { POLITBURO_STANDING_INVITE: next.code });
+    expect(elsewhere.stdout + elsewhere.stderr).toContain("held_by_another_credential");
+
+    // An ordinary code from the owner for the position takes the seat, in a home of its own.
+    const code = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: commandId("issue"), topology: "build", position: seat.id },
+          ADA,
+        ),
+      ),
+    ).code;
+    home = join(root, "enrolled-home");
+    const enrolled = await cli(["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+
+    expect(enrolled.exit, enrolled.stderr).toBe(EXIT.ok);
+    expect(enrolled.stdout).toContain(seat.id);
+  });
 });

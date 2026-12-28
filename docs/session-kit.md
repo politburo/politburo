@@ -156,7 +156,7 @@ The join then goes on as any join: the charter, the standing instructions and th
 politburo standing-invites --topology build
 ```
 
-lists each invite with the places it covers, a role's seats, its positions, its expiry or revocation, its last use and any reason it now refuses joins, never its text. `politburo revoke-invite <id> --topology build` revokes one: it admits no new session, and the sessions that joined by it stay until they leave. To end a session, give its position a new invite, as for any session.
+lists each invite with the places it covers, a role's seats, its positions, its expiry or revocation, its last use and any reason it now refuses joins, never its text. `politburo revoke-invite <id> --topology build` revokes one: it admits no new session, and the sessions that joined by it stay until they leave. Until #493 builds replacing an invite, which is not built yet, a seat a session took by a revoked invite is closed to every later standing invite for that position: the way back is an ordinary enrolment code, `politburo issue-code <position>`, whose session takes the seat, as a report-in by any code takes its position.
 
 ## The kit in another repository
 

@@ -536,7 +536,10 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  revoke-invite <id>
             Revoke a standing invite, named by its id: it admits no new
             session, and the sessions that joined by it stay until they
-            leave.
+            leave. Replacing an invite is not built yet (issue #493), so
+            until then no later standing invite can take a seat one of
+            them holds; an enrolment code issue-code gives for the
+            position can.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
