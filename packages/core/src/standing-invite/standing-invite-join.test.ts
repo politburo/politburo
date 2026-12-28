@@ -1,0 +1,711 @@
+import fc from "fast-check";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  type Applied,
+  applied,
+  at,
+  BY_INVITE,
+  context,
+  type GivenEvent,
+  heard,
+  INVITE,
+  id,
+  invite,
+  joined,
+  type PositionStep,
+  position,
+} from "../../test-support/standing-invite/standing-invite-given.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
+import type { PersonSignIn } from "../identity/identity.ts";
+import { PRESENCE_WINDOW, presenceEnds } from "../last-heard/last-heard.ts";
+import type { Position } from "../position/position.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import { type JoinStandingInvite, StandingInvite, type StandingSeat } from "./standing-invite.ts";
+import type { StandingInviteCovers, StandingJoinHarness } from "./standing-invite-events.ts";
+
+// Given an invite's events, its seats' histories and their last contacts,
+// when a session joins at a time, then the position it takes, or why none.
+// The seats are payments' three workers, `position-3` to `position-5`, in
+// the topology's order; the lead, `position-1`, holds a `direct` grant.
+
+let given: Applied;
+beforeAll(async () => {
+  given = await applied();
+});
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const NOW = 10 * HOUR;
+/** A contact this long before `NOW` is past the presence window. */
+const SILENT = PRESENCE_WINDOW + 2 * MINUTE;
+const SEATS = ["position-3", "position-4", "position-5"] as const;
+
+const CLAUDE: StandingJoinHarness = { variable: "CLAUDE_CODE_SESSION_ID", id: "conversation-a" };
+const OTHER: StandingJoinHarness = { variable: "CLAUDE_CODE_SESSION_ID", id: "conversation-b" };
+const BY_HAND: StandingJoinHarness = { variable: "POLITBURO_HARNESS_ID", id: "conversation-a" };
+
+const BY_CODE = { kind: "enrolment_code", id: made(enrolmentCodeId("code-1")) } as const;
+
+function covering(
+  covers: StandingInviteCovers = {
+    kind: "role",
+    team: made(parseTeamPath("payments")),
+    role: made(roleName("worker")),
+    positions: SEATS.map(id),
+  },
+): GivenEvent {
+  return {
+    type: "StandingInviteIssued",
+    v: 1,
+    assertedBy: { kind: "person", id: "ada" },
+    occurredAt: at(5_000),
+    recordedAt: at(5_000),
+    payload: {
+      topology: made(topologyName("build")),
+      covers,
+      expiresAt: at(NOW + HOUR),
+      issuedBy: { kind: "person", id: "ada" },
+      replaces: [],
+    },
+  };
+}
+
+const REVOKED: GivenEvent = {
+  type: "StandingInviteRevoked",
+  v: 1,
+  assertedBy: { kind: "person", id: "ada" },
+  occurredAt: at(6_000),
+  recordedAt: at(6_000),
+  payload: { revokedBy: { kind: "person", id: "ada" } },
+};
+
+type Seats = Readonly<
+  Record<
+    (typeof SEATS)[number],
+    { readonly steps?: readonly PositionStep[]; readonly heardAt?: number; readonly heardGeneration?: number }
+  >
+>;
+
+const ALL_FREE: Seats = { "position-3": {}, "position-4": {}, "position-5": {} };
+
+function seats(given_: Seats): readonly StandingSeat[] {
+  return SEATS.map((each) => {
+    const { steps = [], heardAt, heardGeneration } = given_[each];
+    const model = position(given, each, ...steps);
+    const generation = heardGeneration ?? (model.state.status === "bound" ? model.state.session.generation : 1);
+    return { position: model, heard: heardAt === undefined ? undefined : heard(each, generation, heardAt) };
+  });
+}
+
+function joining(
+  model: StandingInvite,
+  seated: Seats,
+  {
+    harness,
+    kept,
+    now = NOW,
+    issuer = "signs_in",
+    bindings = given.bindings,
+  }: {
+    readonly harness?: StandingJoinHarness;
+    readonly kept?: JoinStandingInvite["kept"];
+    readonly now?: number;
+    readonly issuer?: PersonSignIn;
+    readonly bindings?: RoleBindings;
+  } = {},
+) {
+  const covers = model.state.status === "issued" ? model.state.covers : undefined;
+  const positions = covers === undefined ? [] : covers.kind === "position" ? [covers.position] : covers.positions;
+  return model.join(
+    {
+      commandId: command("join"),
+      invite: INVITE,
+      positions,
+      ...(harness === undefined ? {} : { harness }),
+      ...(kept === undefined ? {} : { kept }),
+    },
+    { seats: seats(seated), bindings, issuer, topology: given.topology },
+    context(now),
+  );
+}
+
+/** A seat this invite bound in generation `generation` at `boundAt`, last heard at `heardAt` if given. */
+function ours(generation: number, boundAt: number, heardAt?: number) {
+  return {
+    steps: [{ kind: "bound", generation, by: BY_INVITE, at: boundAt }] as const,
+    ...(heardAt === undefined ? {} : { heardAt }),
+  };
+}
+
+/** The position a successful join took, and the generation it binds. */
+function took(result: ReturnType<typeof joining>) {
+  if (!result.ok) throw new Error(`Expected a join, got ${result.error.code}`);
+  const [event] = result.value;
+  if (event === undefined || event.type !== "StandingInviteRedeemed") throw new Error("Expected one join");
+  return event.payload;
+}
+
+describe("a join refused before any seat is read", () => {
+  it("is invalid for an invite never issued, and throws if positions are named for one", () => {
+    const never = StandingInvite.fromEvents([]);
+    expect(joining(never, ALL_FREE)).toEqual({
+      ok: false,
+      error: { code: "standing_invite_invalid", invite: "standing-1" },
+    });
+    expect(() =>
+      never.join(
+        { commandId: command("join"), invite: INVITE, positions: [id("position-3")] },
+        { seats: [], bindings: given.bindings, issuer: "signs_in", topology: given.topology },
+        context(NOW),
+      ),
+    ).toThrow(/never issued/);
+  });
+
+  it("throws when the positions named are not the ones the issue recorded", () => {
+    const model = invite(covering());
+    expect(() =>
+      model.join(
+        {
+          commandId: command("join"),
+          invite: INVITE,
+          positions: [id("position-3"), id("position-5"), id("position-4")],
+        },
+        { seats: seats(ALL_FREE), bindings: given.bindings, issuer: "signs_in", topology: given.topology },
+        context(NOW),
+      ),
+    ).toThrow(/other positions/);
+  });
+
+  it("is revoked once revoked, before expiry and the issuer", () => {
+    expect(joining(invite(covering(), REVOKED), ALL_FREE, { now: NOW + 2 * HOUR, issuer: "removed" })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_revoked", invite: "standing-1" },
+    });
+  });
+
+  it("is expired at the expiry instant and admits a millisecond before it", () => {
+    const model = invite(covering());
+    expect(joining(model, ALL_FREE, { now: NOW + HOUR })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_expired", invite: "standing-1" },
+    });
+    expect(joining(model, ALL_FREE, { now: NOW + HOUR - 1 }).ok).toBe(true);
+  });
+
+  it("is expired before the issuer is judged", () => {
+    expect(joining(invite(covering()), ALL_FREE, { now: NOW + HOUR, issuer: "removed" })).toMatchObject({
+      error: { code: "standing_invite_expired" },
+    });
+  });
+
+  it("says the issuer is gone when they cannot sign in, or own the topology no longer", () => {
+    const model = invite(covering());
+    for (const issuer of ["removed", "never_held"] as const) {
+      expect(joining(model, ALL_FREE, { issuer })).toEqual({
+        ok: false,
+        error: { code: "standing_invite_issuer_gone", invite: "standing-1" },
+      });
+    }
+    expect(joining(model, ALL_FREE, { bindings: RoleBindings.fromEvents([]) })).toMatchObject({
+      error: { code: "standing_invite_issuer_gone" },
+    });
+  });
+
+  it("says the issuer is gone before it says the invite is outdated", () => {
+    const retired = { steps: [{ kind: "retired" }] } as const;
+    const gone: Seats = { "position-3": retired, "position-4": retired, "position-5": retired };
+    expect(joining(invite(covering()), gone, { issuer: "removed" })).toMatchObject({
+      error: { code: "standing_invite_issuer_gone" },
+    });
+    expect(joining(invite(covering()), gone)).toEqual({
+      ok: false,
+      error: { code: "standing_invite_outdated", invite: "standing-1" },
+    });
+  });
+});
+
+describe("the seat a join takes", () => {
+  it("is the first free position, at generation 1, with the harness and nothing replaced", () => {
+    expect(joining(invite(covering()), ALL_FREE, { harness: CLAUDE })).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "StandingInviteRedeemed",
+          v: 1,
+          stream: { kind: "standing-invite", id: "standing-1" },
+          assertedBy: { kind: "control_plane" },
+          occurredAt: NOW,
+          commandId: "join",
+          payload: { position: "position-3", generation: 1, harness: CLAUDE },
+        },
+      ],
+    });
+    expect(took(joining(invite(covering()), ALL_FREE))).toEqual({ position: "position-3", generation: 1 });
+  });
+
+  it("passes over a position another credential holds, silent or not, and a draining or retired one", () => {
+    const byCode = { steps: [{ kind: "bound", generation: 1, by: BY_CODE, at: 1_000 }] } as const;
+    expect(
+      took(
+        joining(invite(covering()), {
+          "position-3": byCode,
+          "position-4": {
+            steps: [
+              { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+              { kind: "draining", generation: 1 },
+            ],
+          },
+          "position-5": {},
+        }),
+      ).position,
+    ).toBe("position-5");
+    expect(
+      joining(invite(covering()), {
+        "position-3": byCode,
+        "position-4": { steps: [{ kind: "retired" }] },
+        "position-5": {
+          steps: [
+            { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+            { kind: "draining", generation: 1 },
+          ],
+        },
+      }),
+    ).toEqual({ ok: false, error: { code: "standing_invite_no_position", invite: "standing-1" } });
+  });
+
+  it("throws for a generation this invite joined that another credential bound, which no history gives", () => {
+    const model = invite(covering(), joined("position-3", 1, 1_000));
+    const byCode = { steps: [{ kind: "bound", generation: 1, by: BY_CODE, at: 1_000 }] } as const;
+    expect(() => joining(model, { ...ALL_FREE, "position-3": byCode })).toThrow(/bound by another credential/);
+  });
+
+  it("passes over a session another standing invite bound", () => {
+    const other = { kind: "standing_invite", id: made(standingInviteId("standing-2")) } as const;
+    const byOther = { steps: [{ kind: "bound", generation: 1, by: other, at: 1_000 }] } as const;
+    expect(
+      joining(invite(covering()), { "position-3": byOther, "position-4": byOther, "position-5": byOther }),
+    ).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1" },
+    });
+  });
+
+  it("takes back its own harness's silent seat before a free one, and records what it replaced", () => {
+    const model = invite(covering(), joined("position-4", 1, 1_000, CLAUDE));
+    const payload = took(
+      joining(model, { ...ALL_FREE, "position-4": ours(1, 1_000, NOW - SILENT) }, { harness: CLAUDE }),
+    );
+    expect(payload).toEqual({
+      position: "position-4",
+      generation: 2,
+      harness: CLAUDE,
+      replaced: { generation: 1, lastHeardAt: NOW - SILENT },
+    });
+  });
+
+  it("takes a free seat over its own harness's seat while that seat is present", () => {
+    const model = invite(covering(), joined("position-4", 1, 1_000, CLAUDE));
+    const present = ours(1, 1_000, NOW - SILENT + 2 * MINUTE);
+    expect(took(joining(model, { ...ALL_FREE, "position-4": present }, { harness: CLAUDE })).position).toBe(
+      "position-3",
+    );
+  });
+
+  it("finds its own seat only by the same id from the same variable", () => {
+    const model = invite(covering(), joined("position-4", 1, 1_000, CLAUDE));
+    const silent = { ...ALL_FREE, "position-4": ours(1, 1_000, NOW - SILENT) };
+    for (const harness of [OTHER, BY_HAND, undefined]) {
+      expect(took(joining(model, silent, harness === undefined ? {} : { harness })).position).toBe("position-3");
+    }
+  });
+
+  it("takes the one heard from last when its harness has two silent seats", () => {
+    const model = invite(covering(), joined("position-3", 1, 1_000, CLAUDE), joined("position-5", 1, 2_000, CLAUDE));
+    const result = joining(
+      model,
+      {
+        "position-3": ours(1, 1_000, NOW - SILENT - MINUTE),
+        "position-4": {},
+        "position-5": ours(1, 2_000, NOW - SILENT),
+      },
+      { harness: CLAUDE },
+    );
+    expect(took(result).position).toBe("position-5");
+  });
+
+  it("takes the seat silent longest once no position is free, whatever harness bound it", () => {
+    const model = invite(
+      covering(),
+      joined("position-3", 1, 1_000, OTHER),
+      joined("position-4", 1, 1_000),
+      joined("position-5", 1, 1_000, CLAUDE),
+    );
+    const result = joining(model, {
+      "position-3": ours(1, 1_000, NOW - SILENT),
+      "position-4": ours(1, 1_000, NOW - SILENT - MINUTE),
+      "position-5": ours(1, 1_000, NOW - 1_000),
+    });
+    expect(took(result)).toEqual({
+      position: "position-4",
+      generation: 2,
+      replaced: { generation: 1, lastHeardAt: NOW - SILENT - MINUTE },
+    });
+  });
+
+  it("counts a binding as heard from when it was made until its first contact, and a contact of an older generation not at all", () => {
+    const model = invite(covering(), joined("position-3", 2, NOW - 1_000), joined("position-4", 1, 1_000));
+    const result = joining(model, {
+      // Bound a second ago, last heard long ago by its earlier session: present.
+      "position-3": {
+        steps: [
+          { kind: "bound", generation: 1, by: BY_CODE, at: 500 },
+          { kind: "bound", generation: 2, by: BY_INVITE, at: NOW - 1_000 },
+        ],
+        heardAt: 1_000,
+        heardGeneration: 1,
+      },
+      // Bound long ago and never heard from: silent since its binding.
+      "position-4": ours(1, 1_000),
+      "position-5": { steps: [{ kind: "retired" }] },
+    });
+    expect(took(result)).toEqual({
+      position: "position-4",
+      generation: 2,
+      replaced: { generation: 1, lastHeardAt: 1_000 },
+    });
+  });
+
+  it("refuses with the first whole minute at which its earliest session falls silent, when every seat is present", () => {
+    const heardAt = NOW - 90_500;
+    const model = invite(
+      covering(),
+      joined("position-3", 1, 1_000),
+      joined("position-4", 1, 1_000),
+      joined("position-5", 1, 1_000),
+    );
+    const result = joining(model, {
+      "position-3": ours(1, 1_000, NOW - 1_000),
+      "position-4": ours(1, 1_000, heardAt),
+      "position-5": ours(1, 1_000, NOW - 2_000),
+    });
+    const ends = presenceEnds(at(heardAt));
+    const retryAt = Math.ceil(ends / MINUTE) * MINUTE;
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", retryAt },
+    });
+    // A join tried at that minute finds the seat silent.
+    expect(
+      took(
+        joining(
+          model,
+          {
+            "position-3": ours(1, 1_000, NOW - 1_000),
+            "position-4": ours(1, 1_000, heardAt),
+            "position-5": ours(1, 1_000, NOW - 2_000),
+          },
+          { now: retryAt },
+        ),
+      ).position,
+    ).toBe("position-4");
+  });
+
+  it("finds a seat silent from the first instant past its presence, and present the instant before", () => {
+    const model = invite(covering(), joined("position-3", 1, 1_000));
+    const others = {
+      "position-4": { steps: [{ kind: "retired" }] },
+      "position-5": { steps: [{ kind: "retired" }] },
+    } as const;
+    const heardAt = NOW - HOUR;
+    const ends = presenceEnds(at(heardAt));
+    const seated = { ...others, "position-3": ours(1, 1_000, heardAt) };
+    expect(joining(model, seated, { now: ends - 1 })).toMatchObject({ error: { code: "standing_invite_no_position" } });
+    expect(took(joining(model, seated, { now: ends })).position).toBe("position-3");
+  });
+});
+
+describe("a join whose session is kept", () => {
+  const model = invite(covering(), joined("position-4", 1, 1_000, CLAUDE));
+  const seated = { ...ALL_FREE, "position-4": ours(1, 1_000, NOW - 1_000) };
+
+  it("binds nothing when the kept session is this invite's current one of the same harness", () => {
+    expect(joining(model, seated, { harness: CLAUDE, kept: { position: id("position-4"), generation: 1 } })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_joined", invite: "standing-1", position: "position-4", generation: 1 },
+    });
+  });
+
+  it("says so whether that session is present or silent", () => {
+    const silent = { ...ALL_FREE, "position-4": ours(1, 1_000, NOW - SILENT) };
+    expect(
+      joining(model, silent, { harness: CLAUDE, kept: { position: id("position-4"), generation: 1 } }),
+    ).toMatchObject({
+      error: { code: "standing_invite_already_joined" },
+    });
+  });
+
+  it("is a new join once the kept generation is no longer the position's, or another harness gave the join", () => {
+    expect(
+      took(joining(model, seated, { harness: CLAUDE, kept: { position: id("position-4"), generation: 2 } })).position,
+    ).toBe("position-3");
+    expect(
+      took(joining(model, seated, { harness: OTHER, kept: { position: id("position-4"), generation: 1 } })).position,
+    ).toBe("position-3");
+    expect(took(joining(model, seated, { kept: { position: id("position-4"), generation: 1 } })).position).toBe(
+      "position-3",
+    );
+  });
+
+  it("is refused as revoked or expired first: a credential that admits nobody tells nothing", () => {
+    const kept = { position: id("position-4"), generation: 1 };
+    expect(
+      joining(invite(covering(), joined("position-4", 1, 1_000, CLAUDE), REVOKED), seated, { harness: CLAUDE, kept }),
+    ).toMatchObject({
+      error: { code: "standing_invite_revoked" },
+    });
+    expect(joining(model, seated, { harness: CLAUDE, kept, now: NOW + HOUR })).toMatchObject({
+      error: { code: "standing_invite_expired" },
+    });
+  });
+});
+
+describe("a join for a position whose role may direct", () => {
+  function lead(direct: "allowed" | "not_allowed") {
+    return invite(covering({ kind: "position", position: id("position-1"), direct }));
+  }
+
+  function joiningLead(model: StandingInvite) {
+    return model.join(
+      { commandId: command("join"), invite: INVITE, positions: [id("position-1")] },
+      {
+        seats: [{ position: position(given, "position-1"), heard: undefined }],
+        bindings: given.bindings,
+        issuer: "signs_in",
+        topology: given.topology,
+      },
+      context(NOW),
+    );
+  }
+
+  it("is refused without the owner's word, as an invite issued before the role could direct would be", () => {
+    expect(joiningLead(lead("not_allowed"))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_direct_not_allowed", invite: "standing-1" },
+    });
+  });
+
+  it("takes the position with the owner's word", () => {
+    expect(joiningLead(lead("allowed"))).toMatchObject({
+      ok: true,
+      value: [{ payload: { position: "position-1", generation: 1 } }],
+    });
+  });
+});
+
+describe("a retry of a join", () => {
+  const payload = { position: id("position-3"), generation: 1 } as const;
+  // Each generation before `generation` was bound by an enrolment code.
+  const bound = (by = BY_INVITE, generation = 1): Position =>
+    position(
+      given,
+      "position-3",
+      ...Array.from(
+        { length: generation },
+        (_, index): PositionStep => ({
+          kind: "bound",
+          generation: index + 1,
+          by: index + 1 === generation ? by : BY_CODE,
+          at: 1_000,
+        }),
+      ),
+    );
+
+  it("stands while the position's session is the one the join bound, by this invite", () => {
+    expect(
+      invite(covering(), joined("position-3", 1, 1_000)).retryStands(
+        { joined: payload, position: bound() },
+        context(NOW),
+      ),
+    ).toEqual({
+      ok: true,
+      value: undefined,
+    });
+  });
+
+  it("has lapsed once another generation holds the position, another credential bound it, or it drains", () => {
+    const model = invite(covering(), joined("position-3", 1, 1_000));
+    const lapsed = { ok: false, error: { code: "standing_invite_join_lapsed", invite: "standing-1" } };
+    expect(model.retryStands({ joined: payload, position: bound(BY_INVITE, 2) }, context(NOW))).toEqual(lapsed);
+    expect(model.retryStands({ joined: payload, position: bound(BY_CODE) }, context(NOW))).toEqual(lapsed);
+    const draining = position(
+      given,
+      "position-3",
+      { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+      { kind: "draining", generation: 1 },
+    );
+    expect(model.retryStands({ joined: payload, position: draining }, context(NOW))).toEqual(lapsed);
+  });
+
+  it("has lapsed once another standing invite bound the generation the join bound", () => {
+    const other = { kind: "standing_invite", id: made(standingInviteId("standing-2")) } as const;
+    expect(
+      invite(covering(), joined("position-3", 1, 1_000)).retryStands(
+        { joined: payload, position: bound(other) },
+        context(NOW),
+      ),
+    ).toEqual({ ok: false, error: { code: "standing_invite_join_lapsed", invite: "standing-1" } });
+  });
+
+  it("is refused as revoked, then as expired, before the position is looked at", () => {
+    expect(
+      invite(covering(), joined("position-3", 1, 1_000), REVOKED).retryStands(
+        { joined: payload, position: bound() },
+        context(NOW + HOUR),
+      ),
+    ).toMatchObject({
+      error: { code: "standing_invite_revoked" },
+    });
+    expect(
+      invite(covering(), joined("position-3", 1, 1_000)).retryStands(
+        { joined: payload, position: bound() },
+        context(NOW + HOUR),
+      ),
+    ).toMatchObject({
+      error: { code: "standing_invite_expired" },
+    });
+  });
+});
+
+// One seat's state, as the properties generate it.
+type Kind = "free" | "byCode" | "draining" | "retired" | "oursPresent" | "oursSilent";
+
+const seatKind = fc.constantFrom<Kind>("free", "byCode", "draining", "retired", "oursPresent", "oursSilent");
+const seatHarness = fc.constantFrom<StandingJoinHarness | undefined>(CLAUDE, OTHER, BY_HAND, undefined);
+// Minutes of silence past the presence window, so two silent seats can tie or differ.
+const silence = fc.integer({ min: 0, max: 5 });
+
+const world = fc.record({
+  kinds: fc.tuple(seatKind, seatKind, seatKind),
+  harnesses: fc.tuple(seatHarness, seatHarness, seatHarness),
+  silences: fc.tuple(silence, silence, silence),
+  harness: seatHarness,
+});
+
+type World = typeof world extends fc.Arbitrary<infer T> ? T : never;
+
+function built({ kinds, harnesses, silences }: World): {
+  readonly model: StandingInvite;
+  readonly seated: Seats;
+  readonly heardAt: readonly (number | undefined)[];
+} {
+  const joins: GivenEvent[] = [];
+  const heardAt: (number | undefined)[] = [];
+  const [third, fourth, fifth] = SEATS.map((each, index): Seats[(typeof SEATS)[number]] => {
+    const kind = kinds[index];
+    const harness = harnesses[index];
+    switch (kind) {
+      case "free":
+      case "retired":
+        heardAt.push(undefined);
+        return kind === "free" ? {} : { steps: [{ kind: "retired" }] };
+      case "byCode":
+        heardAt.push(undefined);
+        return { steps: [{ kind: "bound", generation: 1, by: BY_CODE, at: 1_000 }] };
+      case "draining":
+        joins.push(joined(each, 1, 1_000, harness));
+        heardAt.push(undefined);
+        return {
+          steps: [
+            { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+            { kind: "draining", generation: 1 },
+          ],
+        };
+      case "oursPresent":
+      case "oursSilent": {
+        joins.push(joined(each, 1, 1_000, harness));
+        const when =
+          kind === "oursPresent"
+            ? NOW - 1_000 - (silences[index] ?? 0)
+            : NOW - SILENT - (silences[index] ?? 0) * MINUTE;
+        heardAt.push(when);
+        return ours(1, 1_000, when);
+      }
+      case undefined:
+        throw new Error("Three kinds for three seats");
+      default:
+        throw new Error(`Unknown kind ${JSON.stringify(kind satisfies never)}`);
+    }
+  });
+  if (third === undefined || fourth === undefined || fifth === undefined) throw new Error("Three seats");
+  return {
+    model: invite(covering(), ...joins),
+    seated: { "position-3": third, "position-4": fourth, "position-5": fifth },
+    heardAt,
+  };
+}
+
+describe("the join's rules, over every mix of seats", () => {
+  it("never takes a present, held, draining or retired seat", () => {
+    fc.assert(
+      fc.property(world, (w) => {
+        const { model, seated } = built(w);
+        const result = joining(model, seated, w.harness === undefined ? {} : { harness: w.harness });
+        if (!result.ok) return;
+        const index = SEATS.findIndex((each) => each === took(result).position);
+        expect(["free", "oursSilent"]).toContain(w.kinds[index]);
+      }),
+    );
+  });
+
+  it("takes the joining harness's silent seat heard from last, else the first free, else the seat silent longest", () => {
+    fc.assert(
+      fc.property(world, (w) => {
+        const { model, seated, heardAt } = built(w);
+        const result = joining(model, seated, w.harness === undefined ? {} : { harness: w.harness });
+        const indices = [0, 1, 2];
+        const silent = indices.filter((index) => w.kinds[index] === "oursSilent");
+        const sameHarness = (a: StandingJoinHarness | undefined) =>
+          a !== undefined && w.harness !== undefined && a.variable === w.harness.variable && a.id === w.harness.id;
+        const own = silent.filter((index) => sameHarness(w.harnesses[index]));
+        const latest = (list: readonly number[]) =>
+          list.reduce((best, index) => ((heardAt[index] ?? 0) > (heardAt[best] ?? 0) ? index : best));
+        const oldest = (list: readonly number[]) =>
+          list.reduce((best, index) => ((heardAt[index] ?? 0) < (heardAt[best] ?? 0) ? index : best));
+        const free = indices.find((index) => w.kinds[index] === "free");
+        const expected =
+          own.length > 0 ? latest(own) : free !== undefined ? free : silent.length > 0 ? oldest(silent) : undefined;
+        if (w.kinds.every((kind) => kind === "retired")) {
+          expect(result).toMatchObject({ error: { code: "standing_invite_outdated" } });
+        } else if (expected === undefined) {
+          expect(result).toMatchObject({ error: { code: "standing_invite_no_position" } });
+        } else {
+          expect(took(result).position).toBe(SEATS[expected]);
+        }
+      }),
+    );
+  });
+
+  it("gives a time to retry exactly when every refused seat is held and some session of this invite is present", () => {
+    fc.assert(
+      fc.property(world, (w) => {
+        const { model, seated, heardAt } = built(w);
+        const result = joining(model, seated);
+        if (result.ok || result.error.code !== "standing_invite_no_position") return;
+        const present = [0, 1, 2].filter((index) => w.kinds[index] === "oursPresent");
+        if (present.length === 0) {
+          expect(result.error).not.toHaveProperty("retryAt");
+          return;
+        }
+        const earliest = Math.min(...present.map((index) => heardAt[index] ?? Number.POSITIVE_INFINITY));
+        expect(result.error).toEqual({
+          code: "standing_invite_no_position",
+          invite: "standing-1",
+          retryAt: Math.ceil(presenceEnds(at(earliest)) / MINUTE) * MINUTE,
+        });
+      }),
+    );
+  });
+});

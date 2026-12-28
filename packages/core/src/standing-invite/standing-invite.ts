@@ -540,14 +540,18 @@ export class StandingInvite {
             `Position ${id} was heard from in generation ${heard.generation}, past its binding's ${session.generation}`,
           );
         }
-        if (session.boundBy.kind !== "standing_invite" || this.state.status !== "issued") {
-          return { kind: "held", id, position };
-        }
-        if (session.boundBy.id !== this.state.id) return { kind: "held", id, position };
+        if (this.state.status !== "issued") throw new Error("A seat was read for an invite never issued");
+        // A join of this invite for this generation is what makes the session
+        // its own: the policy bound that generation in the join's transaction.
         const join = this.state.joins.findLast(
           (each) => each.position === id && each.generation === session.generation,
         );
         if (join === undefined) return { kind: "held", id, position };
+        if (session.boundBy.kind !== "standing_invite" || session.boundBy.id !== this.state.id) {
+          throw new Error(
+            `Position ${id}'s generation ${session.generation} was joined by invite ${this.state.id} but bound by another credential`,
+          );
+        }
         const lastHeardAt = heard !== undefined && heard.generation === session.generation ? heard.at : session.boundAt;
         return {
           kind: "ours",
