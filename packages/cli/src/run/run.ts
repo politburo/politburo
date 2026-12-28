@@ -130,10 +130,10 @@ const SESSION_SECTIONS: readonly Section[] = [
                           has not acked, before the saved cursor too,
                           however many pages back.
             After the listener's "server failing:" line, run it about
-            every 15 minutes until it lists, empty or not, or the
-            listener prints a notice or a "returned:" line, which only an
-            answer from the server brings: a receive's, or, as the listener
-            starts, the list of what no session acked. None of "server answering:", "draining:"
+            every 15 minutes until it lists, empty or not. A notice or a
+            "returned:" line from the listener does not end it, since as it
+            starts the listener prints again what no session acked, which
+            can come before a receive works. None of "server answering:", "draining:"
             and "charter changed:" shows that mail moves, since each can
             come before a receive works; and a listener armed again
             counts afresh, so it may never print "server answering:". A
