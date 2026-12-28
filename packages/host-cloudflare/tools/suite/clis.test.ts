@@ -139,6 +139,58 @@ describe("npmClis", () => {
     }
   });
 
+  it("runs npm on a configuration of its own, whatever the machine's environment and folder say (#514)", async () => {
+    const saved = { registry: process.env.npm_config_registry, cache: process.env.NPM_CONFIG_CACHE };
+    process.env.npm_config_registry = "https://registry.elsewhere.example/";
+    process.env.NPM_CONFIG_CACHE = "/somewhere/else";
+    const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-npm-"));
+    folders.push(folder);
+    const program = path.join(folder, "npm");
+    // It answers with what it was given, as a JSON text on one line.
+    writeFileSync(
+      program,
+      `#!${process.execPath}
+const { existsSync, readFileSync } = require("node:fs");
+const env = process.env;
+process.stdout.write(JSON.stringify({
+  settings: Object.keys(env).filter((name) => name.toLowerCase().startsWith("npm_config_")).sort(),
+  user: readFileSync(env.npm_config_userconfig, "utf8"),
+  global: readFileSync(env.npm_config_globalconfig, "utf8"),
+  cache: env.npm_config_cache.startsWith(process.cwd()),
+  project: existsSync("package.json") && !existsSync(".npmrc"),
+  cwd: process.cwd(),
+}) + "\\n");
+`,
+    );
+    chmodSync(program, 0o755);
+    const clis = npmClis(program);
+    try {
+      const { cwd, ...given } = JSON.parse(await clis.newest());
+      expect(given).toEqual({
+        settings: [
+          "npm_config_cache",
+          "npm_config_globalconfig",
+          "npm_config_update_notifier",
+          "npm_config_userconfig",
+        ],
+        user: "",
+        global: "",
+        cache: true,
+        project: true,
+      });
+      expect(cwd).not.toBe(process.cwd());
+    } finally {
+      clis.dispose();
+      for (const [name, value] of [
+        ["npm_config_registry", saved.registry],
+        ["NPM_CONFIG_CACHE", saved.cache],
+      ] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it("gives npm neither the owner token nor the deployment's address", async () => {
     const saved = { url: process.env.POLITBURO_BASE_URL, token: process.env.POLITBURO_OWNER_TOKEN };
     process.env.POLITBURO_BASE_URL = "https://deployment.example";

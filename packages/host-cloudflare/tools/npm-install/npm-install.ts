@@ -23,7 +23,13 @@ function proxyEnvironment(): Readonly<Record<string, string>> {
   );
 }
 
-function environment(home: string): Readonly<Record<string, string>> {
+/**
+ * npm's environment for a run: empty user and global configuration files and
+ * a cache in `home`, which is the run's own, and of this machine's environment
+ * only its path and proxy, so no `npm_config_` variable, login or registry a
+ * person keeps reaches it. The release suite's older CLIs are installed with it too.
+ */
+export function npmEnvironment(home: string): Readonly<Record<string, string>> {
   const user = join(home, "npmrc");
   const global = join(home, "npmrc-global");
   writeFileSync(user, "");
@@ -51,7 +57,7 @@ export async function npmInstall({
 }): Promise<void> {
   await run(process.execPath, [join(NPM_BIN, "npm-cli.js"), "install", "--no-audit", "--no-fund", from], {
     cwd: folder,
-    env: environment(home),
+    env: npmEnvironment(home),
   });
 }
 
@@ -59,7 +65,7 @@ export async function npmInstall({
 export async function npmLatest({ name, home }: { readonly name: string; readonly home: string }): Promise<string> {
   const { stdout } = await run(process.execPath, [join(NPM_BIN, "npm-cli.js"), "view", name, "dist-tags.latest"], {
     cwd: home,
-    env: environment(home),
+    env: npmEnvironment(home),
   });
   return stdout.trim();
 }
