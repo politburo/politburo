@@ -172,7 +172,7 @@ export const FAULT_POINTER =
 const RERUN: Readonly<Record<Rerun, string>> = {
   safe: "Running the command again is safe.",
   new_join:
-    "The join may have taken a seat: with no conversation id from the harness this home keeps no command id, so running politburo join --standing again is a new join, which may take another seat while the first stays held until it has been silent for the presence window. Check with an owner of the topology, whom politburo standing-invites shows the invite's seats, before running it again.",
+    "The join may have taken a seat: with no conversation id from the harness this home keeps no command id, so running politburo join --standing again is a new join, which may take another seat: the first stays bound, and counts toward the invite's seats, until a later join takes it, so waiting does not free it. Check with an owner of the topology, whom politburo positions --as-person shows which positions are held, before running it again.",
   may_repeat:
     "The message may have been stored: running send again sends it under a new command id, so check with the recipient first.",
   fresh_apply:

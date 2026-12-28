@@ -424,7 +424,14 @@ describe("join --standing", () => {
 
       expect(lost.exit).toBe(EXIT.fault);
       expect(lost.stderr).toContain(says);
-      if (harness === "") expect(lost.stderr).not.toContain("safe");
+      if (harness === "") {
+        expect(lost.stderr).not.toContain("safe");
+        // A silent seat stays bound until a later join takes it, and the invites' list shows no held positions.
+        expect(lost.stderr).toContain("until a later join takes it, so waiting does not free it");
+        expect(lost.stderr).toContain("politburo positions --as-person shows which positions are held");
+        expect(lost.stderr).not.toContain("presence window");
+        expect(lost.stderr).not.toContain("standing-invites");
+      }
     },
   );
 
