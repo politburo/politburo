@@ -17,6 +17,12 @@ If a proxy supplies secrets, allow this secret only for the control plane's host
 
 **Publish from a clean machine before joining.** A snapshot can copy the signed-in user's entire home. If the machine has already joined, prepare a fresh one or exclude the whole `~/.politburo` directory from the snapshot (or the directory named by `POLITBURO_HOME` if configured). Check that the published files contain no session state, tokens, invite values or placeholders, including in shell history, setup scripts and logs. Keep the invite in the secret settings. Leave owner and person credentials out of the worker environment. Let Codex supply `CODEX_THREAD_ID` for each conversation. Never bake it or a shared `POLITBURO_HARNESS_ID` into the environment.
 
+### What the owners saw in Codex Cloud
+
+On 28 Dec 2026 a session joined with a network secret. The program saw only a placeholder. A change to the environment settings reached a new chat while a chat on an already running machine kept the old settings. If settings are missing, check them in a new chat. **Whether an old chat picks up changed settings after its machine restarts has yet to be tried.**
+
+In [the owners' restart check](https://github.com/politburo/politburo/issues/483#issuecomment-8158335427), `CODEX_THREAD_ID` stayed the same across a restart and differed between two chats in the same environment. The home survived that restart. Another chat lost its home and uncommitted work. **Reclaiming the position after losing the home has yet to be tried in Codex.** The recovery steps below describe how the service chooses a position.
+
 ## Start a turn
 
 Here `politburo` stands for the owner's pinned CLI, for example `npx -y @politburo/cli@0.24.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
