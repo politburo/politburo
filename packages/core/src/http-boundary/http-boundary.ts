@@ -129,6 +129,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   standing_invite_list_not_owner: { status: 403 },
   standing_invite_already_replaced: { status: 409 },
   standing_invite_replacement_elsewhere: { status: 422 },
+  standing_invite_positions_left_out: { status: 409 },
   standing_invite_seats_held: { status: 409 },
   standing_invite_seats_out_of_range: { status: 422 },
   standing_invite_lifetime_out_of_range: { status: 422 },

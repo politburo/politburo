@@ -329,7 +329,7 @@ describe("the places a replacement covers", () => {
     it("refusing one that leaves out a position the role still holds", () => {
       expect(replacing(old(), { seats: seatsWith(position(wider, "position-6")) })).toEqual({
         ok: false,
-        error: { code: "standing_invite_replacement_elsewhere", issuer: "ada" },
+        error: { code: "standing_invite_positions_left_out", issuer: "ada", positions: ["payments/worker-4"] },
       });
     });
 
@@ -350,7 +350,7 @@ describe("the places a replacement covers", () => {
       // A drain is over one millisecond past its limit, as the alarm that expires it reckons.
       expect(replacing(old(), { seats: seatsWith(draining(NOW)) })).toEqual({
         ok: false,
-        error: { code: "standing_invite_replacement_elsewhere", issuer: "ada" },
+        error: { code: "standing_invite_positions_left_out", issuer: "ada", positions: ["payments/worker-4"] },
       });
       expect(replacing(old(), { seats: seatsWith(draining(NOW - 1)) })).toMatchObject({ ok: true });
     });

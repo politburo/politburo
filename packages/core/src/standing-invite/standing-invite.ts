@@ -171,11 +171,18 @@ export type StandingInviteIssueError =
   /** The invite named to replace was replaced already: a chain has one newest invite. */
   | { readonly code: "standing_invite_already_replaced" }
   /**
-   * The invite asked for covers other places than the one it replaces: another
-   * kind of cover, another position, team or role, or not every position of
-   * the replaced invite that is not retired, a draining one included.
+   * The invite asked for covers other places than the one it replaces:
+   * another kind of cover, or another position, team or role.
    */
   | { readonly code: "standing_invite_replacement_elsewhere" }
+  /**
+   * The invite asked for covers the same places but not every position the
+   * replaced one recorded that is not retired: `positions` are their keys.
+   * Each is in practice draining, its position taken out of the role by an
+   * apply, and stops counting once its session hands over, an owner ends
+   * the drain or the drain's limit passes.
+   */
+  | { readonly code: "standing_invite_positions_left_out"; readonly positions: readonly PositionKey[] }
   /**
    * The chain holds more seats than the invite asked for allows (the owners'
    * ruling, 28 Dec 2026): `positions` are the keys of the positions its
@@ -206,6 +213,11 @@ export const issueStandingInviteRefusal: z.ZodType<IssueStandingInviteRefusal> =
   z.strictObject({ code: z.literal("standing_invite_already_revoked"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_already_replaced"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_replacement_elsewhere"), issuer: refusedIssuer }),
+  z.strictObject({
+    code: z.literal("standing_invite_positions_left_out"),
+    issuer: refusedIssuer,
+    positions: z.array(storedPositionKey).min(1),
+  }),
   z.strictObject({
     code: z.literal("standing_invite_seats_held"),
     issuer: refusedIssuer,
@@ -443,11 +455,12 @@ export class StandingInvite {
     }
     if (old !== undefined) {
       const { seats } = old.value;
-      const kept = seats.filter((seat) => seat.kind !== "gone").map((seat) => seat.id);
+      if (!samePlaces(old.value.covers, covers)) return err({ code: "standing_invite_replacement_elsewhere", issuer });
       const asked = coveredPositions(covers);
-      if (!samePlaces(old.value.covers, covers) || kept.some((id) => !asked.includes(id))) {
-        return err({ code: "standing_invite_replacement_elsewhere", issuer });
-      }
+      const left = seats.flatMap((seat) =>
+        seat.kind === "gone" || asked.includes(seat.id) ? [] : [positionKeyOf(seat.position)],
+      );
+      if (left.length > 0) return err({ code: "standing_invite_positions_left_out", issuer, positions: left });
       // Every seat a session of the chain holds. A draining one would count as a join counts it, but none is left
       // here: its position was taken out of the role, so the replacement covers it not and was refused above.
       const held = seats.flatMap((seat) => (seat.kind === "ours" ? [positionKeyOf(seat.position)] : []));
