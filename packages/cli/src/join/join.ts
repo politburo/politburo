@@ -256,9 +256,9 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
           // That one first, since keeping the session under the variable's takes its command id away: a write that
           // fails then leaves the id for a run again to replay, which comes back here (issue #516).
           if (state.topology !== keyed.topology) {
-            await keepStandingSession(kept, { ...keyed, topology: state.topology, session });
+            await keepStandingSession(kept, { ...keyed, topology: state.topology, session, sent: keeping.sent });
           }
-          await keepStandingSession(kept, { ...keyed, session });
+          await keepStandingSession(kept, { ...keyed, session, sent: keeping.sent });
         }
         return true;
       } catch (error) {

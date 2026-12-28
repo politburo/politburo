@@ -15,8 +15,10 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import { harnessFrom, STANDING_SENTENCES } from "../standing/standing.ts";
+import { keepStop } from "../state/kept-heartbeat.ts";
 import { joinedFile } from "../state/kept-join.ts";
 import { standingFile, standingFolder } from "../state/kept-standing.ts";
+import { findState } from "../state/state.ts";
 
 // `politburo join --standing` run in-process against the core over real HTTP
 // on the loopback (#491). Each test answers report-in at the boundary, so it
@@ -612,6 +614,44 @@ describe("join --standing", () => {
 
     expect(ran.exit, ran.stderr).toBe(EXIT.ok);
     expect(reportIns().map((seen) => bodyOf(seen).commandId)[1]).toBe("cli-other-run");
+  });
+
+  it("goes on with the id another run kept first while it clears a retired state, so its next keep does not write its own over it (lead's ruling on PR #519)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    const first = await cli(["join", "--standing"], settings);
+    expect(first.exit, first.stderr).toBe(EXIT.ok);
+    // The first join's position retired, which this home was told.
+    const retired = await findState({ home, workspace: "acme", position: undefined });
+    if (!retired.ok) throw new Error("The first join kept its state");
+    await keepStop({ home, session: retired.value, code: "session_position_retired" });
+    // Under the variable's topology, an id kept after a retired replay by a CLI before #258, with no position beside it,
+    // so the clean-up keeps each state told retired beside it in turn.
+    const build = standingFileFor("build");
+    const ops = standingFileFor("ops");
+    const kept: { format: number; join: Record<string, unknown> } = JSON.parse(readFileSync(build, "utf8"));
+    // Without the session, which the next run would send and be told was retired.
+    delete kept.join.session;
+    writeFileSync(
+      ops,
+      JSON.stringify({ ...kept, join: { ...kept.join, topology: "ops", commandId: "cli-old", afterRetired: true } }),
+    );
+    // A folder in the place of the record under the invite's own topology, so the run ends before the session is kept,
+    // with the record under the variable's as the clean-up left it.
+    rmSync(build);
+    mkdirSync(join(build, "in-the-way"), { recursive: true });
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/v1/report_in")) return undefined;
+      // Another run of the conversation kept its own id meanwhile, which the clean-up's first keep answers.
+      const found: { join: Record<string, unknown> } = JSON.parse(readFileSync(ops, "utf8"));
+      writeFileSync(ops, JSON.stringify({ ...found, join: { ...found.join, commandId: "cli-other-run" } }));
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(bodyOf(reportIns().slice(-1)[0]).commandId).toBe("cli-old");
+    expect(JSON.parse(readFileSync(ops, "utf8")).join).toMatchObject({ commandId: "cli-other-run" });
   });
 
   it("sends one command id for four joins of one conversation that start together on a claim a run left, round after round (second review)", async () => {

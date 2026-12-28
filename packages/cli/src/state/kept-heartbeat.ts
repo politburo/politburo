@@ -196,7 +196,10 @@ export async function withFileClaim<T>(given: {
       if (!isCode(error, "EEXIST")) throw error;
       const since = await claimedAt(claim);
       if (since === "gone") return { kind: "held" };
-      if (since === undefined || Math.abs(now - since) >= interval) await rm(claim, { force: true, recursive: true });
+      // With an endless interval the caller judges a claim by what it watched, so one that holds no time is held: an
+      // exclusive copy, where the file system makes no hard links, shows the claim empty until it is filled.
+      const left = since === undefined ? Number.isFinite(interval) : Math.abs(now - since) >= interval;
+      if (left) await rm(claim, { force: true, recursive: true });
       return { kind: "held" };
     }
   } finally {
@@ -211,11 +214,15 @@ export async function withFileClaim<T>(given: {
   }
 }
 
-/** The file at `path` as told from one made in its place: its device, its inode and when it was written. */
+/**
+ * The file at `path` as told from one made in its place: its device, its inode, when it was written and its text,
+ * since a file system that reuses a removed file's inode and keeps time in whole seconds can repeat the first three.
+ */
 async function fileIdentity(path: string): Promise<string | undefined> {
   try {
     const stat = await lstat(path, { bigint: true });
-    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}`;
+    const text = stat.isFile() ? await readFile(path, "utf8") : "";
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${text}`;
   } catch (error) {
     if (isCode(error, "ENOENT")) return undefined;
     throw error;

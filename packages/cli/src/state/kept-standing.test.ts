@@ -72,7 +72,12 @@ describe("a standing join's file", () => {
     {
       change: "keepStandingSession",
       run: async (claiming: Claiming) =>
-        await keepStandingSession(home, { ...standingFor(), session: { position: "p-1", generation: 1 }, claiming }),
+        await keepStandingSession(home, {
+          ...standingFor(),
+          session: { position: "p-1", generation: 1 },
+          sent: "cli-1",
+          claiming,
+        }),
     },
   ])("is changed by $change only under the join's claim (issue #516, second review)", async ({ run }) => {
     await (await keeping(free)).commandId("cli-1");
@@ -151,6 +156,65 @@ describe("a standing join's file", () => {
     expect(kept()).toMatchObject({ join: { commandId: "cli-z" } });
   });
 
+  it("leaves alone an id another run kept since, with what is beside it, when a run keeps the session it got (lead's ruling on PR #519)", async () => {
+    const a = await keeping(free);
+    await a.commandId("cli-x");
+    await a.forget();
+    const b = await keeping(free);
+    await b.commandId("cli-y");
+    await b.keep("cli-y", { afterRetired: true, position: "p-9" });
+
+    await keepStandingSession(home, {
+      ...standingFor(),
+      session: { position: "p-1", generation: 1 },
+      sent: a.sent,
+      claiming: free,
+    });
+
+    const file = standingFile(home, standingFor());
+    expect(JSON.parse(readFileSync(file, "utf8")).join).toMatchObject({
+      commandId: "cli-y",
+      afterRetired: true,
+      position: "p-9",
+      session: { position: "p-1", generation: 1 },
+    });
+  });
+
+  it("takes away the id a run sent when it keeps the session it got (lead's ruling on PR #519)", async () => {
+    const a = await keeping(free);
+    await a.commandId("cli-x");
+    await a.keep("cli-x", { position: "p-1" });
+
+    await keepStandingSession(home, {
+      ...standingFor(),
+      session: { position: "p-1", generation: 1 },
+      sent: a.sent,
+      claiming: free,
+    });
+
+    const file = standingFile(home, standingFor());
+    expect(JSON.parse(readFileSync(file, "utf8")).join).not.toHaveProperty("commandId");
+    expect(JSON.parse(readFileSync(file, "utf8")).join).not.toHaveProperty("position");
+  });
+
+  it("sends the session another run kept since this one took its id, once it keeps a new id (lead's ruling on PR #519)", async () => {
+    const a = await keeping(free);
+    await a.commandId("cli-x");
+    expect(a.own).toBeUndefined();
+    // Another run of the conversation joined again meanwhile and kept the session it got.
+    await keepStandingSession(home, {
+      ...standingFor(),
+      session: { position: "p-2", generation: 1 },
+      sent: "cli-x",
+      claiming: free,
+    });
+
+    await a.keep("cli-y", { afterRetired: true });
+
+    expect(a.own).toEqual({ position: "p-2", generation: 1 });
+    expect(a.body("cli-y")).toMatchObject({ session: { position: "p-2", generation: 1 } });
+  });
+
   it("forgets the id a run sent (second review)", async () => {
     const a = await keeping(free);
     await a.commandId("cli-x");
@@ -162,7 +226,12 @@ describe("a standing join's file", () => {
 
   it("leaves the claim of the run that took it over in place when a holder stalled past the take-over finishes (second review)", async () => {
     // A session kept, so each run's claim asks `opens`, which is how the test stalls the first holder inside it.
-    await keepStandingSession(home, { ...standingFor(), session: { position: "p-1", generation: 1 }, claiming: free });
+    await keepStandingSession(home, {
+      ...standingFor(),
+      session: { position: "p-1", generation: 1 },
+      sent: undefined,
+      claiming: free,
+    });
     const claim = `${standingFile(home, standingFor())}.claim`;
     let release = () => {};
     const stalled = new Promise<void>((resolve) => {
@@ -279,5 +348,27 @@ describe("a standing join's file", () => {
 
     expect(paused).toBe(3);
     expect(existsSync(file)).toBe(false);
+  });
+
+  // An exclusive copy makes the claim empty and then fills it, so another run can see it empty while its holder goes
+  // on: removed then as one a run left, the claim would let two runs hold it and send two ids (second review).
+  it("waits on a claim that holds no time yet, where the file system makes no hard links, rather than removing it (second review)", async () => {
+    await (await keeping(free)).commandId("cli-1");
+    const file = standingFile(home, standingFor());
+    writeFileSync(`${file}.claim`, "");
+    const noLinks = () => Promise.reject(Object.assign(new Error("no links"), { code: "EPERM", syscall: "link" }));
+    const seen: boolean[] = [];
+    const kept = await keeping({
+      now: () => 10_000,
+      sleep: () => {
+        seen.push(existsSync(`${file}.claim`));
+        if (seen.length === 3) rmSync(`${file}.claim`);
+        return Promise.resolve();
+      },
+      link: noLinks,
+    });
+
+    expect(await kept.commandId("cli-9")).toEqual({ commandId: "cli-1", earlier: true });
+    expect(seen).toEqual([true, true, true]);
   });
 });

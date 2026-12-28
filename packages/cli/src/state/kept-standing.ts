@@ -179,7 +179,7 @@ async function underClaim<T>(
       );
     }
     last = at;
-    watchedClaim = await watch(claim, watchedClaim, step);
+    watchedClaim = await watch({ path: claim, watched: watchedClaim, step });
     if (watchedClaim === undefined || watchedClaim.held < CLAIM_HOLDS) continue;
     if (await takeOver({ claim, taking, identity: watchedClaim.identity, now: at, link: claimBy })) {
       watchedClaim = undefined;
@@ -189,7 +189,7 @@ async function underClaim<T>(
     // Another run is taking the claim over, or one that ended while it did left its own claim to: that one, held
     // for a read and a removal, goes by its name once watched as long, which only two runs that both watched a
     // run end inside it could get wrong.
-    watchedTaking = await watch(taking, watchedTaking, step);
+    watchedTaking = await watch({ path: taking, watched: watchedTaking, step });
     if (watchedTaking !== undefined && watchedTaking.held >= CLAIM_HOLDS) {
       await rm(taking, { force: true });
       watchedTaking = undefined;
@@ -201,7 +201,12 @@ async function underClaim<T>(
 type Watched = { readonly identity: string; readonly held: number };
 
 /** The claim at `path` as this run now watches it, after `step` more of its clock; absent when none is there. */
-async function watch(path: string, watched: Watched | undefined, step: number): Promise<Watched | undefined> {
+async function watch(given: {
+  readonly path: string;
+  readonly watched: Watched | undefined;
+  readonly step: number;
+}): Promise<Watched | undefined> {
+  const { path, watched, step } = given;
   const identity = await claimIdentity(path);
   if (identity === undefined) return undefined;
   return { identity, held: watched?.identity === identity ? watched.held + step : 0 };
@@ -259,7 +264,11 @@ export async function takeOver(given: {
 }
 
 /** A standing join's keeping, with the session it sends as its own, if any. */
-export type StandingKeeping = ReportInKeeping & { readonly own: OwnSession | undefined };
+export type StandingKeeping = ReportInKeeping & {
+  readonly own: OwnSession | undefined;
+  /** The command id this run sent, or will send, which {@link keepStandingSession} takes away only while it is kept. */
+  readonly sent: string | undefined;
+};
 
 /**
  * The keeping of this home's standing join for `given`: its command id kept
@@ -304,6 +313,9 @@ export async function keptByHarness(
     get own() {
       return own;
     },
+    get sent() {
+      return sent;
+    },
     commandId: async (made): Promise<ReportInCommand> =>
       await underClaim(home, {
         ...given,
@@ -331,6 +343,9 @@ export async function keptByHarness(
         ...given,
         decide: async () => {
           const found = await readKept(home, given);
+          // Read again, as `commandId` does: a run that overlaps this one may have joined again since and kept the
+          // session it got, which this run sends rather than none, or the server may give it a second seat.
+          own = await ownOf(found);
           if (!ownId(found) && found?.commandId !== undefined) {
             sent = found.commandId;
             return found.commandId;
@@ -362,6 +377,9 @@ export function keptInCommand(invite: Secret<string>): StandingKeeping {
   let kept: ReportInCommand | undefined;
   return {
     own: undefined,
+    get sent() {
+      return kept?.commandId;
+    },
     commandId: async (made) => {
       kept ??= { commandId: made, earlier: false };
       return await Promise.resolve(kept);
@@ -385,15 +403,35 @@ export function keptInCommand(invite: Secret<string>): StandingKeeping {
  * judges by that session, rather than a replay of this one's outcome. Throws
  * as {@link keptByHarness}'s keeping does. Written under the join's claim, as
  * every change to the file is, so a run that holds it never writes its earlier
- * reading over this (issue #516).
+ * reading over this (issue #516). The command id goes only while the file
+ * holds `sent`, the one this run sent, or none: another run's, kept since,
+ * stays with what is beside it for that run's answer, as `keep` and `forget`
+ * leave it.
  */
 export async function keepStandingSession(
   home: string,
-  given: StandingFor & { readonly session: OwnSession; readonly claiming: Claiming },
+  given: StandingFor & {
+    readonly session: OwnSession;
+    readonly sent: string | undefined;
+    readonly claiming: Claiming;
+  },
 ): Promise<void> {
   await underClaim(home, {
     ...given,
-    decide: async () => await writeKept(home, given, { ...keyOf(given), session: given.session }),
+    decide: async () => {
+      const found = await readKept(home, given);
+      const { commandId, position, afterRetired, clearsTold } = found ?? {};
+      const another =
+        commandId === undefined || commandId === given.sent
+          ? {}
+          : {
+              commandId,
+              ...(position === undefined ? {} : { position }),
+              ...(afterRetired === undefined ? {} : { afterRetired }),
+              ...(clearsTold === undefined ? {} : { clearsTold }),
+            };
+      await writeKept(home, given, { ...keyOf(given), ...another, session: given.session });
+    },
   });
 }
 

@@ -127,7 +127,7 @@ describe("a standing join kept in the home", () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
 
     await (await keptByHarness(home, { ...first, invite, opens })).commandId("command-1");
-    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
+    await keepStandingSession(home, { ...first, sent: "command-1", session: { position: "p-1", generation: 2 } });
     const again = await keptByHarness(home, { ...first, invite, opens });
     const other = await keptByHarness(home, { ...second, invite, opens });
 
@@ -158,7 +158,7 @@ describe("a standing join kept in the home", () => {
 
     await Promise.all([one.commandId("command-1"), two.commandId("command-2")]);
     await Promise.all([
-      keepStandingSession(home, { ...first, session: { position: "p-1", generation: 1 } }),
+      keepStandingSession(home, { ...first, sent: "command-1", session: { position: "p-1", generation: 1 } }),
       // A run keeps with the keeping it took its id from, since it keeps one only in place of its own.
       two.keep("command-2", { position: "p-2" }),
     ]);
@@ -177,7 +177,7 @@ describe("a standing join kept in the home", () => {
     // One run's keeping throughout, as a run takes its id, keeps it and forgets it.
     const run = await keptByHarness(home, { ...first, invite, opens });
     await run.commandId("command-1");
-    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
+    await keepStandingSession(home, { ...first, sent: run.sent, session: { position: "p-1", generation: 2 } });
     await run.keep("command-1", { position: "p-1" });
 
     await run.forget();
@@ -196,7 +196,7 @@ describe("a standing join kept in the home", () => {
 
   it("sends no session whose state does not open, asking for the one kept, and keeps it for a later join", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
-    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
+    await keepStandingSession(home, { ...first, sent: undefined, session: { position: "p-1", generation: 2 } });
     const asked: unknown[] = [];
 
     const gone = await keptByHarness(home, {
