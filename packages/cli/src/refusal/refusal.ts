@@ -273,6 +273,10 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A standing invite to a role takes from one seat to as many as the role has positions in the team, and one seat when its sessions may direct: give --seats in that range.",
   standing_invite_lifetime_out_of_range: "A standing invite lasts from 1 to 365 days: give --days in that range.",
   standing_invite_revoked: "The standing invite was revoked: ask an owner of the topology for a new one.",
+  standing_invite_unknown:
+    "The topology named has no standing invite of that id: check the id and the topology, as standing-invites lists them.",
+  standing_invite_already_revoked:
+    "The standing invite was revoked already, by this run's earlier one whose answer was lost or by another owner: it admits no new session.",
   standing_invite_expired: "The standing invite has expired: ask an owner of the topology for a new one.",
   standing_invite_issuer_gone:
     "The person who issued the standing invite no longer owns the topology, or can no longer sign in: ask an owner of the topology for a new one.",

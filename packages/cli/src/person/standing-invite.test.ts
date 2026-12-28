@@ -448,6 +448,28 @@ describe("standing-invites", () => {
     ]);
   });
 
+  it("names an invite revoked or expired before its direct grant, which a join is refused for first", async () => {
+    answer("list_standing_invites", {
+      invites: [
+        listedOne("inv-1", { revokedAt: 5_000, refused: "direct_not_allowed" }),
+        listedOne("inv-2", { expiresAt: 10_000, refused: "direct_not_allowed" }),
+        listedOne("inv-3", { expiresAt: 10_001 }),
+      ],
+      next: 3,
+      more: false,
+    });
+
+    const ran = await cli(["standing-invites"]);
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(ran.stdout.split("\n")).toEqual([
+      "inv-1  position p-1  revoked 1970-01-01T00:00:05.000Z, admits no one new  never joined",
+      "inv-2  position p-1  expired 1970-01-01T00:00:10.000Z, admits no one new  never joined",
+      "inv-3  position p-1  expires 1970-01-01T00:00:10.001Z  never joined",
+      "",
+    ]);
+  });
+
   it("prints every page's invites as one list under --json", async () => {
     answer(
       "list_standing_invites",
@@ -495,7 +517,7 @@ describe("standing-invites", () => {
 });
 
 describe("revoke-invite", () => {
-  it("revokes the invite named by its id under a new command id each run, so a second run is refused as revoked", async () => {
+  it("revokes the invite named by its id under a new command id each run, so a second run is refused as revoked already", async () => {
     await applied();
     const id = issuedId(await cli(["issue-code", "--standing", "payments/worker-1"]));
 
@@ -513,7 +535,7 @@ describe("revoke-invite", () => {
       `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave.\n`,
     );
     expect(again.exit).toBe(EXIT.refused);
-    expect(again.stderr).toContain("standing_invite_revoked");
+    expect(again.stderr).toContain("standing_invite_already_revoked");
   });
 
   it("refuses an invite's text in place of its id, without repeating it, before any call", async () => {
@@ -531,6 +553,6 @@ describe("revoke-invite", () => {
     const ran = await cli(["revoke-invite", "inv-none"]);
 
     expect(ran.exit).toBe(EXIT.refused);
-    expect(ran.stderr).toMatch(/standing_invite_\w+/);
+    expect(ran.stderr).toContain("standing_invite_unknown");
   });
 });

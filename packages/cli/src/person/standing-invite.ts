@@ -272,11 +272,17 @@ export async function standingInvites(io: PrintingIo, args: readonly string[]): 
     return printAnswer(io, { text: `Topology ${topology.value} has no standing invites.\n`, json });
   }
   // Every field is the server's text, so each is shown with its control characters escaped.
+  const now = io.now();
   const lines = invites.map((invite) => {
+    // A join is refused for a revoke first, then an expiry, so the `direct` mark, which stands beside them, is
+    // named only for an invite that would otherwise admit one.
+    const ended = invite.revokedAt !== undefined || invite.expiresAt <= now;
     const state =
-      invite.revokedAt === undefined
-        ? `expires ${when(invite.expiresAt)}`
-        : `revoked ${when(invite.revokedAt)}, admits no one new`;
+      invite.revokedAt !== undefined
+        ? `revoked ${when(invite.revokedAt)}, admits no one new`
+        : invite.expiresAt <= now
+          ? `expired ${when(invite.expiresAt)}, admits no one new`
+          : `expires ${when(invite.expiresAt)}`;
     return [
       visibleLine(invite.id),
       placesOf(invite.covers),
@@ -284,7 +290,7 @@ export async function standingInvites(io: PrintingIo, args: readonly string[]): 
       invite.lastJoinedAt === undefined
         ? "never joined"
         : `${invite.joins === 1 ? "one join" : `${invite.joins} joins`}, the last ${when(invite.lastJoinedAt)}`,
-      ...(invite.refused === undefined
+      ...(invite.refused === undefined || ended
         ? []
         : ["refuses every join: its role holds a direct grant, and it was issued without --allow-direct"]),
     ].join("  ");
@@ -306,7 +312,7 @@ export const REVOKE_INVITE_OPTIONS: Options = REVOKE_OPTIONS;
  * `politburo revoke-invite <id>`: stops new joins by a standing invite. The
  * sessions that joined by it stay until they leave. Each run is one call under
  * a new command id: a run whose answer was lost revoked it, and running it again
- * is answered as the server answers a revoke of a revoked invite.
+ * is refused `standing_invite_already_revoked`, whose sentence says so.
  */
 export async function revokeInvite(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptionsAndOne({ args, options: REVOKE_OPTIONS, what: "a standing invite's id" });
