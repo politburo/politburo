@@ -23,6 +23,12 @@ import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
 import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
+import {
+  REVOKE_INVITE_OPTIONS,
+  revokeInvite,
+  STANDING_INVITES_OPTIONS,
+  standingInvites,
+} from "../person/standing-invite.ts";
 import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
@@ -68,6 +74,20 @@ const SESSION_SECTIONS: readonly Section[] = [
                                  or when a person says to take the
                                  position, as one may for a session
                                  resumed.
+              --standing         Report in with the standing invite in
+                                 POLITBURO_STANDING_INVITE, sent as it is
+                                 set, at the server and workspace that
+                                 POLITBURO_URL and POLITBURO_WORKSPACE
+                                 name, with POLITBURO_TOPOLOGY set too, all
+                                 four required. The session joins the
+                                 invite's own topology, as the server
+                                 answers, and says so where
+                                 POLITBURO_TOPOLOGY names another. The
+                                 harness's conversation id, where it sets
+                                 one, keys what this home keeps, so the
+                                 next join in the same conversation goes
+                                 on with the same session. Takes no
+                                 invite, --again or --position.
 `,
   },
   {
@@ -485,6 +505,51 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["issue-code"],
+    text: `  issue-code --standing <position> | --standing --team <team> --role <role>
+            Issue a standing invite instead, for an environment whose
+            sessions join at the start of each conversation: it counts
+            no uses, gives a session that comes back its own seat, and
+            lasts until it expires or is revoked. Prints the four
+            settings to give the environment, the invite among them as
+            its one secret, and the command a prompt tells a session to
+            run. Takes the options above but --uses.
+              --seats <n>          With --team and --role, and needed
+                                   there: how many of the role's
+                                   positions its sessions may hold at
+                                   once.
+              --days <n>           Its lifetime, 1 to 365. Default 90.
+              --replaces <id>      Renew that standing invite: the new
+                                   one revokes it and keeps the seats
+                                   its sessions hold. It covers the
+                                   same places, and may name an invite
+                                   revoked or expired.
+              --allow-direct       Allow a role that may direct, which
+                                   then holds one seat.
+`,
+  },
+  {
+    commands: ["standing-invites"],
+    text: `  standing-invites
+            List a topology's standing invites: what each covers, its
+            positions, its expiry or revoke, its last use and any
+            reason joins by it are refused. Never their text.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+`,
+  },
+  {
+    commands: ["revoke-invite"],
+    text: `  revoke-invite <id>
+            Revoke a standing invite, named by its id: it admits no new
+            session, and the sessions that joined by it stay until they
+            leave. A standing invite that issue-code --standing gives
+            with --replaces <id> keeps their seats; one given without
+            it cannot take them, and an enrolment code issue-code
+            gives for a position takes its seat.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+`,
+  },
+  {
     commands: ["bind-role", "unbind-role"],
     text: `  bind-role, unbind-role
             Bind a person to a role in a topology, or unbind them.
@@ -691,7 +756,9 @@ const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
 ${SESSION_LINK_TEXT}
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
-send, which may then send the message twice, apply --fresh, a new
+send, which may then send the message twice, join --standing where the
+harness gives no conversation id, which may then take a second seat,
+apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied, person add, which adds a second person unless run again with
 the same name, --workspaces and --raise-limits and the --command-id its
@@ -841,6 +908,13 @@ const COMMANDS: { readonly [command: string]: Command } = {
   positions: { calls: "server", run: positions, options: POSITIONS_OPTIONS, caller: "session" },
   "hand-over": { calls: "server", run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
   "end-drain": { calls: "server", run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
+  "standing-invites": {
+    calls: "server",
+    run: standingInvites,
+    options: STANDING_INVITES_OPTIONS,
+    caller: "person",
+  },
+  "revoke-invite": { calls: "server", run: revokeInvite, options: REVOKE_INVITE_OPTIONS, caller: "person" },
   workspace: { calls: "server", run: workspace, options: WORKSPACE_OPTIONS, caller: "person" },
   hook: { calls: "nothing", run: hook, options: HOOK_OPTIONS, caller: "harness" },
   // init writes an allow rule for each session command, and names the person's it never allows, so it is given both from this table.

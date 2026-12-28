@@ -53,6 +53,43 @@ const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
 const NOW = Date.UTC(2026, 11, 26, 9, 0, 0);
 
+/**
+ * A standing invite's answers, in the shapes #490's routes give, so the walk
+ * reaches every string `standing-invites` prints without issuing one first.
+ */
+const STANDING_ANSWERS: { readonly [operation: string]: Tampered } = {
+  list_standing_invites: {
+    status: 200,
+    body: {
+      result: {
+        invites: [
+          {
+            id: "inv-1",
+            topology: "build",
+            covers: {
+              kind: "role",
+              team: "payments",
+              role: "worker",
+              positions: ["p-1"],
+              seats: 1,
+              direct: "not_allowed",
+            },
+            issuedAt: NOW,
+            issuedBy: "ada",
+            expiresAt: NOW,
+            joins: 1,
+            lastJoinedAt: NOW,
+            refused: "direct_not_allowed",
+          },
+        ],
+        next: 1,
+        more: false,
+      },
+    },
+  },
+  revoke_standing_invite: { status: 200, body: { result: { invite: "inv-1" } } },
+};
+
 let server: LoopbackServer;
 let root: string;
 let tampering: ((operation: string, answer: Tampered) => Tampered) | undefined;
@@ -76,11 +113,22 @@ afterEach(async () => {
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
 /**
- * The deployment's own routes, which no workspace serves, answered here as
- * the host's route answers its owner, and through the same tampering as a
- * workspace's answers, so `person` is walked as every other command is.
+ * The routes no workspace's core serves yet, answered here through the same
+ * tampering as a workspace's answers, so the commands that call them are
+ * walked as every other command is: the deployment's own, as the host's route
+ * answers its owner, and a standing invite's list and revoke, answered with
+ * an invite so the walk needs none issued first.
  */
 function deploymentAnswer(path: string): Interception | undefined {
+  const standing = /^\/w\/acme\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
+  if (standing !== undefined) {
+    const result = STANDING_ANSWERS[standing];
+    if (result === undefined) return undefined;
+    if (tampering === undefined) return { kind: "answer", status: result.status, body: JSON.stringify(result.body) };
+    // The core's hostile tamper reads each answer by the core's own schema for its route.
+    const answer = tampering(standing, result);
+    return { kind: "answer", status: answer.status, body: JSON.stringify(answer.body) };
+  }
   const operation = /^\/d\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
   if (operation !== "list_people") return undefined;
   const plain: Tampered = {
@@ -159,7 +207,8 @@ async function hostileWhile(step: () => Promise<Ran>, ...leave: readonly string[
   const answers = hostileAnswers(HOSTILE, leave);
   tampering = answers.tamper;
   try {
-    return { ran: await step(), tainted: answers.tainted() };
+    const ran = await step();
+    return { ran, tainted: answers.tainted() };
   } finally {
     tampering = undefined;
   }
@@ -430,6 +479,8 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
     await drained(world);
     return under(() => asAda(["end-drain", "--position", "payments/worker"]), ...FOUND_BY_KEY);
   },
+  "standing-invites": (under) => under(() => asAda(["standing-invites"])),
+  "revoke-invite": (under) => under(() => asAda(["revoke-invite", "inv-1"])),
   // The list prints the most of the deployment's text; add's one line of it, the name, is walked in its own tests.
   person: (under) => under(() => asAda(["person", "list"])),
   // Close lists the positions it stops, from the server's words, before it closes.

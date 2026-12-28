@@ -50,6 +50,9 @@ type PersonOperation =
   | "close_workspace"
   | "open_workspace"
   | "workspace_positions"
+  | "issue_standing_invite"
+  | "list_standing_invites"
+  | "revoke_standing_invite"
   | PersonMailOperation;
 
 /** Every refusal one of the named routes can give, its caller rule's and the route's own included. */
@@ -260,8 +263,30 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
   standing_invite_invalid:
     "The standing invite is not one this workspace issued: check the environment's settings, or ask an owner of the topology for a new one.",
+  standing_invite_not_owner:
+    "Only an owner of the topology issues or revokes its standing invites: check the topology named, or ask one of its owners.",
+  standing_invite_list_not_owner:
+    "Only an owner of the topology lists its standing invites: check the topology named, or ask one of its owners.",
+  standing_invite_replacement_not_built:
+    "This server cannot replace a standing invite yet (issue #493), or it stored this refusal before it could. On a server that cannot, which refuses every run the same way, a newer server replaces it; until then an enrolment code from politburo issue-code <position> takes one position's seat. On one that stored it, run the command again with --replaces under a new command id, for the server to decide it now.",
+  standing_invite_already_replaced:
+    "The standing invite named with --replaces was replaced already, and only the newest invite of a chain can be replaced: name the invite that replaced it with --replaces instead.",
+  standing_invite_replacement_elsewhere:
+    "A replacement covers the same places as the invite it replaces, the same position or the same team and role: issue it for those, or issue an invite for other places without --replaces.",
+  standing_invite_positions_left_out:
+    "The replacement leaves out positions the invite it replaces covered that are not retired, which its positions field names: such a position is in practice draining, an apply having taken it out of the role, and stops counting once its drain ends, when its session runs politburo hand-over, an owner runs politburo end-drain or the drain's limit passes. Issue the replacement then.",
+  standing_invite_seats_held:
+    "The sessions that joined by the invites this one replaces hold more seats now than it allows, at the positions its positions field names, present or silent, and a replacement ends none of them: give --seats at least that many, or first give each position to be freed an enrolment code of its own with politburo issue-code <position>, whose session then takes it, or revoke the invite and issue one afresh without --replaces.",
+  standing_invite_seats_out_of_range:
+    "A standing invite to a role takes from one seat to as many as the role has positions in the team, and one seat when its sessions may direct: give --seats in that range.",
+  standing_invite_lifetime_out_of_range: "A standing invite lasts from 1 to 365 days: give --days in that range.",
   standing_invite_revoked: "The standing invite was revoked: ask an owner of the topology for a new one.",
-  standing_invite_expired: "The standing invite has expired: ask an owner of the topology for a new one.",
+  standing_invite_unknown:
+    "The topology named has no standing invite of that id: check the id and the topology, as standing-invites lists them.",
+  standing_invite_already_revoked:
+    "The standing invite was revoked already, by this run's earlier one whose answer was lost or by another owner: it admits no new session.",
+  standing_invite_expired:
+    "The standing invite has expired: ask an owner of the topology for a new one, which keeps the seats sessions that joined by the expired one hold when the owner issues it with --replaces and the expired invite's id. For one position's seat, an enrolment code the owner gives with politburo issue-code <position> takes it.",
   standing_invite_issuer_gone:
     "The person who issued the standing invite no longer owns the topology, or can no longer sign in: ask an owner of the topology for a new one.",
   standing_invite_already_joined:
@@ -363,7 +388,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
  * position or a send's recipient. Typed over the route's own codes, so the
  * key is one the route can answer.
  */
-type OwnSentences<Name extends OperationName, Code extends string> = Readonly<
+export type OwnSentences<Name extends OperationName, Code extends string> = Readonly<
   Record<Extract<RefusalOf<Name>["code"], Code>, string>
 >;
 
@@ -409,14 +434,20 @@ export function refusalSentence(code: string, caller: Caller = "session"): strin
 }
 
 /**
- * A refusal's `nextAt` as a time and how long from now, on a line of its own,
- * or nothing for a refusal with none. A refusal at a rate's limit gives it in
+ * A refusal's `nextAt`, or a standing invite's `retryAt`, as a time and how
+ * long from now, on a line of its own, or nothing for a refusal with neither. A refusal at a rate's limit gives it in
  * milliseconds since the epoch, which a person or a session reads more easily
  * as a time (#381, step 4). It is the server's own field, so only a number is
  * taken: one the line cannot read as a time is left to the fields.
  */
 export function nextAtLine(fields: Readonly<Record<string, unknown>>, now: number): string {
-  const { nextAt } = fields;
-  if (typeof nextAt !== "number" || !Number.isFinite(nextAt)) return "";
-  return `The earliest it might pass: ${when(nextAt)}, in ${age(nextAt - now)}, which is no promise.\n`;
+  const { nextAt, retryAt } = fields;
+  if (typeof nextAt === "number" && Number.isFinite(nextAt)) {
+    return `The earliest it might pass: ${when(nextAt)}, in ${age(nextAt - now)}, which is no promise.\n`;
+  }
+  // A standing invite's join refused for want of a seat names the minute a seat may come free (#491).
+  if (typeof retryAt === "number" && Number.isFinite(retryAt)) {
+    return `Try again from: ${when(retryAt)}, in ${age(retryAt - now)}, which is no promise.\n`;
+  }
+  return "";
 }

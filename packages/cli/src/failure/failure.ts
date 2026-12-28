@@ -70,7 +70,7 @@ export function failUsage(io: PrintingIo, given: { readonly json: boolean; reado
  * refused as a version conflict, not answered as the first, if the first was
  * applied.
  */
-export type Rerun = "safe" | "may_repeat" | "fresh_apply";
+export type Rerun = "safe" | "may_repeat" | "fresh_apply" | "new_join";
 
 /**
  * Writes how a call failed and gives its exit code. A refusal or a stop is
@@ -171,6 +171,8 @@ export const FAULT_POINTER =
 
 const RERUN: Readonly<Record<Rerun, string>> = {
   safe: "Running the command again is safe.",
+  new_join:
+    "The join may have taken a seat: with no conversation id from the harness this home keeps no command id, so running politburo join --standing again is a new join, which may take another seat: the first stays bound, and counts toward the invite's seats, until a later join takes it, so waiting does not free it. Check with an owner of the topology, whom politburo positions --as-person shows which positions are held, before running it again.",
   may_repeat:
     "The message may have been stored: running send again sends it under a new command id, so check with the recipient first.",
   fresh_apply:

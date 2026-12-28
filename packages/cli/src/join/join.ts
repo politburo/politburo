@@ -1,11 +1,19 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { type ParseArgsConfig, parseArgs } from "node:util";
-import { heartbeatAnswer, Secret, unreachable } from "@politburo/core";
+import { heartbeatAnswer, Secret, topologyName, unreachable } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
 import { call } from "../client/client.ts";
 import { ENV, linked, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
-import { claimLine, dropClaim, readEveryReturn, redeem, type SessionAnswer, waitingLines } from "../enrol/enrol.ts";
+import {
+  claimLine,
+  dropClaim,
+  type Redeemed,
+  readEveryReturn,
+  redeem,
+  type SessionAnswer,
+  waitingLines,
+} from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import { HOOK_OUTPUT_MAX, listenerRuns } from "../hook/hook.ts";
@@ -27,10 +35,19 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { joinedHomeKept, openSession, type Session } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
+import {
+  harnessFrom,
+  missingSettings,
+  STANDING_ALREADY_JOINED,
+  STANDING_INVITE,
+  STANDING_SENTENCES,
+  standingInviteFrom,
+} from "../standing/standing.ts";
 import { BINDING_CLAIM_LIFETIME_MS, claimWaits, keepBindingClaim, readBinding } from "../state/kept-binding.ts";
 import { charterText, readCharters } from "../state/kept-charter.ts";
 import { dropStop, isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
+import { keepStandingSession, keptByHarness, keptInCommand, type StandingKeeping } from "../state/kept-standing.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
@@ -55,6 +72,7 @@ const TAKE = "take-from-session-at-work";
 const OPTIONS = {
   again: { type: "boolean" },
   position: { type: "string" },
+  standing: { type: "boolean" },
   [TAKE]: { type: "boolean" },
 } as const satisfies NonNullable<ParseArgsConfig["options"]>;
 
@@ -74,6 +92,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   const parsed = parseJoin(args);
   if (parsed.kind === "usage") return failUsage(io, { json: false, message: inCommandForm(parsed.message, io.cli) });
   if (parsed.kind === "again") return printAgain(io, parsed);
+  if (parsed.kind === "standing") return await joinStanding(io, parsed);
 
   // The argument, or standard input for `-`: a person who runs join by hand can keep it out of the shell's history.
   const text = parsed.invite === "-" ? (utf8Text(await io.stdin()) ?? "") : parsed.invite;
@@ -92,7 +111,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   const redeemed = await redeem(io, {
     // The invite names the server; the environment, the session's own link, which report-in carries.
     server: { ...invite.value.server, ...linked(io.env) },
-    code: invite.value.code,
+    credential: { code: invite.value.code },
     json: false,
     topology: invite.value.topology,
     again: "join",
@@ -116,6 +135,131 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
       }
     },
   });
+  return await printJoined(io, { redeemed, held, server: invite.value.server, by: "invite", rerun: "given_back" });
+}
+
+// Where a standing join reads all it needs, which a usage error names.
+const STANDING_GIVEN = `join --standing reads the invite from ${STANDING_INVITE}, and the server, the workspace and the topology from ${ENV.url}, ${ENV.workspace} and ${ENV.topology}, which an environment's settings give.`;
+
+/**
+ * `join --standing`: a join by the standing invite an environment's settings
+ * give, read into a `Secret` and sent in report-in's credential field alone
+ * (#491). The harness's id, when there is one, keys the command id and the
+ * session this home keeps for it, which the join sends, so the server can say
+ * the session is this conversation's own and bind nothing, and the run then
+ * prints that session as `join --again` does.
+ */
+async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): Promise<ExitCode> {
+  const invite = standingInviteFrom(io.env);
+  const missing = [...(invite === undefined ? [STANDING_INVITE] : []), ...missingSettings(io.env)];
+  if (invite === undefined || missing.length > 0) {
+    return failUsage(io, { json: false, message: `Not set: ${missing.join(", ")}. ${STANDING_GIVEN}` });
+  }
+  const server = serverFrom({ env: io.env, url: undefined, workspace: undefined });
+  if (!server.ok) return failUsage(io, { json: false, message: server.error.message });
+  const topology = topologyName(io.env[ENV.topology] ?? "");
+  if (!topology.ok) return failUsage(io, { json: false, message: `${ENV.topology} is not a topology's name.` });
+  const occupied = await joinedElsewhere(io, server.value);
+  if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
+  const home = stateHome({ env: io.env, home: io.home });
+  const harness = harnessFrom(io.env);
+  const keyed = harness === undefined ? undefined : { server: server.value, topology: topology.value, harness };
+  let keeping: StandingKeeping;
+  try {
+    keeping =
+      keyed === undefined
+        ? keptInCommand(invite)
+        : await keptByHarness(home, {
+            ...keyed,
+            invite,
+            // A session whose state is gone, or of another server, is not sent: the server would say it is this
+            // join's own, and printAgain would have no state to go on with (second review).
+            opens: async (own) => {
+              const found = await findState({ home, workspace: server.value.workspace, position: own.position });
+              return found.ok && found.value.server === server.value.base;
+            },
+          });
+  } catch (error) {
+    io.stderr(
+      `politburo: what this home keeps of its standing joins could not be read in ${home} (${errorCode(error)}), so nothing was sent. Make the folder readable and run \`${io.cli} join --standing\` again.\n`,
+    );
+    return EXIT.fault;
+  }
+  // Only a harness id keeps the command id past this run, so only then does a run again give the same session back.
+  const sameBack = keyed === undefined ? "" : ": it gives the same session back";
+  const held = await findState({ home, workspace: server.value.workspace, position: undefined });
+  const redeemed = await redeem(io, {
+    server: server.value,
+    credential: { keeping },
+    json: false,
+    // No topology is given: the server joins a standing invite in its own
+    // (#490), so the answer's is taken, as refusing it would leave the seat
+    // bound to no one.
+    again: "join",
+    rerun: {
+      words: `run \`${io.cli} join --standing\` again`,
+      session: keyed === undefined ? "not_promised" : "given_back",
+    },
+    take: given.take,
+    sentences: STANDING_SENTENCES,
+    own: {
+      code: STANDING_ALREADY_JOINED,
+      // Sent only with a session kept under this harness id, which the server found current and this join's own.
+      goOn: async () => await printAgain(io, { position: keeping.own?.position, take: given.take, own: true }),
+    },
+    keepBeside: async ({ state, home: kept }) => {
+      try {
+        await writeJoined(kept, {
+          format: JOINED_FORMAT,
+          server: state.server,
+          workspace: state.workspace,
+          topology: state.topology,
+        });
+        if (keyed !== undefined) {
+          const session = { position: state.position, generation: state.generation };
+          await keepStandingSession(kept, { ...keyed, session });
+          // Under the invite's own topology too, which the run says to set the variable to: kept under the variable's
+          // alone, the session would be lost once a person did so, and the next join take a second seat (second review).
+          if (state.topology !== keyed.topology) {
+            await keepStandingSession(kept, { ...keyed, topology: state.topology, session });
+          }
+        }
+        return true;
+      } catch (error) {
+        io.stderr(
+          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and run \`${io.cli} join --standing\` again${sameBack}.\n`,
+        );
+        return false;
+      }
+    },
+  });
+  if (redeemed.kind === "enrolled" && redeemed.state.topology !== topology.value) {
+    io.stderr(
+      `politburo: this standing invite is for topology ${redeemed.state.topology}, not the ${topology.value} that ${ENV.topology} names, so the session joined ${redeemed.state.topology}. Set ${ENV.topology} to ${redeemed.state.topology} in the environment's settings, so the commands a person runs from it name the same topology.\n`,
+    );
+  }
+  return await printJoined(io, {
+    redeemed,
+    held,
+    server: server.value,
+    by: "standing",
+    rerun: keyed === undefined ? "not_promised" : "given_back",
+  });
+}
+
+/** Prints what a session that joined is told, by an invite or by a standing invite. */
+async function printJoined(
+  io: PrintingIo,
+  given: {
+    readonly redeemed: Redeemed;
+    readonly held: Awaited<ReturnType<typeof findState>>;
+    readonly server: Server;
+    readonly by: "invite" | "standing";
+    /** Whether running the join again gives this session back: a standing join with no harness id keeps no command id. */
+    readonly rerun: "given_back" | "not_promised";
+  },
+): Promise<ExitCode> {
+  const { redeemed, held, server, by, rerun } = given;
   if (redeemed.kind === "ended") return redeemed.exit;
   const { state, home } = redeemed;
   // Read once where it joined is kept, so a session cut off in the read can still tell which server it is with.
@@ -125,7 +269,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   // One print, so a closed output is told once, with what the server took.
   let output =
     redeemed.claim === undefined ? "" : `${claimLine(redeemed.claim, { cli: io.cli, position: state.position })}\n`;
-  if (redeemed.earlier) output += `${EARLIER}\n`;
+  if (redeemed.earlier) output += `${EARLIER[by]}\n`;
   // Said once, as join writes into a home that already held this session (its
   // server and position) and still holds it alone; a home of several
   // positions, or a session that names its own, is not shared this way
@@ -148,7 +292,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
   if (homeLine !== undefined) output += `Politburo: ${homeLine}\n`;
   if (redeemed.earlier || homeLine !== undefined) output += "\n";
   output += await joinedText(io.cli, {
-    server: invite.value.server,
+    server,
     home,
     state,
     opening: { kind: "joined", mail: answer.mail },
@@ -157,7 +301,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
     text: output,
     json: false,
     taken: {
-      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} join again with the same invite to print what it says, which gives this session back with a new binding claim.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: ${joinAgain(io.cli, { by, rerun, position: state.position })}.`,
       fields: { position: state.position },
     },
   });
@@ -210,10 +354,39 @@ function carriesInvite(argument: string): boolean {
 // The home keeps one command id per invite, so a second session joining by
 // one invite to a role from the same home is given the first one's session,
 // and the CLI cannot tell it from the first session running join again.
-const EARLIER = [
-  "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
-  "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
-].join("\n");
+const EARLIER: Readonly<Record<"invite" | "standing", string>> = {
+  invite: [
+    "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
+    "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
+  ].join("\n"),
+  // Kept per harness id, so only this conversation's own earlier join is
+  // replayed. The server scopes the stored id by the invite, which the CLI
+  // never reads, so it cannot tell a replay from a join by another invite.
+  standing: [
+    "Politburo: this conversation's earlier join --standing from this home lost its answer, so join sent it again under the same command id.",
+    "With the same standing invite that gives back the session it took then; if the environment now gives another invite, the server took this as a new join.",
+  ].join("\n"),
+};
+
+/**
+ * How a session whose answer was lost goes on: a join by the same invite gives the session back with a new binding
+ * claim, and so does a standing join under a harness id. A standing join without one keeps no command id, so running
+ * it again would be a new join that may take a second seat: such a session prints its kept state instead.
+ */
+function joinAgain(
+  cli: string,
+  given: {
+    readonly by: "invite" | "standing";
+    readonly rerun: "given_back" | "not_promised";
+    readonly position: string;
+  },
+): string {
+  if (given.by === "invite")
+    return `run ${cli} join again with the same invite to print what it says, which gives this session back with a new binding claim`;
+  if (given.rerun === "given_back")
+    return `run \`${cli} join --standing\` again to print what it says, which gives this session back with a new binding claim`;
+  return `run \`${sessionCommand(cli, "join --again", given.position)}\` to print what it says`;
+}
 
 function named(io: PrintingIo): boolean {
   const position = io.env[ENV.position];
@@ -223,6 +396,7 @@ function named(io: PrintingIo): boolean {
 type Parsed =
   | { readonly kind: "join"; readonly invite: string; readonly take: boolean }
   | { readonly kind: "again"; readonly position?: string; readonly take: boolean }
+  | { readonly kind: "standing"; readonly take: boolean }
   | { readonly kind: "usage"; readonly message: string };
 
 // The invite is the one positional argument, or `--again` alone, with the
@@ -230,7 +404,12 @@ type Parsed =
 // position, so `--position` goes with `--again` only. A usage error repeats
 // nothing given, which may be the invite pasted in a wrong place.
 function parseJoin(args: readonly string[]): Parsed {
-  let values: { readonly again?: boolean; readonly position?: string; readonly [TAKE]?: boolean };
+  let values: {
+    readonly again?: boolean;
+    readonly position?: string;
+    readonly standing?: boolean;
+    readonly [TAKE]?: boolean;
+  };
   let positionals: readonly string[];
   try {
     ({ values, positionals } = parseArgs({ args: [...args], options: OPTIONS, strict: true, allowPositionals: true }));
@@ -238,6 +417,12 @@ function parseJoin(args: readonly string[]): Parsed {
     return { kind: "usage", message: `An unknown option, or one with a value it does not take. ${GIVE_ONE}` };
   }
   const [invite, ...more] = positionals;
+  // The invite is in the environment's settings, never on a command line or standard input (#491).
+  if (values.standing === true) {
+    return invite !== undefined || values.again === true || values.position !== undefined
+      ? { kind: "usage", message: `--standing takes no invite, --again or --position: ${STANDING_GIVEN}` }
+      : { kind: "standing", take: values[TAKE] === true };
+  }
   if (values.again === true) {
     if (invite !== undefined) return { kind: "usage", message: GIVE_ONE };
     const take = values[TAKE] === true;
@@ -312,7 +497,16 @@ function differs(name: string, what: string): string {
  */
 async function printAgain(
   io: PrintingIo,
-  given: { readonly position?: string | undefined; readonly take: boolean },
+  given: {
+    readonly position?: string | undefined;
+    readonly take: boolean;
+    /**
+     * Set where the server has just said the session is this conversation's
+     * own (a standing join's), so a listener running for it is this
+     * conversation's too, and the session goes on as it is.
+     */
+    readonly own?: true;
+  },
 ): Promise<ExitCode> {
   const session = await openSession(io, { position: given.position });
   if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
@@ -323,6 +517,14 @@ async function printAgain(
   }
   const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
   if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
+  if (!given.take && given.own === true && (await listenerRuns(io, home, state))) {
+    // A prompt that joins at each turn's start costs one call and no seat, and the session goes on (#483's design):
+    // it is joined, and its listener runs, so nothing is to be armed or bound.
+    return printAnswer(io, {
+      text: `Politburo: this conversation's session is joined already, as position ${positionName(state)}, and its listener runs: carry on as that position. If no monitor of this session's own runs for it, or its instructions are gone, run \`${sessionCommand(io.cli, "join --again", state.position)}\`.\n`,
+      json: false,
+    });
+  }
   if (!given.take && (await listenerRuns(io, home, state))) {
     // The paragraph alone, as a refusal: the CLI knows only that a listener runs for the state and whether a
     // binding is kept, not whose the listener is, and the texts would have the reader arm one in its place.

@@ -24,7 +24,7 @@ import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, toldAny } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, charterText, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
-import { forgetReportIn, keepReportIn, type ReportInCommand, reportInCommandId } from "../state/kept-report-in.ts";
+import { type KeptBeside, keptByCode, type ReportInCommand, type ReportInKeeping } from "../state/kept-report-in.ts";
 import {
   errorCode,
   readStateAt,
@@ -58,8 +58,8 @@ export const ENROL_OPTIONS: Options = OPTIONS;
  * older than that route refuses it as `route_unknown`, and enrol then reads
  * on by receiving, which hands over every delivery it meets, those acked as
  * done long since included, as it did before #259's part 3c. A call that
- * fails leaves `moreReturns` true, and the lines then say a report-in again
- * reads them; a stop it meets is given back, for the caller to keep and end
+ * fails leaves `moreReturns` true, and the lines then name `inbox --all`,
+ * which reads them whatever joined this session; a stop it meets is given back, for the caller to keep and end
  * with.
  */
 async function withEveryReturn(
@@ -143,7 +143,7 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
 
   const redeemed = await redeem(io, {
     server: server.value,
-    code,
+    credential: { code },
     json,
     take: options.value["take-from-session-at-work"] === true,
   });
@@ -349,17 +349,14 @@ async function keepingReportIn(
   given: {
     readonly home: string;
     readonly json: boolean;
-    readonly server: Server;
-    readonly code: Secret<string>;
+    readonly keeping: ReportInKeeping;
     readonly commandId: string;
-    readonly kept:
-      | { readonly position: string; readonly afterRetired?: true }
-      | { readonly position: string; readonly afterRetired: true; readonly clearsTold: true };
+    readonly kept: Exclude<KeptBeside, { readonly position?: never }>;
   },
 ): Promise<boolean> {
-  const { home, json, server, code, commandId, kept } = given;
+  const { home, json, keeping, commandId, kept } = given;
   try {
-    await keepReportIn(home, { server, code, commandId, kept });
+    await keeping.keep(commandId, kept);
     return true;
   } catch (error) {
     if (!isFileSystemError(error)) throw error;
@@ -437,11 +434,27 @@ export async function redeem(
   io: PrintingIo,
   given: {
     readonly server: Server;
-    readonly code: Secret<string>;
+    /** The credential, a code or an invite's, keyed by its id: or, for a standing invite, how its id is kept. */
+    readonly credential: { readonly code: Secret<string> } | { readonly keeping: ReportInKeeping };
     readonly json: boolean;
     readonly topology?: TopologyName;
     readonly again?: "enrol" | "join";
+    /**
+     * How the command is run again, where `again`'s "with the same code" or
+     * "invite" does not fit, and whether that gives the same session back:
+     * a standing join gives none to repeat, and keeps no command id where the
+     * harness gives no id.
+     */
+    readonly rerun?: { readonly words: string; readonly session: "given_back" | "not_promised" };
     readonly take?: boolean;
+    /** The command's own words for a refusal, read before report-in's. */
+    readonly sentences?: Readonly<Record<string, string>>;
+    /**
+     * A refusal that says the session the report-in sent is the caller's own
+     * and current, so it bound nothing: the run ends with what `goOn` does
+     * with that session, and no refusal is told.
+     */
+    readonly own?: { readonly code: string; readonly goOn: () => Promise<ExitCode> };
     /**
      * What the caller keeps beside the state, run once the state is kept and
      * before the run can end at the paragraph or keep a claim, so a run that
@@ -450,12 +463,17 @@ export async function redeem(
     readonly keepBeside?: (kept: { readonly state: SessionState; readonly home: string }) => Promise<boolean>;
   },
 ): Promise<Redeemed> {
-  const { server, code, json, topology: expected, again = "enrol", take = false } = given;
+  const { server, json, topology: expected, again = "enrol", take = false } = given;
   const home = stateHome({ env: io.env, home: io.home });
-  const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
+  const reportIn =
+    "keeping" in given.credential
+      ? given.credential.keeping
+      : keptByCode(home, { server, code: given.credential.code });
+  const sameAgain = given.rerun?.words ?? `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
+  const sameBack = given.rerun?.session === "not_promised" ? "" : ": it gives the same session back";
   let command: ReportInCommand;
   try {
-    command = await reportInCommandId(home, { server, code, made: io.newCommandId() });
+    command = await reportIn.commandId(io.newCommandId());
   } catch (error) {
     const reason = errorCode(error);
     io.stderr(
@@ -465,18 +483,18 @@ export async function redeem(
     );
     return ended(EXIT.fault);
   }
-  const reportIn = async (commandId: string) =>
+  const sendReportIn = async (commandId: string) =>
     await callRetrying(
       {
         server,
         operation: "report_in",
-        body: { commandId, code: code.reveal() },
+        body: reportIn.body(commandId),
         credential: { kind: "none" },
         answer: sessionAnswer,
       },
       io.sleep,
     );
-  let result = await reportIn(command.commandId);
+  let result = await sendReportIn(command.commandId);
   // A session whose position is retired, by a hand-over, an owner's end of
   // its drain or its limit running out, is given back to every report-in under the id that kept it, so
   // a role invite would never take the position its topology now has for the
@@ -493,12 +511,10 @@ export async function redeem(
       json,
       sameAgain,
       change: async () =>
-        await keepReportIn(home, {
-          server,
-          code,
-          commandId: made,
-          kept: retired === undefined ? { afterRetired: true } : { afterRetired: true, position: retired },
-        }),
+        await reportIn.keep(
+          made,
+          retired === undefined ? { afterRetired: true } : { afterRetired: true, position: retired },
+        ),
     });
     if (changed !== undefined) return changed;
     // The retired position stays beside the new id, so a run whose answer is lost leaves the next its state to clear.
@@ -506,7 +522,7 @@ export async function redeem(
       retired === undefined
         ? { commandId: made, earlier: false, afterRetired: true }
         : { commandId: made, earlier: false, afterRetired: true, position: retired };
-    result = await reportIn(made);
+    result = await sendReportIn(made);
   }
   // An enrolment code is used once, so sent after a retired replay it can
   // only be refused as used, which would tell the person to ask for a new
@@ -519,9 +535,14 @@ export async function redeem(
   // A refusal is stored under the id, and would come back to every later
   // report-in with this credential from this home; any other ending keeps
   // it, so a re-run, even after a success, gets the same session back.
-  if (result.kind === "refused") await forgetReportIn(home, { server, code });
+  if (result.kind === "refused") await reportIn.forget();
+  if (result.kind === "refused" && given.own !== undefined && result.code === given.own.code)
+    return ended(await given.own.goOn());
   if (result.kind !== "ok") {
-    return ended(failCall(io, { json, failure: result, caller: "session", sentences: REPORT_IN_SENTENCES }));
+    const sentences = { ...REPORT_IN_SENTENCES, ...given.sentences };
+    // A standing join without a harness id keeps no command id, so a run again is a new join, not the same one.
+    const rerun = given.rerun?.session === "not_promised" ? { rerun: "new_join" as const } : {};
+    return ended(failCall(io, { json, failure: result, caller: "session", sentences, ...rerun }));
   }
   // The returns past report-in's first page are read by the command once it has kept its own files, by
   // `readEveryReturn`, so a session cut off while they are read still holds all it would hold without them.
@@ -620,7 +641,7 @@ export async function redeem(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
-        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and ${sameAgain}: it gives the same session back.\n`,
+        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and ${sameAgain}${sameBack}.\n`,
     );
     return ended(EXIT.fault);
   }
@@ -657,8 +678,7 @@ export async function redeem(
       const named = await keepingReportIn(io, {
         home,
         json,
-        server,
-        code,
+        keeping: reportIn,
         commandId: command.commandId,
         kept: clearsTold ? { afterRetired: true, position, clearsTold: true } : { afterRetired: true, position },
       });
@@ -677,8 +697,7 @@ export async function redeem(
     await keepingReportIn(io, {
       home,
       json,
-      server,
-      code,
+      keeping: reportIn,
       commandId: command.commandId,
       kept: { position: keeping.position },
     });
@@ -821,7 +840,7 @@ function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
       ? `the listener will not print ${them}`
       : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
   return [
-    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: enrol or join again with the same code or invite reads them" : ""}; ${listener}. Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
+    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: inbox --all lists them" : ""}; ${listener}. Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
     ...returns.map(returnedLine),
   ];
 }

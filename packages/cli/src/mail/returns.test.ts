@@ -905,7 +905,7 @@ describe("a return", () => {
     expect(kept).toBe(generationOf());
     expect(claimed).toBe(kept);
     expect(ran.stdout).toContain(
-      `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them, which could not be read now: enrol or join again with the same code or invite reads them`,
+      `${INBOX_PAGE_MAX} messages this session's position sent have come back, and more after them, which could not be read now: inbox --all lists them`,
     );
   });
 

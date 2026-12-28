@@ -75,6 +75,38 @@ export type ReportInCommand = {
   readonly clearsTold?: true;
 };
 
+/** What a report-in keeps beside its command id: the position it kept, and whether the id follows a retired one. */
+export type KeptBeside =
+  | { readonly position: string; readonly afterRetired?: true }
+  | { readonly position: string; readonly afterRetired: true; readonly clearsTold: true }
+  | { readonly afterRetired: true };
+
+/**
+ * How a report-in's command id is kept and its body made: by its credential
+ * for a code, by the harness's id for a standing invite, whose text the CLI
+ * never reads (#491). Each throws as {@link reportInCommandId} does.
+ */
+export interface ReportInKeeping {
+  /** The id kept, or `made` kept in its place. */
+  readonly commandId: (made: string) => Promise<ReportInCommand>;
+  /** Keeps `commandId` in place of any kept, with what is kept beside it. */
+  readonly keep: (commandId: string, kept: KeptBeside) => Promise<void>;
+  /** Forgets the id, which the server refused: the next is a new command. */
+  readonly forget: () => Promise<void>;
+  /** The report-in's body under `commandId`, the one place its credential is revealed. */
+  readonly body: (commandId: string) => Readonly<Record<string, unknown>>;
+}
+
+/** The keeping of a report-in with an enrolment code or an invite's, keyed by the credential's id. */
+export function keptByCode(home: string, given: ReportInFor): ReportInKeeping {
+  return {
+    commandId: async (made) => await reportInCommandId(home, { ...given, made }),
+    keep: async (commandId, kept) => await keepReportIn(home, { ...given, commandId, kept }),
+    forget: async () => await forgetReportIn(home, given),
+    body: (commandId) => ({ commandId, code: given.code.reveal() }),
+  };
+}
+
 /**
  * The command id of a report-in from this home with this credential: the one kept, or `made` kept in its place. Throws when the file
  * cannot be read or written, since a report-in sent under an id that is not
@@ -110,10 +142,7 @@ export async function keepReportIn(
   home: string,
   given: ReportInFor & {
     readonly commandId: string;
-    readonly kept:
-      | { readonly position: string; readonly afterRetired?: true }
-      | { readonly position: string; readonly afterRetired: true; readonly clearsTold: true }
-      | { readonly afterRetired: true };
+    readonly kept: KeptBeside;
   },
 ): Promise<void> {
   const kept = await readKept(home);
