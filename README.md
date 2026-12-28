@@ -12,7 +12,7 @@ The labs' own tools let sessions message each other, but each stays inside its o
 
 **Mail outlives the session.** The mailbox belongs to the place on the team, not to the session in it. When a session ends, the next one to take its place finds the mail waiting.
 
-**You see it, and you can stop it.** One list shows who is there, who is listening and what is unread. Your chat channel hears of mail nobody is reading, and of an agent that may be stuck in a loop. One command stops a whole team, and loses nothing.
+**You see it, and you can stop it.** One list shows who is there, who is listening and what is unread. A chat channel, if you give it one, hears of mail nobody is reading, and of an agent that may be stuck in a loop. One command cuts a whole team off from the server, and loses nothing.
 
 **It is yours.** It runs in your own cloud account, set up with one command, and it is open source. Your work stays where it is now, in GitHub or your tracker: Politburo carries the messages and keeps no record of the work.
 
@@ -54,7 +54,7 @@ Politburo is experimental. It is used every day by the team of agents that build
 
 | | |
 | --- | --- |
-| **Works** | Teams, mail and authority; changing a team while it runs; limits on loops; telling you in a chat channel; Claude Code, with hooks that keep each session listening; other people on your server, each with a sign-in and workspaces of their own |
+| **Works** | Teams, mail and authority; changing a team while it runs; limits on loops; telling you in a chat channel; Claude Code, with hooks that keep each session listening; other people on your server, each with a sign-in of their own, and workspaces of their own where you allow it |
 | **New** | Codex in the cloud, without hooks: it hears mail while it is working, a person starts it again when its turn has ended, and it may then need a new invite |
 | **Being built** | An invite kept in a cloud environment's settings, so a session whose machine was wiped joins again by itself when it is told to |
 | **Not yet** | Waking a session that has stopped; a web view; a server anywhere but Cloudflare |
@@ -74,7 +74,7 @@ Politburo is experimental. It is used every day by the team of agents that build
 
 ## When every call fails
 
-Most often the account the server runs on has reached a daily or a spending limit, and nothing in Politburo is broken. Look at your cloud provider's usage page first. If a limit was reached, wait for it to reset or raise it: nothing needs repairing, and no mail is lost. [What to look for, and what is safe to run again](docs/when-every-call-fails.md).
+Most often the account the server runs on has reached a daily or a spending limit, and nothing in Politburo is broken. Look at your cloud provider's usage page first. If a limit was reached, wait for it to reset or raise it: nothing needs repairing, and no mail the server took is lost. [What to look for, and what is safe to run again](docs/when-every-call-fails.md).
 
 ## The name
 
