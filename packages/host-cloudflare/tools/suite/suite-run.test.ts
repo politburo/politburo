@@ -19,6 +19,9 @@ function setting(value: string | undefined, name: string): string {
 
 const OWNER_TOKEN = setting(env.OWNER_TOKEN, "OWNER_TOKEN");
 
+// The older-sessions check runs CLIs as programs, which the Workers runtime cannot: `older.test.ts` runs it in Node.
+const IN_WORKERS: readonly CheckName[] = CHECKS.filter((name) => name !== "older");
+
 /** Changes the Worker's answer to one request, or passes it on. */
 type Break = (operation: string, request: Request, answer: Response) => Promise<Response>;
 
@@ -50,7 +53,7 @@ async function suite(
     ownerToken: OWNER_TOKEN,
     print: (line) => lines.push(line),
     tellOwner: (line) => told.push(line),
-    ...(options.checks === undefined ? {} : { checks: options.checks }),
+    checks: options.checks ?? IN_WORKERS,
     ...(options.clock === undefined ? {} : { clock: options.clock }),
   });
   return { outcome, out: lines.join("\n"), told, answers };
@@ -85,14 +88,15 @@ describe("the release suite", () => {
   it("passes every check against the Worker, and prints no secret", async () => {
     const { outcome, out, told, answers } = await suite();
     expect(outcome, out).toBe("passed");
-    expect(out).toContain(`All ${CHECKS.length} checks passed.`);
-    expect(out.match(/^\| [^|]+ \| pass \| \d+ s \|$/gm)?.length).toBe(CHECKS.length);
+    expect(out).toContain(`All ${IN_WORKERS.length} checks passed.`);
+    expect(out.match(/^\| [^|]+ \| pass \| \d+ s \|$/gm)?.length).toBe(IN_WORKERS.length);
     expect(out).not.toContain(ORIGIN);
-    // The search finds what it looks for: from each team check's two report-ins, a code, a session token and a mailbox token.
+    // The search finds what it looks for: from each team check's two report-ins, a code, a session token and a mailbox token,
+    // and the people check's two tokens, the first and its renewal; the smoke run's are found too, but not counted.
     const credentials = credentialsIn(answers.filter((text) => text.startsWith("{"))).filter(
       (value) => value.length >= 32,
     );
-    expect(credentials.length).toBeGreaterThanOrEqual(3 * 2 * (CHECKS.length - 1));
+    expect(credentials.length).toBeGreaterThanOrEqual(3 * 2 * (IN_WORKERS.length - 2) + 2);
     for (const secret of [OWNER_TOKEN, ...credentials]) {
       for (const part of slices(secret)) {
         expect(out).not.toContain(part);
@@ -395,4 +399,151 @@ describe("the release suite", () => {
     expect(out).toContain("| A session joins, listens, reads, acks and sends | pass |");
     expect(out).toContain("1 of 2 checks failed.");
   }, 120_000);
+
+  it("fails the people check when a second workspace past the allowance is made", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, request, answer) =>
+        operation === "apply_topology" && answer.status === 403 && new URL(request.url).pathname.includes("-people-2/")
+          ? new Response(JSON.stringify({ result: { version: 1 } }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain(
+      'Failed at step 4, "A second workspace is refused, past the person\'s allowance": expected 403 workspace_allowance_reached, got 200',
+    );
+    expect(out).toMatch(/\| 5 \| The owner removes the person the failed check added \| pass \|/);
+    // The clean-up's row stays in the table, above the line that says where the check failed.
+    expect(out.indexOf("| 5 | The owner removes")).toBeLessThan(out.indexOf("Failed at step 4"));
+  }, 60_000);
+
+  it("asks for the removal again when the first one's request fails", async () => {
+    let removals = 0;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation !== "remove_person") return answer;
+        removals += 1;
+        return removals === 1 ? new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 }) : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("The owner removes the person, and the removal closes both its workspaces");
+    expect(out).toMatch(/\| The owner removes the person the failed check added \| pass \|/);
+  }, 60_000);
+
+  it("passes the people check when only another run's workspace did not answer the removal", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) =>
+        operation === "remove_person" && answer.status === 200
+          ? await rewritten(answer, (body) => {
+              if (!isRecord(body.result)) return;
+              body.result = { ...body.result, unanswered: ["suite-another-run-people"] };
+            })
+          : answer,
+    });
+    expect(outcome, out).toBe("passed");
+  }, 60_000);
+
+  it("fails the people check when the removal closes neither of the person's workspaces", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) =>
+        operation === "remove_person" && answer.status === 200
+          ? await rewritten(answer, (body) => {
+              if (!isRecord(body.result) || !Array.isArray(body.result.workspaces)) return;
+              const workspaces: unknown[] = body.result.workspaces;
+              body.result = {
+                ...body.result,
+                workspaces: workspaces.map((each) => (isRecord(each) ? { ...each, closes: undefined } : each)),
+              };
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("the removal does not close suite-");
+  }, 60_000);
+
+  it("fails the people check when a person who may not raise a limit raises one", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation !== "apply_topology" || answer.status !== 403) return answer;
+        const body: unknown = await answer.clone().json();
+        return isRecord(body) && isRecord(body.error) && body.error.code === "limit_not_yours_to_raise"
+          ? await rewritten(answer, (changed) => {
+              changed.error = { code: "topology_invalid" };
+            })
+          : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain(
+      'Failed at step 5, "Raising a limit is refused, as the person may not raise one": expected 403 limit_not_yours_to_raise, got 403 topology_invalid',
+    );
+  }, 60_000);
+
+  it("fails the people check when the raise alone is let through", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation !== "apply_topology" || answer.status !== 403) return answer;
+        const body: unknown = await answer.clone().json();
+        return isRecord(body) && isRecord(body.error) && body.error.code === "limit_not_yours_to_raise"
+          ? new Response(JSON.stringify({ result: { version: 2 } }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain(
+      'Failed at step 5, "Raising a limit is refused, as the person may not raise one": expected 403 limit_not_yours_to_raise, got 200',
+    );
+  }, 60_000);
+
+  it("fails the people check when a renewed person's earlier token is still served", async () => {
+    let renewed = false;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation === "renew_person") renewed = true;
+        return renewed && operation === "list_positions" && answer.status === 401
+          ? new Response(JSON.stringify({ result: { positions: [], next: 0, more: false } }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain(
+      'Failed at step 10, "The earlier token reads as nobody\'s": expected 401 caller_unidentified, as for a token nobody holds, got 200',
+    );
+  }, 60_000);
+
+  it("fails the people check when a removed person's token is still served", async () => {
+    let removed = false;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation === "remove_person") removed = true;
+        return removed && operation === "list_positions" && answer.status === 401
+          ? new Response(JSON.stringify({ result: { positions: [], next: 0, more: false } }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain(
+      "\"The removed person's token reads as nobody's\": expected 401 caller_unidentified",
+    );
+  }, 60_000);
 });
