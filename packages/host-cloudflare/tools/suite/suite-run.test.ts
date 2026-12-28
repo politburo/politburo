@@ -269,6 +269,8 @@ describe("the release suite", () => {
     expect(failedAt(out)).toContain("expected the one return of the second message, got 2 returns");
   }, 60_000);
 
+  // The limit check's runs below wait on a faked minute and end in under a second (#530), so each has 10
+  // seconds: a test made to wait for a real minute again fails at once on its timeout, and says why.
   it("fails the limit check when the send past the bound is stored", async () => {
     let sends = 0;
     const { outcome, out } = await suite({
@@ -288,7 +290,7 @@ describe("the release suite", () => {
     expect(outcome).toBe("failed");
     expect(sends).toBe(31);
     expect(failedAt(out)).toContain("expected 429 send_limit_reached, got 200");
-  }, 90_000);
+  }, 10_000);
 
   it("fails the limit check when the refusal names another limit", async () => {
     const { outcome, out } = await suite({
@@ -303,7 +305,7 @@ describe("the release suite", () => {
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("expected the limit sender_per_minute, got mail_not_taken");
-  }, 90_000);
+  }, 10_000);
 
   it("says a burst that ran into the server's next minute shows nothing, and does not blame the limit", async () => {
     const { outcome, out } = await suite({
@@ -321,7 +323,7 @@ describe("the release suite", () => {
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("the burst ran into the server's next clock minute");
-  }, 90_000);
+  }, 10_000);
 
   it("says a burst whose last send was stored in the server's next minute shows nothing, and does not blame the limit", async () => {
     let stored = "";
@@ -342,7 +344,7 @@ describe("the release suite", () => {
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("the burst ran into the server's next clock minute");
-  }, 90_000);
+  }, 10_000);
 
   it("fails the limit check as a broken limit when the refusal names another limit, with its own time", async () => {
     const { outcome, out } = await suite({
@@ -360,7 +362,7 @@ describe("the release suite", () => {
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("expected the limit sender_per_minute, got pair_per_hour");
-  }, 90_000);
+  }, 10_000);
 
   it("fails the limit check when the send after the limit is answered with no delivery", async () => {
     let refused = false;
@@ -379,7 +381,7 @@ describe("the release suite", () => {
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("expected one delivery, got 0");
-  }, 150_000);
+  }, 10_000);
 
   it("fails the limit check when the refusal names a time other than the next minute's start", async () => {
     const { outcome, out } = await suite({
@@ -396,7 +398,7 @@ describe("the release suite", () => {
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toMatch(/expected the time to send again to be the next minute's start, \d+, got \d+/);
-  }, 90_000);
+  }, 10_000);
 
   it("passes the limit check with this machine's clock 3 seconds ahead of the server's, read from its Date header", async () => {
     const { outcome, out } = await suite({
@@ -412,7 +414,7 @@ describe("the release suite", () => {
       },
     });
     expect(outcome, out).toBe("passed");
-  }, 150_000);
+  }, 10_000);
 
   it("starts the limit's burst at once inside its window of the server's minute, and waits outside it", () => {
     expect(burstWait(1_999)).toBe(1);
