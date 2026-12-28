@@ -638,7 +638,10 @@ describe("the time spent on a wait, as the Worker tells the object", () => {
 
     const answer = await listenSpent({ wait: 2_000, spent: "1000", to: "object" });
 
-    expect(answer).toEqual({ status: 101, body: null, holdFor: "1000" });
+    // The object's two asks take a few milliseconds off what is left too (#480).
+    expect([answer.status, answer.body]).toEqual([101, null]);
+    expect(Number(answer.holdFor)).toBeGreaterThan(900);
+    expect(Number(answer.holdFor)).toBeLessThanOrEqual(1_000);
   }, 20_000);
 
   it("has the object answer at once, without a hold, when the whole wait has gone", async () => {

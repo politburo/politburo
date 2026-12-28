@@ -147,14 +147,18 @@ describe("a held receive, in the object", () => {
       readonly mayHold?: boolean;
       /** Run inside the ask whose number it names, as a send from another connection would while the core answers. */
       readonly during?: { readonly ask: number; readonly run: () => Promise<void> };
+      /** How long each ask takes on the object's clock, in milliseconds, by its number; none takes any time unnamed. */
+      readonly takes?: readonly number[];
     } = {},
   ) {
     const holds = options.holds ?? new SocketHolds(heldSockets());
     let count = 0;
     let limitRead = 0;
+    let clock = 1_000_000;
     const response = holdReceive({
       ask: async () => {
         count += 1;
+        clock += options.takes?.[count - 1] ?? 0;
         if (options.during?.ask === count) await options.during.run();
         const answer = answers[count - 1];
         if (answer === undefined) throw new Error(`Ask ${count} was not expected`);
@@ -166,6 +170,7 @@ describe("a held receive, in the object", () => {
         return LIMIT;
       },
       spent: options.spent ?? 0,
+      now: () => clock,
       mayHold: options.mayHold ?? true,
       signal: options.signal ?? new AbortController().signal,
     });
@@ -281,6 +286,44 @@ describe("a held receive, in the object", () => {
       expect(await outcome(response)).toBe("empty");
       expect([asked(), holds.open()]).toEqual([1, 0]);
     }
+  });
+
+  it("takes the time both asks took off the hold, so a slow second ask never makes it outlast the wait asked for", async () => {
+    const cases = [
+      { longest: 10_000, spent: 0, takes: [0, 3_000], holds: 7_000 },
+      { longest: 10_000, spent: 0, takes: [2_000, 3_000], holds: 5_000 },
+      { longest: 10_000, spent: 4_000, takes: [1_000, 1_000], holds: 4_000 },
+      { longest: 10_000, spent: 0, takes: [0, 9_999], holds: 1 },
+      { longest: 300_000, spent: 0, takes: [1_000, 3_000], holds: LIMIT },
+    ];
+    for (const { longest, spent, takes, holds } of cases) {
+      expect(await outcome(hold(["empty", "empty"], { longest, spent, takes }).response), JSON.stringify(takes)).toBe(
+        `hold for ${holds}`,
+      );
+    }
+  });
+
+  it("closes both ends and sends the second answer over HTTP, holding nothing, when the second ask leaves no time", async () => {
+    for (const takes of [
+      [0, 10_000],
+      [4_000, 6_001],
+    ]) {
+      const sockets = heldSockets();
+      const { response, asked } = hold(["empty", "empty"], { holds: new SocketHolds(sockets), longest: 10_000, takes });
+
+      const answer = await response;
+      await events();
+
+      expect([answer.status, await answer.text(), asked()]).toEqual([200, "empty", 2]);
+      expect(sockets.getWebSockets().map(({ readyState }) => readyState)).toEqual([WebSocket.CLOSED]);
+    }
+  });
+
+  it("is answered at once, asked once, when the first ask took the whole wait", async () => {
+    const { response, holds, asked } = hold(["empty"], { longest: 10_000, takes: [10_000] });
+
+    expect(await outcome(response)).toBe("empty");
+    expect([asked(), holds.open()]).toEqual([1, 0]);
   });
 
   it("asks nothing more when its caller went away during the first ask", async () => {
