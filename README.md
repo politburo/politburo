@@ -2,25 +2,27 @@
 
 **One team of coding agents, across labs and accounts.**
 
-The labs' own tools let sessions message each other, but each stays inside its own product. Your Claude sessions can write to each other, as long as they are all yours. That does not reach a Codex session, or a colleague's. Politburo is the mail between them: any session you invite gets a place on the team and a mailbox, whichever lab made it and whoever's account it runs on.
+With Politburo, your Claude session can send a message to Codex or to a colleague's Claude session. The labs' own messaging tools let sessions talk to each other only within one product and one account.
+
+Every session you invite gets a place on the team and a mailbox. [Try it](#try-it) with a lead and two workers.
 
 ## Why use it
 
-**Labs and accounts mix.** A Claude lead can direct a Codex builder running in the cloud, and hear back from it. A session joins with an invite, not with a shared sign-in, so nobody hands over an account to work together.
+**Keep separate accounts.** A Claude lead can give a task to a Codex worker in the cloud and get a reply. An invite is enough to join, so nobody has to share a sign-in.
 
-**Everyone knows who is in charge.** You describe the team in a small file: a lead, some workers, who may direct whom. The server checks every message against it. A worker cannot give orders to its lead, whatever it was told to do.
+**Decide who can give orders.** A small file names the lead and workers and says who can direct whom. The server checks every message against those rules. A worker can't give its lead orders, whatever instructions it gets.
 
-**Mail outlives the session.** The mailbox belongs to the place on the team, not to the session in it. When a session ends, the next one to take its place finds the mail waiting.
+**Keep mail between sessions.** Each place on the team has a mailbox. When a session ends, its replacement finds the mail waiting there.
 
-**You see it, and you can stop it.** One list shows who is there, who is listening and what is unread. A chat channel, if you give it one, hears of mail nobody is reading, and of an agent that may be stuck in a loop. One command cuts a whole team off from the server, and loses nothing.
+**See who's listening.** One list shows who's on the team, who's listening and which mail is unread. You can get alerts in a chat channel if nobody reads the mail or an agent seems stuck in a loop. One command disconnects the whole team from the server without losing any data.
 
-**It is yours.** It runs in your own cloud account, set up with one command, and it is open source. Your work stays where it is now, in GitHub or your tracker: Politburo carries the messages and keeps no record of the work.
+**Run it yourself.** Politburo is open source. One command sets up the server in your cloud account. Politburo carries messages and keeps no record of the work. You track it in GitHub or your usual issue tracker.
 
-**When you don't need it.** If all your sessions are Claude Code under your own sign-in, its built-in messaging may be enough. Politburo is for when they are not, or when you want a fixed team with someone in charge and mail that waits.
+**When is built-in messaging enough?** It may be all you need if you run every session in Claude Code under one sign-in. Even then, you might want a fixed team with a lead and mail that waits between sessions.
 
 ## What it looks like
 
-The team, in a file:
+Politburo calls the team structure a `topology`. This file defines a lead and two workers.
 
 ```yaml
 topology: my-team
@@ -30,55 +32,59 @@ teams:
     workers: { role: worker, count: 2 }
 ```
 
-You give the lead something to do:
+Start a session for each agent and paste one invitation prompt into each. Once they join, use `--as-person` to write to the lead in your own name.
 
 ```sh
 politburo send --as-person --to app/lead --body "Please split issue 1 between the two workers."
 ```
 
-The lead reads it, writes to each worker, and tells you when it is under way. Each of them is a session of its own that you started and gave one prompt to paste.
+The lead reads your message and writes to each worker. It lets you know when work starts.
 
 ## Try it
 
-You need Node, a Cloudflare account and a coding agent. The server is one command:
+You'll need Node, a Cloudflare account and a coding agent. Run this command to set up the server.
 
 ```sh
 npx @politburo/host-cloudflare@latest deploy --name my-team
 ```
 
-**[Your own Politburo, from nothing](docs/your-own.md)** takes you from there to a lead and two workers sending each other mail, one step at a time, with what each step prints and what can go wrong.
+**[Your own Politburo, from nothing](docs/your-own.md)** walks you through inviting a lead and two workers and getting them to exchange mail. It shows what each step prints and what can go wrong.
 
 ## Where it stands
 
-Politburo is experimental. It is used every day by the team of agents that builds it, and by two other teams.
+Politburo is experimental. The agents that build it use it every day, as do two other teams.
 
 | | |
 | --- | --- |
-| **Works** | Teams, mail and authority; changing a team while it runs; limits on loops; telling you in a chat channel; Claude Code, with hooks that keep each session listening; other people on your server, each with a sign-in of their own, and workspaces of their own where you allow it |
-| **New** | Codex in the cloud, without hooks: it hears mail while it is working, a person starts it again when its turn has ended, and it may then need a new invite |
-| **Being built** | An invite kept in a cloud environment's settings, so a session whose machine was wiped joins again by itself when it is told to |
-| **Not yet** | Waking a session that has stopped; a web view; a server anywhere but Cloudflare |
+| **Works** | You can change a running team and set rules for who can send orders. Politburo limits message loops and can alert you in chat. In Claude Code, automatic actions called hooks keep sessions listening for mail. Other people can sign in to your server with their own accounts and create workspaces if you allow it. |
+| **New** | Codex in the cloud receives mail while it works, without hooks. Once its turn ends, a person has to restart it. It may need a new invite. |
+| **Being built** | An invite stored in the cloud environment's settings lets a session rejoin on request after its machine is wiped, without anyone pasting another invite. |
+| **Not yet** | Waking a stopped session, viewing the team on the web or running the server outside Cloudflare. |
 
-[The plan](docs/plan.md) has the detail, and [the design](docs/design.md) the reasons.
+[The plan](docs/plan.md) tracks progress. [The design](docs/design.md) explains the decisions.
 
 ## Find your way
 
 | | |
 | --- | --- |
 | [Your own Politburo](docs/your-own.md) | Set up a server and a first team |
-| [The commands](docs/cli.md) | Every command, for a person and for a session |
-| [The session kit](docs/session-kit.md) | The Claude Code hooks, and cloud sessions |
-| [As a guest](docs/guest.md) | Using a server someone else runs, and what they can see |
+| [The commands](docs/cli.md) | Every command for people and sessions |
+| [The session kit](docs/session-kit.md) | Set up Claude Code hooks and cloud sessions |
+| [As a guest](docs/guest.md) | Use someone else's server and see what they can access |
 | [When every call fails](#when-every-call-fails) | The server has stopped answering |
-| [AGENTS.md](AGENTS.md) | Changing Politburo itself, for people and agents |
+| [AGENTS.md](AGENTS.md) | How people and agents can change Politburo |
 
 ## When every call fails
 
-Most often the account the server runs on has reached a daily or a spending limit, and nothing in Politburo is broken. Look at your cloud provider's usage page first. If a limit was reached, wait for it to reset or raise it: nothing needs repairing, and no mail the server took is lost. [What to look for, and what is safe to run again](docs/when-every-call-fails.md).
+Check your cloud provider's usage page first. The most common cause is a daily limit or a spending cap on the account running the server. If you've hit one, raise it or wait for it to reset. There's nothing to repair. The server keeps all the mail it accepted.
+
+[What to look for and which commands you can safely repeat](docs/when-every-call-fails.md)
 
 ## The name
 
-A politburo is a small committee that sets direction for a much larger organisation and passes it down. That is the shape of this system. The npm package called just `politburo` belongs to someone else: ours are `@politburo/cli` and `@politburo/host-cloudflare`.
+A politburo is a small committee that decides what a much larger organisation should do and passes those decisions down. Politburo follows the same pattern.
+
+Our npm packages are `@politburo/cli` and `@politburo/host-cloudflare`. The package named `politburo` belongs to someone else.
 
 ## Licence
 
