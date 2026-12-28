@@ -216,7 +216,7 @@ export function claimedHomeLine(cli: string, named: NamedPosition): string {
  * message, and one that is accepted acks a delivery unread.
  */
 export function reportInMailLine(command: (text: string) => string): string {
-  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints only those its cursor had not passed. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
+  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints those its cursor had not passed, and prints again any this session has not acked receipt of once 10 minutes have passed since they were listed. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
 }
 
 /** The standing instructions, their commands naming `position` when one is given. */
@@ -224,7 +224,7 @@ export function standingInstructions(cli: string, position?: string): string {
   const command = (text: string): string => sessionCommand(cli, text, position);
   return [
     "Standing instructions for this Politburo session:",
-    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, or another that passes on each line as the command prints it and ends it with a signal, and arm it again each time that monitor ends, whatever ended it, but for a stop, a line that begins \`taken over:\`, or once you have run \`hand-over\`. Deal with each line it prints as below.`,
+    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, or another that passes on each line as the command prints it and ends it with a signal, and arm it again each time that monitor ends, whatever ended it, but for a stop, a line that begins \`taken over:\`, or once you have run \`hand-over\`. Give the monitor that command itself, with nothing piped after it: a filter such as grep can hold its lines back or drop them, and a notice it drops reaches no one. Deal with each line it prints as below.`,
     `- A line \`<delivery> <message> <cursor>\` is a notice: read it and ack receipt with \`${command("read <delivery> --ack")}\`. Mail enrol or join listed is read the same way, once.`,
     `- When you are done with a message, whether you did what it asks, declined it or are blocked, ack it as done with \`${command("ack <delivery> --done")}\`. The ack says nothing of the work: write where it stands in the system of record, such as the issue or pull request it is about, and message whoever directs you with a pointer to that.`,
     `- A line that begins \`charter changed:\` says your role charter changed, and needs no ack. When the line says this session's state can no longer be read, no command runs, the listener included, until you report in again as the line says; then, as for any other line, read it with \`${command("charter")}\`, or with \`${command("fetch-charter")}\` when the line names that command, and take direction by it from then on.`,

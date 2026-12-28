@@ -5,6 +5,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { forgetShownReturn } from "../state/kept-shown.ts";
 import { escapedBodyNote, visibleBodyCounted, visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
@@ -77,6 +78,11 @@ export async function fetchReturn(io: PrintingIo, args: readonly string[]): Prom
         delivery_unknown: DELIVERY_UNKNOWN[mailbox.value.caller],
       },
     });
+  }
+  // Fetched, so the listener no longer prints it again (#523).
+  if (mailbox.value.caller === "session") {
+    const { home, state } = mailbox.value.session;
+    await forgetShownReturn({ home, session: state, delivery: result.value.delivery });
   }
   const described = json ? { text: `${visibleJson(result.value)}\n`, escaped: 0 } : describe(result.value);
   const printed = await printAnswer(io, { text: described.text, json });

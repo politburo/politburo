@@ -123,7 +123,12 @@ const SESSION_SECTIONS: readonly Section[] = [
             delivery, message, cursor, and the returns of mail sent, with
             "returned" after the cursor. Never waits.
               --advance   Keep the cursor after what was listed.
-              --all       List from the start instead.
+              --all       List from the start instead, with "not-acked"
+                          after the cursor of each notice whose receipt
+                          this session has not acked.
+              --unread    List every notice whose receipt this session
+                          has not acked, before the saved cursor too,
+                          however many pages back.
             After the listener's "server failing:" line, run it about
             every 15 minutes until it lists, empty or not, or the
             listener prints a notice or a "returned:" line, which only a

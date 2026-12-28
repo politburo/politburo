@@ -450,7 +450,7 @@ describe("a return", () => {
     expect(notice.cursor).toBeGreaterThan(returned.cursor);
     expect(text).toEqual({
       exit: EXIT.ok,
-      stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n${notice.delivery} ${notice.message} ${notice.cursor}\n`,
+      stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n${notice.delivery} ${notice.message} ${notice.cursor} not-acked\n`,
       stderr: "",
     });
   });
@@ -1127,6 +1127,9 @@ async function givenBackPastTheCursor(): Promise<{ readonly lead: Enrolled; read
   await listReturns(lead.position, PAST_NEXT.slice(0, KEPT_PAST));
   for (let heard = 0; heard < 3; heard += 1) {
     expect((await cli(lead.home, ["listen", "--once", "--wait", "1000"])).exit).toBe(EXIT.ok);
+    // What each run printed is forgotten, so the next receives the page after it instead of
+    // printing those returns again as mail no session dealt with (#523): this walks the cursor.
+    rmSync(join(lead.home, "sessions", "acme", `${lead.position}.shown.json`), { force: true });
   }
   await listReturns(lead.position, PAST_NEXT.slice(KEPT_PAST), 10_000 + KEPT_PAST);
   return { lead, code };
@@ -1312,9 +1315,10 @@ describe("a server from before returns", () => {
 
     const listed = JSON.parse(inbox.stdout);
     const [notice] = listed.notices;
-    expect([inbox.exit, Object.keys(listed)]).toEqual([EXIT.ok, ["notices", "next", "more"]]);
+    // The not-acked marks are #523's, which this fake server, being of today otherwise, still gives.
+    expect([inbox.exit, Object.keys(listed)]).toEqual([EXIT.ok, ["notices", "next", "more", "unacked"]]);
     expect(listed.notices).toHaveLength(1);
-    expect(text.stdout).toBe(`${notice.delivery} ${notice.message} ${notice.cursor}\n`);
+    expect(text.stdout).toBe(`${notice.delivery} ${notice.message} ${notice.cursor} not-acked\n`);
     expect(listened).toEqual({
       exit: EXIT.ok,
       stdout: `${notice.delivery} ${notice.message} ${notice.cursor}\n`,

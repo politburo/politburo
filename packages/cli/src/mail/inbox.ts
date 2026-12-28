@@ -1,21 +1,24 @@
-import { ok, type Result, receivedAnswer, unreachable } from "@politburo/core";
+import { listedUnackedAnswer, ok, type Result, receivedAnswer, type TopologyName, unreachable } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
-import { callRetrying } from "../client/client.ts";
-import { type UsageError, usage } from "../configuration/configuration.ts";
+import { type Credential, callRetrying } from "../client/client.ts";
+import { type Server, type UsageError, usage } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
-import { failCall, failUsage } from "../failure/failure.ts";
+import { type CallFailure, failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { cursorOf, type Mail, mailInOrder, type Notice, type Returned } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
-import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
+import { callerOf, failMailCall, MAIL_OPTIONS, type Mailbox, openMailbox } from "./mailbox.ts";
 
 // `politburo inbox`: lists the notices in the session's mailbox after its
 // saved cursor, without waiting, and the returns of mail it sent, each in
 // its place among them. It reads; `listen` owns the cursor, so the
-// cursor is kept only when asked, with `--advance`. With `--as-person` it
+// cursor is kept only when asked, with `--advance`. With `--unread` it lists
+// every notice in the mailbox this session has not acked receipt of, past
+// the saved cursor too, and `--all` marks those among what it lists (#523).
+// With `--as-person` it
 // lists a person's mailbox after `--after`, 0 when absent, and says the
 // cursor to pass next: a person keeps no state, so the cursor is theirs.
 
@@ -23,6 +26,7 @@ const OPTIONS = {
   ...MAIL_OPTIONS,
   advance: { type: "boolean" },
   all: { type: "boolean" },
+  unread: { type: "boolean" },
   after: { type: "string" },
 } as const;
 
@@ -45,6 +49,7 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
   const mailbox = await openMailbox(io, values);
   if (!mailbox.ok) return failUsage(io, { json, message: mailbox.error.message });
   const { server, topology, credential } = mailbox.value;
+  if (values.unread === true && mailbox.value.caller === "session") return unread(io, { mailbox: mailbox.value, json });
 
   const notices: Notice[] = [];
   const returns: Returned[] = [];
@@ -79,11 +84,24 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
     }
   }
 
+  // `--all` lists acked mail too, so it marks what no session acked; a server from before #523 cannot say.
+  const marks =
+    values.all === true && notices.length > 0 && mailbox.value.caller === "session"
+      ? await listUnacked(io, { server, topology, credential, through: next })
+      : undefined;
+  if (marks !== undefined && marks.kind === "failed")
+    return failMailCall(io, mailbox.value, { json, failure: marks.failure });
+  const unacked = marks?.kind === "listed" ? new Set(marks.notices.map((notice) => notice.delivery)) : undefined;
   // Not printed, the notices are not seen, so no cursor is kept past them.
   const printed = await printAnswer(io, {
     text: json
-      ? `${visibleJson(readsReturns ? { notices, returns, next, more } : { notices, next, more })}\n`
-      : mailInOrder(notices, returns).map(inboxLine).join(""),
+      ? `${visibleJson({
+          ...(readsReturns ? { notices, returns, next, more } : { notices, next, more }),
+          ...(unacked === undefined ? {} : { unacked: [...unacked] }),
+        })}\n`
+      : mailInOrder(notices, returns)
+          .map((mail) => inboxLine(mail, unacked))
+          .join(""),
     json,
   });
   if (printed !== EXIT.ok) return printed;
@@ -102,6 +120,11 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
   // The lines on standard error come after the cursor is kept, so a session
   // replaced meanwhile is told only to stop, never first that no mail waits.
   const hints = (): void => {
+    if (marks?.kind === "unknown" && !json) {
+      io.stderr(
+        "politburo: this server cannot say which deliveries no session acked, so none is marked not-acked: take up only those this session has not yet acked as done.\n",
+      );
+    }
     if (notices.length === 0 && returns.length === 0 && !json) {
       // On standard error, so a script that reads the notice lines from standard output still reads none.
       io.stderr(
@@ -161,12 +184,13 @@ function startOf(values: {
   readonly "as-person"?: boolean | undefined;
   readonly advance?: boolean | undefined;
   readonly all?: boolean | undefined;
+  readonly unread?: boolean | undefined;
   readonly after?: string | undefined;
 }): Result<number | undefined, UsageError> {
   if (callerOf(values) === "person") {
-    if (values.advance === true || values.all === true) {
+    if (values.advance === true || values.all === true || values.unread === true) {
       return usage(
-        "--advance and --all are a session's, which keeps a cursor: a person keeps none, and lists from --after, 0 when absent.",
+        "--advance, --all and --unread are a session's, which keeps a cursor and acks: a person keeps none, and lists from --after, 0 when absent.",
       );
     }
     if (values.after === undefined) return ok(0);
@@ -183,14 +207,93 @@ function startOf(values: {
   if (values.all === true && values.advance === true) {
     return usage("--all reads from the start and keeps no cursor: give it without --advance.");
   }
+  // --unread reads the whole mailbox by acks, not by a cursor, so none of the cursor's options goes with it.
+  if (values.unread === true && (values.all === true || values.advance === true)) {
+    return usage("--unread lists every notice not acked, whatever the cursor: give it without --all or --advance.");
+  }
   return ok(values.all === true ? 0 : undefined);
 }
 
 // A notice as `<delivery> <message> <cursor>`, and a return with the word
 // `returned` after its cursor, so a script that reads three fields still reads
 // a notice's line as before and can tell a return by its fourth.
-function inboxLine(mail: Mail): string {
+// `--all` marks a notice no session acked receipt of with `not-acked` there.
+function inboxLine(mail: Mail, unacked?: ReadonlySet<string>): string {
   const { delivery, message } = mail.kind === "notice" ? mail.notice : mail.returned;
+  const mark = mail.kind === "returned" ? " returned" : unacked?.has(delivery) === true ? " not-acked" : "";
   // The delivery and message are the server's text, so a control in them is escaped as listen escapes it.
-  return `${visibleLine(`${delivery} ${message} ${cursorOf(mail)}${mail.kind === "returned" ? " returned" : ""}`)}\n`;
+  return `${visibleLine(`${delivery} ${message} ${cursorOf(mail)}${mark}`)}\n`;
+}
+
+type Unacked =
+  | { readonly kind: "listed"; readonly notices: readonly Notice[] }
+  | { readonly kind: "unknown" }
+  | { readonly kind: "failed"; readonly failure: CallFailure };
+
+/**
+ * Every notice from the start through `through` whose receipt the session
+ * bound now has not acked, page after page until the server says no more
+ * waits: unlike `receive`'s ten pages, it has no bound, since a notice
+ * missed past the bound is the one this read is for (#523). A server from
+ * before #523 has no route, which is `unknown`.
+ */
+async function listUnacked(
+  io: PrintingIo,
+  given: {
+    readonly server: Server;
+    readonly topology: TopologyName;
+    readonly credential: Credential;
+    readonly through: number;
+  },
+): Promise<Unacked> {
+  const notices: Notice[] = [];
+  for (let after = 0; ; ) {
+    const result = await callRetrying(
+      {
+        server: given.server,
+        operation: "list_unacked",
+        body: { topology: given.topology, after, through: given.through },
+        credential: given.credential,
+        answer: listedUnackedAnswer,
+      },
+      io.sleep,
+    );
+    if (result.kind !== "ok") {
+      return result.kind === "refused" && result.code === "route_unknown"
+        ? { kind: "unknown" }
+        : { kind: "failed", failure: result };
+    }
+    notices.push(...result.value.notices);
+    if (!result.value.more) return { kind: "listed", notices };
+    after = result.value.next;
+  }
+}
+
+/** `inbox --unread`: the whole mailbox's notices this session has not acked receipt of, past the saved cursor too. */
+async function unread(
+  io: PrintingIo,
+  given: { readonly mailbox: Extract<Mailbox, { caller: "session" }>; readonly json: boolean },
+): Promise<ExitCode> {
+  const { server, topology, credential } = given.mailbox;
+  const listed = await listUnacked(io, { server, topology, credential, through: Number.MAX_SAFE_INTEGER });
+  if (listed.kind === "failed") return failMailCall(io, given.mailbox, { json: given.json, failure: listed.failure });
+  if (listed.kind === "unknown") {
+    io.stderr(
+      given.json
+        ? `${JSON.stringify({ error: { code: "route_unknown" } })}\n`
+        : "politburo: this server cannot list the mail no session acked, which came with #523. inbox --all lists every delivery from the start, those already acked too.\n",
+    );
+    return EXIT.refused;
+  }
+  const printed = await printAnswer(io, {
+    text: given.json
+      ? `${visibleJson({ notices: listed.notices })}\n`
+      : listed.notices.map((notice) => inboxLine({ kind: "notice", notice })).join(""),
+    json: given.json,
+  });
+  if (printed !== EXIT.ok) return printed;
+  if (listed.notices.length === 0 && !given.json) {
+    io.stderr("politburo: no mail this session has not acked receipt of.\n");
+  }
+  return EXIT.ok;
 }

@@ -80,7 +80,7 @@ politburo read --as-person <delivery>
 politburo ack --as-person <delivery>         # receipt; add --done once you are done with it
 ```
 
-Nothing is kept on disk for a person, so the cursor is yours to pass; `--advance`, `--all` and `--position` are a session's. An owner directs and messages the topology's positions, and no person sends to people. When the token comes on standard input, a send's body comes from `--body` or `--body-file`. `listen` is a session's command: a person is never notified.
+Nothing is kept on disk for a person, so the cursor is yours to pass; `--advance`, `--all`, `--unread` and `--position` are a session's. An owner directs and messages the topology's positions, and no person sends to people. When the token comes on standard input, a send's body comes from `--body` or `--body-file`. `listen` is a session's command: a person is never notified.
 
 ### A session: enrol, then send, read and listen
 
@@ -94,6 +94,7 @@ politburo send --to-owners --kind inform < note.txt
 politburo sent                               # this session's deliveries, newest first
 politburo fetch-return <delivery>            # read a returned message and why it came back, no ack needed
 politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting; one line on standard error when none
+politburo inbox --unread                     # every notice this session has not acked, before the cursor too
 politburo read <delivery> --ack              # kind, sender (its key, too) and reference, then the body; then acks receipt
 politburo ack <delivery> --done              # once you are done with it; plain ack acks receipt of a message read without --ack
 politburo listen                             # a line per notice as mail arrives, until interrupted
@@ -108,7 +109,7 @@ politburo hand-over                          # once a draining session has hande
 
 `positions` lists each position of the session's topology its grants let it send to, and its own, with the id `send --to` takes, whether a session holds it and is present, and whether it may direct it or only message it, with `send --kind inform`; a position its grants do not reach is not listed. `enrol` keeps the charter beside the state, so `charter` prints it again after a restart. `status` exits 0 when a session is kept for the configured server and workspace and told no stop, 1 when none is, 2 for a usage error such as no server configured, and 3 when the session kept was told to stop, which it says first, so a hook can branch on it. `heartbeat` makes one call and never retries it; it exits 3 when a later session holds the position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace.
 
-`politburo version` prints the CLI version. `politburo <command> --help`, or `-h`, prints what that command takes, made from the options it parses; `politburo help` prints every command. `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices; the session kit arms plain `listen` under a monitor, which ends it with a signal, and arms it again then. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace, which `join --again` ends once it is open; `join --again` itself ends with 0 when it prints a stop), and 4 a fault or a network failure.
+`politburo version` prints the CLI version. `politburo <command> --help`, or `-h`, prints what that command takes, made from the options it parses; `politburo help` prints every command. `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices; before its first wait it prints again what it printed and this session has not acked, once in ten minutes, and `inbox --all` ends the line of such a notice with `not-acked`; the session kit arms plain `listen` under a monitor, which ends it with a signal, and arms it again then. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace, which `join --again` ends once it is open; `join --again` itself ends with 0 when it prints a stop), and 4 a fault or a network failure.
 
 ### A Claude Code session: the session kit
 
