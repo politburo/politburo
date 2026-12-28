@@ -207,10 +207,11 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
   // Only a harness id keeps the command id past this run, so only then does a run again give the same session back.
   // Without one, a run again is a new join, which takes another seat, so the line names the state already kept, which
   // prints the session; the commands it then runs need no joined.json, as the variables a standing join needs name
-  // the server and the workspace (issue #516).
+  // the server and the workspace. A run that took the seat from a session at work says so again, since that
+  // session's listener may still run for the state, and without the option the print would be refused (issue #516).
   const goOnWith = (position: string): string =>
     keyed === undefined
-      ? `run \`${io.cli} join --again --position ${position}\`, which prints the session it joined`
+      ? `run \`${sessionCommand(io.cli, "join --again", position)}${given.take ? ` --${TAKE}` : ""}\`, which prints the session it joined`
       : `run \`${io.cli} join --standing\` again: it gives the same session back`;
   const held = await findState({ home, workspace: server.value.workspace, position: undefined });
   const redeemed = await redeem(io, {
