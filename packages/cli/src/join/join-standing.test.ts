@@ -157,7 +157,7 @@ type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: st
 async function cli(
   argv: readonly string[],
   env: Readonly<Record<string, string>> = {},
-  given: { readonly outputClosed?: true; readonly sleep?: () => void } = {},
+  given: { readonly outputClosed?: true; readonly sleep?: () => void; readonly now?: () => number } = {},
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -191,7 +191,7 @@ async function cli(
       given.sleep?.();
       return Promise.resolve();
     },
-    now: () => 10_000,
+    now: given.now ?? (() => 10_000),
     interrupt: new AbortController().signal,
     cli: "politburo",
     machine: thisMachine(),
@@ -401,32 +401,116 @@ describe("join --standing", () => {
     expect(joinedAs(again)).toBe(joinedAs(first));
   });
 
+  // Each pause moves the run's clock by the steps given, the last repeated. The step to the first pause comes before the
+  // run has seen the claim, so it never counts. A claim the run does not take over is let go by its holder at the 20th.
   it.each([
-    { at: 0, pauses: 1 },
-    { at: 1, pauses: 5 },
+    { name: "10 seconds of steps of 1000", steps: [1_000], pauses: 11 },
+    { name: "9999 milliseconds at the 11th pause, then more", steps: [1_000, 999, 1_000], pauses: 12 },
+    { name: "steps of 1999, the longest that count", steps: [1_999], pauses: 7 },
+    { name: "steps of 2000, which count for nothing", steps: [2_000], pauses: 20 },
+    { name: "a jump of an hour, then steps of 1", steps: [1, 3_600_000, 1], pauses: 20 },
+    {
+      name: "a step back of 9 seconds, which counts for nothing, then steps of 1000",
+      steps: [1, -9_000, 1_000],
+      pauses: 12,
+    },
   ])(
-    "takes a claim made 10 seconds before as left by a run that ended, and waits on a younger one (claim made at $at)",
-    async ({ at, pauses }) => {
+    "takes a claim over once it has watched it in place for 10 seconds of its own ordinary steps, whatever the claim's time says: $name (issue #516, second review)",
+    async ({ steps, pauses }) => {
       const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
       const claim = `${standingFileFor("build")}.claim`;
       mkdirSync(standingFolder(home), { recursive: true });
-      // The run's clock reads 10000, so a claim made at 0 is 10 seconds old, and one made at 1 a millisecond younger.
-      writeFileSync(claim, `${at}\n`);
+      // Written at 0, so a run that judged a claim by its time would take it over at once at its clock of 10000.
+      writeFileSync(claim, "0\n");
       let paused = 0;
+      let now = 10_000;
+      let calledWhileHeld = 0;
 
       const ran = await cli(["join", "--standing"], settings, {
-        // A claim the run takes over is gone by its one pause; one it waits on goes only when its holder lets it go,
-        // here at the fifth pause.
         sleep: () => {
           paused += 1;
-          if (paused === 5) rmSync(claim, { force: true });
+          now += steps[Math.min(paused, steps.length) - 1] ?? 0;
+          if (paused === 20 && existsSync(claim)) {
+            calledWhileHeld = reportIns().length;
+            rmSync(claim);
+          }
         },
+        now: () => now,
       });
 
       expect(ran.exit, ran.stderr).toBe(EXIT.ok);
       expect(paused).toBe(pauses);
+      expect(calledWhileHeld).toBe(0);
     },
   );
+
+  it("takes over the claim to take a claim over, when a run that ended while taking one left it (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    mkdirSync(standingFolder(home), { recursive: true });
+    writeFileSync(claim, "0\n");
+    writeFileSync(`${claim}.taking`, "0\n");
+    let paused = 0;
+    let now = 10_000;
+
+    const ran = await cli(["join", "--standing"], settings, {
+      sleep: () => {
+        paused += 1;
+        now += 1_000;
+      },
+      now: () => now,
+    });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    // 10 seconds watching the claim, from the 1st pause to the 11th, then 10 watching the claim left to take it, from
+    // the 11th to the 21st; the 22nd's try takes the claim over and the one after holds it.
+    expect(paused).toBe(22);
+    expect(existsSync(`${claim}.taking`)).toBe(false);
+  });
+
+  it("sends one command id for four joins of one conversation that start together on a claim a run left, round after round (second review)", async () => {
+    const rounds = 40;
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(rounds) };
+    const parsed = serverFrom({
+      env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" },
+      url: undefined,
+      workspace: undefined,
+    });
+    if (!parsed.ok) throw new Error("The test's server parses");
+    mkdirSync(standingFolder(home), { recursive: true });
+
+    for (let round = 1; round <= rounds; round += 1) {
+      const conversation = `conversation-round-${round}`;
+      const harness = harnessFrom({ CLAUDE_CODE_SESSION_ID: conversation });
+      if (harness === undefined) throw new Error("The test's harness id parses");
+      writeFileSync(`${standingFile(home, { server: parsed.value, topology: "build", harness })}.claim`, "0\n");
+      // One clock for the four, moved on by each pause: four pauses between one run's two readings stay an ordinary
+      // step, so each watches the left claim for 10 seconds and would take it.
+      let now = 10_000;
+      const timed = {
+        sleep: () => {
+          now += 250;
+        },
+        now: () => now,
+      };
+      const before = reportIns().length;
+
+      const four = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          cli(["join", "--standing"], { ...settings, CLAUDE_CODE_SESSION_ID: conversation }, timed),
+        ),
+      );
+
+      const sent = new Set(
+        reportIns()
+          .slice(before)
+          .map((seen) => bodyOf(seen).commandId),
+      );
+      expect(sent.size, `round ${round}: ${four.map((ran) => ran.stderr).join("\n")}`).toBe(1);
+      expect(new Set(four.map(joinedAs)).size, `round ${round}`).toBe(1);
+    }
+    // Forty rounds of four joins take seconds; a race the claim lets through showed in one round of twenty or so.
+  }, 60_000);
 
   it("prints, without a harness id, a line after a failed joined.json write that gives the first seat back and takes no second (issue #516)", async () => {
     const settings = { POLITBURO_STANDING_INVITE: await realInvite(2), CLAUDE_CODE_SESSION_ID: "" };

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { link, mkdir, readFile, rm } from "node:fs/promises";
+import { link, lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Secret } from "@politburo/core";
 import { z } from "zod";
@@ -70,11 +70,23 @@ export function standingFile(home: string, given: StandingFor): string {
  */
 export type Claiming = { readonly now: () => number; readonly sleep: (milliseconds: number) => Promise<void> };
 
-/** How long a claim holds before a run takes it as left by a run that ended: one holds for a read and a write. */
-const CLAIM_HOLDS = 10_000;
+/**
+ * How long a run watches one claim stay in place, on its own clock, before it
+ * takes the claim as left by a run that ended: one holds for a read and a write.
+ */
+export const CLAIM_HOLDS = 10_000;
 
 /** The pause between two tries at a claim another run holds. */
 const CLAIM_PAUSE = 25;
+
+/**
+ * The longest step of the run's clock from one try to the next that counts
+ * toward {@link CLAIM_HOLDS}: one pause and one try take milliseconds, and a
+ * loaded machine many times that. A longer step, or one back, as a laptop
+ * waking from sleep or a clock set again makes, counts for nothing, as
+ * `noteTold` takes such a step, since it would make a live claim look old.
+ */
+export const CLAIM_STEP_MAX = 2_000;
 
 /**
  * Runs `decide` while this run holds the claim beside the join's file, made
@@ -82,25 +94,108 @@ const CLAIM_PAUSE = 25;
  * a new one are never split by another run's: two runs that start together
  * in one home under one harness id each find no id and send their own
  * otherwise, which the atomic rename does not stop (issue #516). A run that
- * finds the claim held waits and tries again, and a claim older than
- * {@link CLAIM_HOLDS} is taken as left by a run that ended.
+ * finds the claim held waits and tries again. It takes a claim as left by a
+ * run that ended once it has watched that same claim stay in place for
+ * {@link CLAIM_HOLDS} of ordinary steps of its own clock, never by the time
+ * written in it, which a clock that jumped would make look old (second review).
  */
 async function underClaim<T>(
   home: string,
   given: StandingFor & { readonly claiming: Claiming; readonly decide: () => Promise<T> },
 ): Promise<T> {
   await mkdir(standingFolder(home), { recursive: true, mode: 0o700 });
+  const claim = `${standingFile(home, given)}.claim`;
+  const taking = `${claim}.taking`;
+  const { now, sleep } = given.claiming;
+  let watchedClaim: Watched | undefined;
+  let watchedTaking: Watched | undefined;
+  let last = now();
   for (;;) {
     const claimed = await withFileClaim({
-      claim: `${standingFile(home, given)}.claim`,
-      now: given.claiming.now(),
-      interval: CLAIM_HOLDS,
+      claim,
+      now: last,
+      // Never by its time: a claim is taken over below, by what this run has watched of it.
+      interval: Number.POSITIVE_INFINITY,
       decide: given.decide,
       link,
     });
     if (claimed.kind === "decided") return claimed.decision;
-    await given.claiming.sleep(CLAIM_PAUSE);
+    await sleep(CLAIM_PAUSE);
+    const at = now();
+    const step = at < last || at - last >= CLAIM_STEP_MAX ? 0 : at - last;
+    last = at;
+    watchedClaim = await watch(claim, watchedClaim, step);
+    if (watchedClaim === undefined || watchedClaim.held < CLAIM_HOLDS) continue;
+    if (await takeOver({ claim, taking, identity: watchedClaim.identity, now: at })) {
+      watchedClaim = undefined;
+      watchedTaking = undefined;
+      continue;
+    }
+    // Another run is taking the claim over, or one that ended while it did left its own claim to: that one, held
+    // for a read and a removal, goes by its name once watched as long, which only two runs that both watched a
+    // run end inside it could get wrong.
+    watchedTaking = await watch(taking, watchedTaking, step);
+    if (watchedTaking !== undefined && watchedTaking.held >= CLAIM_HOLDS) {
+      await rm(taking, { force: true });
+      watchedTaking = undefined;
+    }
   }
+}
+
+/** A claim this run has seen, and how long, in ordinary steps of its clock, it has seen that same one in place. */
+type Watched = { readonly identity: string; readonly held: number };
+
+/** The claim at `path` as this run now watches it, after `step` more of its clock; absent when none is there. */
+async function watch(path: string, watched: Watched | undefined, step: number): Promise<Watched | undefined> {
+  const identity = await claimIdentity(path);
+  if (identity === undefined) return undefined;
+  return { identity, held: watched?.identity === identity ? watched.held + step : 0 };
+}
+
+/**
+ * What tells one claim from another made in its place: its file's identity
+ * and its text. Absent when no claim is there.
+ */
+export async function claimIdentity(claim: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(claim, { bigint: true });
+    const text = stat.isFile() ? await readFile(claim, "utf8") : "";
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${text}`;
+  } catch (error) {
+    if (isAbsent(error)) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Removes the claim this run watched, and only that one, under a claim of its
+ * own beside it, `taking`. Several runs may judge one left claim together,
+ * and the first to remove it lets another make a new one in its place:
+ * removed by its name, that new claim would go too, and two runs would each
+ * hold the claim (second review: four joins with a left claim sent more than
+ * one command id). Under `taking`, a run reads the claim again and removes it
+ * only if it is still the one watched; no claim can be made while that one
+ * stands, and no other run removes it without `taking`, so nothing takes its
+ * place between the reading and the removal. Answers whether this run held
+ * `taking`.
+ */
+export async function takeOver(given: {
+  readonly claim: string;
+  readonly taking: string;
+  readonly identity: string;
+  readonly now: number;
+}): Promise<boolean> {
+  const { claim, taking, identity, now } = given;
+  const took = await withFileClaim({
+    claim: taking,
+    now,
+    interval: Number.POSITIVE_INFINITY,
+    decide: async () => {
+      if ((await claimIdentity(claim)) === identity) await rm(claim, { force: true });
+    },
+    link,
+  });
+  return took.kind === "decided";
 }
 
 /** A standing join's keeping, with the session it sends as its own, if any. */
