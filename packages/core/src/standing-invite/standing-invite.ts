@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CredentialInvalid, CredentialKey } from "../credential/credential.ts";
+import { drainDueAt } from "../due/due.ts";
 import type { Issuer } from "../enrolment-code/enrolment-code.ts";
 import type { StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -490,7 +491,7 @@ export class StandingInvite {
       const frees = seats.flatMap((seat) => {
         if (seat.kind === "ours") return [presenceEnds(seat.lastHeardAt)];
         if (freeWaits && seat.kind === "draining" && seat.drainEndsBy !== undefined) {
-          return [seat.drainEndsBy];
+          return [drainDueAt(seat.drainEndsBy)];
         }
         return [];
       });
@@ -582,9 +583,12 @@ export class StandingInvite {
       case "created":
         return { kind: "free", id, position };
       case "draining":
-        // A drain is over at its limit, though its alarm may run later: the
-        // position is then as good as retired, and holds no seat.
-        if (state.drainEndsBy !== undefined && now >= state.drainEndsBy) return { kind: "gone", id, position };
+        // A drain is over once its limit has passed, as the alarm that
+        // expires it reckons, though that alarm may run later: the position
+        // is then as good as retired, and holds no seat.
+        if (state.drainEndsBy !== undefined && now >= drainDueAt(state.drainEndsBy)) {
+          return { kind: "gone", id, position };
+        }
         // Until then its session holds the seat, so a session of this invite
         // there still counts against the invite's seats.
         return this.#joinOf(id, state.session) === undefined
@@ -738,7 +742,6 @@ type Ours = {
 type Seat =
   | Free
   | Ours
-  /** Held by a session no join may take; `chain` when that session is one this invite bound, which counts against its seats. */
   /** A position whose session joined by another credential, draining or not. */
   | { readonly kind: "held"; readonly id: PositionId; readonly position: Position }
   /** A draining position whose session joined by this invite's chain: it counts against the seats until its drain ends. */

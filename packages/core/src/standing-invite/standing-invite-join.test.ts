@@ -604,7 +604,7 @@ describe("the invite's seats, a role cover's limit", () => {
     });
   });
 
-  it("treats a drain as over at its limit, before its alarm retires the position, and as holding the seat until then", () => {
+  it("treats a drain as over once its limit has passed, before its alarm retires the position, and as holding the seat at its limit", () => {
     const drainingBy = (endsBy: number) =>
       ({
         steps: [
@@ -613,15 +613,22 @@ describe("the invite's seats, a role cover's limit", () => {
         ],
       }) as const;
     const model = invite(covering(workers(1)), joined("position-3", 1, 1_000));
-    expect(took(joining(model, { ...ALL_FREE, "position-3": drainingBy(NOW) })).position).toBe("position-4");
-    expect(joining(model, { ...ALL_FREE, "position-3": drainingBy(NOW + 1) })).toEqual({
+    // The limit is the last instant the drain may run, as the alarm and the
+    // session's own calls reckon it, so the seat is free only after it.
+    expect(took(joining(model, { ...ALL_FREE, "position-3": drainingBy(NOW - 1) })).position).toBe("position-4");
+    expect(joining(model, { ...ALL_FREE, "position-3": drainingBy(NOW) })).toEqual({
       ok: false,
       error: { code: "standing_invite_no_position", invite: "standing-1", retryAt: NOW + MINUTE },
+    });
+    // A limit on a whole minute frees the seat a millisecond later, so the next minute.
+    expect(joining(model, { ...ALL_FREE, "position-3": drainingBy(NOW + MINUTE) })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", retryAt: NOW + 2 * MINUTE },
     });
     // A position past its drain's limit is as good as retired.
     const retired = { steps: [{ kind: "retired" }] } as const;
     expect(
-      joining(model, { "position-3": drainingBy(NOW), "position-4": retired, "position-5": retired }),
+      joining(model, { "position-3": drainingBy(NOW - 1), "position-4": retired, "position-5": retired }),
     ).toMatchObject({ error: { code: "standing_invite_outdated" } });
   });
 
