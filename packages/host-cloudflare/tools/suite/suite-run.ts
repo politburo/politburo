@@ -682,9 +682,12 @@ async function heard(waiting: ReturnType<typeof listen>): Promise<{ readonly ans
 /**
  * Waits until the server records `position`'s first ask for mail, as the
  * owner's list of positions shows it, and fails past
- * {@link LISTEN_ASK_BOUND_MS}. Only a receive that holds for mail is an ask,
- * so a listener that never reached the server, or stalled before its first
- * call, is told from one waiting on it.
+ * {@link LISTEN_ASK_BOUND_MS}. The server records an ask for each receive
+ * under the mailbox token, held or not, before it looks for mail; every
+ * listener the suite runs, 0.4.1's and 0.12.0's as published included, sends
+ * its wait on its first receive too, so the ask on record is that held
+ * receive's, and a listener that never reached the server, or stalled before
+ * its first call, is told from one waiting on it.
  */
 async function askedForMail(t: Steps, as: string, position: string): Promise<void> {
   const started = performance.now();
@@ -1093,12 +1096,20 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
   people: async (t, as) => {
     const second = `${t.workspace}-2`;
     const add = { commandId: t.id("add"), name: `Release suite ${t.topology}` };
-    const adding = async () =>
-      resultOf(await t.post(as, { at: "deployment", operation: "add_person", body: add }), addedPersonAnswer);
+    // The status of the add's last answer, absent while none came.
+    let status: number | undefined;
+    const adding = async () => {
+      status = undefined;
+      const answer = await t.post(as, { at: "deployment", operation: "add_person", body: add });
+      status = answer.status;
+      return resultOf(answer, addedPersonAnswer);
+    };
     let added: Awaited<ReturnType<typeof adding>>;
     try {
       added = await t.step("The owner adds a person, allowed no workspace", adding);
     } catch (error) {
+      // A refusal made nobody, and the same add again would only be refused again.
+      if (status !== undefined && status < 500) throw error;
       // An add whose answer was lost made the person all the same. The same add again, under its command id,
       // names the person it made rather than adding another, so the run leaves no person active (#514).
       await t.step("The owner removes the person an unanswered add may have made", async () => {

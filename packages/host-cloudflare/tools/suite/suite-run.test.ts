@@ -124,6 +124,25 @@ describe("the release suite", () => {
     expect(failedAt(out)).toContain("expected the state done, got receipt_acked");
   }, 60_000);
 
+  it("fails the session check before the send when the server has no ask for mail from the listener (#514)", async () => {
+    const { outcome, out } = await suite({
+      checks: ["session"],
+      broken: async (operation, _request, answer) =>
+        operation === "list_positions" && answer.status === 200
+          ? rewritten(answer, (body) => {
+              // As a server that holds no ask: each position's mail without the time it was last asked for.
+              const positions = objectAt(body, "result").positions;
+              if (!Array.isArray(positions)) return;
+              for (const each of positions) if (isRecord(each) && isRecord(each.mail)) delete each.mail.lastAskedAt;
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain(
+      '"The worker\'s listener asks the server for mail": the server had no ask for mail from the listener',
+    );
+  }, 60_000);
+
   it("fails the session check when the send does not wake the listener, which the hold's end answers", async () => {
     let held = true;
     const { outcome, out } = await suite({
@@ -437,25 +456,54 @@ describe("the release suite", () => {
 
   it("removes the person an add made when the add's answer is lost (#514)", async () => {
     let adds = 0;
-    const removals: string[] = [];
+    let made: unknown;
+    const removals: unknown[] = [];
     const { outcome, out } = await suite({
       checks: ["people"],
       broken: async (operation, request, answer) => {
         if (operation === "remove_person") {
           const body: unknown = await request.clone().json();
-          if (isRecord(body) && typeof body.person === "string") removals.push(body.person);
+          if (isRecord(body)) removals.push(body.person);
         }
         if (operation !== "add_person") return answer;
         adds += 1;
+        if (adds > 1) return answer;
         // The person is added, and the answer that names them never arrives.
-        return adds === 1 ? new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 }) : answer;
+        const body: unknown = await answer.json();
+        if (isRecord(body)) made = objectAt(body, "result").person;
+        return new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 });
       },
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
     expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
     expect(adds).toBe(2);
+    expect(typeof made).toBe("string");
+    // Every page of the removal names the person the first add made.
     expect(removals.length).toBeGreaterThan(0);
+    expect(removals.every((person) => person === made)).toBe(true);
+  }, 60_000);
+
+  it("removes nobody when the add is refused, as a refusal made nobody (#514)", async () => {
+    let adds = 0;
+    let removals = 0;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation === "remove_person") removals += 1;
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        return new Response(JSON.stringify({ error: { code: "name_invalid" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).not.toContain("The owner removes the person an unanswered add may have made");
+    expect(adds).toBe(1);
+    expect(removals).toBe(0);
   }, 60_000);
 
   it("passes the people check when only another run's workspace did not answer the removal", async () => {
