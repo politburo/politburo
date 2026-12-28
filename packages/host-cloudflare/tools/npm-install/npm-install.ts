@@ -85,3 +85,26 @@ export async function npmLatest({ name, home }: { readonly name: string; readonl
   });
   return stdout.trim();
 }
+
+/**
+ * Every version npm holds of the package, read with no credential. `npm view`
+ * prints one version as a JSON string and several as a list, so both are read;
+ * anything else throws, for the run to report as npm naming no version.
+ */
+export async function npmVersions({
+  name,
+  home,
+}: {
+  readonly name: string;
+  readonly home: string;
+}): Promise<readonly string[]> {
+  const { stdout } = await run(process.execPath, [join(NPM_BIN, "npm-cli.js"), "view", name, "versions", "--json"], {
+    cwd: home,
+    env: npmEnvironment(home),
+  });
+  const read: unknown = JSON.parse(stdout);
+  const versions = typeof read === "string" ? [read] : read;
+  if (!Array.isArray(versions) || !versions.every((version) => typeof version === "string"))
+    throw new Error(`npm printed no list of versions: ${stdout.trim().slice(0, 200)}`);
+  return versions;
+}

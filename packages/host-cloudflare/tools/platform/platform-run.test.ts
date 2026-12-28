@@ -197,14 +197,23 @@ async function runWith(
   version: string,
   given: ReturnType<typeof world>,
   change: Partial<PlatformSettings> = {},
-): Promise<{ readonly outcome: string; readonly record: string; readonly lines: readonly string[] }> {
+): Promise<{
+  readonly outcome: string;
+  readonly record: string;
+  readonly lines: readonly string[];
+  readonly installs: readonly string[];
+}> {
   const lines: string[] = [];
+  const installs: string[] = [];
   const tarball = tarballs.get(`@politburo/host-cloudflare@${version}`) ?? "";
   const outcome = await runOnPlatform({
     tarball,
     digest: tarballDigest(tarball),
-    install: offline,
-    previous: async () => PUBLISHED,
+    install: async (given) => {
+      installs.push(given.from === tarball ? "the tarball" : given.from);
+      await offline(given);
+    },
+    published: async () => [PUBLISHED],
     platform: given.platform,
     deploy: given.deploy,
     suite: given.suite,
@@ -220,7 +229,16 @@ async function runWith(
     ...change,
   });
   // `lines` goes on filling after the run returns, as an interrupt's handler may still print.
-  return { outcome, record: lines.join("\n"), lines };
+  return { outcome, record: lines.join("\n"), lines, installs };
+}
+
+/** A run whose npm holds the versions given; which of them `latest` names does not matter to the run. */
+function runPublished(
+  version: string,
+  given: ReturnType<typeof world>,
+  published: readonly string[],
+): ReturnType<typeof runWith> {
+  return runWith(version, given, { published: async () => published });
 }
 
 const NEW = `${SERVER_PREFIX}1234-1-new`;
@@ -243,6 +261,66 @@ describe("the release suite on the platform", () => {
     expect(record).toContain("The release suite on the platform passed for 9.9.1.");
     // Both servers' owner tokens, which the fake suite printed.
     expect(record).not.toContain("x".repeat(32));
+  });
+
+  test("updates a patch to an older line from the highest version below it, not from latest", async () => {
+    const given = world();
+    const { outcome, record, installs } = await runPublished("9.9.1", given, ["9.8.0", PUBLISHED, "9.9.0.1", "9.10.0"]);
+    expect(outcome).toBe("passed");
+    expect(installs).toEqual(["the tarball", `@politburo/host-cloudflare@${PUBLISHED}`]);
+    expect(given.asked).toContain(`deploy ${PUBLISHED} as ${UPDATED}`);
+    expect(record).toContain(`### An update from ${PUBLISHED} to 9.9.1`);
+    expect(record).toContain(`${PUBLISHED}, the highest version published below the tarball's`);
+  });
+
+  test("updates from the highest release below the tarball's, passing over a pre-release between them", async () => {
+    const given = world();
+    const { outcome, installs } = await runPublished("9.9.1", given, [PUBLISHED, "9.9.1-rc.1"]);
+    expect(outcome).toBe("passed");
+    expect(installs).toEqual(["the tarball", `@politburo/host-cloudflare@${PUBLISHED}`]);
+  });
+
+  test("updates a pre-release tarball from the highest release below it", async () => {
+    const given = world();
+    const { installs } = await runPublished(`9.9.1-${FAIL_ON_PURPOSE}.1`, given, ["9.8.0", PUBLISHED, "9.9.1"]);
+    expect(installs).toEqual(["the tarball", `@politburo/host-cloudflare@${PUBLISHED}`]);
+  });
+
+  test("refuses before any deploy a tarball whose version is not a release's", async () => {
+    const given = world();
+    const { outcome, record } = await runWith("9.9.1", given, {
+      install: async (asked) => {
+        await offline(asked);
+        const manifest = join(asked.folder, "node_modules", "@politburo", "host-cloudflare", "package.json");
+        writeFileSync(
+          manifest,
+          JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), version: "9.9.1+build.1" }),
+        );
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(given.asked).toEqual([]);
+    expect(record).toContain(`the tarball's version, "9.9.1+build.1", is not a release's.`);
+  });
+
+  test("refuses before any deploy when npm holds no version below the tarball's", async () => {
+    const given = world();
+    const { outcome, record, installs } = await runPublished(PUBLISHED, given, ["9.9.1"]);
+    expect(outcome).toBe("failed");
+    expect(installs).toEqual(["the tarball"]);
+    expect(given.asked.filter((step) => step.startsWith("deploy"))).toEqual([]);
+    expect(record).toContain(
+      `npm holds no version of @politburo/host-cloudflare below ${PUBLISHED}, so there is no update to test.`,
+    );
+  });
+
+  test("refuses a tarball whose version is latest before it installs the version before", async () => {
+    const given = world();
+    const { outcome, record, installs } = await runPublished("9.9.1", given, [PUBLISHED, "9.9.1"]);
+    expect(outcome).toBe("failed");
+    expect(installs).toEqual(["the tarball"]);
+    expect(given.asked.filter((step) => step.startsWith("deploy"))).toEqual([]);
+    expect(record).toContain("npm holds @politburo/host-cloudflare 9.9.1 already, and a version is published once.");
   });
 
   test("deletes its servers before it takes its folder away, on a pass and on a failure", async () => {
@@ -581,7 +659,7 @@ describe("the release suite on the platform", () => {
     const { outcome, record } = await runWith(PUBLISHED, given);
     expect(outcome).toBe("failed");
     expect(given.asked).toEqual([]);
-    expect(record).toContain(`the version published already`);
+    expect(record).toContain("a version is published once");
   });
 
   test("refuses a run's id that cannot name a Worker", async () => {

@@ -10,8 +10,8 @@
 // run deletes every Worker named `politburo-release-suite-*` on it first.
 // The token needs one permission, Account > Workers Scripts > Edit, and the
 // account a workers.dev subdomain, where the servers are served. It installs
-// the tarball and the version the registry's `latest` tag names, each with
-// the npm the host pins and no credential; deploys a new server from the
+// the tarball and the highest release the registry holds below its own, each
+// with the npm the host pins and no credential; deploys a new server from the
 // tarball and a server from the version before, by each package's own
 // `deploy`; runs the suite's checks on the first, and on the second its
 // update check, whose update is the tarball's `deploy` over it; and deletes
@@ -22,7 +22,7 @@
 import { statSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { BUILT_COMMAND } from "../build/build.ts";
-import { npmInstall, npmLatest } from "../npm-install/npm-install.ts";
+import { npmInstall, npmVersions } from "../npm-install/npm-install.ts";
 import { npmClis } from "../suite/clis.ts";
 import { runSuite } from "../suite/suite-run.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
@@ -130,7 +130,7 @@ if (
     digest,
     // With no install scripts: this process holds the token, which a dependency's script could read from it.
     install: (given) => npmInstall({ ...given, scripts: "ignored" }),
-    previous: (home) => npmLatest({ name: "@politburo/host-cloudflare", home }),
+    published: (home) => npmVersions({ name: "@politburo/host-cloudflare", home }),
     platform: cloudflareWorkers({ fetch, account: account ?? "", token: token ?? "" }),
     deploy,
     suite,

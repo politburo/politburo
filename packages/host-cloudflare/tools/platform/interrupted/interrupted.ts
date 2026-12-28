@@ -21,7 +21,7 @@ const unused = async (): Promise<never> => {
 await runOnPlatform({
   tarball,
   digest: tarballDigest(tarball),
-  previous: async () => "9.9.0",
+  published: async () => ["9.9.0"],
   install: async ({ folder, signal }) => {
     console.log(`folder ${dirname(folder)}`);
     // Run as the real install runs npm, whose promise settles at the abort while npm may still write. This one

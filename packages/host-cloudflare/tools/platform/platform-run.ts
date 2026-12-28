@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { isReleaseVersion } from "../../src/release-version/release-version.ts";
 import { BUILT_COMMAND } from "../build/build.ts";
+import { compareReleaseVersions } from "../deploy/release-order.ts";
 import { filesUnder, tarballDigest, wrongFiles } from "../packed/packed-run.ts";
 import { CHECKS, type RunName, type SuiteOutcome, UPDATE_CHECK, type Update } from "../suite/suite-run.ts";
 import type { Install } from "../update/update-run.ts";
@@ -127,8 +129,12 @@ export type PlatformSettings = {
   /** Its sha256, as the build job recorded it: the tarball tested must be the one published. */
   readonly digest: string;
   readonly install: Install;
-  /** The version published before, as the registry's `latest` tag names it, read with no credential. */
-  readonly previous: (home: string) => Promise<string>;
+  /**
+   * Every version the registry holds of the package, read with no credential:
+   * the update is from the highest below the tarball's, so a patch to an older
+   * line is tested as the update a team on that line makes (issue #536).
+   */
+  readonly published: (home: string) => Promise<readonly string[]>;
   readonly platform: Platform;
   readonly deploy: Deploy;
   readonly suite: Suite;
@@ -345,28 +351,33 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       if (digest !== settings.digest)
         return fail(`the tarball is not the one the build job packed, whose sha256 is ${settings.digest}.`);
 
-      const previous = await settings.previous(home).catch((error: unknown) => {
-        throw new NotRunFurther(`npm named no version published before: ${reasonIn(error)}`);
-      });
-      if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(previous))
-        return fail(`npm named no version published before, but "${previous}".`);
-      for (const [from, into] of [
-        [`${PACKAGE}@${previous}`, before],
-        [settings.tarball, after],
-      ] as const) {
-        await settings.install({ from, folder: into, home, signal: stopping.signal }).catch((error: unknown) => {
+      const install = async (from: string, folder: string): Promise<void> => {
+        await settings.install({ from, folder, home, signal: stopping.signal }).catch((error: unknown) => {
           throw new NotRunFurther(`npm could not install ${from}: ${reasonIn(error)}`);
         });
-      }
-      const installedBefore = join(before, "node_modules", ...PACKAGE.split("/"));
+      };
+      // The tarball first, as its version decides which version the update is from.
+      await install(settings.tarball, after);
       const installedAfter = join(after, "node_modules", ...PACKAGE.split("/"));
-      if (!existsSync(join(installedBefore, BUILT_COMMAND)))
-        return fail(`${PACKAGE} ${previous} lacks ${BUILT_COMMAND}, the deploy command this run sets it up with.`);
       const wrong = wrongFiles(filesUnder(installedAfter));
       if (wrong !== undefined) return fail(wrong);
       const version = versionOf(installedAfter);
-      if (version === previous) return fail(`the tarball is ${PACKAGE} ${version}, the version published already.`);
-      out(`Installed ${PACKAGE} ${previous}, the version published before, and ${version}, the tarball.`);
+      if (!isReleaseVersion(version)) return fail(`the tarball's version, "${version}", is not a release's.`);
+      const published = await settings.published(home).catch((error: unknown) => {
+        throw new NotRunFurther(`npm named no version published before: ${reasonIn(error)}`);
+      });
+      if (published.includes(version))
+        return fail(`npm holds ${PACKAGE} ${version} already, and a version is published once.`);
+      const previous = versionBefore({ published, version });
+      if (previous === undefined)
+        return fail(`npm holds no version of ${PACKAGE} below ${version}, so there is no update to test.`);
+      await install(`${PACKAGE}@${previous}`, before);
+      const installedBefore = join(before, "node_modules", ...PACKAGE.split("/"));
+      if (!existsSync(join(installedBefore, BUILT_COMMAND)))
+        return fail(`${PACKAGE} ${previous} lacks ${BUILT_COMMAND}, the deploy command this run sets it up with.`);
+      out(
+        `Installed ${PACKAGE} ${version}, the tarball, and ${previous}, the highest version published below the tarball's.`,
+      );
 
       const accountName = await platform.accountName().catch(refusedBy("the account's name"));
       if (accountName !== undefined && accountName !== "") secret.push(accountName);
@@ -543,4 +554,26 @@ async function removeServers({
     `The run's servers ${left.join(", ")} may still be on the account, which a later run deletes${faults.length === 0 ? "" : `; the platform answered ${faults.join("; ")}`}.`,
   );
   return false;
+}
+
+/**
+ * The highest release published that comes before `version` by SemVer's
+ * precedence, or nothing (issue #536). A pre-release is passed over, as a team
+ * updates from a release, and so is a version in a form no release is built in.
+ */
+function versionBefore({
+  published,
+  version,
+}: {
+  readonly published: readonly string[];
+  readonly version: string;
+}): string | undefined {
+  let highest: string | undefined;
+  for (const candidate of published.filter((each) => isReleaseVersion(each) && !each.includes("-")))
+    if (
+      compareReleaseVersions(candidate, version) < 0 &&
+      (highest === undefined || compareReleaseVersions(candidate, highest) > 0)
+    )
+      highest = candidate;
+  return highest;
 }
