@@ -74,7 +74,7 @@ export class WorkspaceObject extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    this.holds = new SocketHolds(ctx);
+    this.holds = new SocketHolds(ctx, () => Date.now());
     this.storage = new DurableObjectStorageAdapter(ctx.storage);
     this.#wake = new ObjectWake(ctx.storage);
   }

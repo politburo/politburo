@@ -309,6 +309,36 @@ describe("a waiting receive through the Worker", () => {
     expect(await holdsOf(workspace)).toBe(0);
   }, 20_000);
 
+  it("answers a send once and stores it once when its notice throws on the held socket (#481)", async () => {
+    const workspace = "held-notice-throws";
+    const { listen, send } = await world(workspace);
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    const started = performance.now();
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, 1);
+    await runInDurableObject(stubOf(workspace), (_object: WorkspaceObject, state) => {
+      for (const socket of state.getWebSockets()) {
+        socket.send = () => {
+          throw new Error("the platform refused the send");
+        };
+      }
+    });
+
+    const sent = await send();
+
+    // The 1011 close is a cut-off, so the Worker makes its marked ask again,
+    // which finds the mail at once: well before the limit, where a hold left
+    // open would only have been answered by the final ask.
+    const received = receivedAnswer.parse(resultOf(await listening));
+    expect(received.notices.map(({ message }) => message)).toEqual([sent.message]);
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
+    const stored = (await log(workspace)).filter(({ type }) => type === "MessageStored");
+    expect(stored).toHaveLength(1);
+    expect(notices.mock.calls.map(([text]) => String(text))).toContainEqual(
+      expect.stringContaining("refused its notice"),
+    );
+  }, 20_000);
+
   it("ends every hold on the position at one notice", async () => {
     const workspace = "held-beta";
     const { listen, send } = await world(workspace);
@@ -700,7 +730,8 @@ describe("the cap on holds", () => {
    */
   function fill(workspace: string, count: number): Promise<void> {
     return runInDurableObject(stubOf(workspace), async ({ holds }: WorkspaceObject) => {
-      for (let index = 0; index < count; index += 1) holds.accept(new WebSocketPair()[1], `elsewhere-${index}`);
+      for (let index = 0; index < count; index += 1)
+        holds.accept(new WebSocketPair()[1], { position: `elsewhere-${index}`, until: Date.now() + 600_000 });
     });
   }
 
@@ -871,4 +902,50 @@ describe("a receive that carries the Worker's marks from outside", () => {
     expect(await holdsOf(workspace)).toBe(0);
     await evictDurableObject(stubOf(workspace));
   }, 20_000);
+});
+
+describe("a held socket the platform reports to the object (#481)", () => {
+  /**
+   * Accepts a hold inside the workspace's object, ends it as `end` does, and
+   * says whether the object's end is still open and how many places its
+   * position holds before and after. The Worker's end stays unaccepted, since
+   * a pair cannot have one end accepted by the object and the other plainly.
+   */
+  function heldThenEnded(workspace: string, end: (object: WorkspaceObject, socket: WebSocket) => void) {
+    return runInDurableObject(stubOf(workspace), (object: WorkspaceObject) => {
+      const [, objectEnd] = Object.values(new WebSocketPair());
+      if (objectEnd === undefined) throw new Error("The pair has no two ends");
+      object.holds.accept(objectEnd, { position: "reported", until: Date.now() + 600_000 });
+      const before = object.holds.open("reported");
+      end(object, objectEnd);
+      return { before, after: object.holds.open("reported"), open: objectEnd.readyState === WebSocket.OPEN };
+    });
+  }
+
+  it("closes a socket the platform reports broken, which then holds no place", async () => {
+    expect(await heldThenEnded("socket-error", (object, socket) => object.webSocketError(socket))).toEqual({
+      before: 1,
+      after: 0,
+      open: false,
+    });
+  });
+
+  it("holds no place for a socket past its deadline on the object's own clock", async () => {
+    const counted = await runInDurableObject(stubOf("socket-deadline"), (object: WorkspaceObject) => {
+      const [, objectEnd] = Object.values(new WebSocketPair());
+      if (objectEnd === undefined) throw new Error("The pair has no two ends");
+      object.holds.accept(objectEnd, { position: "reported", until: Date.now() - 1 });
+      return object.holds.open("reported");
+    });
+
+    expect(counted).toBe(0);
+  });
+
+  it("closes its end of a socket the Worker closed, which then holds no place", async () => {
+    expect(await heldThenEnded("socket-close", (object, socket) => object.webSocketClose(socket))).toEqual({
+      before: 1,
+      after: 0,
+      open: false,
+    });
+  });
 });

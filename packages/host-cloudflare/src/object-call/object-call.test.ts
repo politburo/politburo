@@ -1,7 +1,13 @@
 import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FAULT_POINTER } from "../host-answer/host-answer.ts";
-import { HOLD_BODY_HEADER, HOLD_HEADER, HOLD_OVER_SOCKET } from "../receive-hold/receive-hold.ts";
+import {
+  HOLD_BODY_HEADER,
+  HOLD_FOR_HEADER,
+  HOLD_HEADER,
+  HOLD_OVER_SOCKET,
+  OVERLOADED_CLOSE,
+} from "../receive-hold/receive-hold.ts";
 import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import { afterThrow, callObject, type ObjectStub } from "./object-call.ts";
 
@@ -354,6 +360,94 @@ describe("the Worker's call to the object", () => {
 
     expect(JSON.stringify(notices.mock.calls)).not.toContain("SECRETISH");
     expect(JSON.stringify(notices.mock.calls)).toContain("a request to no operation");
+  });
+});
+
+describe("a hold the object answers with a socket (#481)", () => {
+  /**
+   * Stubs whose every try answers 101 with a new socket, its hold header set
+   * to `holdFor`, or left out when it is undefined; `then` runs on the
+   * object's end once the Worker has its answer.
+   */
+  function holding(holdFor: string | undefined, then: (objectEnd: WebSocket) => void) {
+    let made = 0;
+    return {
+      made: (): number => made,
+      stub: (): ObjectStub => ({
+        fetch: async () => {
+          made += 1;
+          const [workerEnd, objectEnd] = Object.values(new WebSocketPair());
+          if (workerEnd === undefined || objectEnd === undefined) throw new Error("The pair has no two ends");
+          objectEnd.accept();
+          setTimeout(() => then(objectEnd), 0);
+          return new Response(null, {
+            status: 101,
+            webSocket: workerEnd,
+            headers: holdFor === undefined ? {} : { [HOLD_FOR_HEADER]: holdFor },
+          });
+        },
+      }),
+    };
+  }
+
+  it("answers a fault as JSON, logged, when the object's hold names no whole milliseconds", async () => {
+    const { notices, faults } = spies();
+    const tries = holding("soon", () => {});
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
+    );
+
+    expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
+    expect(tries.made()).toBe(1);
+    expect(notices).not.toHaveBeenCalled();
+    expect(faults).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(faults.mock.calls)).toContain(HOLD_FOR_HEADER);
+  });
+
+  it("answers a fault as JSON, logged, when the platform's socket throws as the Worker waits on it", async () => {
+    const { faults } = spies();
+    const accept = vi.spyOn(WebSocket.prototype, "accept").mockImplementationOnce(() => {});
+    const tries = holding("1000", () => {});
+    // The object's end takes the one quiet accept; the Worker's throws.
+    accept.mockImplementationOnce(() => {
+      throw new Error("the socket could not be accepted");
+    });
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
+    );
+
+    expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
+    expect(tries.made()).toBe(1);
+    expect(JSON.stringify(faults.mock.calls)).toContain("the socket could not be accepted");
+  });
+
+  it("does not ask again when the object closes the socket as overloaded, and answers it as a fault", async () => {
+    const { notices, faults } = spies();
+    const tries = holding("60000", (objectEnd) => objectEnd.close(OVERLOADED_CLOSE, "overloaded"));
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
+    );
+
+    expect(answer).toEqual({ status: 500, retryAfter: null, body: { error: { code: "fault" } } });
+    expect(tries.made()).toBe(1);
+    expect(notices).not.toHaveBeenCalled();
+    expect(faults).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once more when the object closes the socket with any other code, as a cut-off", async () => {
+    const { notices } = spies();
+    const tries = holding("60000", (objectEnd) => objectEnd.close(1011, "reset"));
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest(), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
+    );
+
+    expect(answer.status).toBe(503);
+    expect(tries.made()).toBe(2);
+    expect(notices).toHaveBeenCalledTimes(2);
   });
 });
 

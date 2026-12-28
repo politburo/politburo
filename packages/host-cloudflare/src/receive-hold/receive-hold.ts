@@ -1,4 +1,5 @@
 import type { Notify, Served } from "@politburo/core";
+import { logNotice } from "../host-answer/host-answer.ts";
 
 /**
  * The most receives one workspace object holds at once: one listener for
@@ -105,7 +106,22 @@ export const NOTICE_WORD = "notice";
 export interface HeldSockets {
   acceptWebSocket(socket: WebSocket, tags: string[]): void;
   getWebSockets(tag?: string): WebSocket[];
+  getTags(socket: WebSocket): string[];
 }
+
+/**
+ * How long past its limit a hold's socket keeps its place when the object is
+ * never told its Worker went away (#481). The Worker closes its end at the
+ * limit, and the platform tells the object of a close or a break; a Worker
+ * that ends with neither, such as one the platform stops, leaves an open
+ * socket that would hold one of its position's places for ever. A minute
+ * past the limit covers a Worker's final ask and a slow close, and is short
+ * enough that a listener that lost all its places waits no longer for one.
+ */
+export const HOLD_DEADLINE_GRACE_MS = 60_000;
+
+// The tag that keeps a hold's deadline with its socket, in milliseconds.
+const UNTIL_TAG = "until:";
 
 /**
  * The receives a workspace object holds, as hibernatable WebSockets tagged
@@ -117,33 +133,97 @@ export interface HeldSockets {
  */
 export class SocketHolds implements Notify {
   readonly #sockets: HeldSockets;
+  readonly #now: () => number;
 
-  constructor(sockets: HeldSockets) {
+  /** `now` is the object's clock, in milliseconds, read against each socket's deadline. */
+  constructor(sockets: HeldSockets, now: () => number) {
     this.#sockets = sockets;
+    this.#now = now;
   }
 
+  /**
+   * Sends the notice on each open socket of `position`. A socket whose send
+   * throws is closed, so its Worker asks again at once, and the throw is
+   * logged as a notice and goes no further: a notice is sent after the
+   * command that called for it is stored, so a throw here would answer a
+   * stored send with a fault, and whoever ran the send again would store it
+   * twice (#481).
+   */
   mailWaiting(position: string): Promise<void> {
-    for (const socket of this.#open(position)) socket.send(NOTICE_WORD);
+    for (const socket of this.#open(position)) {
+      try {
+        socket.send(NOTICE_WORD);
+      } catch (error) {
+        logNotice({
+          where: "the workspace object",
+          what: "a held receive's socket refused its notice, so it was closed",
+          error,
+          ending: "plain",
+        });
+        try {
+          socket.close(1011, "the notice could not be sent");
+        } catch (closing) {
+          // A socket whose send threw may refuse its close too; the Worker's
+          // hold then ends at its limit, and the final ask finds the mail.
+          logNotice({
+            where: "the workspace object",
+            what: "a held receive's socket refused its close after its notice",
+            error: closing,
+            ending: "plain",
+          });
+        }
+      }
+    }
     return Promise.resolve();
   }
 
   /**
    * How many holds are open, in all or for one position. A socket counts
    * only while it is open here: once the object has seen its close, which
-   * the object answers at once, it holds no place.
+   * the object answers at once, it holds no place. Nor does one past its
+   * deadline, which is closed when it is found (#481).
    */
   open(position?: string): number {
     return this.#open(position).length;
   }
 
-  /** Takes a hold for `position` on the object's end of a new socket. */
-  accept(socket: WebSocket, position: string): void {
-    this.#sockets.acceptWebSocket(socket, [position]);
+  /**
+   * Takes a hold for `position` on the object's end of a new socket, which
+   * keeps its place until `until`, in milliseconds on the object's clock.
+   */
+  accept(socket: WebSocket, hold: { readonly position: string; readonly until: number }): void {
+    this.#sockets.acceptWebSocket(socket, [hold.position, `${UNTIL_TAG}${hold.until}`]);
   }
 
   #open(position: string | undefined): readonly WebSocket[] {
     const sockets = position === undefined ? this.#sockets.getWebSockets() : this.#sockets.getWebSockets(position);
-    return sockets.filter((socket) => socket.readyState === WebSocket.OPEN);
+    const now = this.#now();
+    return sockets.filter((socket) => {
+      if (socket.readyState !== WebSocket.OPEN) return false;
+      if (now < this.#until(socket)) return true;
+      try {
+        socket.close(1001, "the hold outlived its deadline");
+      } catch (error) {
+        // A close that throws here would end every send to the position
+        // and every hold of any position that meets this socket, so it is
+        // logged and the socket still holds no place (#481).
+        logNotice({
+          where: "the workspace object",
+          what: "a held receive's socket past its deadline refused its close",
+          error,
+          ending: "plain",
+        });
+      }
+      return false;
+    });
+  }
+
+  // A socket accepted without a deadline, by code from before #481, has
+  // none: closing it would cut a hold that is working at every deploy of
+  // this change, and its Worker closes it at its limit as before.
+  #until(socket: WebSocket): number {
+    const tag = this.#sockets.getTags(socket).find((each) => each.startsWith(UNTIL_TAG));
+    return tag === undefined ? Number.POSITIVE_INFINITY : Number(tag.slice(UNTIL_TAG.length));
   }
 }
 
@@ -203,7 +283,7 @@ export async function holdReceive(held: {
   // with no hold left open behind it, every time it is asked (#480).
   const hostLimit = held.limit();
   const [worker, object] = pairOf();
-  holds.accept(object, position);
+  holds.accept(object, { position, until: now() + hostLimit + HOLD_DEADLINE_GRACE_MS });
   let again: Served;
   try {
     again = await ask();
@@ -256,16 +336,26 @@ export function holdFor(headers: Headers): number {
 
 /**
  * What ended a hold the Worker kept on a socket: the object's notice, the
- * time named, the caller going away, or the socket closed or broken from the
- * object's side, as a reset does.
+ * time named, the caller going away, the socket closed or broken from the
+ * object's side, as a reset does, or closed from there as overloaded.
  */
-export type HoldEnd = "notice" | "limit" | "abandoned" | "cut_off";
+export type HoldEnd = "notice" | "limit" | "abandoned" | "cut_off" | "overloaded";
+
+/**
+ * The close code that says the far end is overloaded: 1013, "try again
+ * later", as RFC 6455's registry has it. The platform documents no code of
+ * its own for a socket it closes for an overloaded object, so a close with
+ * this code is taken as the `overloaded` mark on a throw is, and a close
+ * with any other as a cut-off (#481).
+ */
+export const OVERLOADED_CLOSE = 1013;
 
 /**
  * The Worker's side of a hold: accepts its end of the socket and waits for
  * the first of the notice, `limit` milliseconds, `signal` aborting, or the
- * socket closing from the object's side. It closes the socket itself for any
- * end but a cut-off, and leaves no timer and no listener on the signal.
+ * socket closing from the object's side, `overloaded` when its close code is
+ * {@link OVERLOADED_CLOSE}. It closes the socket itself for any end but a
+ * close from the far side, and leaves no timer and no listener on the signal.
  */
 export async function waitOnSocket(
   socket: WebSocket,
@@ -278,14 +368,14 @@ export async function waitOnSocket(
   try {
     const end = await new Promise<HoldEnd>((resolve) => {
       socket.addEventListener("message", () => resolve("notice"));
-      socket.addEventListener("close", () => resolve("cut_off"));
+      socket.addEventListener("close", ({ code }) => resolve(code === OVERLOADED_CLOSE ? "overloaded" : "cut_off"));
       socket.addEventListener("error", () => resolve("cut_off"));
       timer = setTimeout(() => resolve("limit"), limit);
       abandon = () => resolve("abandoned");
       if (signal.aborted) abandon();
       else signal.addEventListener("abort", abandon);
     });
-    if (end !== "cut_off") socket.close(1000, end);
+    if (end !== "cut_off" && end !== "overloaded") socket.close(1000, end);
     return end;
   } finally {
     if (timer !== undefined) clearTimeout(timer);

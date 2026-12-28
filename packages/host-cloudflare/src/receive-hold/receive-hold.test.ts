@@ -5,6 +5,7 @@ import {
   type HeldSockets,
   HOLD_BODY_HEADER,
   HOLD_BODY_MAX,
+  HOLD_DEADLINE_GRACE_MS,
   HOLD_FOR_HEADER,
   HOLD_HEADER,
   HOLD_OVER_SOCKET,
@@ -27,6 +28,7 @@ import {
 
 afterEach(() => {
   vi.useRealTimers();
+  clock.now = 1_000_000;
 });
 
 /**
@@ -42,10 +44,15 @@ function heldSockets(): HeldSockets {
     },
     getWebSockets: (tag) =>
       held.filter(({ tags }) => tag === undefined || tags.includes(tag)).map(({ socket }) => socket),
+    getTags: (socket) => [...(held.find((each) => each.socket === socket)?.tags ?? [])],
   };
 }
 
-describeNotifyContract("the workspace object's holds", () => new SocketHolds(heldSockets()));
+/** A clock for the holds that stays where a test puts it. */
+const clock = { now: 1_000_000 };
+const holdsOver = (sockets: HeldSockets): SocketHolds => new SocketHolds(sockets, () => clock.now);
+
+describeNotifyContract("the workspace object's holds", () => holdsOver(heldSockets()));
 
 // Throwing here is a test's shortcut to a valid value; domain code checks `ok`.
 function made<T>(result: Result<T, { readonly code: string }>): T {
@@ -56,9 +63,9 @@ function made<T>(result: Result<T, { readonly code: string }>): T {
 const POSITION = "position-1";
 
 /** Takes a hold for `position` as the object would, and gives back its far end, accepted as the Worker accepts it. */
-function take(holds: SocketHolds, position: string): WebSocket {
+function take(holds: SocketHolds, position: string, until: number = Number.MAX_SAFE_INTEGER): WebSocket {
   const pair = new WebSocketPair();
-  holds.accept(pair[1], position);
+  holds.accept(pair[1], { position, until });
   pair[0].accept();
   return pair[0];
 }
@@ -79,7 +86,7 @@ function events(): Promise<void> {
 
 describe("the holds", () => {
   it("send the notice on each open socket of a position, and on no other", async () => {
-    const holds = new SocketHolds(heldSockets());
+    const holds = holdsOver(heldSockets());
     const [first, second, other] = [take(holds, POSITION), take(holds, POSITION), take(holds, "position-2")].map(heard);
 
     await holds.mailWaiting(POSITION);
@@ -88,8 +95,109 @@ describe("the holds", () => {
     expect([first, second, other]).toEqual([[NOTICE_WORD], [NOTICE_WORD], []]);
   });
 
+  it("close a socket whose notice throws, log it as a notice, and still send the notice on the others", async () => {
+    const sockets = heldSockets();
+    const holds = holdsOver(sockets);
+    const before = heard(take(holds, POSITION));
+    const refusing = take(holds, POSITION);
+    const after = heard(take(holds, POSITION));
+    const closes: number[] = [];
+    refusing.addEventListener("close", ({ code }) => {
+      closes.push(code);
+    });
+    const objectEnd = sockets.getWebSockets(POSITION)[1];
+    if (objectEnd === undefined) throw new Error("The test took no second hold");
+    objectEnd.send = () => {
+      throw new Error("the platform refused the send");
+    };
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    await holds.mailWaiting(POSITION);
+    await events();
+
+    expect([before, after]).toEqual([[NOTICE_WORD], [NOTICE_WORD]]);
+    expect(closes).toEqual([1011]);
+    expect(holds.open(POSITION)).toBe(2);
+    expect(notices).toHaveBeenCalledTimes(1);
+    expect(String(notices.mock.calls[0]?.[0])).toContain("refused its notice");
+  });
+
+  it("log a socket that refuses its close after its notice threw, and go on", async () => {
+    const sockets = heldSockets();
+    const holds = holdsOver(sockets);
+    take(holds, POSITION);
+    const objectEnd = sockets.getWebSockets(POSITION)[0];
+    if (objectEnd === undefined) throw new Error("The test took no hold");
+    objectEnd.send = () => {
+      throw new Error("the platform refused the send");
+    };
+    objectEnd.close = () => {
+      throw new Error("the platform refused the close");
+    };
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    await expect(holds.mailWaiting(POSITION)).resolves.toBeUndefined();
+
+    expect(notices.mock.calls.map(([text]) => String(text))).toEqual([
+      expect.stringContaining("refused its notice"),
+      expect.stringContaining("refused its close"),
+    ]);
+  });
+
+  it("free a position's four places at their deadline, closing the sockets, and not a millisecond before (#481)", async () => {
+    const holds = holdsOver(heldSockets());
+    const until = clock.now + 1_000;
+    const ends = [0, 1, 2, 3].map(() => take(holds, POSITION, until));
+    const closes: number[] = [];
+    for (const end of ends) {
+      end.addEventListener("close", ({ code }) => {
+        closes.push(code);
+      });
+    }
+
+    clock.now = until - 1;
+    expect(holds.open(POSITION)).toBe(HOLDS_PER_POSITION_MAX);
+    clock.now = until;
+    expect(holds.open(POSITION)).toBe(0);
+    await events();
+
+    expect(closes).toEqual([1001, 1001, 1001, 1001]);
+  });
+
+  it("pass over a socket past its deadline whose close throws, and still notify and count the others (#481)", async () => {
+    const sockets = heldSockets();
+    const holds = holdsOver(sockets);
+    take(holds, POSITION, clock.now + 1_000);
+    const healthy = heard(take(holds, POSITION));
+    const [stale] = sockets.getWebSockets(POSITION);
+    if (stale === undefined) throw new Error("The test took no hold");
+    stale.close = () => {
+      throw new Error("the platform refused the close");
+    };
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    clock.now += 1_000;
+
+    await expect(holds.mailWaiting(POSITION)).resolves.toBeUndefined();
+    await events();
+
+    expect(healthy).toEqual([NOTICE_WORD]);
+    expect([holds.open(), holds.open(POSITION)]).toEqual([1, 1]);
+    expect(String(notices.mock.calls[0]?.[0])).toContain("past its deadline refused its close");
+  });
+
+  it("keep the place of a socket accepted with no deadline, by code from before it, until it closes", () => {
+    const sockets = heldSockets();
+    const holds = holdsOver(sockets);
+    const pair = new WebSocketPair();
+    sockets.acceptWebSocket(pair[1], [POSITION]);
+
+    clock.now = Number.MAX_SAFE_INTEGER;
+
+    expect(holds.open(POSITION)).toBe(1);
+  });
+
   it("count the open sockets, in all and for one position", () => {
-    const holds = new SocketHolds(heldSockets());
+    const holds = holdsOver(heldSockets());
     take(holds, POSITION);
     take(holds, POSITION);
     take(holds, "position-2");
@@ -101,7 +209,7 @@ describe("the holds", () => {
 
   it("count no socket the object has closed, and send it nothing", async () => {
     const sockets = heldSockets();
-    const holds = new SocketHolds(sockets);
+    const holds = holdsOver(sockets);
     const kept = heard(take(holds, POSITION));
     const closed = heard(take(holds, POSITION));
     const [, objectEnd] = sockets.getWebSockets(POSITION);
@@ -153,7 +261,7 @@ describe("a held receive, in the object", () => {
       readonly limit?: () => number;
     } = {},
   ) {
-    const holds = options.holds ?? new SocketHolds(heldSockets());
+    const holds = options.holds ?? holdsOver(heldSockets());
     let count = 0;
     let limitRead = 0;
     let clock = 1_000_000;
@@ -188,7 +296,7 @@ describe("a held receive, in the object", () => {
 
   it("throws for a mistyped limit each time it is asked, before any socket is made, so none is left open", async () => {
     const sockets = heldSockets();
-    const holds = new SocketHolds(sockets);
+    const holds = holdsOver(sockets);
     for (let ask = 0; ask < HOLDS_PER_POSITION_MAX + 2; ask += 1) {
       const { response, asked } = hold(["empty", "empty"], {
         holds,
@@ -200,6 +308,16 @@ describe("a held receive, in the object", () => {
       expect(asked()).toBe(1);
     }
     expect([holds.open(), sockets.getWebSockets().length]).toEqual([0, 0]);
+  });
+
+  it("keeps the hold's deadline with its socket: the host's limit and a grace past the accept", async () => {
+    const sockets = heldSockets();
+    const { response } = hold(["empty", "empty"], { holds: holdsOver(sockets), takes: [5, 0] });
+
+    expect(await outcome(response)).toMatch(/^hold for /);
+    const [socket] = sockets.getWebSockets(POSITION);
+    if (socket === undefined) throw new Error("The hold took no socket");
+    expect(sockets.getTags(socket)).toEqual([POSITION, `until:${1_000_005 + LIMIT + HOLD_DEADLINE_GRACE_MS}`]);
   });
 
   it("is answered at once, asked once, when the core gives no wait", async () => {
@@ -217,7 +335,7 @@ describe("a held receive, in the object", () => {
   });
 
   it("is asked again once the hold is taken, and sends that answer, closing the socket, when it has mail", async () => {
-    const holds = new SocketHolds(heldSockets());
+    const holds = holdsOver(heldSockets());
     let heldDuringSecond: number | undefined;
     const { response, asked } = hold(["empty", "mail"], {
       holds,
@@ -235,7 +353,7 @@ describe("a held receive, in the object", () => {
 
   it("leaves no socket in the object's state, not even one closing, when the second ask has mail", async () => {
     const sockets = heldSockets();
-    const holds = new SocketHolds(sockets);
+    const holds = holdsOver(sockets);
 
     for (let round = 0; round < 3; round += 1) {
       expect(await outcome(hold(["empty", "mail"], { holds }).response)).toBe("mail");
@@ -263,7 +381,7 @@ describe("a held receive, in the object", () => {
   });
 
   it("does not miss a notice that came while the core answered the second ask: it waits on the socket", async () => {
-    const holds = new SocketHolds(heldSockets());
+    const holds = holdsOver(heldSockets());
     const { response } = hold(["empty", "empty"], {
       holds,
       during: { ask: 2, run: () => holds.mailWaiting(POSITION) },
@@ -330,7 +448,7 @@ describe("a held receive, in the object", () => {
       [4_000, 6_001],
     ]) {
       const sockets = heldSockets();
-      const { response, asked } = hold(["empty", "empty"], { holds: new SocketHolds(sockets), longest: 10_000, takes });
+      const { response, asked } = hold(["empty", "empty"], { holds: holdsOver(sockets), longest: 10_000, takes });
 
       const answer = await response;
       await events();
@@ -370,7 +488,7 @@ describe("a held receive, in the object", () => {
   });
 
   it(`is held as the ${HOLDS_MAX}th, and answered at once with the first answer past it`, async () => {
-    const holds = new SocketHolds(heldSockets());
+    const holds = holdsOver(heldSockets());
     for (let index = 0; index < HOLDS_MAX - 1; index += 1) take(holds, `position-${index + 2}`);
 
     expect(await outcome(hold(["empty", "empty"], { holds }).response)).toBe(`hold for ${LIMIT}`);
@@ -380,7 +498,7 @@ describe("a held receive, in the object", () => {
   });
 
   it(`is held as its position's ${HOLDS_PER_POSITION_MAX}th, and answered at once past it, while other positions take theirs`, async () => {
-    const holds = new SocketHolds(heldSockets());
+    const holds = holdsOver(heldSockets());
     for (let index = 0; index < HOLDS_PER_POSITION_MAX - 1; index += 1) take(holds, POSITION);
     take(holds, "position-2");
 
@@ -396,7 +514,7 @@ describe("a held receive, in the object", () => {
 
   it(`takes the ${HOLDS_PER_POSITION_MAX}th place of a socket the object has closed`, async () => {
     const sockets = heldSockets();
-    const holds = new SocketHolds(sockets);
+    const holds = holdsOver(sockets);
     for (let index = 0; index < HOLDS_PER_POSITION_MAX; index += 1) take(holds, POSITION);
     sockets.getWebSockets(POSITION)[0]?.close(1000, "the Worker ended the hold");
 
@@ -406,7 +524,7 @@ describe("a held receive, in the object", () => {
 
   it("closes both ends of the socket, and throws, when the second ask throws", async () => {
     const sockets = heldSockets();
-    const { response, holds } = hold(["empty"], { holds: new SocketHolds(sockets) });
+    const { response, holds } = hold(["empty"], { holds: holdsOver(sockets) });
 
     await expect(response).rejects.toThrow("Ask 2 was not expected");
     await events();
