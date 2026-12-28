@@ -511,14 +511,15 @@ const PERSON_SECTIONS: readonly Section[] = [
             settings to give the environment, the invite among them as
             its one secret, and the command a prompt tells a session to
             run. Takes the options above but --uses.
-              --seats <n>          With --team and --role, how many of
-                                   the role's positions it covers.
-                                   Default 1.
+              --seats <n>          With --team and --role, and needed
+                                   there: how many of the role's
+                                   positions its sessions may hold at
+                                   once.
               --days <n>           Its lifetime, 1 to 365. Default 90.
               --replaces <id>      The standing invite it replaces,
                                    which then admits no one new.
-              --allow-direct       Allow a role that may direct, for one
-                                   position only.
+              --allow-direct       Allow a role that may direct, which
+                                   then holds one seat.
 `,
   },
   {

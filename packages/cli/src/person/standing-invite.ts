@@ -30,7 +30,7 @@ const WHOLE = /^[1-9][0-9]{0,8}$/;
 // An id as the core makes one: 1 to 64 ASCII letters, digits, '_' and '-', starting with a letter or a digit.
 const INVITE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
-/** What a standing invite admits: one position, or a role in a team up to a number of seats. */
+/** What a standing invite admits: one position, or any of a role's positions in a team up to a number held at once, its seats. */
 export type StandingPlace =
   | { readonly kind: "position"; readonly position: string; readonly named: string }
   | { readonly kind: "role"; readonly team: string; readonly role: string; readonly seats: number | undefined };
@@ -44,6 +44,7 @@ type Issued = {
   readonly expiresAt: number;
   readonly team?: string | undefined;
   readonly role?: string | undefined;
+  readonly seats?: number | undefined;
 };
 
 const issued: z.ZodType<Issued, unknown> = z
@@ -55,6 +56,7 @@ const issued: z.ZodType<Issued, unknown> = z
     expiresAt: z.number(),
     team: z.string().optional(),
     role: z.string().optional(),
+    seats: z.number().optional(),
   })
   .transform(({ code, ...rest }): Issued => ({ ...rest, code: new Secret(code) }));
 
@@ -69,6 +71,9 @@ export type StandingGiven = {
 /** The usage error for what was given, or undefined when it may be issued; nothing given is repeated. */
 export function standingUsage(given: StandingGiven & { readonly forRole: boolean }): string | undefined {
   if (given.seats !== undefined && !given.forRole) return "--seats goes with --team and --role.";
+  if (given.seats === undefined && given.forRole) {
+    return "A standing invite to a role takes --seats, how many of its positions its sessions may hold at once.";
+  }
   if (given.seats !== undefined && !WHOLE.test(given.seats)) return "--seats takes a whole number, from 1, such as 3.";
   if (given.days !== undefined && (!WHOLE.test(given.days) || Number(given.days) > DAYS_MAX)) {
     return `--days takes a whole number of days, from 1 to ${DAYS_MAX}.`;
@@ -76,10 +81,16 @@ export function standingUsage(given: StandingGiven & { readonly forRole: boolean
   if (given.replaces !== undefined && !INVITE_ID.test(given.replaces)) {
     return "--replaces takes a standing invite's id, as standing-invites lists it.";
   }
-  if (given.allowDirect && given.forRole) {
-    return "--allow-direct goes with one position: an invite to a role that may direct covers one position only.";
+  if (given.allowDirect && given.forRole && Number(given.seats) !== 1) {
+    return "--allow-direct holds one seat: an invite to a role that may direct takes --seats 1.";
   }
   return undefined;
+}
+
+/** A role's seats in words; a server that names none leaves them to its own default. */
+function seatsOf(seats: number | undefined): string {
+  if (seats === undefined) return "the seats the server gave";
+  return seats === 1 ? "one seat" : `${seats} seats`;
 }
 
 /** Issues a standing invite and prints the settings for an environment, or with --json the answer. */
@@ -122,7 +133,9 @@ export async function issueStanding(
     invite.topology === topology &&
     (place.kind === "position"
       ? invite.positions.length === 1 && invite.positions[0] === place.position && invite.team === undefined
-      : invite.team === place.team && invite.role === place.role);
+      : invite.team === place.team &&
+        invite.role === place.role &&
+        (place.seats === undefined || invite.seats === undefined || invite.seats === place.seats));
   if (!same) {
     return failUsage(io, {
       json,
@@ -166,7 +179,7 @@ function settingsText(given: {
   const places =
     place.kind === "position"
       ? `position ${place.named}`
-      : `the role of ${visibleLine(place.role)} in team ${visibleLine(place.team)}, ${invite.positions.length === 1 ? "one position" : `${invite.positions.length} positions`}`;
+      : `the role of ${visibleLine(place.role)} in team ${visibleLine(place.team)}, ${seatsOf(invite.seats)} among its ${invite.positions.length === 1 ? "one position" : `${invite.positions.length} positions`}`;
   return [
     `Standing invite ${visibleLine(invite.invite)} admits sessions to ${places}, of topology ${topology}. Give the environment these four settings, ${STANDING_INVITE} as a secret allowed for this server's host alone; the other three are not secret:`,
     "",
@@ -201,6 +214,7 @@ const listed = z.object({
       position: z.string().optional(),
       team: z.string().optional(),
       role: z.string().optional(),
+      seats: z.number().optional(),
       lastUsedAt: z.number().optional(),
       revokedAt: z.number().optional(),
       replaces: z.string().optional(),
@@ -241,7 +255,7 @@ export async function standingInvites(io: PrintingIo, args: readonly string[]): 
   const lines = invites.map((invite) => {
     const places =
       invite.team !== undefined && invite.role !== undefined
-        ? `role ${visibleLine(invite.role)} in team ${visibleLine(invite.team)}`
+        ? `role ${visibleLine(invite.role)} in team ${visibleLine(invite.team)}, ${seatsOf(invite.seats)}`
         : `position ${visibleLine(invite.position ?? invite.positions[0] ?? "")}`;
     const state =
       invite.revokedAt === undefined

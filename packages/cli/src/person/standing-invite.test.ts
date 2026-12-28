@@ -120,7 +120,10 @@ describe("issue-code --standing", () => {
   });
 
   it("sends a role's seats, its lifetime in days and the invite it replaces", async () => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1", "p-2"], team: "payments", role: "worker" }));
+    answers.set(
+      "issue_standing_invite",
+      issuedFor({ positions: ["p-1", "p-2", "p-3"], team: "payments", role: "worker", seats: 2 }),
+    );
 
     const ran = await cli([
       "issue-code",
@@ -147,7 +150,7 @@ describe("issue-code --standing", () => {
       lifetime: 365 * DAY,
       replaces: "inv-0",
     });
-    expect(ran.stdout).toContain("the role of worker in team payments, 2 positions");
+    expect(ran.stdout).toContain("the role of worker in team payments, 2 seats among its 3 positions");
   });
 
   it("sends the owner's word for a role that may direct", async () => {
@@ -161,6 +164,32 @@ describe("issue-code --standing", () => {
       position: "p-1",
       allowDirect: true,
     });
+  });
+
+  it("sends the owner's word for a role that may direct, which holds one seat", async () => {
+    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"], team: "t", role: "r", seats: 1 }));
+
+    const ran = await cli(["issue-code", "--standing", "--team", "t", "--role", "r", "--allow-direct", "--seats", "1"]);
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(sent("issue_standing_invite")).toEqual({
+      commandId: "cli-1",
+      topology: "build",
+      team: "t",
+      role: "r",
+      seats: 1,
+      allowDirect: true,
+    });
+    expect(ran.stdout).toContain("one seat among its one position");
+  });
+
+  it("refuses an answer for another number of seats, as a command id reused gives", async () => {
+    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1", "p-2"], team: "t", role: "r", seats: 1 }));
+
+    const ran = await cli(["issue-code", "--standing", "--team", "t", "--role", "r", "--seats", "2"]);
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stdout + ran.stderr).not.toContain(TEXT);
   });
 
   it("prints the answer with the invite under --json, and no settings", async () => {
@@ -198,7 +227,8 @@ describe("issue-code --standing", () => {
     [["issue-code", "--standing", "p-1", "--days", "366"], "from 1 to 365"],
     [["issue-code", "--standing", "p-1", "--days", "0"], "from 1 to 365"],
     [["issue-code", "--standing", "p-1", "--replaces", TEXT], "--replaces takes a standing invite's id"],
-    [["issue-code", "--standing", "--team", "t", "--role", "r", "--allow-direct"], "one position only"],
+    [["issue-code", "--standing", "--team", "t", "--role", "r", "--allow-direct", "--seats", "2"], "holds one seat"],
+    [["issue-code", "--standing", "--team", "t", "--role", "r"], "takes --seats"],
   ])("refuses %j before any call", async (argv, said) => {
     const ran = await cli(argv);
 
@@ -221,6 +251,7 @@ describe("standing-invites", () => {
               invite: "inv-2",
               team: "payments",
               role: "lead",
+              seats: 1,
               positions: ["p-2"],
               expiresAt: 90 * DAY,
               revokedAt: 2 * DAY,
@@ -238,7 +269,7 @@ describe("standing-invites", () => {
     expect(sent("list_standing_invites")).toEqual({ topology: "build" });
     expect(ran.stdout.split("\n")).toEqual([
       "inv-1  position p-1  positions p-1  expires 1970-04-01T00:00:00.000Z  last used 1970-01-02T00:00:00.000Z",
-      "inv-2  role lead in team payments  positions p-2  revoked 1970-01-03T00:00:00.000Z, admits no one new  never used  replaces inv-0  refused: standing_invite_direct_not_allowed",
+      "inv-2  role lead in team payments, one seat  positions p-2  revoked 1970-01-03T00:00:00.000Z, admits no one new  never used  replaces inv-0  refused: standing_invite_direct_not_allowed",
       "",
     ]);
   });

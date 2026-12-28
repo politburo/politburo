@@ -107,7 +107,7 @@ The session-start hook has already told the agent how to report in; the agent ru
 
 A session whose machine may be wiped between turns loses the home that kept it, and with a one-time code a person would make and paste a new invite each time. A standing invite is made once and put in the environment's settings, and a session there joins, and joins again after a wipe, with nothing pasted. [Standing invites](design/standing-invites.md#standing-invites) has the design. The CLI's commands are in place (#491); a server answers them once the routes of #490 are deployed, and until then refuses them as an operation it does not know.
 
-An owner issues one for a position, or for a role in a team up to a number of positions:
+An owner issues one for a position, or for a role in a team, whose positions it covers up to a number held at once, its seats:
 
 ```bash
 politburo issue-code --standing payments/worker
@@ -117,7 +117,7 @@ politburo issue-code --standing payments/worker
 politburo issue-code --standing --team payments --role worker --seats 2
 ```
 
-It lasts 90 days unless `--days` gives another lifetime, from 1 to 365. `--replaces <id>` names an invite for the same places that it takes over from, so the sessions that joined by the old one keep their seats. A role that may direct a team needs `--allow-direct`, the owner's word, and the invite then covers one position. The command prints the four settings and the line that tells a session to join; the invite's text is on one line of them alone, and nothing else it prints holds it:
+It lasts 90 days unless `--days` gives another lifetime, from 1 to 365. `--replaces <id>` names an invite for the same places that it takes over from, so the sessions that joined by the old one keep their seats. A role that may direct a team needs `--allow-direct`, the owner's word, and the invite then holds one seat. The command prints the four settings and the line that tells a session to join; the invite's text is on one line of them alone, and nothing else it prints holds it:
 
 | Setting | What it is |
 | --- | --- |
@@ -156,7 +156,7 @@ The join then goes on as any join: the charter, the standing instructions and th
 politburo standing-invites --topology build
 ```
 
-lists each invite with the places it covers, its positions, its expiry or revocation, its last use, the invite it replaces and any reason it now refuses joins, never its text. `politburo revoke-invite <id> --topology build` revokes one: it admits no new session, and the sessions that joined by it stay until they leave. To end a session, give its position a new invite, as for any session.
+lists each invite with the places it covers, a role's seats, its positions, its expiry or revocation, its last use, the invite it replaces and any reason it now refuses joins, never its text. `politburo revoke-invite <id> --topology build` revokes one: it admits no new session, and the sessions that joined by it stay until they leave. To end a session, give its position a new invite, as for any session.
 
 ## The kit in another repository
 
