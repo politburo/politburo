@@ -1,12 +1,14 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
+  DEPLOYMENT_OPERATIONS,
   isPersonName,
   listedPeopleAnswer,
   PERSON_NAME_MAX_LENGTH,
   PERSON_WORKSPACES_MAX,
   REQUEST_BODY_MAX_BYTES,
   removalAnswer,
+  SESSION_LINK_HEADER,
   Secret,
   type TopologyName,
   topologyName,
@@ -112,6 +114,16 @@ function addedOf(answer: Answer): Added {
 afterEach(() => vi.restoreAllMocks());
 
 describe("add_person", () => {
+  it("refuses an invite in the name without storing it or spending the command id", async () => {
+    const invite = `pbsi_a.${"0".repeat(64)}`;
+    expect(await addPerson(`prefix ${invite}`, "invite-name")).toEqual({
+      status: 400,
+      body: { error: { code: "standing_invite_in_text", field: "name" } },
+    });
+    const short = invite.slice(0, -1);
+    expect(addedOf(await addPerson(short, "invite-name")).name).toBe(short);
+  });
+
   it("adds a person and answers a token that names them at their first generation", async () => {
     const added = addedOf(await addPerson("Ada", "add-ada"));
 
@@ -1097,6 +1109,14 @@ describe("usageOf", () => {
 });
 
 describe("who reaches the deployment's routes", () => {
+  it.each(DEPLOYMENT_OPERATIONS)("refuses a standing invite in the session link on %s", async (operation) => {
+    const given = request({ path: `/d/v1/${operation}`, authorization: AS_OWNER });
+    given.headers.set(SESSION_LINK_HEADER, `https://example.org/pbsi_a.${"a".repeat(64)}`);
+    const response = await worker.fetch(given, env);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: { code: "standing_invite_in_text", field: SESSION_LINK_HEADER } });
+  });
+
   it("answers a person's token as a path the Worker does not serve, and adds nobody", async () => {
     const guest = addedOf(await addPerson("Kim", "add-kim"));
     const asGuest = `Person ${guest.token}`;

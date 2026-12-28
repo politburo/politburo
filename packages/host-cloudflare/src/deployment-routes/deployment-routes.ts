@@ -2,6 +2,7 @@ import {
   type AddedPersonAnswer,
   type AllowanceAnswer,
   addPersonRequest,
+  holdsStandingInvite,
   isDeploymentOperation,
   type ListedPeopleAnswer,
   type ListedWorkspaceAnswer,
@@ -11,8 +12,10 @@ import {
   type RemovalAnswer,
   removePersonRequest,
   renewPersonRequest,
+  SESSION_LINK_HEADER,
   Secret,
   setAllowanceRequest,
+  standingInviteField,
   unreachable,
   type WorkspaceMaker,
   type WorkspaceRemoval,
@@ -113,6 +116,10 @@ export async function serveDeployment(given: {
   }
   const body = await readJson(request);
   if (body.kind === "refused") return body.response;
+  const field = holdsStandingInvite(request.headers.get(SESSION_LINK_HEADER) ?? "")
+    ? SESSION_LINK_HEADER
+    : standingInviteField(operation, body.value);
+  if (field !== undefined) return Response.json({ error: { code: "standing_invite_in_text", field } }, { status: 400 });
   const { DIRECTORY } = env;
   if (DIRECTORY === undefined) return refusal(409, "directory_missing", DIRECTORY_MISSING_NOTE);
   // Each question goes as identity's do: a reset is asked once more of a new

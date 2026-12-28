@@ -66,6 +66,131 @@ async function codeFor(commandId = "issue"): Promise<string> {
   return issuedEnrolmentCodeAnswer.parse(resultOf(await issue(ADA, { commandId }))).code;
 }
 
+describe("standing invites in request text", () => {
+  const invite = `pbsi_A_1-.${"aB09".repeat(16)}`;
+  const send = {
+    commandId: "send",
+    topology: "build",
+    to: { kind: "position", position: appliedLead },
+    kind: "direct",
+    body: "hello",
+  };
+
+  it.each(["body", "reference", "subject"])("refuses the whole shape anywhere in a message's %s", async (field) => {
+    await apply();
+    const before = await world.outcomeIds();
+    const answer = await world.post("send", { ...send, [field]: `https://example.org/x${invite}a/end` }, ADA);
+    expect(refusal(answer)).toEqual({ status: 400, error: { code: "standing_invite_in_text", field } });
+    expect(await world.outcomeIds()).toEqual(before);
+    expect(JSON.stringify(await world.everyValue())).not.toContain(invite);
+  });
+
+  it("allows the mark and a short code but refuses 64 hex digits, even after JSON decoding", async () => {
+    await apply();
+    const short = `pbsi_a.${"0".repeat(63)}`;
+    const body = `pbsi_ ${short} pbsi_.${"a".repeat(64)} pbsi__a.${"b".repeat(64)} pbsi_${"a".repeat(65)}.${"c".repeat(64)}`;
+    expect((await world.post("send", { ...send, body }, ADA)).status).toBe(200);
+    for (const id of ["a", "z".repeat(64)]) {
+      const text = JSON.stringify({ ...send, commandId: "another", body: `pbsi_${id}.${"0".repeat(64)}` }).replace(
+        "pbsi_",
+        "pbsi\\u005f",
+      );
+      expect(refusal(await world.post("send", {}, { ...ADA, text }))).toEqual({
+        status: 400,
+        error: { code: "standing_invite_in_text", field: "body" },
+      });
+    }
+  });
+
+  it.each(["apply_topology", "plan_topology"])(
+    "checks nested values and keys of %s without returning a path",
+    async (operation) => {
+      await apply();
+      for (const teams of [{ [invite]: {} }, { team: [{ name: invite }] }]) {
+        const body = {
+          topology: "build",
+          document: { ...DOCUMENT, teams },
+          ...(operation === "apply_topology" ? { commandId: "again", baseVersion: 1 } : {}),
+        };
+        expect(refusal(await world.post(operation, body, ADA))).toEqual({
+          status: 400,
+          error: { code: "standing_invite_in_text", field: "document" },
+        });
+      }
+      expect(await world.outcomeIds()).toHaveLength(1);
+      expect(JSON.stringify(await world.everyValue())).not.toContain(invite);
+    },
+  );
+
+  it.each(["bind_role", "unbind_role"])(
+    "refuses the person's text before %s can store a refusal",
+    async (operation) => {
+      await apply();
+      const body = { commandId: "binding", topology: "build", person: invite, role: "owner" };
+      expect(refusal(await world.post(operation, body, ADA))).toEqual({
+        status: 400,
+        error: { code: "standing_invite_in_text", field: "person" },
+      });
+      expect(await world.outcomeIds()).toHaveLength(1);
+    },
+  );
+
+  it("hides the workspace from a stranger even when the body or link holds an invite", async () => {
+    await apply();
+    world.host.identity.standing(BEA.person, { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "no" });
+    const hidden = { status: 404, error: { code: "route_unknown" } };
+    expect(refusal(await world.post("send", { ...send, body: invite }, BEA))).toEqual(hidden);
+    const headers = { "politburo-session-link": invite };
+    expect(refusal(await world.post("send", send, { ...BEA, headers }))).toEqual(hidden);
+  });
+
+  it("exempts only a string code on report-in", async () => {
+    await apply();
+    const refused = { status: 400, error: { code: "standing_invite_in_text", field: "code" } };
+    expect(refusal(await world.post("report_in", { commandId: "report", code: { text: invite } }))).toEqual(refused);
+    expect(refusal(await world.post("send", { ...send, code: invite }, ADA))).toEqual(refused);
+  });
+
+  it("never echoes an unknown field name in a refusal", async () => {
+    await apply();
+    for (const extra of [{ [invite]: "text" }, { expiresAt: invite }]) {
+      expect(refusal(await world.post("send", { ...send, ...extra }, ADA))).toEqual({
+        status: 400,
+        error: { code: "standing_invite_in_text", field: "request" },
+      });
+    }
+  });
+
+  it("leaves report-in's code to the credential check", async () => {
+    expect(refusal(await reportIn(invite)).error).toEqual({ code: "enrolment_code_invalid" });
+  });
+
+  it("refuses even malformed session links and keeps no invite on report-in, heartbeat or mailbox contact", async () => {
+    await apply();
+    const code = await codeFor();
+    const headers = { "politburo-session-link": `https://example.org/${invite}` };
+    const refused = { status: 400, error: { code: "standing_invite_in_text", field: "politburo-session-link" } };
+    expect(refusal(await world.post("report_in", { code, commandId: "report" }, { headers }))).toEqual(refused);
+    const { token, mailboxToken } = reportedInAnswer.parse(resultOf(await reportIn(code)));
+    for (const link of [invite, `https://example.org/${invite}`]) {
+      const options = { headers: { "politburo-session-link": link }, now: 120_000 };
+      expect(refusal(await world.post("heartbeat", {}, { ...options, authorization: `Bearer ${token}` }))).toEqual(
+        refused,
+      );
+      expect(
+        refusal(
+          await world.post(
+            "receive",
+            { after: 0, wait: 0 },
+            { ...options, authorization: `Bearer ${mailboxToken.text}` },
+          ),
+        ),
+      ).toEqual(refused);
+    }
+    expect(JSON.stringify(await world.everyValue())).not.toContain(invite);
+  });
+});
+
 describe("an owner applies a topology, issues a code, and a session reports in with it", () => {
   it("answers each with what the operation returns, the tokens as text", async () => {
     const applied = await apply();
@@ -622,6 +747,7 @@ describe("refusals", () => {
       | "request_body_too_deep"
       | "request_body_not_json"
       | "request_invalid"
+      | "standing_invite_in_text"
       | "caller_unidentified"
       | "caller_not_allowed"
       | "session_token_invalid"

@@ -7,7 +7,8 @@ import type { CallerName, CallerRule, DrainingSessionCall, PersonUnknownHere } f
 import type { JsonObject } from "../json/json.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
-import { type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
+import { SESSION_LINK_HEADER, type SessionLink, sessionLinkOf } from "../session-link/session-link.ts";
+import { holdsStandingInvite, standingInviteField } from "../standing-invite-text/standing-invite-text.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
 
 // One operation as an HTTP route: its caller worked out, its body read within
@@ -31,6 +32,7 @@ export type InputPath = readonly (string | number)[];
 
 /** What the route itself refuses, before the operation runs. */
 export type RouteRefusal =
+  | { readonly code: "standing_invite_in_text"; readonly field: string }
   /** The body holds more than {@link REQUEST_BODY_MAX_BYTES}. */
   | { readonly code: "request_body_too_large" }
   /** The body nests deeper than {@link REQUEST_DEPTH_MAX}. */
@@ -251,6 +253,11 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
       const unknownHere = caller.value.unknownHere === true;
       // A person unknown here learns nothing from how the body is wrong.
       if (!body.ok) return unknownHere ? err({ code: "route_unknown" }) : body;
+      const field = holdsStandingInvite(request.headers.get(SESSION_LINK_HEADER) ?? "")
+        ? SESSION_LINK_HEADER
+        : standingInviteField(operation, body.value);
+      if (field !== undefined)
+        return unknownHere ? err({ code: "route_unknown" }) : err({ code: "standing_invite_in_text", field });
       const input = definition.input.safeParse(body.value);
       if (!input.success)
         return unknownHere

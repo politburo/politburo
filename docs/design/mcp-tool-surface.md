@@ -104,6 +104,7 @@ The caller's mailbox is always the caller's own: no request names a mailbox. The
 - **The body is read up to 1 MiB and no further.** The bound is checked on the bytes read, never on a `Content-Length` the caller sets: at the first byte past it the stream is cancelled and the call is `request_body_too_large`. A body of exactly 1 MiB is read.
 - **Then decoded as UTF-8 and its depth scanned,** before it is parsed: arrays and objects may nest 64 deep, the top one counting as 1, since parsing and schemas recurse as deep as their input. A deeper body is `request_body_too_deep`, answered 413. The scan reads the text once and recurses into nothing.
 - **Text that is not UTF-8 or not JSON,** an empty body included, is `request_body_not_json`.
+- **A standing invite in decoded JSON keys or values or in the `politburo-session-link` header** gives `standing_invite_in_text`, 400 (#488). The answer names the outer `field` or header, using `request` for an unknown key. Only a string in the `code` field of `report_in` is exempt.
 - **An input the route's schema refuses is `request_invalid`, with `path`:** the keys and indexes to the first fault, an unknown key named in it. Every id is parsed by its constructor, a command id the client gives included, so it has the id syntax and at most 64 characters.
 
 **Who is calling.** Worked out once per request by the route's caller rule, the only code that reads a request's credentials.

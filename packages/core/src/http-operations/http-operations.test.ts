@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { personAuthorization } from "../../test-support/fake-identity.ts";
 import {
   type Answer,
@@ -75,6 +76,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "deliveryId",
   "duration",
   "enrolmentCodeId",
+  "holdsStandingInvite",
   "idConstructor",
   "instant",
   "isMessageReference",
@@ -97,6 +99,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   // caller's route reaches (#462 part 4, #470 part 3).
   "previewWorkspaceRemoval",
   "removeFromWorkspace",
+  "standingInviteField",
   "takeOver",
   "takeOversNeeded",
   // `Result` and exhaustiveness helpers.
@@ -263,6 +266,28 @@ describe("every route in the table", () => {
         ? { status: 401, error: { code: "enrolment_code_invalid" } }
         : { status: 401, error: { code: "session_token_invalid" } },
     );
+  });
+
+  it("names every field of the workspace and deployment request schemas in invite refusals", () => {
+    const invite = `pbsi_a.${"a".repeat(64)}`;
+    const fields = new Set<string>();
+    for (const [name, schema] of Object.entries(core)) {
+      if (!name.endsWith("Request") || !(schema instanceof z.ZodType)) continue;
+      const input = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" });
+      for (const field of Object.keys(input.properties ?? {})) fields.add(field);
+    }
+    expect(fields).toContain("delivery");
+    expect(fields).toContain("workspaces");
+    for (const field of fields) expect(core.standingInviteField("send", { [field]: invite }), field).toBe(field);
+  });
+
+  it.each(routes)("refuses a standing invite in the session link on %s", async (name, route) => {
+    const headers = { [core.SESSION_LINK_HEADER]: `https://example.org/pbsi_a.${"a".repeat(64)}` };
+    const answer = await storingNothing(() => world.post(name, {}, { ...credential[route.caller], headers }));
+    expect(refusal(answer)).toEqual({
+      status: 400,
+      error: { code: "standing_invite_in_text", field: core.SESSION_LINK_HEADER },
+    });
   });
 
   it.each(routes)("refuses %s with a body that is not its input, saying where", async (name, route) => {
