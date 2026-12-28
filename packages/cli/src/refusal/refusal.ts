@@ -268,7 +268,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   standing_invite_list_not_owner:
     "Only an owner of the topology lists its standing invites: check the topology named, or ask one of its owners.",
   standing_invite_replacement_not_built:
-    "The server stored this refusal before it could replace an invite (issue #493), and gives it again for the same command: run the command again, under a new command id, for the server to decide it now.",
+    "This server cannot replace a standing invite yet (issue #493), or it stored this refusal before it could. On a server that cannot, which refuses every run the same way, a newer server replaces it; until then an enrolment code from politburo issue-code <position> takes one position's seat. On one that stored it, run the command again with --replaces under a new command id, for the server to decide it now.",
   standing_invite_already_replaced:
     "The standing invite named with --replaces was replaced already, and only the newest invite of a chain can be replaced: name the invite that replaced it with --replaces instead.",
   standing_invite_replacement_elsewhere:
@@ -286,7 +286,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   standing_invite_already_revoked:
     "The standing invite was revoked already, by this run's earlier one whose answer was lost or by another owner: it admits no new session.",
   standing_invite_expired:
-    "The standing invite has expired: ask an owner of the topology for a new one, which keeps the seats sessions that joined by the expired one hold when the owner issues it with --replaces and the expired invite's id.",
+    "The standing invite has expired: ask an owner of the topology for a new one, which keeps the seats sessions that joined by the expired one hold when the owner issues it with --replaces and the expired invite's id. For one position's seat, an enrolment code the owner gives with politburo issue-code <position> takes it.",
   standing_invite_issuer_gone:
     "The person who issued the standing invite no longer owns the topology, or can no longer sign in: ask an owner of the topology for a new one.",
   standing_invite_already_joined:

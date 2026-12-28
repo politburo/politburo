@@ -588,10 +588,55 @@ describe("revoke-invite", () => {
       { commandId: "cli-3", topology: "build", invite: id },
     ]);
     expect(ran.stdout).toBe(
-      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. An invite for the same places issued with \`politburo issue-code --standing --replaces ${id} --topology build\` keeps their seats; one issued without --replaces cannot take them.\n`,
+      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. \`politburo issue-code --standing <position> --replaces ${id} --topology build\`, with --team <team> --role <role> --seats <n> in place of the position for an invite to a role, issues one for the same places that keeps their seats; one issued without --replaces cannot take them, and an enrolment code from \`politburo issue-code <position> --topology build\` takes one position's seat.\n`,
     );
     expect(again.exit).toBe(EXIT.refused);
     expect(again.stderr).toContain("standing_invite_already_revoked");
+  });
+
+  it("prints commands that run as given once their places are filled in: a replacement of the revoked invite and an enrolment code", async () => {
+    await applied();
+    const id = issuedId(await cli(["issue-code", "--standing", "payments/worker-1"]));
+    const role = issuedId(
+      await cli(["issue-code", "--standing", "--team", "payments", "--role", "worker", "--seats", "1"]),
+    );
+    const revoked = await cli(["revoke-invite", id]);
+    const roleRevoked = await cli(["revoke-invite", role]);
+    const commands = (text: string): readonly (readonly string[])[] =>
+      [...text.matchAll(/`politburo ([^`]+)`/g)].map(([, line = ""]) => line.split(" "));
+    const fill = (argv: readonly string[], places: readonly string[]): readonly string[] =>
+      argv.flatMap((each) => (each === "<position>" ? places : [each]));
+
+    const [replacement = [], code = []] = commands(revoked.stdout);
+    const [roleReplacement = []] = commands(roleRevoked.stdout);
+    const ranReplacement = await cli(fill(replacement, ["payments/worker-1"]));
+    const ranRole = await cli(fill(roleReplacement, ["--team", "payments", "--role", "worker", "--seats", "1"]));
+    const ranCode = await cli(fill(code, ["payments/worker-1"]));
+
+    expect(commands(revoked.stdout)).toHaveLength(2);
+    expect(roleRevoked.stdout).toContain("--team <team> --role <role> --seats <n> in place of the position");
+    expect(
+      [ranReplacement, ranRole, ranCode].map((each) => [each.exit, each.stderr.includes("usage")]),
+      ranReplacement.stderr + ranRole.stderr + ranCode.stderr,
+    ).toEqual([
+      [EXIT.ok, false],
+      [EXIT.ok, false],
+      [EXIT.ok, false],
+    ]);
+    expect(issueBodies().slice(2)).toEqual([
+      {
+        commandId: "cli-5",
+        topology: "build",
+        covers: { kind: "position", position: "payments/worker-1" },
+        replaces: id,
+      },
+      {
+        commandId: "cli-6",
+        topology: "build",
+        covers: { kind: "role", team: "payments", role: "worker", seats: 1 },
+        replaces: role,
+      },
+    ]);
   });
 
   it("refuses an invite's text in place of its id, without repeating it, before any call", async () => {
