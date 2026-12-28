@@ -121,9 +121,13 @@ describe("the release suite's older-sessions check", () => {
 
   it("fails when a CLI's listener names another delivery", async () => {
     const { outcome, out } = await older(
-      sourceClis((version, args) =>
+      sourceClis((version, args, run) =>
         version === "0.4.1" && args[0] === "listen"
-          ? async () => ({ code: 0, out: "00000000-0000-4000-8000-000000000000 m 1\n" })
+          ? async (given, options) => {
+              // It listens, so it asks and is woken, and then names a delivery of its own.
+              await run(given, options);
+              return { code: 0, out: "00000000-0000-4000-8000-000000000000 m 1\n" };
+            }
           : undefined,
       ),
     );
@@ -147,6 +151,26 @@ describe("the release suite's older-sessions check", () => {
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("CLI 0.4.1's listener is woken by the send and names the delivery");
     expect(failedAt(out)).toContain("the send did not wake it");
+  }, 60_000);
+
+  it("fails before the send when a CLI's listener never asks the server for mail (#514)", async () => {
+    // As a listener does that starts late and so is never woken: it reads its
+    // mail under the session token, which is no ask, after the send would have
+    // come, and finds it waiting.
+    const { outcome, out } = await older(
+      sourceClis((version, args, run) =>
+        version === "0.12.0" && args[0] === "listen"
+          ? async (_given, options) => {
+              await new Promise((resolve) => setTimeout(resolve, 3_500));
+              return run(["inbox"], options);
+            }
+          : undefined,
+      ),
+    );
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("CLI 0.12.0's listener asks the server for mail");
+    expect(failedAt(out)).toContain("the server had no ask for mail from the listener");
+    expect(out).not.toContain("The lead sends to the session on CLI 0.12.0");
   }, 60_000);
 
   it("prints a failed join's output with its code and invite redacted", async () => {

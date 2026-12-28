@@ -61,24 +61,18 @@ const LISTEN_WAIT_MS = 30_000;
  * the suite meets, three seconds in the tests, tells a wake from no wake.
  */
 const WAKE_BOUND_MS = 1_000;
-/**
- * How long a CLI's listener is given to start and take its hold before the
- * lead sends to it. Without it the CLI finds the mail already waiting, and a
- * send that wakes nobody passes. Well under the shortest hold the suite meets,
- * five seconds in the tests, so a listener the send did not wake is answered
- * by the hold's end, past {@link WAKE_BOUND_MS}.
- */
-const CLI_LISTEN_SETTLE_MS = 3_000;
 /** How many messages the update check leaves unread across the update. */
 const UPDATE_UNREAD = 3;
 /**
  * How long a listener may take to make its first ask for mail, as the
- * server records it, before the update check takes it as one that never
- * started waiting (#515): an update under a listener not yet asking would
- * pass without testing that a listener keeps waiting across it.
+ * server records it, CLI 0.4.1's start under Node included, before a check
+ * takes it as one that never started waiting. A send to a listener that has
+ * not asked is found waiting by its first ask, so a wake check would pass
+ * with no wake (#514), and an update under a listener not yet asking would
+ * pass without testing that a listener keeps waiting across it (#515).
  */
 const LISTEN_ASK_BOUND_MS = 10_000;
-/** How often the owner's list is read while the update check waits for its listener's ask. */
+/** How often the owner's list is read while a check waits for its listener's ask. */
 const LISTEN_ASK_POLL_MS = 250;
 /**
  * The longest the CLI's listener waits between asks after a failure, as
@@ -777,6 +771,8 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
     const listening = new AbortController();
     try {
       const waiting = listen(t, worker, { after: worker.next, signal: listening.signal });
+      await t.step("The worker's listener asks the server for mail", () => askedForMail(t, as, worker.position));
+      // The ask is recorded before the receive looks for mail: a send in between would be found, not woken for.
       await t.pause();
       const body = `Release suite ${t.topology}: to the worker.`;
       const { delivery, sentAt } = await t.step("The lead sends to the worker while the worker listens", async () => ({
@@ -1257,7 +1253,9 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
         (error: unknown) => ({ code: -1, out: reasonOf(error), at: performance.now() }),
       );
       try {
-        await t.sleep(CLI_LISTEN_SETTLE_MS);
+        await t.step(`CLI ${version}'s listener asks the server for mail`, () => askedForMail(t, as, position));
+        // The ask is recorded before the receive looks for mail: a send in between would be found, not woken for.
+        await t.pause();
         const body = `Release suite ${t.topology}: to CLI ${version}.`;
         const { delivery, sentAt } = await t.step(
           `The lead sends to the session on CLI ${version} while its listener waits`,
