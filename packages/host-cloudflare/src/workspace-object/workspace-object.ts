@@ -120,9 +120,11 @@ export class WorkspaceObject extends DurableObject {
    * Where the deployment has a directory, a workspace is there once a
    * topology was applied in it, read from its own storage without writing
    * and without the directory (#420 part 3c): before that, every request but
-   * the owner's apply is answered 404 `route_unknown`, the owner's other
-   * routes included, and makes no table, so no caller learns of a workspace
-   * that holds nothing, and no person token reaches the directory for it.
+   * an apply is answered 404 `route_unknown`, the owner's other routes
+   * included, and makes no table, so no caller learns of a workspace that
+   * holds nothing. An apply there is the owner's, or a person's whose claim
+   * of the name the directory took (#470 part 5); a person's apply asks the
+   * directory for the claim first, and one it refuses makes no table.
    * Where it has none, a workspace never opened is opened by the owner's
    * first request of any route, as before there was a directory.
    *
@@ -139,6 +141,9 @@ export class WorkspaceObject extends DurableObject {
    * opened.
    */
   override async fetch(given: Request): Promise<Response> {
+    // Kept outside the try, so a directory that fails once the name is
+    // claimed still has the claim released where nothing was applied.
+    let claimed: { readonly workspace: WorkspaceId; readonly claimId: string } | undefined;
     try {
       const { request, mayHold } = heldRequestOf(given);
       const workspace = this.#workspace();
@@ -149,6 +154,7 @@ export class WorkspaceObject extends DurableObject {
       if (found === "unknown_here") return routeUnknown();
       const claim = found === "claim" ? await this.#claim(request, workspace) : undefined;
       if (claim instanceof Response) return claim;
+      if (claim?.kind === "claimed") claimed = { workspace, claimId: claim.claimId };
       const topology = found === "claim" ? "none" : found;
       const host = this.#hostFor(workspace, topology);
       await openWorkspace(this.storage, { at: callContext().now });
@@ -160,6 +166,10 @@ export class WorkspaceObject extends DurableObject {
         mayHold,
         signal: request.signal,
       });
+      if (route === "apply_topology" && found === "applied" && (await this.#answeredUnknown(response))) {
+        const makes = await this.#deploymentIdentity(workspace, "applied").makesWorkspaces(request);
+        if (makes === "yes") return claimRefused("name_taken");
+      }
       if (route === "apply_topology" && response.status === 200) {
         await this.#markOpened(workspace, firstApplyOf(found, claim));
         if (claim !== undefined) await this.#closeIfRemoved(workspace, claim);
@@ -168,6 +178,9 @@ export class WorkspaceObject extends DurableObject {
       }
       return response;
     } catch (error) {
+      if (claimed !== undefined && !(await topologyApplied(this.storage))) {
+        await this.#releaseClaim(claimed.workspace, claimed.claimId);
+      }
       if (!(error instanceof DirectoryUnavailable)) {
         logFault("the workspace object", error);
         return faultResponse();
@@ -398,6 +411,13 @@ export class WorkspaceObject extends DurableObject {
     }
   }
 
+  // Whether the core answered `route_unknown`, read from a copy so the
+  // answer itself is still whole to send.
+  async #answeredUnknown(response: Response): Promise<boolean> {
+    if (response.status !== 404) return false;
+    return (await response.clone().text()).includes('"code":"route_unknown"');
+  }
+
   // Releases a claim once the core answered its apply with anything but
   // 200, so a refused apply does not count against its maker for the ten
   // minutes a claim holds. One the directory cannot take now is logged,
@@ -461,7 +481,7 @@ export class WorkspaceObject extends DurableObject {
       }
       logNotice({
         where: "the workspace object",
-        what: `the deployment's directory could not say whether the person who made workspace ${workspace} was removed during its first apply`,
+        what: `the deployment's directory could not say whether the person who made workspace ${workspace} was removed during its first apply; run person remove again for them if they were removed`,
         error,
         ending: "plain",
       });

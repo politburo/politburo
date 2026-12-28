@@ -566,6 +566,17 @@ describe("a person's claim of a workspace's name (#470 part 5)", () => {
     expect(await stub.workspace("cy")).toEqual({ maker: person.id, opened: true });
   });
 
+  it("keeps the maker of a row opened already when it is marked opened again by another first apply", async () => {
+    const stub = newDirectory();
+    const person = await stub.addPerson({ name: "Ez", workspaces: 1 });
+    await stub.noteOpened("ez", { by: "person", person: person.id });
+
+    await stub.noteOpened("ez", { by: "owner" });
+    await stub.noteOpened("ez", { by: "person", person: "p-00000000-0000-4000-8000-00000000000f" });
+
+    expect(await stub.workspace("ez")).toEqual({ maker: person.id, opened: true });
+  });
+
   it("goes on in a name the person opened, though a lowered number is reached by their others", async () => {
     const stub = newDirectory();
     const person = await stub.addPerson({ name: "Di", workspaces: 1 });

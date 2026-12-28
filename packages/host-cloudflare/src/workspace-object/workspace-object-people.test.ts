@@ -421,6 +421,34 @@ describe("a person token through the Worker", () => {
     expect(await directory().workspace(workspace)).toEqual({ maker: other.id, opened: true });
   });
 
+  it("answers a person allowed workspaces, with no role there, that the name of a live workspace is taken, and a person allowed none as before (#470 part 5)", async () => {
+    const workspace = "people-live-name";
+    await openedBy(workspace);
+    const allowed = await directory().addPerson({ name: "Tam", workspaces: 3 });
+    const none = await directory().addPerson({ name: "Noa", workspaces: 0 });
+    const body = (commandId: string) => ({
+      commandId,
+      topology: "tam",
+      baseVersion: 0,
+      document: { ...TEAM, topology: "tam" },
+    });
+
+    const taken = await answer(
+      `/w/${workspace}/v1/apply_topology`,
+      `Person ${await tokenFor(allowed.id, 1)}`,
+      body("tam-1"),
+    );
+    const unknown = await answer(
+      `/w/${workspace}/v1/apply_topology`,
+      `Person ${await tokenFor(none.id, 1)}`,
+      body("noa-1"),
+    );
+
+    expect(taken).toEqual({ status: 409, body: { error: { code: "workspace_name_taken" } } });
+    expect(unknown).toEqual(ROUTE_UNKNOWN);
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
+  });
+
   it("notes the owner's first apply as the owner's where a person's claim of the name came after the owner's standing was read (#470 part 5)", async () => {
     const workspace = "people-owner-over-claim";
     const holder = await directory().addPerson({ name: "Cleo", workspaces: 1 });
@@ -468,6 +496,59 @@ describe("a person token through the Worker", () => {
       instance.storage.transaction((tx) => tx.query("SELECT payload FROM events WHERE type = 'WorkspaceClosed'", [])),
     );
     expect(closed).toEqual([{ payload: JSON.stringify({ closedBy: { kind: "control_plane" } }) }]);
+  });
+
+  it("does not note a person's first apply with the owner's rules, since their claim wrote the row (#470 part 5)", async () => {
+    const workspace = "people-no-owner-note";
+    const person = await directory().addPerson({ name: "Nel", workspaces: 1 });
+    const notes: NotedTopology[] = [];
+    await giveDirectory(workspace, (id) => directory().person(id), {
+      noteWorkspace: (name, topology) => {
+        notes.push(topology);
+        return directory().noteWorkspace(name, topology);
+      },
+    });
+
+    const applied = await answer(`/w/${workspace}/v1/apply_topology`, `Person ${await tokenFor(person.id, 1)}`, {
+      commandId: "nel-apply",
+      topology: "nel",
+      baseVersion: 0,
+      document: { ...TEAM, topology: "nel" },
+    });
+
+    expect(applied.status).toBe(200);
+    expect(notes).toEqual([]);
+    expect(await directory().workspace(workspace)).toEqual({ maker: person.id, opened: true });
+  });
+
+  it("releases a person's claim where the directory fails after it and nothing was applied, so the name does not count (#470 part 5)", async () => {
+    const workspace = "people-claim-then-down";
+    const person = await directory().addPerson({ name: "Ola", workspaces: 1 });
+    const failing = () =>
+      Promise.reject(
+        Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true }),
+      );
+    await giveDirectory(workspace, (id) => directory().person(id), { workspace: failing });
+    vi.spyOn(console, "info").mockImplementation(() => {});
+
+    const down = await answer(`/w/${workspace}/v1/apply_topology`, `Person ${await tokenFor(person.id, 1)}`, {
+      commandId: "ola-apply",
+      topology: "ola",
+      baseVersion: 0,
+      document: { ...TEAM, topology: "ola" },
+    });
+
+    expect(down).toEqual({ status: 503, body: { error: { code: "host_unavailable" } } });
+    // Released, the claim no longer holds the one place they are allowed.
+    expect(
+      await directory().claimWorkspace({
+        name: "people-claim-elsewhere",
+        person: person.id,
+        claimId: "elsewhere",
+        topology: "none",
+        now: Date.now(),
+      }),
+    ).toEqual({ kind: "claimed" });
   });
 
   it("answers a person's apply where nothing is applied 503 host_unavailable while the directory cannot answer, writing nothing (#470 part 5)", async () => {

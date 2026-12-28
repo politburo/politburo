@@ -254,7 +254,7 @@ describe("person add", () => {
         "  POLITBURO_WORKSPACE=acme",
         "  POLITBURO_OWNER_TOKEN=<the token above>",
         "",
-        "Until an owner of a topology binds a role to their id, they can do nothing there, and every call of theirs is answered as if the workspace were not there:",
+        "Until an owner of a topology binds a role to their id, they can do nothing in a workspace another made, and every call of theirs there is answered as if the workspace were not there; where they are allowed workspaces of their own, they may still make one, by applying a topology in a name no one has opened. A role is bound so:",
         `  politburo bind-role --workspace acme --person ${made?.person} --topology <topology>`,
         "",
         "Politburo's page for a guest, docs/guest.md in its repository, says what you can see of their work. Pass it on with the token.",
@@ -1498,7 +1498,7 @@ describe("a person's allowance (#470 parts 4 and 5)", () => {
     expect(ran.stderr).toContain("from before person allow");
   });
 
-  it("lists each person's allowance with how many workspaces they made", async () => {
+  it("lists each person's allowance with how many workspaces they made, counting only those open", async () => {
     interceptions.push((seen) =>
       seen.path === "/d/v1/list_people"
         ? answer(200, {
@@ -1513,7 +1513,11 @@ describe("a person's allowance (#470 parts 4 and 5)", () => {
                   raisesLimits: "no",
                 },
               ],
-              workspaces: [{ workspace: "bea-work", maker: BEA, opened: true }],
+              // A name whose first apply has not landed yet, which is no workspace made.
+              workspaces: [
+                { workspace: "bea-try", maker: BEA, opened: false },
+                { workspace: "bea-work", maker: BEA, opened: true },
+              ],
             },
           })
         : undefined,
@@ -1528,6 +1532,7 @@ describe("a person's allowance (#470 parts 4 and 5)", () => {
         ALLOWANCE_MEANING,
         "",
         "Workspaces others made:",
+        `  bea-try made by ${BEA}, not open: did not answer`,
         `  bea-work made by ${BEA}, open: did not answer`,
         "",
       ].join("\n"),

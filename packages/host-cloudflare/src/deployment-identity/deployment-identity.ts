@@ -224,7 +224,10 @@ export class DeploymentIdentity implements Identity {
     const found = await this.#heldPerson(request);
     if (found === undefined) return NOBODY;
     const { subject, held } = found;
-    await this.#note(route, "person");
+    // Where nothing is applied the only route here is a person's first
+    // apply, whose claim wrote the row already: the owner's note would only
+    // write it again with the owner's rules (#470 part 5).
+    if (this.#topology !== "none") await this.#note(route, "person");
     if (route === undefined || !BOUNDED_ROUTES.has(route)) {
       return { kind: "person", id: subject.person, standing: PERSON_STANDING };
     }
@@ -268,6 +271,20 @@ export class DeploymentIdentity implements Identity {
       }),
     );
     return { ...answer, person };
+  }
+
+  /**
+   * Whether the request's token names a person the directory holds, not
+   * removed, at the token's generation, who is allowed to make workspaces
+   * (#470 part 5): the workspace's object then answers their apply in a name
+   * a workspace is opened under as taken, where the core would answer it as
+   * unknown, since such a person is choosing a name and is owed the word
+   * that it is someone else's. Anyone else is answered as before. It asks
+   * the directory as every question does.
+   */
+  async makesWorkspaces(request: Request): Promise<"yes" | "no"> {
+    const found = await this.#heldPerson(request);
+    return found !== undefined && found.held.workspaces > 0 ? "yes" : "no";
   }
 
   // The person a request's token names, where it is a person token signed

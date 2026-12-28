@@ -543,7 +543,7 @@ function handOver(given: {
     `  POLITBURO_WORKSPACE=${workspace}`,
     "  POLITBURO_OWNER_TOKEN=<the token above>",
     "",
-    "Until an owner of a topology binds a role to their id, they can do nothing there, and every call of theirs is answered as if the workspace were not there:",
+    "Until an owner of a topology binds a role to their id, they can do nothing in a workspace another made, and every call of theirs there is answered as if the workspace were not there; where they are allowed workspaces of their own, they may still make one, by applying a topology in a name no one has opened. A role is bound so:",
     `  ${cli} bind-role ${where} --person ${person.person} --topology <topology>`,
     "",
     "Politburo's page for a guest, docs/guest.md in its repository, says what you can see of their work. Pass it on with the token.",
@@ -595,7 +595,10 @@ async function listPeople(io: PrintingIo, args: readonly string[]): Promise<Exit
 }
 
 function listed(answer: ListedPeopleAnswer): string {
-  const made = (person: string): number => answer.workspaces.filter((workspace) => workspace.maker === person).length;
+  // Only a workspace open counts as made: a name not open is a first apply
+  // still running, or one whose opened mark the next apply there writes.
+  const made = (person: string): number =>
+    answer.workspaces.filter((workspace) => workspace.maker === person && workspace.opened).length;
   const people =
     answer.people.length === 0
       ? ["No one but you has been added."]

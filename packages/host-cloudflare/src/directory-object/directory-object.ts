@@ -266,6 +266,9 @@ export class DirectoryObject extends DurableObject {
    * before part 3c of #420, which noted the name alone, while a deploy
    * settles: it says nothing of whether a topology is applied, so the note
    * leaves the mark as it is and the next note from a newer object fills it.
+   * Its arguments stay positional, past the bound of two, since a workspace
+   * object from before `now` was added calls it so while a deploy settles,
+   * and an object in their place would read as a name that is not one.
    */
   async noteWorkspace(name: string, topology?: NotedTopology, now?: number): Promise<void> {
     checkWorkspaceName(name);
@@ -286,7 +289,7 @@ export class DirectoryObject extends DurableObject {
           return;
         }
         checkTime(now);
-        await this.#open((tx) => this.#noteNone(tx, name, now));
+        await this.#open((tx) => this.#noteNone(tx, { name, now }));
         return;
       default:
         // Over RPC a caller may send any value the types would refuse, which throws here.
@@ -378,11 +381,10 @@ export class DirectoryObject extends DurableObject {
       const [row] = await tx.query("SELECT maker, opened, claimed_at, released FROM workspaces WHERE name = ?", [name]);
       const noted = row === undefined ? undefined : workspaceOf(row);
       if (noted?.maker === person && noted.opened) return { kind: "go_on" };
-      const counted = await countOf(
-        tx,
-        "SELECT count(*) AS n FROM workspaces WHERE maker = ? AND name <> ? AND (opened = 1 OR (released = 0 AND claimed_at > ?))",
-        [person, name, now - CLAIM_HOLDS_MS],
-      );
+      const counted = await countOf(tx, {
+        sql: "SELECT count(*) AS n FROM workspaces WHERE maker = ? AND name <> ? AND (opened = 1 OR (released = 0 AND claimed_at > ?))",
+        params: [person, name, now - CLAIM_HOLDS_MS],
+      });
       if (counted >= allowed.workspaces) return { kind: "refused", code: "allowance_reached" };
       if (row !== undefined && noted !== undefined && noted.maker !== person && (noted.opened || !lapsed(row, now))) {
         return { kind: "refused", code: "name_taken" };
@@ -638,8 +640,8 @@ export class DirectoryObject extends DurableObject {
   /**
    * The workspaces the directory noted whose maker is someone other than
    * the deployment's owner, by name: those `person list` shows, since the
-   * owner's own are no one else's cost. Until people may make workspaces
-   * there are none.
+   * owner's own are no one else's cost: those a person's first apply made,
+   * and names a first apply of theirs claimed that are not opened.
    */
   async othersWorkspaces(): Promise<readonly ListedWorkspace[]> {
     return this.#open(async (tx) => {
@@ -661,7 +663,8 @@ export class DirectoryObject extends DurableObject {
   // takes over a row not opened whose time has lapsed, another person's
   // included, so it reads as the owner's; a row opened, or another person's claim still
   // held, it leaves as it is.
-  async #noteNone(tx: StorageTransaction, name: string, now: number): Promise<void> {
+  async #noteNone(tx: StorageTransaction, given: { readonly name: string; readonly now: number }): Promise<void> {
+    const { name, now } = given;
     const [row] = await tx.query("SELECT maker, opened, claimed_at, released FROM workspaces WHERE name = ?", [name]);
     if (row === undefined) {
       await tx.exec("INSERT INTO workspaces (name, claimed_at) VALUES (?, ?)", [name, now]);
@@ -793,8 +796,11 @@ function lapsed(row: StorageRow, now: number): boolean {
   return claimed_at <= now - CLAIM_HOLDS_MS;
 }
 
-async function countOf(tx: StorageTransaction, sql: string, params: readonly SqlValue[]): Promise<number> {
-  const [row] = await tx.query(sql, params);
+async function countOf(
+  tx: StorageTransaction,
+  given: { readonly sql: string; readonly params: readonly SqlValue[] },
+): Promise<number> {
+  const [row] = await tx.query(given.sql, given.params);
   const n = row?.n;
   if (typeof n !== "number") throw new Error("A count in the directory read as no number");
   return n;

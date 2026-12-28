@@ -1,7 +1,7 @@
 import { type Caller, type OperationName, Secret } from "@politburo/core";
 import { describeIdentityContract } from "@politburo/core/contract/identity";
 import { describe, expect, it } from "vitest";
-import type { DirectoryPerson, DirectoryWorkspace } from "../directory-object/directory-object.ts";
+import type { DirectoryPerson, DirectoryWorkspace, NotedTopology } from "../directory-object/directory-object.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { DeploymentIdentity, DirectoryUnavailable, type PeopleDirectory } from "./deployment-identity.ts";
@@ -112,15 +112,16 @@ function identityMaking(make: () => PeopleDirectory, told: unknown[]): Deploymen
 const DOWN = failingWith(stubError("Durable Object reset because its code was updated.", { retryable: true }));
 
 // No default for the secret: a default applies to an explicit `undefined` too.
-function identityWith(directory: PeopleDirectory | undefined): DeploymentIdentity {
-  return identityOf({ directory, deploymentSecret: SECRET });
+function identityWith(directory: PeopleDirectory | undefined, topology: NotedTopology = "none"): DeploymentIdentity {
+  return identityOf({ directory, deploymentSecret: SECRET, topology });
 }
 
 function identityOf(given: {
   readonly directory: PeopleDirectory | undefined;
   readonly deploymentSecret: Secret<string> | undefined;
+  readonly topology?: NotedTopology;
 }): DeploymentIdentity {
-  const { directory, deploymentSecret } = given;
+  const { directory, deploymentSecret, topology = "none" } = given;
   return new DeploymentIdentity({
     owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
     ownerPersonId: "owner",
@@ -130,7 +131,7 @@ function identityOf(given: {
     noteMissed: () => undefined,
     standingUnknown: () => undefined,
     workspace: WORKSPACE,
-    topology: "none",
+    topology,
   });
 }
 
@@ -691,7 +692,16 @@ function noteFailingWith(answering: PeopleDirectory, error: Error): PeopleDirect
 // and each unknown standing an owner's plan or apply went on with.
 type Told = { readonly again: unknown[]; readonly missed: unknown[]; readonly unknown: unknown[] };
 
-function identityTelling(directory: () => PeopleDirectory, told: Told) {
+function identityTelling(directory: () => PeopleDirectory, told: Told): DeploymentIdentity {
+  return tellingIn({ directory, told, topology: "none" });
+}
+
+function tellingIn(given: {
+  readonly directory: () => PeopleDirectory;
+  readonly told: Told;
+  readonly topology: NotedTopology;
+}): DeploymentIdentity {
+  const { directory, told, topology } = given;
   return new DeploymentIdentity({
     owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
     ownerPersonId: "owner",
@@ -701,7 +711,7 @@ function identityTelling(directory: () => PeopleDirectory, told: Told) {
     noteMissed: (error) => told.missed.push(error),
     standingUnknown: (error) => told.unknown.push(error),
     workspace: WORKSPACE,
-    topology: "none",
+    topology,
   });
 }
 
@@ -709,16 +719,24 @@ describe("the note of each workspace, written by identity before the core (#420 
   const people = { [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } };
   const unsigned = `Person ${aliceToken.slice(0, -1)}${aliceToken.endsWith("A") ? "B" : "A"}`;
 
+  // A person's note is the one where a topology is applied: where none is,
+  // their first apply's claim wrote the row (#470 part 5).
   it("notes the workspace for the owner and for a person the directory holds on the noted routes alone", async () => {
     for (const route of ROUTES) {
       const directory = directoryOf(people);
-      const identity = identityWith(directory);
+      const identity = identityWith(directory, "applied");
 
       expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
       expect(await identity.identify(requestWith(`Person ${aliceToken}`, route))).toMatchObject({ id: ALICE });
 
       const noted = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) === "asks_and_notes";
       expect({ route, noted: directory.noted }).toEqual({ route, noted: noted ? [WORKSPACE, WORKSPACE] : [] });
+
+      const none = directoryOf(people);
+      expect(await identityWith(none).identify(requestWith(`Person ${aliceToken}`, route))).toMatchObject({
+        id: ALICE,
+      });
+      expect({ route, noted: none.noted }).toEqual({ route, noted: [] });
     }
   });
 
@@ -793,6 +811,11 @@ describe("the note of each workspace, written by identity before the core (#420 
     const down = stubError("Durable Object reset because its code was updated.", { retryable: true });
     const told: Told = { again: [], missed: [], unknown: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), down), told);
+    const applied = tellingIn({
+      directory: () => noteFailingWith(directoryOf(people), down),
+      told,
+      topology: "applied",
+    });
 
     for (const route of ["bind_role", "unbind_role"]) {
       await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).rejects.toBeInstanceOf(
@@ -800,7 +823,7 @@ describe("the note of each workspace, written by identity before the core (#420 
       );
     }
     for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
-      await expect(identity.identify(requestWith(`Person ${aliceToken}`, route))).rejects.toBeInstanceOf(
+      await expect(applied.identify(requestWith(`Person ${aliceToken}`, route))).rejects.toBeInstanceOf(
         DirectoryUnavailable,
       );
     }

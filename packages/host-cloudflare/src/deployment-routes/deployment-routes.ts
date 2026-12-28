@@ -85,9 +85,9 @@ export const USAGE_WAIT_MS = 5_000;
  * allowance as it is now and changes nothing, so a late retry undoes no
  * later change. Its refusals are `renew_person`'s. `add_person` takes the
  * same two, kept with its command id, and a retry sent with another
- * allowance is 409 `command_id_reused`. Neither lets a person make a
- * workspace yet: a name no topology was applied in still answers every
- * caller but the owner `route_unknown`, until the claim of part 5.
+ * allowance is 409 `command_id_reused`. The allowance is what a person's
+ * first apply in a name no topology was applied in is judged by, through
+ * the directory's claim of the name (#470 part 5).
  */
 export async function serveDeployment(given: {
   readonly request: Request;
