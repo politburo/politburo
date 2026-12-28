@@ -521,6 +521,30 @@ describe("standing-invites", () => {
     ]);
   });
 
+  // Since #493's second change a replacement is no longer given as a revoke, so a replaced invite
+  // that read as live before would read as admitting joins.
+  it("names a replaced invite as admitting no one new, and an owner's revoke beside the replacement that followed", async () => {
+    answer("list_standing_invites", {
+      invites: [
+        listedOne("inv-1", { replaced: { at: 5_000, by: "inv-2" }, refused: "direct_not_allowed" }),
+        listedOne("inv-2", { revokedAt: 6_000, replaced: { at: 7_000, by: "inv-3" } }),
+        listedOne("inv-3"),
+      ],
+      next: 3,
+      more: false,
+    });
+
+    const ran = await cli(["standing-invites"]);
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(ran.stdout.split("\n")).toEqual([
+      "inv-1  position p-1  replaced 1970-01-01T00:00:05.000Z by inv-2, admits no one new  never joined",
+      "inv-2  position p-1  revoked 1970-01-01T00:00:06.000Z, replaced 1970-01-01T00:00:07.000Z by inv-3, admits no one new  never joined",
+      "inv-3  position p-1  expires 1970-04-01T00:00:00.000Z  never joined",
+      "",
+    ]);
+  });
+
   it("prints every page's invites as one list under --json", async () => {
     answer(
       "list_standing_invites",

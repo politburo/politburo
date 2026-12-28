@@ -661,8 +661,10 @@ export type ListedStandingInviteAnswer = {
   readonly joins: number;
   /** When it last bound a session; absent while it has bound none. */
   readonly lastJoinedAt?: number;
-  /** When it was revoked; absent while it is not. */
+  /** When an owner revoked it; absent while none has. */
   readonly revokedAt?: number;
+  /** When a later invite's issue replaced it, and that invite's id; absent while none has. Since #493's second change. */
+  readonly replaced?: { readonly at: number; readonly by: string };
   /** Present when a `direct` grant of the role it covers refuses every join, since it was issued without the owner's word. */
   readonly refused?: "direct_not_allowed";
 };
@@ -686,6 +688,7 @@ export const listedStandingInvitesAnswer: z.ZodType<ListedStandingInvitesAnswer>
       joins: z.int().min(0),
       lastJoinedAt: z.int().exactOptional(),
       revokedAt: z.int().exactOptional(),
+      replaced: answerObject({ at: z.int(), by: z.string() }).exactOptional(),
       refused: z.literal("direct_not_allowed").exactOptional(),
     }),
   ),

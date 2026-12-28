@@ -290,12 +290,20 @@ export async function standingInvites(io: PrintingIo, args: readonly string[]): 
   // Every field is the server's text, so each is shown with its control characters escaped.
   const now = io.now();
   const lines = invites.map((invite) => {
-    // A join is refused for a revoke first, then an expiry, so the `direct` mark, which stands beside them, is
-    // named only for an invite that would otherwise admit one.
-    const ended = invite.revokedAt !== undefined || invite.expiresAt <= now;
+    // A join is refused for a revoke or a replacement first, then an expiry, so the `direct` mark, which stands
+    // beside them, is named only for an invite that would otherwise admit one. An owner's revoke and the
+    // replacement that followed it are each named; a server from before #493's second change gives a
+    // replacement as a revoke.
+    const closed = [
+      ...(invite.revokedAt === undefined ? [] : [`revoked ${when(invite.revokedAt)}`]),
+      ...(invite.replaced === undefined
+        ? []
+        : [`replaced ${when(invite.replaced.at)} by ${visibleLine(invite.replaced.by)}`]),
+    ];
+    const ended = closed.length > 0 || invite.expiresAt <= now;
     const state =
-      invite.revokedAt !== undefined
-        ? `revoked ${when(invite.revokedAt)}, admits no one new`
+      closed.length > 0
+        ? `${closed.join(", ")}, admits no one new`
         : invite.expiresAt <= now
           ? `expired ${when(invite.expiresAt)}, admits no one new`
           : `expires ${when(invite.expiresAt)}`;

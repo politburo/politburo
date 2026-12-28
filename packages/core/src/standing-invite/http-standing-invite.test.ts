@@ -148,6 +148,11 @@ describe("issue_standing_invite replacing another", () => {
     expect(second.id).not.toBe(first.id);
     expect(refusal(await reportIn(first.code))).toEqual({ status: 401, error: { code: "standing_invite_revoked" } });
     expect(resultOf(await reportIn(second.code))).toMatchObject({ position: LEAD });
+    const listed = listedStandingInvitesAnswer.parse(resultOf(await list())).invites;
+    expect(listed.map(({ id, revokedAt, replaced }) => ({ id, revokedAt, replaced }))).toEqual([
+      { id: first.id, revokedAt: undefined, replaced: { at: 20_000, by: second.id } },
+      { id: second.id, revokedAt: undefined, replaced: undefined },
+    ]);
   });
 
   it("takes one command id sent again naming an invite to replace as another issue, not a retry of the first", async () => {

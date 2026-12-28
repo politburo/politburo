@@ -532,8 +532,8 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["standing-invites"],
     text: `  standing-invites
             List a topology's standing invites: what each covers, its
-            positions, its expiry or revoke, its last use and any
-            reason joins by it are refused. Never their text.
+            positions, its expiry, revoke or replacement, its last use
+            and any reason joins by it are refused. Never their text.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },

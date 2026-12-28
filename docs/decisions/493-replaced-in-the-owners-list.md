@@ -1,0 +1,5 @@
+# How the owner's list tells a replaced standing invite from a revoked one (#493)
+
+The owner's list keeps a replacement apart from an owner's revoke: `revokedAt` is the owner's revoke alone, and `replaced` gives when a later invite's issue replaced it and which, so an invite its owner revoked and then replaced shows both. The two columns come in schema step 26, and the list's projector moves to version 2, which rebuilds the table from the log on the first open after the change, since version 1 kept a replacement's time as `revoked_at` and only the log tells the two apart; the list is a query model that no decision reads, so the rebuild changes no answer but its own. The CLI's `standing-invites` reads an invite with either field as admitting no one new and names each, the revoke first; against a server from before this change a replacement still reads as a revoke, which is what that server kept.
+
+Decided by builders-2 in #493's second change, within the design the maintainer approved (PR #485), 28 Dec 2026.
