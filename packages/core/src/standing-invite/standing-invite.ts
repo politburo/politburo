@@ -461,10 +461,12 @@ export class StandingInvite {
     }
     const seats = reads.seats.map((seat, index) => this.#seat(seat, recorded[index], context.now));
     const kept = command.kept;
-    if (kept !== undefined && command.harness !== undefined) {
+    if (kept !== undefined) {
+      // A kept session that is draining is answered with its own seat too, so
+      // that it learns of its drain and hands over, never with a second seat.
       const own = seats.find(
         (seat) =>
-          seat.kind === "ours" &&
+          (seat.kind === "ours" || seat.kind === "draining") &&
           seat.id === kept.position &&
           seat.generation === kept.generation &&
           sameHarness(seat.harness, command.harness),
@@ -582,7 +584,7 @@ export class StandingInvite {
         return { kind: "gone", id, position };
       case "created":
         return { kind: "free", id, position };
-      case "draining":
+      case "draining": {
         // A drain is over once its limit has passed, as the alarm that
         // expires it reckons, though that alarm may run later: the position
         // is then as good as retired, and holds no seat.
@@ -591,14 +593,17 @@ export class StandingInvite {
         }
         // Until then its session holds the seat, so a session of this invite
         // there still counts against the invite's seats.
-        return this.#joinOf(id, state.session) === undefined
-          ? { kind: "held", id, position }
-          : {
-              kind: "draining",
-              id,
-              position,
-              ...(state.drainEndsBy === undefined ? {} : { drainEndsBy: state.drainEndsBy }),
-            };
+        const join = this.#joinOf(id, state.session);
+        if (join === undefined) return { kind: "held", id, position };
+        return {
+          kind: "draining",
+          id,
+          position,
+          generation: state.session.generation,
+          ...(state.drainEndsBy === undefined ? {} : { drainEndsBy: state.drainEndsBy }),
+          ...(join.harness === undefined ? {} : { harness: join.harness }),
+        };
+      }
       case "bound": {
         const { session } = state;
         if (heard !== undefined && heard.position !== id) {
@@ -749,8 +754,10 @@ type Seat =
       readonly kind: "draining";
       readonly id: PositionId;
       readonly position: Position;
+      readonly generation: number;
       /** The last instant its drain may run, when its apply gave a limit. */
       readonly drainEndsBy?: Instant;
+      readonly harness?: StandingJoinHarness;
     }
   | { readonly kind: "gone"; readonly id: PositionId; readonly position: Position };
 type Taken = Free | Ours;

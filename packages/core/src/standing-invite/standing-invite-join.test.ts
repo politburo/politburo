@@ -657,6 +657,28 @@ describe("the invite's seats, a role cover's limit", () => {
     expect(stored({ ...byReason, reason: "silent" }).success).toBe(false);
   });
 
+  it("throws when the seats read are fewer or more than the positions the issue recorded", () => {
+    const model = invite(covering());
+    const read = (count: number) => () =>
+      model.join(
+        {
+          commandId: command("join"),
+          invite: INVITE,
+          positions: [id("position-3"), id("position-4"), id("position-5")],
+        },
+        {
+          seats: seats(ALL_FREE).concat(seats(ALL_FREE)).slice(0, count),
+          bindings: given.bindings,
+          issuer: "signs_in",
+          topology: given.topology,
+        },
+        context(NOW),
+      );
+    expect(read(2)).toThrow("other positions than invite standing-1 recorded");
+    expect(read(4)).toThrow("other positions than invite standing-1 recorded");
+    expect(read(3)).not.toThrow();
+  });
+
   it("holds an invite to one position to that one seat", () => {
     const model = invite(covering({ kind: "position", position: id("position-3"), direct: "not_allowed" }));
     const one = (seated: Seats[(typeof SEATS)[number]]) =>
@@ -702,6 +724,25 @@ describe("a join whose session is kept", () => {
       took(joining(model, seated, { harness: OTHER, kept: { position: id("position-4"), generation: 1 } })).position,
     ).toBe("position-3");
     expect(took(joining(model, seated, { kept: { position: id("position-4"), generation: 1 } })).position).toBe(
+      "position-3",
+    );
+  });
+
+  it("answers a kept session that is draining with its own seat, so it learns of its drain, never with a second seat", () => {
+    const draining = {
+      steps: [
+        { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+        { kind: "draining", generation: 1, endsBy: NOW + HOUR },
+      ],
+    } as const;
+    const two = invite(covering(workers(2)), joined("position-4", 1, 1_000, CLAUDE));
+    const kept = { position: id("position-4"), generation: 1 };
+    expect(joining(two, { ...ALL_FREE, "position-4": draining }, { harness: CLAUDE, kept })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_joined", invite: "standing-1", position: "position-4", generation: 1 },
+    });
+    // Another harness's join is a new one, which the draining seat counts against.
+    expect(took(joining(two, { ...ALL_FREE, "position-4": draining }, { harness: OTHER, kept })).position).toBe(
       "position-3",
     );
   });
@@ -827,11 +868,23 @@ describe("a retry of a join", () => {
 });
 
 // One seat's state, as the properties generate it.
-type Kind = "free" | "byCode" | "draining" | "retired" | "oursPresent" | "oursSilent";
+// A drain is "draining" with no limit, "drainingDue" with one still to come or
+// at now, and "drainingOver" with one past.
+type Kind = "free" | "byCode" | "draining" | "drainingDue" | "drainingOver" | "retired" | "oursPresent" | "oursSilent";
 
-const seatKind = fc.constantFrom<Kind>("free", "byCode", "draining", "retired", "oursPresent", "oursSilent");
+const seatKind = fc.constantFrom<Kind>(
+  "free",
+  "byCode",
+  "draining",
+  "drainingDue",
+  "drainingOver",
+  "retired",
+  "oursPresent",
+  "oursSilent",
+);
 const seatHarness = fc.constantFrom<StandingJoinHarness | undefined>(CLAUDE, OTHER, BY_HAND, undefined);
-// Minutes of silence past the presence window, so two silent seats can tie or differ.
+// Minutes of silence past the presence window, so two silent seats can tie or
+// differ; for a drain, minutes from now to its limit, or past it.
 const silence = fc.integer({ min: 0, max: 5 });
 
 const world = fc.record({
@@ -864,14 +917,19 @@ function built({ kinds, harnesses, silences, seats }: World): {
         heardAt.push(undefined);
         return { steps: [{ kind: "bound", generation: 1, by: BY_CODE, at: 1_000 }] };
       case "draining":
+      case "drainingDue":
+      case "drainingOver": {
         joins.push(joined(each, 1, 1_000, harness));
         heardAt.push(undefined);
+        const minutes = (silences[index] ?? 0) * MINUTE;
+        const limit = kind === "draining" ? {} : { endsBy: kind === "drainingDue" ? NOW + minutes : NOW - 1 - minutes };
         return {
           steps: [
             { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
-            { kind: "draining", generation: 1 },
+            { kind: "draining", generation: 1, ...limit },
           ],
         };
+      }
       case "oursPresent":
       case "oursSilent": {
         joins.push(joined(each, 1, 1_000, harness));
@@ -947,12 +1005,12 @@ describe("the join's rules, over every mix of seats", () => {
         const oldest = (list: readonly number[]) =>
           list.reduce((best, index) => ((heardAt[index] ?? 0) < (heardAt[best] ?? 0) ? index : best));
         const held = w.kinds.filter(
-          (kind) => kind === "oursPresent" || kind === "oursSilent" || kind === "draining",
+          (kind) => kind === "oursPresent" || kind === "oursSilent" || kind === "draining" || kind === "drainingDue",
         ).length;
         const free = held < w.seats ? indices.find((index) => w.kinds[index] === "free") : undefined;
         const expected =
           own.length > 0 ? latest(own) : free !== undefined ? free : silent.length > 0 ? oldest(silent) : undefined;
-        if (w.kinds.every((kind) => kind === "retired")) {
+        if (w.kinds.every((kind) => kind === "retired" || kind === "drainingOver")) {
           expect(result).toMatchObject({ error: { code: "standing_invite_outdated" } });
         } else if (expected === undefined) {
           expect(result).toMatchObject({ error: { code: "standing_invite_no_position" } });
@@ -963,15 +1021,23 @@ describe("the join's rules, over every mix of seats", () => {
     );
   });
 
-  it("gives a time to retry exactly when every refused seat is held and some session of this invite is present", () => {
+  it("gives a time to retry exactly when a session of this invite is present, or a drain ends while a free position waits", () => {
     fc.assert(
       fc.property(world, (w) => {
         const { model, seated, heardAt } = built(w);
         const result = joining(model, seated);
         if (result.ok || result.error.code !== "standing_invite_no_position") return;
-        const present = [0, 1, 2].filter((index) => w.kinds[index] === "oursPresent");
-        if (present.length === 0) {
-          const draining = w.kinds.includes("draining");
+        const indices = [0, 1, 2];
+        const freeWaits = w.kinds.includes("free");
+        // The instants a seat comes free: a present session's silence, and
+        // the millisecond after a drain's limit while a free position waits.
+        const frees = indices.flatMap((index) => {
+          if (w.kinds[index] === "oursPresent") return [presenceEnds(at(heardAt[index] ?? 0))];
+          if (freeWaits && w.kinds[index] === "drainingDue") return [NOW + (w.silences[index] ?? 0) * MINUTE + 1];
+          return [];
+        });
+        if (frees.length === 0) {
+          const draining = w.kinds.includes("draining") || w.kinds.includes("drainingDue");
           expect(result.error).toEqual({
             code: "standing_invite_no_position",
             invite: "standing-1",
@@ -979,11 +1045,10 @@ describe("the join's rules, over every mix of seats", () => {
           });
           return;
         }
-        const earliest = Math.min(...present.map((index) => heardAt[index] ?? Number.POSITIVE_INFINITY));
         expect(result.error).toEqual({
           code: "standing_invite_no_position",
           invite: "standing-1",
-          retryAt: Math.ceil(presenceEnds(at(earliest)) / MINUTE) * MINUTE,
+          retryAt: Math.ceil(Math.min(...frees) / MINUTE) * MINUTE,
         });
       }),
     );
