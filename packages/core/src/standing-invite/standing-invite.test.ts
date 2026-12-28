@@ -128,7 +128,7 @@ describe("a standing invite's text", () => {
 });
 
 describe("issuing a standing invite", () => {
-  it("records the role's first position by default, for 90 days, asserted by the owner", () => {
+  it("records every position of the role, one seat and no word to direct by default, for 90 days, asserted by the owner", () => {
     expect(issuing()).toEqual({
       ok: true,
       value: [
@@ -141,7 +141,14 @@ describe("issuing a standing invite", () => {
           commandId: "issue",
           payload: {
             topology: "build",
-            covers: { kind: "role", team: "payments", role: "worker", positions: ["position-3"] },
+            covers: {
+              kind: "role",
+              team: "payments",
+              role: "worker",
+              positions: ["position-3", "position-4", "position-5"],
+              seats: 1,
+              direct: "not_allowed",
+            },
             expiresAt: NOW + 90 * DAY,
             issuedBy: { kind: "person", id: "ada" },
             replaces: [],
@@ -152,11 +159,13 @@ describe("issuing a standing invite", () => {
     expect(STANDING_INVITE_LIFETIME_DEFAULT).toBe(90 * DAY);
   });
 
-  it("records the first seats of the role in the topology's order, the role's own team only", () => {
+  it("records the seats asked, beside every position of the role in the topology's order, the role's own team only", () => {
     const result = issuing({ covers: workers(2) });
 
     if (!result.ok) throw new Error(result.error.code);
-    expect(result.value[0]?.payload).toMatchObject({ covers: { positions: ["position-3", "position-4"] } });
+    expect(result.value[0]?.payload).toMatchObject({
+      covers: { positions: ["position-3", "position-4", "position-5"], seats: 2 },
+    });
   });
 
   it("takes every seat at the bound, the role's number of positions, and refuses one past it", () => {
@@ -212,6 +221,23 @@ describe("issuing a standing invite", () => {
     expect(issuing({ covers: { kind: "position", position: lead } })).toEqual(refused);
   });
 
+  it("covers a role that directs with the owner's word, at one seat, and records it", () => {
+    const leads = { kind: "role", team: made(parseTeamPath("payments")), role: made(roleName("lead")) } as const;
+
+    expect(issuing({ covers: { ...leads, direct: "allowed" } })).toMatchObject({
+      ok: true,
+      value: [{ payload: { covers: { kind: "role", positions: ["position-1"], seats: 1, direct: "allowed" } } }],
+    });
+  });
+
+  it("refuses the word to direct with more than one seat, which one seat takes", () => {
+    expect(issuing({ covers: { ...workers(1), direct: "allowed" } }).ok).toBe(true);
+    expect(issuing({ covers: { ...workers(2), direct: "allowed" } })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_seats_out_of_range", issuer: "ada" },
+    });
+  });
+
   it("covers one position whose role directs with the owner's word, and records it", () => {
     const lead = made(parsePositionKey("payments/lead"));
 
@@ -237,7 +263,7 @@ describe("issuing a standing invite", () => {
       issuing({ covers: { kind: "role", team: made(parseTeamPath("payments/web")), role: made(roleName("worker")) } }),
     ).toMatchObject({
       ok: true,
-      value: [{ payload: { covers: { positions: ["position-2"] } } }],
+      value: [{ payload: { covers: { positions: ["position-2"], seats: 1 } } }],
     });
   });
 
@@ -351,6 +377,29 @@ describe("the fold over a standing invite's events", () => {
     ).toThrow(/does not cover/);
   });
 
+  it("throws for a join after a revocation, at its expiry, and one past it as well", () => {
+    const revoked = foldedWith(issued(), {
+      type: "StandingInviteRevoked",
+      v: 1,
+      stream: StandingInvite.stream(INVITE),
+      assertedBy: { kind: "person", id: "ada" },
+      occurredAt: made(instant(6_000)),
+      commandId: command("revoke"),
+      payload: { revokedBy: { kind: "person", id: "ada" } },
+    });
+    expect(() => foldedWith(revoked, redeemed(7_000, "position-3", 1))).toThrow(/admits nobody new/);
+    const expiry = NOW + 90 * DAY;
+    expect(() => foldedWith(issued(), redeemed(expiry - 1, "position-3", 1))).not.toThrow();
+    expect(() => foldedWith(issued(), redeemed(expiry, "position-3", 1))).toThrow(/admits nobody new/);
+  });
+
+  it("throws for a join that binds no later generation of its position than the join before it", () => {
+    const once = foldedWith(issued(), redeemed(6_000, "position-3", 2));
+    expect(() => foldedWith(once, redeemed(7_000, "position-3", 3))).not.toThrow();
+    expect(() => foldedWith(once, redeemed(7_000, "position-3", 2))).toThrow(/not past its join of 2/);
+    expect(() => foldedWith(once, redeemed(7_000, "position-4", 1))).not.toThrow();
+  });
+
   it("throws for a join or a revocation before an issue, and for a second revocation", () => {
     const revoked: StandingInviteEvent = {
       type: "StandingInviteRevoked",
@@ -365,6 +414,19 @@ describe("the fold over a standing invite's events", () => {
     expect(() => foldedWith(foldedWith(issued(), revoked), revoked)).toThrow(/revoked already/);
   });
 });
+
+/** A join recorded at `at` that bound `generation` of `position`. */
+function redeemed(at: number, position: string, generation: number): StandingInviteEvent {
+  return {
+    type: "StandingInviteRedeemed",
+    v: 1,
+    stream: StandingInvite.stream(INVITE),
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(at)),
+    commandId: command(`join-${at}`),
+    payload: { position: id(position), generation },
+  };
+}
 
 /** The model with `event` folded after its own events, as a load would give it. */
 function foldedWith(model: StandingInvite, event: StandingInviteEvent): StandingInvite {

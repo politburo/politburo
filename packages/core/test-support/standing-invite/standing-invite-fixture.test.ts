@@ -17,14 +17,15 @@ import { made, type TopologyWorld, topologyWorld } from "../topology/topology-wo
 
 // The stored StandingInviteIssued, StandingInviteRedeemed and
 // StandingInviteRevoked v1 (#487), written by version 1 and reopened by every
-// later one. The events come in a change of their own before the model that
-// decides them (#489), so until it does each is written as the model will
-// write one: its body read back through the schema a load reads it by, then
-// stored through the event store. Each carries every field its version has,
-// the optional ones included, so a reopen reads all of them, and the issue of
-// an invite to one position, the other shape of what an invite covers, is
-// kept beside them as the variant `position`. When the model
-// arrives, "is what the code writes" moves to its decisions.
+// later one. Each carries every field its version has, the optional ones
+// included, so a reopen reads all of them, and the issue of an invite to one
+// position, the other shape of what an invite covers, is kept beside them as
+// the variant `position`. The model (#489) refuses a replacement as not built
+// yet, so it cannot decide an issue that `replaces` or a revocation that
+// names `replacedBy`. Until replacing is built each is written as the model
+// writes one: its body read back through the schema a load reads it by, then
+// stored through the event store. Once it is, "is what the code writes" moves
+// to the model's decisions.
 
 const ISSUED_AT = 1_797_379_200_000;
 const DAY = 24 * 3_600_000;

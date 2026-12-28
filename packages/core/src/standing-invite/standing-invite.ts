@@ -8,7 +8,7 @@ import { isPersonId, type PersonSignIn } from "../identity/identity.ts";
 import { type LastHeard, presenceEnds } from "../last-heard/last-heard.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
 import type { EventBody } from "../model/model.ts";
-import type { Position } from "../position/position.ts";
+import type { BoundSession, Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -109,8 +109,10 @@ export type StandingInviteAsked =
       readonly kind: "role";
       readonly team: TeamPath;
       readonly role: RoleName;
-      /** How many of the role's positions, the first in the topology's order: 1 when absent. */
+      /** The most of the role's positions the invite's chain may hold at once: 1 when absent. */
       readonly seats?: number;
+      /** The owner's word that the role may direct: needed only for a role that holds a `direct` grant, and only with one seat. */
+      readonly direct?: "allowed";
     };
 
 /**
@@ -397,7 +399,9 @@ export class StandingInvite {
    * 1. the seat whose session this invite bound under the same harness id
    *    from the same variable, silent past the presence window, the one heard
    *    from last when there are two;
-   * 2. else the first free position, created and never bound;
+   * 2. else the first free position, created and never bound, while the
+   *    invite's sessions hold fewer positions than its seats, draining ones
+   *    included;
    * 3. else the seat of this invite's session silent longest;
    *
    * and never a present, draining or retired position, nor one another
@@ -458,7 +462,7 @@ export class StandingInvite {
     if (mayDirect(reads.topology, coveredRole(state.covers, reads.seats)) && !directAllowed(state.covers)) {
       return err({ code: "standing_invite_direct_not_allowed", invite });
     }
-    const taken = this.#choose(seats, command.harness);
+    const taken = this.#choose(seats, command.harness, seatLimit(state.covers));
     if (taken === undefined) {
       const ours = seats.flatMap((seat) => (seat.kind === "ours" ? [seat.lastHeardAt] : []));
       const earliest = ours.reduce<Instant | undefined>(
@@ -532,26 +536,21 @@ export class StandingInvite {
       case "created":
         return { kind: "free", id, position };
       case "draining":
-        return { kind: "held", id, position };
+        // Its session holds the seat until the drain ends, so a session of
+        // this invite there still counts against the invite's seats.
+        return { kind: "held", id, position, chain: this.#joinOf(id, state.session) !== undefined };
       case "bound": {
         const { session } = state;
+        if (heard !== undefined && heard.position !== id) {
+          throw new Error(`A contact of position ${heard.position} was read for the seat of position ${id}`);
+        }
         if (heard !== undefined && heard.generation > session.generation) {
           throw new Error(
             `Position ${id} was heard from in generation ${heard.generation}, past its binding's ${session.generation}`,
           );
         }
-        if (this.state.status !== "issued") throw new Error("A seat was read for an invite never issued");
-        // A join of this invite for this generation is what makes the session
-        // its own: the policy bound that generation in the join's transaction.
-        const join = this.state.joins.findLast(
-          (each) => each.position === id && each.generation === session.generation,
-        );
-        if (join === undefined) return { kind: "held", id, position };
-        if (session.boundBy.kind !== "standing_invite" || session.boundBy.id !== this.state.id) {
-          throw new Error(
-            `Position ${id}'s generation ${session.generation} was joined by invite ${this.state.id} but bound by another credential`,
-          );
-        }
+        const join = this.#joinOf(id, session);
+        if (join === undefined) return { kind: "held", id, position, chain: false };
         const lastHeardAt = heard !== undefined && heard.generation === session.generation ? heard.at : session.boundAt;
         return {
           kind: "ours",
@@ -568,8 +567,25 @@ export class StandingInvite {
     }
   }
 
-  // The seat the rules give, or none.
-  #choose(seats: readonly Seat[], harness: StandingJoinHarness | undefined): Taken | undefined {
+  // The join of this invite that bound `session` at position `id`, if one
+  // did: the policy binds that generation in the join's own transaction, so
+  // the join is what makes the session this invite's.
+  #joinOf(id: PositionId, session: BoundSession): StandingJoin | undefined {
+    if (this.state.status !== "issued") throw new Error("A seat was read for an invite never issued");
+    const join = this.state.joins.findLast((each) => each.position === id && each.generation === session.generation);
+    if (join === undefined) return undefined;
+    if (session.boundBy.kind !== "standing_invite" || session.boundBy.id !== this.state.id) {
+      throw new Error(
+        `Position ${id}'s generation ${session.generation} was joined by invite ${this.state.id} but bound by another credential`,
+      );
+    }
+    return join;
+  }
+
+  // The seat the rules give, or none. A free position is taken only while
+  // the invite's sessions hold fewer than `limit`; at the limit a join may
+  // still take back a silent seat of its own.
+  #choose(seats: readonly Seat[], harness: StandingJoinHarness | undefined, limit: number): Taken | undefined {
     const silent = seats.flatMap((seat) => (seat.kind === "ours" && !seat.present ? [seat] : []));
     if (harness !== undefined) {
       const own = silent
@@ -580,8 +596,9 @@ export class StandingInvite {
         );
       if (own !== undefined) return own;
     }
+    const held = seats.filter((seat) => seat.kind === "ours" || (seat.kind === "held" && seat.chain)).length;
     const free = seats.find((seat): seat is Free => seat.kind === "free");
-    if (free !== undefined) return free;
+    if (free !== undefined && held < limit) return free;
     return silent.reduce<Ours | undefined>(
       (oldest, seat) => (oldest === undefined || seat.lastHeardAt < oldest.lastHeardAt ? seat : oldest),
       undefined,
@@ -607,9 +624,18 @@ export class StandingInvite {
         if (this.state.status === "absent") {
           throw new Error(`StandingInviteRedeemed cannot follow an invite that is absent, ${at}`);
         }
-        const { position } = event.payload;
+        const { position, generation } = event.payload;
         if (!coveredPositions(this.state.covers).includes(position)) {
           throw new Error(`StandingInviteRedeemed takes position ${position}, which the invite does not cover, ${at}`);
+        }
+        if (this.state.revoked !== undefined || event.occurredAt >= this.state.expiresAt) {
+          throw new Error(`StandingInviteRedeemed follows an invite that admits nobody new, ${at}`);
+        }
+        const earlier = this.state.joins.findLast((each) => each.position === position);
+        if (earlier !== undefined && generation <= earlier.generation) {
+          throw new Error(
+            `StandingInviteRedeemed binds generation ${generation} of ${position}, not past its join of ${earlier.generation}, ${at}`,
+          );
         }
         return new StandingInvite({
           ...this.state,
@@ -643,7 +669,8 @@ type Ours = {
 type Seat =
   | Free
   | Ours
-  | { readonly kind: "held"; readonly id: PositionId; readonly position: Position }
+  /** Held by a session no join may take; `chain` when that session is one this invite bound, which counts against its seats. */
+  | { readonly kind: "held"; readonly id: PositionId; readonly position: Position; readonly chain: boolean }
   | { readonly kind: "gone"; readonly id: PositionId; readonly position: Position };
 type Taken = Free | Ours;
 
@@ -668,10 +695,17 @@ function coveredBy(
       const positions = entries.filter((each) => each.team === team && each.role === role).map((each) => each.id);
       if (positions.length === 0) return err({ code: "role_unknown" });
       const seats = asked.seats ?? 1;
-      if (!Number.isSafeInteger(seats) || seats < 1 || seats > positions.length) {
+      const direct = asked.direct ?? "not_allowed";
+      // An invite that may direct a team gives one session that standing at a time, whatever the role's size.
+      if (
+        !Number.isSafeInteger(seats) ||
+        seats < 1 ||
+        seats > positions.length ||
+        (direct === "allowed" && seats > 1)
+      ) {
         return err({ code: "standing_invite_seats_out_of_range" });
       }
-      return ok({ covers: { kind: "role", team, role, positions: positions.slice(0, seats) }, team, role });
+      return ok({ covers: { kind: "role", team, role, positions, seats, direct }, team, role });
     }
     default:
       return unreachable(asked);
@@ -717,9 +751,19 @@ function coveredRole(
   return state === undefined || state.status === "absent" ? undefined : state;
 }
 
-/** Whether the owner gave their word that the invite may cover a role that directs: only for one position. */
+/** Whether the owner gave their word that the invite may cover a role that directs, which a role cover carries only with one seat. */
 function directAllowed(covers: StandingInviteCovers): boolean {
-  return covers.kind === "position" && covers.direct === "allowed";
+  return covers.direct === "allowed";
+}
+
+/**
+ * The most positions the invite's chain may hold at once: its seats for a
+ * role, one for a position. One position has nothing free once the chain
+ * holds it, so the limit of one never decides a join; it is written out so
+ * the rule reads the same for both covers.
+ */
+function seatLimit(covers: StandingInviteCovers): number {
+  return covers.kind === "role" ? covers.seats : 1;
 }
 
 /** Whether `role` in `team` holds a `direct` grant in the topology as applied. */

@@ -49,14 +49,19 @@ const BY_HAND: StandingJoinHarness = { variable: "POLITBURO_HARNESS_ID", id: "co
 
 const BY_CODE = { kind: "enrolment_code", id: made(enrolmentCodeId("code-1")) } as const;
 
-function covering(
-  covers: StandingInviteCovers = {
+/** The workers' cover, with `seats` of the three positions. */
+function workers(seats = 3): StandingInviteCovers {
+  return {
     kind: "role",
     team: made(parseTeamPath("payments")),
     role: made(roleName("worker")),
     positions: SEATS.map(id),
-  },
-): GivenEvent {
+    seats,
+    direct: "not_allowed",
+  };
+}
+
+function covering(covers: StandingInviteCovers = workers()): GivenEvent {
   return {
     type: "StandingInviteIssued",
     v: 1,
@@ -282,6 +287,21 @@ describe("the seat a join takes", () => {
     expect(() => joining(model, { ...ALL_FREE, "position-3": byCode })).toThrow(/bound by another credential/);
   });
 
+  it("throws for a contact of another position read for a seat, which the reads never pair", () => {
+    const bound = { steps: [{ kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 }] } as const;
+    const model = invite(covering(), joined("position-3", 1, 1_000));
+    const [third, ...rest] = seats({ ...ALL_FREE, "position-3": bound });
+    if (third === undefined) throw new Error("Three seats");
+    const crossed = [{ ...third, heard: heard("position-4", 1, NOW - 1_000) }, ...rest];
+    expect(() =>
+      model.join(
+        { commandId: command("join"), invite: INVITE, positions: SEATS.map(id) },
+        { seats: crossed, bindings: given.bindings, issuer: "signs_in", topology: given.topology },
+        context(NOW),
+      ),
+    ).toThrow(/A contact of position position-4 was read for the seat of position position-3/);
+  });
+
   it("passes over a session another standing invite bound", () => {
     const other = { kind: "standing_invite", id: made(standingInviteId("standing-2")) } as const;
     const byOther = { steps: [{ kind: "bound", generation: 1, by: other, at: 1_000 }] } as const;
@@ -424,6 +444,75 @@ describe("the seat a join takes", () => {
     const seated = { ...others, "position-3": ours(1, 1_000, heardAt) };
     expect(joining(model, seated, { now: ends - 1 })).toMatchObject({ error: { code: "standing_invite_no_position" } });
     expect(took(joining(model, seated, { now: ends })).position).toBe("position-3");
+  });
+});
+
+describe("the invite's seats, a role cover's limit", () => {
+  const present = (heardAt = NOW - 1_000) => ours(1, 1_000, heardAt);
+
+  it("takes a free position while the invite's sessions hold fewer than its seats, and none at the limit", () => {
+    const model = invite(covering(workers(2)), joined("position-3", 1, 1_000));
+    expect(took(joining(model, { ...ALL_FREE, "position-3": present() })).position).toBe("position-4");
+    const full = invite(covering(workers(2)), joined("position-3", 1, 1_000), joined("position-4", 1, 1_000));
+    const result = joining(full, { ...ALL_FREE, "position-3": present(NOW - 2_000), "position-4": present() });
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "standing_invite_no_position",
+        invite: "standing-1",
+        retryAt: Math.ceil(presenceEnds(at(NOW - 2_000)) / MINUTE) * MINUTE,
+      },
+    });
+  });
+
+  it("takes back a silent seat of its own at the limit, before a free position", () => {
+    const full = invite(covering(workers(2)), joined("position-3", 1, 1_000), joined("position-4", 1, 1_000, CLAUDE));
+    const seated = { ...ALL_FREE, "position-3": present(), "position-4": ours(1, 1_000, NOW - SILENT) };
+    expect(took(joining(full, seated))).toEqual({
+      position: "position-4",
+      generation: 2,
+      replaced: { generation: 1, lastHeardAt: NOW - SILENT },
+    });
+    expect(took(joining(full, seated, { harness: OTHER })).position).toBe("position-4");
+  });
+
+  it("counts a draining position of its own against the seats, and not another credential's", () => {
+    const draining = {
+      steps: [
+        { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+        { kind: "draining", generation: 1 },
+      ],
+    } as const;
+    const model = invite(covering(workers(1)), joined("position-3", 1, 1_000));
+    expect(joining(model, { ...ALL_FREE, "position-3": draining })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1" },
+    });
+    const byCode = {
+      steps: [
+        { kind: "bound", generation: 1, by: BY_CODE, at: 1_000 },
+        { kind: "draining", generation: 1 },
+      ],
+    } as const;
+    expect(took(joining(invite(covering(workers(1))), { ...ALL_FREE, "position-3": byCode })).position).toBe(
+      "position-4",
+    );
+  });
+
+  it("holds an invite to one position to that one seat", () => {
+    const model = invite(covering({ kind: "position", position: id("position-3"), direct: "not_allowed" }));
+    const one = (seated: Seats[(typeof SEATS)[number]]) =>
+      model.join(
+        { commandId: command("join"), invite: INVITE, positions: [id("position-3")] },
+        {
+          seats: seats({ ...ALL_FREE, "position-3": seated }).slice(0, 1),
+          bindings: given.bindings,
+          issuer: "signs_in",
+          topology: given.topology,
+        },
+        context(NOW),
+      );
+    expect(one({})).toMatchObject({ ok: true, value: [{ payload: { position: "position-3", generation: 1 } }] });
   });
 });
 
@@ -592,12 +681,14 @@ const world = fc.record({
   harnesses: fc.tuple(seatHarness, seatHarness, seatHarness),
   silences: fc.tuple(silence, silence, silence),
   harness: seatHarness,
+  seats: fc.integer({ min: 1, max: 3 }),
 });
 
 type World = typeof world extends fc.Arbitrary<infer T> ? T : never;
 
-function built({ kinds, harnesses, silences }: World): {
+function built({ kinds, harnesses, silences, seats }: World): {
   readonly model: StandingInvite;
+  readonly events: readonly GivenEvent[];
   readonly seated: Seats;
   readonly heardAt: readonly (number | undefined)[];
 } {
@@ -641,13 +732,36 @@ function built({ kinds, harnesses, silences }: World): {
   });
   if (third === undefined || fourth === undefined || fifth === undefined) throw new Error("Three seats");
   return {
-    model: invite(covering(), ...joins),
+    model: invite(covering(workers(seats)), ...joins),
+    events: [covering(workers(seats)), ...joins],
     seated: { "position-3": third, "position-4": fourth, "position-5": fifth },
     heardAt,
   };
 }
 
 describe("the join's rules, over every mix of seats", () => {
+  it("binds only what the fold takes back: the join it decided, after the joins before it", () => {
+    fc.assert(
+      fc.property(world, (w) => {
+        const { model, seated, events } = built(w);
+        const result = joining(model, seated, w.harness === undefined ? {} : { harness: w.harness });
+        if (!result.ok) return;
+        const [decided] = result.value;
+        if (decided === undefined || decided.type !== "StandingInviteRedeemed") throw new Error("Expected one join");
+        const next = invite(...events, {
+          type: decided.type,
+          v: decided.v,
+          assertedBy: decided.assertedBy,
+          occurredAt: decided.occurredAt,
+          recordedAt: decided.occurredAt,
+          payload: decided.payload,
+        });
+        const joins = (invited: StandingInvite) => (invited.state.status === "issued" ? invited.state.joins : []);
+        expect(joins(next)).toEqual([...joins(model), { ...decided.payload, at: decided.occurredAt }]);
+      }),
+    );
+  });
+
   it("never takes a present, held, draining or retired seat", () => {
     fc.assert(
       fc.property(world, (w) => {
@@ -660,7 +774,7 @@ describe("the join's rules, over every mix of seats", () => {
     );
   });
 
-  it("takes the joining harness's silent seat heard from last, else the first free, else the seat silent longest", () => {
+  it("takes the joining harness's silent seat heard from last, else the first free below the seats, else the seat silent longest", () => {
     fc.assert(
       fc.property(world, (w) => {
         const { model, seated, heardAt } = built(w);
@@ -674,7 +788,10 @@ describe("the join's rules, over every mix of seats", () => {
           list.reduce((best, index) => ((heardAt[index] ?? 0) > (heardAt[best] ?? 0) ? index : best));
         const oldest = (list: readonly number[]) =>
           list.reduce((best, index) => ((heardAt[index] ?? 0) < (heardAt[best] ?? 0) ? index : best));
-        const free = indices.find((index) => w.kinds[index] === "free");
+        const held = w.kinds.filter(
+          (kind) => kind === "oursPresent" || kind === "oursSilent" || kind === "draining",
+        ).length;
+        const free = held < w.seats ? indices.find((index) => w.kinds[index] === "free") : undefined;
         const expected =
           own.length > 0 ? latest(own) : free !== undefined ? free : silent.length > 0 ? oldest(silent) : undefined;
         if (w.kinds.every((kind) => kind === "retired")) {
