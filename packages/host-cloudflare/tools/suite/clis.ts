@@ -128,7 +128,8 @@ export function npmCause(out: string): string {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => /^npm (error|ERR!) /.test(line) && !/complete log|_logs|debug-\d+\.log/.test(line))
-    .map((line) => line.replace(/^npm (error|ERR!) /, ""));
+    // A quoted path, as a file error gives one, may hold the home of whoever ran the suite too.
+    .map((line) => line.replace(/^npm (error|ERR!) /, "").replace(/'\/[^']*'/g, "'<path>'"));
   const code = said.filter((line) => line.startsWith("code "));
   const rest = said.filter((line) => !/^(code|syscall|errno|path) /.test(line) && line !== "");
   const cause = [...code, ...rest.slice(0, 1)].join("; ");

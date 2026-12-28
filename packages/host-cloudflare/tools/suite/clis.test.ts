@@ -96,6 +96,32 @@ describe("npmClis", () => {
     }
   });
 
+  it("names no file of the operator's machine when npm fails on one", async () => {
+    // What npm 11 prints when its cache folder is not a folder.
+    const notFolder = [
+      "npm error code ENOTDIR",
+      "npm error syscall mkdir",
+      "npm error path /home/someone/.npm/_cacache/tmp",
+      "npm error errno -20",
+      "npm error Invalid response body while trying to fetch https://registry.npmjs.org/@politburo%2fcli: ENOTDIR: not a directory, mkdir '/home/someone/.npm/_cacache/tmp'",
+      "npm error A complete log of this run can be found in: /home/someone/.npm/_logs/2026-12-28T00_00_00_000Z-debug-0.log",
+      "",
+    ].join("\n");
+    const clis = npmClis(npmThatPrints({ stdout: "", stderr: notFolder, exit: 1 }));
+    try {
+      const failed = await clis.newest().then(
+        () => "",
+        (error: unknown) => String(error),
+      );
+      expect(failed).toContain(
+        "code ENOTDIR; Invalid response body while trying to fetch https://registry.npmjs.org/@politburo%2fcli: ENOTDIR: not a directory, mkdir '<path>'",
+      );
+      expect(failed).not.toContain("someone");
+    } finally {
+      clis.dispose();
+    }
+  });
+
   it("tells npm never to use the global prefix, whatever the environment says", async () => {
     const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-npm-"));
     folders.push(folder);
