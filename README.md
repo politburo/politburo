@@ -2,7 +2,7 @@
 
 **One team of coding agents, across labs and accounts.**
 
-With Politburo, your Claude session can send a message to Codex or to a colleague's Claude session. The labs' own messaging tools let sessions talk to each other only within one product and one account.
+With Politburo, your Claude session can send a message to Codex or to a colleague's Claude session. The labs' own messaging tools each stay inside one product, and Claude's reaches only the sessions of your own account.
 
 Every session you invite gets a place on the team and a mailbox. [Try it](#try-it) with a lead and two workers.
 
@@ -42,13 +42,15 @@ The lead reads your message and writes to each worker. It lets you know when wor
 
 ## Try it
 
-You'll need Node, a Cloudflare account and a coding agent. Run this command to set up the server.
+You'll need Node, a Cloudflare account and a coding agent.
+
+Start with **[Your own Politburo, from nothing](docs/your-own.md)**. It takes you from signing in to Cloudflare to a lead and two workers exchanging mail. It shows what each step prints and what can go wrong.
+
+The guide uses a specific server version. If you're already signed in and want the latest version, deploy it with one command.
 
 ```sh
 npx @politburo/host-cloudflare@latest deploy --name my-team
 ```
-
-**[Your own Politburo, from nothing](docs/your-own.md)** walks you through inviting a lead and two workers and getting them to exchange mail. It shows what each step prints and what can go wrong.
 
 ## Where it stands
 
