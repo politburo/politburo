@@ -199,6 +199,9 @@ export async function holdReceive(held: {
   const left = (): number => longest - held.spent - Math.max(0, now() - started);
   if (left() <= 0) return first.response;
   if (holds.open() >= HOLDS_MAX || holds.open(position) >= HOLDS_PER_POSITION_MAX) return first.response;
+  // Read before the socket is made, so a mistyped setting throws as a fault
+  // with no hold left open behind it, every time it is asked (#480).
+  const hostLimit = held.limit();
   const [worker, object] = pairOf();
   holds.accept(object, position);
   let again: Served;
@@ -213,7 +216,7 @@ export async function holdReceive(held: {
   // the hold rather than being added to the wait the client asked for.
   const remaining = again.wait === undefined || signal.aborted ? 0 : left();
   if (remaining > 0) {
-    const limit = Math.min(remaining, held.limit());
+    const limit = Math.min(remaining, hostLimit);
     return new Response(null, { status: 101, webSocket: worker, headers: { [HOLD_FOR_HEADER]: String(limit) } });
   }
   closeBoth(worker, object, { code: 1000, reason: "answered without a hold" });

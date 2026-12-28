@@ -638,10 +638,30 @@ describe("the time spent on a wait, as the Worker tells the object", () => {
 
     const answer = await listenSpent({ wait: 2_000, spent: "1000", to: "object" });
 
-    // The object's two asks take a few milliseconds off what is left too (#480).
+    // The object's two asks take some milliseconds off what is left too
+    // (#480). The bound below is loose, so a busy machine cannot fail it; the
+    // exact sums are held with a clock of the test's own, in receive-hold.test.ts.
     expect([answer.status, answer.body]).toEqual([101, null]);
-    expect(Number(answer.holdFor)).toBeGreaterThan(900);
+    expect(Number(answer.holdFor)).toBeGreaterThan(500);
     expect(Number(answer.holdFor)).toBeLessThanOrEqual(1_000);
+  }, 20_000);
+
+  it("takes the time its asks took, on the object's own clock, off the hold", async () => {
+    const workspace = "spent-delta";
+    const { listenSpent } = await world(workspace);
+    // Each read of the clock from here on finds 100 ms more gone than the
+    // last, as asks that slow would: the object reads it at least twice.
+    const real = Date.now.bind(Date);
+    let reads = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      reads += 1;
+      return real() + reads * 100;
+    });
+
+    const answer = await listenSpent({ wait: 2_000, spent: "1000", to: "object" });
+
+    expect([answer.status, answer.body]).toEqual([101, null]);
+    expect(Number(answer.holdFor)).toBeLessThanOrEqual(900);
   }, 20_000);
 
   it("has the object answer at once, without a hold, when the whole wait has gone", async () => {
