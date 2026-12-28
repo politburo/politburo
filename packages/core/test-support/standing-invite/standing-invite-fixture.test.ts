@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { commandId, type NewEvent, type StoredEvent } from "../../src/event/event.ts";
 import type { EventBody } from "../../src/model/model.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
+import { StandingInvite } from "../../src/standing-invite/standing-invite.ts";
 import {
   type StandingInviteEvent,
   type StandingInviteIssuedPayload,
@@ -14,18 +15,20 @@ import { instant } from "../../src/time/time.ts";
 import { parseTeamPath, roleName, topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
+import { type Applied, applied, heard, position } from "./standing-invite-given.ts";
 
 // The stored StandingInviteIssued, StandingInviteRedeemed and
 // StandingInviteRevoked v1 (#487), written by version 1 and reopened by every
 // later one. Each carries every field its version has, the optional ones
 // included, so a reopen reads all of them, and the issue of an invite to one
 // position, the other shape of what an invite covers, is kept beside them as
-// the variant `position`. The model (#489) refuses a replacement as not built
-// yet, so it cannot decide an issue that `replaces` or a revocation that
-// names `replacedBy`. Until replacing is built each is written as the model
-// writes one: its body read back through the schema a load reads it by, then
-// stored through the event store. Once it is, "is what the code writes" moves
-// to the model's decisions.
+// the variant `position`. The redemption and the issue to one position are
+// decided by the model (#489). It refuses a replacement as not built yet, so
+// it cannot decide an issue that `replaces` or a revocation that names
+// `replacedBy`: until replacing is built (#493) those two are written as the
+// model writes one, their body read back through the schema a load reads it
+// by, then stored through the event store, and once it is, they move to the
+// model's decisions too.
 
 const ISSUED_AT = 1_797_379_200_000;
 const DAY = 24 * 3_600_000;
@@ -64,6 +67,91 @@ const revoked: StandingInviteRevokedPayload = {
   replacedBy: made(standingInviteId("standing-3")),
 };
 
+// The topology the model judges by: payments' workers, the first three of
+// which the role invite covers, and a lead to sort last, `position-9`, whose
+// role directs, for the issue to one position.
+const TEAM = {
+  topology: "build",
+  teams: { payments: { worker: { role: "worker", count: 8 }, zlead: { role: "lead" } } },
+};
+let team: Applied;
+beforeAll(async () => {
+  team = await applied(TEAM);
+});
+
+const CLAUDE = { variable: "CLAUDE_CODE_SESSION_ID", id: "8d0c1f3e-5b6a-4c2d-9e7f-0a1b2c3d4e5f" } as const;
+const BY_THIS = { kind: "standing_invite", id: INVITE } as const;
+
+/** The one event a decision gave, or the reason it gave none. */
+function only<E>(
+  result:
+    | { readonly ok: true; readonly value: readonly E[] }
+    | { readonly ok: false; readonly error: { readonly code: string } },
+): E {
+  if (!result.ok) throw new Error(`The model refused: ${result.error.code}`);
+  const [event, ...rest] = result.value;
+  if (event === undefined || rest.length > 0) throw new Error("Expected one event");
+  return event;
+}
+
+/**
+ * The redemption as the model decides it: a session of the same harness
+ * takes back the seat its silent session left at `position-2`, the invite
+ * having joined it in generation 1, so the join records what it replaced.
+ */
+function redeemedByTheModel(): NewEvent {
+  const issue: StoredEvent<StandingInviteEvent> = {
+    type: "StandingInviteIssued",
+    v: 1,
+    stream,
+    streamVersion: 1,
+    sequence: 1,
+    assertedBy: ADA,
+    occurredAt: made(instant(ISSUED_AT)),
+    recordedAt: made(instant(ISSUED_AT)),
+    commandId: made(commandId("issue")),
+    payload: issued,
+  };
+  const first: StoredEvent<StandingInviteEvent> = {
+    type: "StandingInviteRedeemed",
+    v: 1,
+    stream,
+    streamVersion: 2,
+    sequence: 2,
+    assertedBy: { kind: "control_plane" },
+    occurredAt: made(instant(ISSUED_AT + 1_000)),
+    recordedAt: made(instant(ISSUED_AT + 1_000)),
+    commandId: made(commandId("join-first")),
+    payload: { position: made(positionId("position-2")), generation: 1, harness: CLAUDE },
+  };
+  const seat = (text: string, ...steps: Parameters<typeof position>[2][]) => position(team, text, ...steps);
+  return only(
+    StandingInvite.fromEvents([issue, first]).join(
+      {
+        commandId: made(commandId("join")),
+        topology: made(topologyName("build")),
+        invite: INVITE,
+        positions: issued.covers.kind === "role" ? issued.covers.positions : [],
+        harness: CLAUDE,
+      },
+      {
+        seats: [
+          { position: seat("position-1"), heard: undefined },
+          {
+            position: seat("position-2", { kind: "bound", generation: 1, by: BY_THIS, at: ISSUED_AT + 1_000 }),
+            heard: heard("position-2", 1, LAST_HEARD_AT),
+          },
+          { position: seat("position-3"), heard: undefined },
+        ],
+        bindings: team.bindings,
+        issuer: "signs_in",
+        topology: team.topology,
+      },
+      { now: made(instant(REDEEMED_AT)), newId: () => "unused" },
+    ),
+  );
+}
+
 /** The event as the model will decide it: refused if its own schema refuses it, as a decision's read-back is. */
 function decided(
   body: EventBody<StandingInviteEvent>,
@@ -89,17 +177,7 @@ async function writtenByThisVersion(): Promise<readonly StoredEvent[]> {
       ),
       ISSUED_AT,
     ],
-    [
-      decided(
-        { type: "StandingInviteRedeemed", v: 1, payload: redeemed },
-        {
-          assertedBy: { kind: "control_plane" },
-          occurredAt: made(instant(REDEEMED_AT)),
-          commandId: made(commandId("join")),
-        },
-      ),
-      REDEEMED_AT,
-    ],
+    [redeemedByTheModel(), REDEEMED_AT],
     [
       decided(
         { type: "StandingInviteRevoked", v: 1, payload: revoked },
@@ -122,17 +200,23 @@ const issuedToPosition: StandingInviteIssuedPayload = {
   replaces: [],
 };
 
-/** The issue of an invite to one position, in a stream of its own. */
+/** The issue of an invite to one position, in a stream of its own, as the model decides it. */
 async function issuedToPositionByThisVersion(): Promise<StoredEvent> {
-  const body = { type: "StandingInviteIssued", v: 1, payload: issuedToPosition } as const;
-  standingInviteEvents.parse(body);
-  const event: NewEvent = {
-    ...body,
-    stream: { kind: "standing-invite", id: made(standingInviteId("standing-9")) },
-    assertedBy: ADA,
-    occurredAt: made(instant(ISSUED_AT)),
-    commandId: made(commandId("issue-position")),
-  };
+  const created = team.created.get("position-9");
+  if (created === undefined) throw new Error("No position-9 was created");
+  const event = only(
+    StandingInvite.fromEvents([]).issue(
+      {
+        commandId: made(commandId("issue-position")),
+        invite: made(standingInviteId("standing-9")),
+        topology: made(topologyName("build")),
+        covers: { kind: "position", position: created.payload.key, direct: "allowed" },
+        issuedBy: ADA,
+      },
+      { bindings: team.bindings, topology: team.topology },
+      { now: made(instant(ISSUED_AT)), newId: () => "unused" },
+    ),
+  );
   await world.record([event], made(instant(ISSUED_AT)));
   const [stored, ...rest] = await world.log();
   if (stored === undefined || rest.length > 0) throw new Error("Expected the one issue in the log");

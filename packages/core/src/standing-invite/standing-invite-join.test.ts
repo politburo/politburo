@@ -42,6 +42,7 @@ beforeAll(async () => {
   given = await applied();
 });
 
+const BUILD = made(topologyName("build"));
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const NOW = 10 * HOUR;
@@ -120,7 +121,9 @@ function joining(
     now = NOW,
     issuer = "signs_in",
     bindings = given.bindings,
+    topology = BUILD,
   }: {
+    readonly topology?: JoinStandingInvite["topology"];
     readonly harness?: StandingJoinHarness;
     readonly kept?: JoinStandingInvite["kept"];
     readonly now?: number;
@@ -133,6 +136,7 @@ function joining(
   return model.join(
     {
       commandId: command("join"),
+      topology,
       invite: INVITE,
       positions,
       ...(harness === undefined ? {} : { harness }),
@@ -168,7 +172,7 @@ describe("a join refused before any seat is read", () => {
     });
     expect(() =>
       never.join(
-        { commandId: command("join"), invite: INVITE, positions: [id("position-3")] },
+        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-3")] },
         { seats: [], bindings: given.bindings, issuer: "signs_in", topology: given.topology },
         context(NOW),
       ),
@@ -181,6 +185,7 @@ describe("a join refused before any seat is read", () => {
       model.join(
         {
           commandId: command("join"),
+          topology: BUILD,
           invite: INVITE,
           positions: [id("position-3"), id("position-5"), id("position-4")],
         },
@@ -309,7 +314,7 @@ describe("the seat a join takes", () => {
     const crossed = [{ ...third, heard: heard("position-4", 1, NOW - 1_000) }, ...rest];
     expect(() =>
       model.join(
-        { commandId: command("join"), invite: INVITE, positions: SEATS.map(id) },
+        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: SEATS.map(id) },
         { seats: crossed, bindings: given.bindings, issuer: "signs_in", topology: given.topology },
         context(NOW),
       ),
@@ -663,6 +668,7 @@ describe("the invite's seats, a role cover's limit", () => {
       model.join(
         {
           commandId: command("join"),
+          topology: BUILD,
           invite: INVITE,
           positions: [id("position-3"), id("position-4"), id("position-5")],
         },
@@ -683,7 +689,7 @@ describe("the invite's seats, a role cover's limit", () => {
     const model = invite(covering({ kind: "position", position: id("position-3"), direct: "not_allowed" }));
     const one = (seated: Seats[(typeof SEATS)[number]]) =>
       model.join(
-        { commandId: command("join"), invite: INVITE, positions: [id("position-3")] },
+        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-3")] },
         {
           seats: seats({ ...ALL_FREE, "position-3": seated }).slice(0, 1),
           bindings: given.bindings,
@@ -728,6 +734,12 @@ describe("a join whose session is kept", () => {
     );
   });
 
+  it("is a new join when the kept session names another position, though a seat of its generation is this invite's", () => {
+    expect(
+      took(joining(model, seated, { harness: CLAUDE, kept: { position: id("position-3"), generation: 1 } })).position,
+    ).toBe("position-3");
+  });
+
   it("answers a kept session that is draining with its own seat, so it learns of its drain, never with a second seat", () => {
     const draining = {
       steps: [
@@ -760,6 +772,26 @@ describe("a join whose session is kept", () => {
   });
 });
 
+describe("a join that names another topology", () => {
+  it("is refused as an invite it does not know, before anything else is judged", () => {
+    const other = made(topologyName("other"));
+    expect(joining(invite(covering()), ALL_FREE, { topology: other })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_invalid", invite: "standing-1" },
+    });
+    expect(joining(invite(covering(), REVOKED), ALL_FREE, { topology: other })).toMatchObject({
+      error: { code: "standing_invite_invalid" },
+    });
+  });
+});
+
+describe("a seat heard from in a generation later than its own", () => {
+  it("throws, since a session is heard from only once it is bound", () => {
+    const seated = { ...ALL_FREE, "position-4": { ...ours(1, 1_000, NOW - 1_000), heardGeneration: 2 } };
+    expect(() => joining(invite(covering(), joined("position-4", 1, 1_000)), seated)).toThrow(/generation/);
+  });
+});
+
 describe("a join for a position whose role may direct", () => {
   function lead(direct: "allowed" | "not_allowed") {
     return invite(covering({ kind: "position", position: id("position-1"), direct }));
@@ -767,7 +799,7 @@ describe("a join for a position whose role may direct", () => {
 
   function joiningLead(model: StandingInvite) {
     return model.join(
-      { commandId: command("join"), invite: INVITE, positions: [id("position-1")] },
+      { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-1")] },
       {
         seats: [{ position: position(given, "position-1"), heard: undefined }],
         bindings: given.bindings,
@@ -823,18 +855,42 @@ describe("a retry of a join", () => {
     });
   });
 
-  it("has lapsed once another generation holds the position, another credential bound it, or it drains", () => {
+  it("has lapsed once another generation holds the position or another credential bound it", () => {
     const model = invite(covering(), joined("position-3", 1, 1_000));
     const lapsed = { ok: false, error: { code: "standing_invite_join_lapsed", invite: "standing-1" } };
     expect(model.retryStands({ joined: payload, position: bound(BY_INVITE, 2) }, context(NOW))).toEqual(lapsed);
     expect(model.retryStands({ joined: payload, position: bound(BY_CODE) }, context(NOW))).toEqual(lapsed);
-    const draining = position(
+  });
+
+  it("stands while the session it bound drains, to its drain's limit, so the session learns of its drain", () => {
+    const model = invite(covering(), joined("position-3", 1, 1_000));
+    const draining = (endsBy?: number) =>
+      position(
+        given,
+        "position-3",
+        { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+        { kind: "draining", generation: 1, ...(endsBy === undefined ? {} : { endsBy }) },
+      );
+    const lapsed = { ok: false, error: { code: "standing_invite_join_lapsed", invite: "standing-1" } };
+    expect(model.retryStands({ joined: payload, position: draining() }, context(NOW))).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    // The drain's end is due one millisecond after its limit: until then the seat is still the join's.
+    expect(model.retryStands({ joined: payload, position: draining(NOW) }, context(NOW))).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect(model.retryStands({ joined: payload, position: draining(NOW - 1) }, context(NOW))).toEqual(lapsed);
+    // A draining generation that is not the join's has lapsed as a bound one would.
+    const other = position(
       given,
       "position-3",
       { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
-      { kind: "draining", generation: 1 },
+      { kind: "bound", generation: 2, by: BY_INVITE, at: 2_000 },
+      { kind: "draining", generation: 2 },
     );
-    expect(model.retryStands({ joined: payload, position: draining }, context(NOW))).toEqual(lapsed);
+    expect(model.retryStands({ joined: payload, position: other }, context(NOW))).toEqual(lapsed);
   });
 
   it("has lapsed once another standing invite bound the generation the join bound", () => {
@@ -863,6 +919,44 @@ describe("a retry of a join", () => {
       ),
     ).toMatchObject({
       error: { code: "standing_invite_expired" },
+    });
+  });
+});
+
+describe("a join for a role that directs only in another team", () => {
+  // `chief` may direct the team above it, so in payments, the root, it
+  // directs nobody, and in payments/web it directs payments.
+  const CHIEFS = {
+    topology: "build",
+    roles: { chief: { grants: [{ may: "direct", over: "parent" }] } },
+    teams: { payments: { chief: { role: "chief" }, teams: { web: { deputy: { role: "chief" } } } } },
+  };
+  let chiefs: Applied;
+  beforeAll(async () => {
+    chiefs = await applied(CHIEFS);
+  });
+
+  function joiningChief(team: string) {
+    const created = [...chiefs.created.values()].find((event) => event.payload.team === team);
+    if (created === undefined) throw new Error(`No chief in ${team}`);
+    const chief = id(created.stream.id);
+    return invite(covering({ kind: "position", position: chief, direct: "not_allowed" })).join(
+      { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [chief] },
+      {
+        seats: [{ position: position(chiefs, created.stream.id), heard: undefined }],
+        bindings: chiefs.bindings,
+        issuer: "signs_in",
+        topology: chiefs.topology,
+      },
+      context(NOW),
+    );
+  }
+
+  it("takes the position without the owner's word where the role directs nobody, judged by its own team's grants", () => {
+    expect(joiningChief("payments")).toMatchObject({ ok: true });
+    expect(joiningChief("payments/web")).toEqual({
+      ok: false,
+      error: { code: "standing_invite_direct_not_allowed", invite: "standing-1" },
     });
   });
 });

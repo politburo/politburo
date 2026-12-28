@@ -1,8 +1,15 @@
 import { ID_MAX_LENGTH } from "../id/id.ts";
 
+/**
+ * The mark every standing invite's text begins with, which the model writes
+ * and this check finds in text a route would keep: one constant, so the two
+ * cannot drift apart.
+ */
+export const STANDING_INVITE_MARK = "pbsi_";
+
 // Match anywhere, even inside a longer word. Only the hex digits are
 // case-insensitive. The id has the alphabet and bound of idConstructor.
-const SHAPE = new RegExp(`pbsi_[A-Za-z0-9][A-Za-z0-9_-]{0,${ID_MAX_LENGTH - 1}}[.][0-9a-fA-F]{64}`);
+const SHAPE = new RegExp(`${STANDING_INVITE_MARK}[A-Za-z0-9][A-Za-z0-9_-]{0,${ID_MAX_LENGTH - 1}}[.][0-9a-fA-F]{64}`);
 
 /** A proxy may have substituted an invite anywhere in the text, even in an invalid link. */
 export function holdsStandingInvite(text: string): boolean {

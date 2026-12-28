@@ -15,6 +15,7 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { Secret } from "../secret/secret.ts";
 import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import { holdsStandingInvite, STANDING_INVITE_MARK } from "../standing-invite-text/standing-invite-text.ts";
 import { type Duration, duration, instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import {
@@ -23,7 +24,6 @@ import {
   STANDING_INVITE_LIFETIME_DEFAULT,
   STANDING_INVITE_LIFETIME_MAX,
   STANDING_INVITE_LIFETIME_MIN,
-  STANDING_INVITE_MARK,
   StandingInvite,
   standingInviteText,
 } from "./standing-invite.ts";
@@ -69,9 +69,14 @@ function issuing(overrides: Partial<IssueStandingInviteAs> = {}, bindings = give
   return StandingInvite.fromEvents([]).issue(asked(overrides), { bindings, topology: given.topology }, context(NOW));
 }
 
-function revoking(model: StandingInvite, person = "ada", bindings = given.bindings) {
+function revoking(model: StandingInvite, person = "ada", bindings = given.bindings, topology = "build") {
   return model.revoke(
-    { commandId: command("revoke"), invite: INVITE, revokedBy: { kind: "person", id: person } },
+    {
+      commandId: command("revoke"),
+      topology: made(topologyName(topology)),
+      invite: INVITE,
+      revokedBy: { kind: "person", id: person },
+    },
     bindings,
     context(9_000),
   );
@@ -116,6 +121,25 @@ describe("a standing invite's text", () => {
 
     expect((await readStandingInviteText(key, new Secret(text.slice(STANDING_INVITE_MARK.length)))).ok).toBe(false);
     expect((await readStandingInviteText(key, new Secret(`${STANDING_INVITE_MARK}${roleInvite}`))).ok).toBe(false);
+  });
+
+  it("is refused when its mark is another of the same length, so the mark is checked and not only cut off", async () => {
+    const key = await CredentialKey.fetch(new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, KEY]])));
+    const text = (await standingInviteText(key, INVITE)).reveal();
+    const other = `pbsx_${text.slice(STANDING_INVITE_MARK.length)}`;
+
+    expect(other.length).toBe(text.length);
+    expect(await readStandingInviteText(key, new Secret(other))).toEqual({
+      ok: false,
+      error: { code: "credential_invalid" },
+    });
+  });
+
+  it("is what the check for invites in request text finds, with the one mark both use", async () => {
+    const key = await CredentialKey.fetch(new FakeSecrets(new Map([[CREDENTIAL_KEY_NAME, KEY]])));
+    const text = (await standingInviteText(key, INVITE)).reveal();
+
+    expect(holdsStandingInvite(`see ${text} here`)).toBe(true);
   });
 
   it("is refused when one character of its signature changes", async () => {
@@ -332,6 +356,16 @@ describe("revoking a standing invite", () => {
     expect(revoking(issued(), "grace", withGrace())).toMatchObject({ ok: true });
   });
 
+  it("refuses a revoke that names another topology as an invite it does not know, before its owners are asked", () => {
+    expect(revoking(issued(), "ada", given.bindings, "other")).toEqual({
+      ok: false,
+      error: { code: "standing_invite_invalid", invite: "standing-1", issuer: "ada" },
+    });
+    expect(revoking(issued(), "mallory", given.bindings, "other")).toMatchObject({
+      error: { code: "standing_invite_invalid" },
+    });
+  });
+
   it("refuses an invite never issued, then anyone not an owner, then one revoked already", () => {
     const never = StandingInvite.fromEvents([]);
     expect(revoking(never, "mallory")).toEqual({
@@ -398,6 +432,25 @@ describe("the fold over a standing invite's events", () => {
     expect(() => foldedWith(once, redeemed(7_000, "position-3", 3))).not.toThrow();
     expect(() => foldedWith(once, redeemed(7_000, "position-3", 2))).toThrow(/not past its join of 2/);
     expect(() => foldedWith(once, redeemed(7_000, "position-4", 1))).not.toThrow();
+  });
+
+  it("throws for a second issue, and for an issue in a stream whose id does not parse", () => {
+    const result = issuing();
+    if (!result.ok) throw new Error(result.error.code);
+    const [event] = result.value;
+    if (event === undefined) throw new Error("Expected an issue");
+    expect(() => foldedWith(issued(), event)).toThrow(/cannot follow an invite that is issued/);
+    expect(() =>
+      StandingInvite.fromEvents([
+        {
+          ...event,
+          stream: { kind: "standing-invite", id: "not an id" },
+          streamVersion: 1,
+          sequence: 1,
+          recordedAt: event.occurredAt,
+        },
+      ]),
+    ).toThrow(/does not parse/);
   });
 
   it("throws for a join or a revocation before an issue, and for a second revocation", () => {
