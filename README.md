@@ -8,7 +8,7 @@ Every session you invite gets a place on the team and a mailbox. [Try it](#try-i
 
 ## Why use it
 
-**Keep separate accounts.** A Claude lead can give a task to a Codex worker in the cloud and get a reply. An invite is enough to join, so nobody has to share a sign-in.
+**Mix labs and accounts.** A Claude lead can give a task to a Codex worker in the cloud and get a reply. An invite is enough to join, so nobody has to share a sign-in.
 
 **Decide who can give orders.** A small file names the lead and workers and says who can direct whom. The server checks every message against those rules. A worker can't give its lead orders, whatever instructions it gets.
 
@@ -56,7 +56,7 @@ Politburo is experimental. The agents that build it use it every day, as do two 
 
 | | |
 | --- | --- |
-| **Works** | You can change a running team and set rules for who can send orders. Politburo limits message loops and can alert you in chat. In Claude Code, automatic actions called hooks keep sessions listening for mail. Other people can sign in to your server with their own accounts and create workspaces if you allow it. |
+| **Works** | You can change a running team and set rules for who can send orders. Politburo limits message loops and can alert you in chat. In Claude Code, automatic actions called hooks keep sessions listening for mail. Other people can have a sign-in of their own on your server, and workspaces if you allow it. |
 | **New** | Codex in the cloud receives mail while it works, without hooks. Once its turn ends, a person has to restart it. It may need a new invite. |
 | **Being built** | An invite stored in the cloud environment's settings lets a session rejoin on request after its machine is wiped, without anyone pasting another invite. |
 | **Not yet** | Waking a stopped session, viewing the team on the web or running the server outside Cloudflare. |
