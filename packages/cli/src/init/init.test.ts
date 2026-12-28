@@ -36,6 +36,7 @@ import {
 
 const VERSION = "1.4.2";
 
+let temporary: string;
 let root: string;
 let repository: string;
 let home: string;
@@ -45,7 +46,8 @@ let umaskBefore: number;
 beforeEach(() => {
   umaskBefore = process.umask(0o022);
   // The real path, as the shell's `pwd` gives it where the temporary folder is reached through a link.
-  root = realpathSync(mkdtempSync(join(tmpdir(), "politburo-init-")));
+  temporary = realpathSync(mkdtempSync(join(tmpdir(), "politburo-init-")));
+  root = join(temporary, "root");
   home = join(root, "user-home");
   repository = join(root, "repository");
   mkdirSync(home, { recursive: true });
@@ -56,7 +58,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   process.umask(umaskBefore);
-  rmSync(root, { recursive: true, force: true });
+  rmSync(temporary, { recursive: true, force: true });
 });
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
@@ -82,6 +84,7 @@ async function cli(argv: readonly string[], given: { readonly cwd?: string; read
     },
     home,
     cwd: given.cwd ?? repository,
+    repositorySearchRoot: root,
     sleep: () => Promise.resolve(),
     now: () => 0,
     interrupt: new AbortController().signal,
@@ -541,14 +544,11 @@ describe("init", () => {
     expect((await cli(["init", "--write"])).stderr).toContain("is not a plain file (it is folder)");
   });
 
-  it("refuses outside a repository, and in a repository at the top of the home folder", async () => {
+  it("refuses outside a repository even with a .git above the test root", async () => {
+    mkdirSync(join(temporary, ".git"));
     const outside = join(root, "outside");
     mkdirSync(outside);
     const noRepository = await cli(["init", "--write"], { cwd: outside });
-
-    mkdirSync(join(home, ".git"));
-    mkdirSync(join(home, "project"));
-    const atHome = await cli(["init", "--write"], { cwd: join(home, "project") });
 
     expect(noRepository).toEqual({
       exit: EXIT.usage,
@@ -556,6 +556,17 @@ describe("init", () => {
       stderr:
         "politburo: No repository here: run init inside the repository whose sessions are to run the hooks, or give --here to write into this folder, for the sessions that run in it.\n",
     });
+    expect(existsSync(join(temporary, ".claude"))).toBe(false);
+
+    mkdirSync(join(root, ".git"));
+    expect((await cli(["init", "--write"], { cwd: outside })).exit).toBe(EXIT.ok);
+    expect(readFileSync(join(root, ".claude", "settings.json"), "utf8")).toBe(kitText());
+  });
+
+  it("refuses a repository at the top of the home folder", async () => {
+    mkdirSync(join(home, ".git"));
+    mkdirSync(join(home, "project"));
+    const atHome = await cli(["init", "--write"], { cwd: join(home, "project") });
     // A folder below a home that is a repository, as for dotfiles, is one --here serves; the home's own top is not.
     const atHomeTop = await cli(["init", "--write"], { cwd: home });
     const refusal =

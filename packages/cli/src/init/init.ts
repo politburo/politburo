@@ -513,7 +513,7 @@ export async function init(
   const options = parseOptions(args, OPTIONS);
   if (!options.ok) return failUsage(io, { json: false, message: options.error.message });
   const here = options.value.here === true;
-  const top = here ? io.cwd : await repositoryTop(io.cwd);
+  const top = here ? io.cwd : await repositoryTop(io.cwd, io.repositorySearchRoot);
   if (top === undefined) {
     return failUsage(io, {
       json: false,
@@ -810,7 +810,7 @@ async function realOrAsGiven(path: string): Promise<string> {
 }
 
 /** The top of the repository the folder is in: the nearest folder, from it upwards, that holds `.git`. */
-async function repositoryTop(start: string): Promise<string | undefined> {
+async function repositoryTop(start: string, searchRoot?: string): Promise<string | undefined> {
   let folder = start;
   for (;;) {
     try {
@@ -820,7 +820,7 @@ async function repositoryTop(start: string): Promise<string | undefined> {
     } catch (error) {
       if (!isAbsent(error)) throw error;
     }
-    if (folder === parse(folder).root) return undefined;
+    if (folder === searchRoot || folder === parse(folder).root) return undefined;
     folder = dirname(folder);
   }
 }

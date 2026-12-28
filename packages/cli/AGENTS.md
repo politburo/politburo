@@ -69,6 +69,7 @@ Rules for changing the CLI (`@politburo/cli`), beyond those in the root's [AGENT
 
 ## Tests
 
+- **A temporary folder can be inside a repository.** Set `Io.repositorySearchRoot` to the fixture root in `init` tests so a `.git` above it cannot make a test write hooks there (#476).
 - **A loopback server made with `now` serves the CLI's calls at the test's time, but `world.post` does not.** A world's direct call runs at 10 000 unless its options give `now`, so a code issued through the world at 10 000 and redeemed over HTTP in 2026 is `enrolment_code_expired`. A test that moves the server's clock passes the same `now` to every `world.post`, as the CLI's `kit.test.ts` does.
 - **A file kept beside a session's state must not read as a position's state.** `findState` takes each `<name>.json` in the workspace folder whose name is a position id as a state, so a file of another kind there needs a name with a dot before `.json`, which no id holds, as `<position>.charter.json` has.
 
