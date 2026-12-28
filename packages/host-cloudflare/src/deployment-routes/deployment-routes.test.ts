@@ -112,6 +112,16 @@ function addedOf(answer: Answer): Added {
 afterEach(() => vi.restoreAllMocks());
 
 describe("add_person", () => {
+  it("refuses an invite in the name without storing it or spending the command id", async () => {
+    const invite = `pbsi_a.${"0".repeat(64)}`;
+    expect(await addPerson(`prefix ${invite}`, "invite-name")).toEqual({
+      status: 400,
+      body: { error: { code: "standing_invite_in_text", field: "name" } },
+    });
+    const short = invite.slice(0, -1);
+    expect(addedOf(await addPerson(short, "invite-name")).name).toBe(short);
+  });
+
   it("adds a person and answers a token that names them at their first generation", async () => {
     const added = addedOf(await addPerson("Ada", "add-ada"));
 

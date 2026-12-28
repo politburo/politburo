@@ -84,6 +84,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   request_body_too_deep: { status: 413 },
   request_body_not_json: { status: 400 },
   request_invalid: { status: 400 },
+  standing_invite_in_text: { status: 400 },
   caller_unidentified: { status: 401 },
   caller_not_allowed: { status: 403 },
   session_token_invalid: { status: 401 },

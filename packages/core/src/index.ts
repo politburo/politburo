@@ -556,6 +556,7 @@ export {
   type SessionLinkError,
   sessionLink,
 } from "./session-link/session-link.ts";
+export { holdsStandingInvite, standingInviteField } from "./standing-invite-text/standing-invite-text.ts";
 export { type MigrationStep, migrate } from "./storage/migrations.ts";
 export {
   refuseTransactionControl,

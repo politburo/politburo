@@ -75,6 +75,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "deliveryId",
   "duration",
   "enrolmentCodeId",
+  "holdsStandingInvite",
   "idConstructor",
   "instant",
   "isMessageReference",
@@ -97,6 +98,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   // caller's route reaches (#462 part 4, #470 part 3).
   "previewWorkspaceRemoval",
   "removeFromWorkspace",
+  "standingInviteField",
   "takeOver",
   "takeOversNeeded",
   // `Result` and exhaustiveness helpers.

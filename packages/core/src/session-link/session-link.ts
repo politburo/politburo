@@ -1,5 +1,6 @@
 import type { Brand } from "../brand/brand.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import { holdsStandingInvite } from "../standing-invite-text/standing-invite-text.ts";
 
 // The web address of a position's session, where its harness gives one: the
 // page a person opens to reach the session, so an owner who sees its mail
@@ -59,16 +60,17 @@ export function sessionLink(text: string): Result<SessionLink, SessionLinkError>
  * its harness gives one (see {@link SessionLink}). A header, not a key of a
  * request's body: every route reads its body with a strict schema, so a key
  * a server does not know would refuse the call on a server older than the
- * client, while a header it does not know changes nothing. A value that does
- * not check is passed over, never refused, so a link a harness gives wrong
- * costs the session no call (24 Dec 2026, #309).
+ * client, while a header it does not know changes nothing. The route refuses a standing
+ * invite here (#488). It ignores other invalid links so a mistake by the
+ * harness costs the session no call (24 Dec 2026, #309).
  */
 export const SESSION_LINK_HEADER = "politburo-session-link";
 
 /** The link a request carries in {@link SESSION_LINK_HEADER}, or absent when it carries none that checks. */
 export function sessionLinkOf(request: Request): SessionLink | undefined {
   const text = request.headers.get(SESSION_LINK_HEADER);
-  if (text === null) return undefined;
+  // Caller resolution records contact before the route refuses the request.
+  if (text === null || holdsStandingInvite(text)) return undefined;
   const link = sessionLink(text);
   return link.ok ? link.value : undefined;
 }
