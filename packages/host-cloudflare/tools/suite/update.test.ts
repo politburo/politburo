@@ -14,6 +14,7 @@ import {
   runSuite,
   UPDATE_LISTEN_MS,
   type Update,
+  updateListenMs,
   updateWaitBoundMs,
 } from "./suite-run.ts";
 
@@ -241,6 +242,15 @@ describe("the update check's limit on its listener", () => {
     expect(UPDATE_LISTEN_MS).toBeGreaterThan(longest);
     // And not so far past it that a listener that never comes back holds the run for long.
     expect(UPDATE_LISTEN_MS - longest).toBeLessThanOrEqual(10_000);
+  });
+
+  it("outlasts a longer update given it, as the platform run's deploy and waits are", () => {
+    const update = 30 * 60_000;
+    const longest = 10_000 + update + updateWaitBoundMs(update);
+    expect(updateListenMs(update)).toBeGreaterThan(longest);
+    expect(updateListenMs(update) - longest).toBe(
+      UPDATE_LISTEN_MS - (10_000 + LONGEST_RESTART_MS + updateWaitBoundMs(LONGEST_RESTART_MS)),
+    );
   });
 });
 

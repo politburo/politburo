@@ -24,6 +24,8 @@ export type Install = (given: {
   readonly from: string;
   readonly folder: string;
   readonly home: string;
+  /** Ends the install, as an interrupt of the platform run does. */
+  readonly signal?: AbortSignal;
 }) => Promise<void>;
 
 export type UpdateSettings = {

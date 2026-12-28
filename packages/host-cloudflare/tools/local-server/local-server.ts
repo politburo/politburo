@@ -53,7 +53,8 @@ export type LocalServer = {
   readonly kill: () => void;
 };
 
-function signalGroup(child: ChildProcess, name: NodeJS.Signals): void {
+/** Sends the signal to the child's own process group, every process it started with it; a group gone already is no fault. */
+export function signalGroup(child: ChildProcess, name: NodeJS.Signals): void {
   const group = child.pid;
   if (group === undefined) return;
   // The group may be gone already, Wrangler and the runtime with it.
