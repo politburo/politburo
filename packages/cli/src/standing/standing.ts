@@ -1,0 +1,86 @@
+import { Secret } from "@politburo/core";
+import { ENV } from "../configuration/configuration.ts";
+
+// What `join --standing` reads from its environment and sends in its
+// report-in (designed 28 Dec 2026, #483; built for #491). A standing invite
+// is one opaque text in a variable of its own. The CLI reads it into a
+// `Secret` at once and never parses, measures, hashes, compares, prints or
+// keeps it: an environment whose proxy fills a placeholder gives a program
+// only the placeholder, which must go out unchanged, so the CLI refuses only
+// a variable unset or empty and sends anything else as it is, in
+// report-in's credential field and nowhere else, never in an address. The
+// server, the workspace and the topology come from the variables that name
+// them today, since the secret carries nothing the CLI can read.
+
+/** The variable a standing invite's text is given in. */
+export const STANDING_INVITE: "POLITBURO_STANDING_INVITE" = "POLITBURO_STANDING_INVITE";
+
+/**
+ * The variables a harness gives its own id for the conversation in, in the
+ * order they are read: the harnesses' own first, so a value set by hand never
+ * hides one, and our own last, for a harness or a person that sets it for each
+ * conversation. The id is not a secret, and only orders the seats a join may
+ * take; one set in an environment's settings is shared by every session there,
+ * which the session kit's page says never to do.
+ */
+export const HARNESS_ID_VARIABLES = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "POLITBURO_HARNESS_ID"] as const;
+
+/** One of {@link HARNESS_ID_VARIABLES}. */
+export type HarnessIdVariable = (typeof HARNESS_ID_VARIABLES)[number];
+
+/** The harness's id for this conversation, and the variable it came from, which the server compares it with alone. */
+export type Harness = { readonly variable: HarnessIdVariable; readonly id: string };
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** The standing invite the environment gives, or nothing when the variable is unset or empty. */
+export function standingInviteFrom(env: Env): Secret<string> | undefined {
+  const text = env[STANDING_INVITE];
+  // The one look at the text: whether there is any. Nothing else of it is read.
+  if (text === undefined || text === "") return undefined;
+  return new Secret(text);
+}
+
+/**
+ * The harness's id, from the first of {@link HARNESS_ID_VARIABLES} that is
+ * set and not empty, or nothing. The server parses it and refuses one it
+ * cannot keep; the CLI sends it as it is.
+ */
+export function harnessFrom(env: Env): Harness | undefined {
+  for (const variable of HARNESS_ID_VARIABLES) {
+    const id = env[variable];
+    if (id !== undefined && id !== "") return { variable, id };
+  }
+  return undefined;
+}
+
+/** The settings a standing join needs beside the invite, each named by the variable it is read from. */
+export const STANDING_SETTINGS: readonly string[] = [ENV.url, ENV.workspace, ENV.topology];
+
+/** The settings of {@link STANDING_SETTINGS} the environment leaves unset or empty. */
+export function missingSettings(env: Env): readonly string[] {
+  return STANDING_SETTINGS.filter((name) => (env[name] ?? "") === "");
+}
+
+/** The session this home keeps for the topology under the join's own harness id, which the server finds its own by. */
+export type OwnSession = { readonly position: string; readonly generation: number };
+
+/**
+ * The body of a standing report-in: its command id, the invite in the
+ * credential field, `code`, where a code travels, the harness's id when there
+ * is one, and the session kept under that id, when there is one. The invite is
+ * revealed here and nowhere else, into the JSON body the client sends.
+ */
+export function standingReportInBody(given: {
+  readonly commandId: string;
+  readonly invite: Secret<string>;
+  readonly harness: Harness | undefined;
+  readonly own: OwnSession | undefined;
+}): Readonly<Record<string, unknown>> {
+  return {
+    commandId: given.commandId,
+    code: given.invite.reveal(),
+    ...(given.harness === undefined ? {} : { harness: { variable: given.harness.variable, id: given.harness.id } }),
+    ...(given.own === undefined ? {} : { session: { position: given.own.position, generation: given.own.generation } }),
+  };
+}
