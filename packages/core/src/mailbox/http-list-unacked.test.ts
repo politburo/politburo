@@ -145,7 +145,9 @@ describe("a session's unacked notices", () => {
     expect((await listed(worker.token, second.cursor, Number.MAX_SAFE_INTEGER)).notices).toEqual([third]);
   });
 
-  it(`pages at ${INBOX_PAGE_MAX}, with more while one follows by through`, async () => {
+  // It sends a page and one more through the harness, a call each, which took more than
+  // Vitest's five seconds on a slow runner: it gets its own timeout.
+  it(`pages at ${INBOX_PAGE_MAX}, with more while one follows by through`, { timeout: 60_000 }, async () => {
     const sent: string[] = [];
     for (let index = 0; index <= INBOX_PAGE_MAX; index += 1) sent.push(await givenDelivery(index));
 
