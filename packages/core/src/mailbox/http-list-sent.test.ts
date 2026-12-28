@@ -240,7 +240,11 @@ describe("a session's list of the mail it sent", () => {
     });
   });
 
-  it("gives only the deliveries with no receipt acked when asked, paged over what it gives", async () => {
+  // Two sends, a fetch and an ack per pair, then one fetch and three lists.
+  // These 88 HTTP calls took 5.4 seconds on CI, past the five-second default.
+  it("gives only the deliveries with no receipt acked when asked, paged over what it gives", {
+    timeout: 30_000,
+  }, async () => {
     // Interleaved: a delivery whose receipt the lead acks between each two it does not.
     // Twenty sends a minute, under the sender's 30 a minute.
     const minuteOf = (index: number) => 10_000 + Math.floor(index / 10) * 60_000;
