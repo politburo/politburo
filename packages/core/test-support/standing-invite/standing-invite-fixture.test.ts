@@ -137,7 +137,7 @@ function standingOne(): StandingInvite {
 
 /** The issue as the model decides it: the role's three workers, two seats at once, replacing `standing-1`. */
 function issuedByTheModel(): NewEvent {
-  const [event, revoke, ...rest] = decidedOk(
+  const [event, ...rest] = decidedOk(
     StandingInvite.fromEvents([]).issue(
       {
         commandId: made(commandId("issue")),
@@ -156,53 +156,30 @@ function issuedByTheModel(): NewEvent {
       { now: made(instant(ISSUED_AT)), newId: () => "unused" },
     ),
   );
-  if (event === undefined || revoke?.type !== "StandingInviteRevoked" || rest.length > 0) {
-    throw new Error("Expected the issue and the revoke of the invite it replaces");
-  }
+  // The invite it replaces decides its own revoke, through the policy that `revokedByTheModel` stands in for.
+  if (event === undefined || rest.length > 0) throw new Error("Expected the issue alone");
   return event;
 }
 
 /**
- * The revocation as the model decides it: the issue of `standing-3`, which
- * replaces the invite, its one session at `position-2` counted as the new
- * invite's own, revokes it, naming `standing-3` its replacement.
+ * The revocation as the model decides it: the invite, its one session at
+ * `position-2`, revoked by its own decision when `standing-3` replaces it,
+ * as the policy asks it in the issue's transaction, naming `standing-3`.
  */
 function revokedByTheModel(): NewEvent {
   const [issue, join] = [stored(issuedByTheModel(), 1, 1), stored(redeemedByTheModel(), 2, 2)];
-  const [, revoke, ...rest] = decidedOk(
-    StandingInvite.fromEvents([]).issue(
+  const [revoke, ...rest] = decidedOk(
+    StandingInvite.fromEvents([issue, join]).replace(
       {
         commandId: made(commandId("replace")),
-        invite: made(standingInviteId("standing-3")),
         topology: made(topologyName("build")),
-        covers: ASKED,
-        replaces: INVITE,
-        replacing: { chain: [made(standingInviteId("standing-1"))], positions: WORKERS },
-        issuedBy: ADA,
-      },
-      {
-        bindings: chain.bindings,
-        topology: chain.topology,
-        replaced: {
-          invite: StandingInvite.fromEvents([issue, join]),
-          chain: [standingOne()],
-          positions: [
-            position(chain, "position-1"),
-            position(
-              chain,
-              "position-2",
-              { kind: "bound", generation: 1, by: BY_THIS, at: ISSUED_AT + 1_000 },
-              { kind: "bound", generation: 2, by: BY_THIS, at: REDEEMED_AT },
-            ),
-            position(chain, "position-3"),
-          ],
-        },
+        replacedBy: made(standingInviteId("standing-3")),
+        revokedBy: ADA,
       },
       { now: made(instant(REVOKED_AT)), newId: () => "unused" },
     ),
   );
-  if (revoke === undefined || rest.length > 0)
-    throw new Error("Expected the issue and the revoke of the invite it replaces");
+  if (revoke === undefined || rest.length > 0) throw new Error("Expected the revoke of the invite replaced");
   return revoke;
 }
 

@@ -169,7 +169,7 @@ function bound(at: string, by: SessionSource = BY_INVITE): Position {
 }
 
 describe("issuing a replacement", () => {
-  it("issues the new invite and revokes the one it replaces, both asserted by its issuer", () => {
+  it("issues the new invite, naming the one it replaces, and decides nothing on that one's stream", () => {
     expect(replacing(invite(issue(workerCovers())))).toEqual({
       ok: true,
       value: [
@@ -188,15 +188,6 @@ describe("issuing a replacement", () => {
             replaces: ["standing-1"],
           },
         },
-        {
-          type: "StandingInviteRevoked",
-          v: 1,
-          stream: { kind: "standing-invite", id: "standing-1" },
-          assertedBy: ADA,
-          occurredAt: NOW,
-          commandId: "replace",
-          payload: { revokedBy: ADA, replacedBy: "standing-2" },
-        },
       ],
     });
   });
@@ -206,10 +197,7 @@ describe("issuing a replacement", () => {
       chain: [first(issue(workerCovers()), revoke(INVITE))],
     });
 
-    expect(result.ok && result.value.map((event) => event.type)).toEqual([
-      "StandingInviteIssued",
-      "StandingInviteRevoked",
-    ]);
+    expect(result.ok && result.value.map((event) => event.type)).toEqual(["StandingInviteIssued"]);
     expect(result.ok && result.value[0]?.payload).toMatchObject({ replaces: ["standing-1", "standing-0"] });
   });
 
@@ -251,6 +239,48 @@ describe("issuing a replacement", () => {
         overrides: { covers: { kind: "position", position: lead }, lifetime: made(duration(1)) },
       }),
     ).toMatchObject({ error: { code: "standing_invite_lifetime_out_of_range" } });
+  });
+});
+
+// The policy that revokes the invite a replacement replaces asks that invite
+// to decide its own revoke, in the issue's own transaction.
+describe("an invite revoked by its replacement", () => {
+  const by = { commandId: command("replace"), topology: made(topologyName("build")), replacedBy: NEW, revokedBy: ADA };
+
+  it("records the replacement, asserted by its issuer", () => {
+    expect(invite(issue(workerCovers())).replace(by, context(NOW))).toEqual({
+      ok: true,
+      value: [
+        {
+          type: "StandingInviteRevoked",
+          v: 1,
+          stream: { kind: "standing-invite", id: "standing-1" },
+          assertedBy: ADA,
+          occurredAt: NOW,
+          commandId: "replace",
+          payload: { revokedBy: ADA, replacedBy: "standing-2" },
+        },
+      ],
+    });
+  });
+
+  it("is refused as the issue would be: never issued or another topology's, revoked by an owner, replaced already", () => {
+    expect(StandingInvite.fromEvents([]).replace(by, context(NOW))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_unknown" },
+    });
+    expect(invite(issue(workerCovers(), { topology: "other" })).replace(by, context(NOW))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_unknown" },
+    });
+    expect(invite(issue(workerCovers()), revoke()).replace(by, context(NOW))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_revoked" },
+    });
+    expect(invite(issue(workerCovers()), revoke(FIRST)).replace(by, context(NOW))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_replaced" },
+    });
   });
 });
 
@@ -400,6 +430,58 @@ describe("the seats a replacement's chain holds", () => {
         positions: ["payments/worker-1", "payments/worker-2"],
       },
     });
+  });
+});
+
+describe("a join of a replacement", () => {
+  const chained = (...joins: readonly GivenEvent[]) =>
+    invite(issue(workerCovers(WORKERS, 3), { replaces: [FIRST] }), ...joins);
+  const earlier = (...joins: readonly GivenEvent[]) => first(issue(workerCovers(WORKERS, 3)), ...joins, revoke(INVITE));
+  const joining = (
+    model: StandingInvite,
+    {
+      named = [FIRST],
+      read = [earlier()],
+      seats = WORKERS.map((each) => position(given, each)),
+    }: {
+      readonly named?: readonly StandingInviteId[];
+      readonly read?: readonly StandingInvite[];
+      readonly seats?: readonly Position[];
+    } = {},
+  ) =>
+    model.join(
+      {
+        commandId: command("join"),
+        topology: made(topologyName("build")),
+        invite: INVITE,
+        positions: WORKERS,
+        chain: named,
+      },
+      {
+        seats: seats.map((each) => ({ position: each, heard: undefined })),
+        chain: read,
+        bindings: given.bindings,
+        issuer: "signs_in",
+        topology: given.topology,
+      },
+      context(NOW),
+    );
+
+  it("takes a free seat when it names and reads the chain its issue recorded", () => {
+    expect(joining(chained()).ok).toBe(true);
+  });
+
+  it("throws for a command naming another chain than the issue recorded, whatever it reads", () => {
+    expect(() => joining(chained(), { named: [] })).toThrow(/another chain/);
+    expect(() => joining(chained(), { named: [NEW] })).toThrow(/another chain/);
+    expect(() => joining(chained(), { read: [] })).toThrow(/another chain/);
+  });
+
+  it("throws for a binding both it and an earlier invite of its chain recorded a join of, which no history gives", () => {
+    const seats = [bound("position-3", BY_FIRST), position(given, "position-4"), position(given, "position-5")];
+    expect(() =>
+      joining(chained(joined("position-3", 1, 1_500)), { read: [earlier(joined("position-3", 1, 1_400))], seats }),
+    ).toThrow(/joined by invite standing-1 but bound by another credential/);
   });
 });
 

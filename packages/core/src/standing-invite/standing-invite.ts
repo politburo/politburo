@@ -2,10 +2,10 @@ import { z } from "zod";
 import type { CredentialInvalid, CredentialKey } from "../credential/credential.ts";
 import { drainDueAt } from "../due/due.ts";
 import type { Issuer } from "../enrolment-code/enrolment-code.ts";
-import type { StoredEvent, StreamRef } from "../event/event.ts";
+import type { CommandId, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
-import { isPersonId, type PersonSignIn } from "../identity/identity.ts";
+import { isPersonId, type PersonSignIn, type RecordedPerson } from "../identity/identity.ts";
 import { type LastHeard, presenceEnds } from "../last-heard/last-heard.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
 import type { EventBody } from "../model/model.ts";
@@ -191,6 +191,12 @@ export type StandingInviteIssueError =
    * ended to make room.
    */
   | { readonly code: "standing_invite_seats_held"; readonly positions: readonly PositionKey[] }
+  /**
+   * No longer decided: an issue refused a replacement this way until the
+   * chain was built (#493). Kept so an outcome stored under that refusal
+   * still reads back, since stored outcomes are kept for good.
+   */
+  | { readonly code: "standing_invite_replacement_not_built" }
   /** The topology was never applied, or holds no position of the role in the team. */
   | { readonly code: "role_unknown" }
   /** The topology was never applied, or holds no position by the key asked for. */
@@ -206,6 +212,11 @@ export type StandingInviteIssueError =
   | { readonly code: "standing_invite_direct_not_allowed" };
 
 /** A refusal to issue as the invite decides and stores it: the error, with the id of the person who asked. */
+/** Why an invite is not one a replacement may revoke: what an issue that names it is refused first. */
+export type StandingInviteReplaceRefusal = {
+  readonly code: "standing_invite_unknown" | "standing_invite_already_revoked" | "standing_invite_already_replaced";
+};
+
 export type IssueStandingInviteRefusal = StandingInviteIssueError & { readonly issuer: string };
 
 const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
@@ -225,6 +236,8 @@ export const issueStandingInviteRefusal: z.ZodType<IssueStandingInviteRefusal> =
     issuer: refusedIssuer,
     positions: z.array(storedPositionKey).min(1),
   }),
+  // No longer decided (#493), and still read back from an outcome stored before.
+  z.strictObject({ code: z.literal("standing_invite_replacement_not_built"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("role_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_seats_out_of_range"), issuer: refusedIssuer }),
@@ -412,9 +425,10 @@ export class StandingInvite {
    * whether the role may direct; and last, for a replacement, the places it
    * covers and the seats its chain holds.
    *
-   * A replacement revokes the invite it replaces, recording this one as its
-   * replacement, and records the whole chain: that invite, then every invite
-   * it replaced in turn.
+   * A replacement records the whole chain: the invite it replaces, then
+   * every invite that one replaced in turn. The invite it replaces is
+   * revoked by that invite's own {@link StandingInvite.replace}, through the
+   * policy `revokeReplacedInvite` in the same transaction.
    */
   issue(
     command: IssueStandingInviteAs,
@@ -487,19 +501,59 @@ export class StandingInvite {
       commandId: command.commandId,
       payload,
     };
-    if (old === undefined) return ok([issued]);
-    const revoked = { revokedBy: { kind: "person", id: issuer }, replacedBy: command.invite } as const;
-    readBack({ type: "StandingInviteRevoked", v: 1, payload: revoked }, "IssueStandingInvite");
+    return ok([issued]);
+  }
+
+  /**
+   * Revoke this invite as replaced by `replacedBy`, whose issue by
+   * `revokedBy` in `topology` named it to replace. The issue judged this
+   * invite in its own transaction, which this runs in, so a refusal here
+   * is a bug in what calls it: one never issued, or another topology's, is
+   * unknown, and one revoked or replaced already is refused as the issue
+   * would have been.
+   */
+  replace(
+    command: {
+      readonly commandId: CommandId;
+      readonly topology: TopologyName;
+      readonly replacedBy: StandingInviteId;
+      readonly revokedBy: RecordedPerson;
+    },
+    context: CallContext,
+  ): Decision<StandingInviteReplaceRefusal> {
+    const state = this.state;
+    switch (state.status) {
+      case "absent":
+        return err({ code: "standing_invite_unknown" });
+      case "issued":
+        break;
+      default:
+        return unreachable(state);
+    }
+    if (state.topology !== command.topology) return err({ code: "standing_invite_unknown" });
+    if (state.revoked !== undefined) {
+      return err({
+        code:
+          state.revoked.replacedBy === undefined
+            ? "standing_invite_already_revoked"
+            : "standing_invite_already_replaced",
+      });
+    }
+    // Copied field by field, as the issue's payload is.
+    const payload = {
+      revokedBy: { kind: "person", id: command.revokedBy.id },
+      replacedBy: command.replacedBy,
+    } as const;
+    readBack({ type: "StandingInviteRevoked", v: 1, payload }, "ReplaceStandingInvite");
     return ok([
-      issued,
       {
         type: "StandingInviteRevoked",
         v: 1,
-        stream: StandingInvite.stream(old.value.id),
-        assertedBy: { kind: "person", id: issuer },
+        stream: StandingInvite.stream(state.id),
+        assertedBy: { kind: "person", id: command.revokedBy.id },
         occurredAt: context.now,
         commandId: command.commandId,
-        payload: revoked,
+        payload,
       },
     ]);
   }
@@ -522,9 +576,7 @@ export class StandingInvite {
       readonly covers: StandingInviteCovers;
       readonly seats: readonly Seat[];
     },
-    {
-      readonly code: "standing_invite_unknown" | "standing_invite_already_revoked" | "standing_invite_already_replaced";
-    }
+    StandingInviteReplaceRefusal
   > {
     const reading = command.replacing;
     if (reading === undefined)
@@ -875,19 +927,16 @@ export class StandingInvite {
   // The join of this invite or of one of its `chain` that bound `session` at
   // position `id`, if one did: the policy binds that generation in the join's
   // own transaction, so the join is what makes the session the chain's. Each
-  // invite of the chain is judged alone, since each keeps its own joins.
+  // invite of the chain is judged alone, since each keeps its own joins. At
+  // most one can answer: a session has one source, and every other invite
+  // that recorded a join of it throws in `#ownJoin`, so two invites claiming
+  // one binding never reach a choice between them.
   #joinOf(id: PositionId, session: BoundSession, chain: readonly StandingInvite[]): StandingJoin | undefined {
     const joins = [this, ...chain].flatMap((invite) => {
       const join = invite.#ownJoin(id, session);
       return join === undefined ? [] : [join];
     });
-    const [join, ...more] = joins;
-    if (more.length > 0) {
-      throw new Error(
-        `Position ${id}'s generation ${session.generation} was joined by more than one invite of a chain`,
-      );
-    }
-    return join;
+    return joins[0];
   }
 
   // The join of this invite alone that bound `session` at position `id`, if one did.

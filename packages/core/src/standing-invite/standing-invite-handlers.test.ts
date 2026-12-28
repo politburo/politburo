@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { KEY } from "../../test-support/enrolment-code/enrolment-code-world.ts";
 import { FakeSecrets } from "../../test-support/fake-secrets.ts";
 import { TEAM } from "../../test-support/role-invite/role-invite-world.ts";
@@ -9,12 +10,15 @@ import {
 } from "../../test-support/standing-invite/standing-invite-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { CredentialKey } from "../credential/credential.ts";
+import { type Command, type Handler, handle } from "../handler/handler.ts";
 import { PRESENCE_WINDOW, presenceEnds } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
+import { ok } from "../result/result.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import { type IssueStandingInvite, readStandingInviteText } from "./standing-invite.ts";
+import { type IssueStandingInvite, readStandingInviteText, StandingInvite } from "./standing-invite.ts";
+import { revokeReplacedInvite } from "./standing-invite-policies.ts";
 
 // Given an applied topology, when a standing invite is issued, revoked or
 // joined through its handlers, then what each call returns and what the log
@@ -202,6 +206,66 @@ describe("issuing a standing invite that replaces another", () => {
         counting(3_000, "unknown"),
       ),
     ).toEqual({ ok: false, error: { code: "standing_invite_unknown" } });
+  });
+
+  it("issues only one of two replacements of one invite, and revokes that invite once, for the first", async () => {
+    const first = await issued();
+    const second = await replacing(first.id, "second", 2_000);
+    expect(await world.issue({ ...issueCommand("rival"), replaces: first.id }, counting(3_000, "rival"))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_replaced" },
+    });
+    const log = await world.log();
+    expect(log.filter((event) => event.type === "StandingInviteIssued").map((event) => event.stream.id)).toEqual([
+      "invite-1",
+      "second-1",
+    ]);
+    expect(
+      log
+        .filter((event) => event.type === "StandingInviteRevoked")
+        .map((event) => [event.stream.id, event.payload.replacedBy]),
+    ).toEqual([["invite-1", second.id]]);
+  });
+
+  it("throws, storing nothing, when the invite named refuses the revoke the policy asks of it", async () => {
+    const first = await issued();
+    await replacing(first.id, "second", 2_000);
+    const log = await world.log();
+    const UNJUDGED = StandingInvite.stream(made(standingInviteId("unjudged-1")));
+    // Unlike the issue, this decision judges nothing of the invite it names, so the policy alone meets it replaced.
+    const unjudged: Handler<Command, { readonly code: "never" }> = {
+      name: "UnjudgedReplacement",
+      error: z.strictObject({ code: z.literal("never") }),
+      streams: () => ({ reads: [UNJUDGED], writes: [UNJUDGED] }),
+      decide: async (models, command, context) => {
+        await models.load(StandingInvite, UNJUDGED.id);
+        return ok([
+          {
+            type: "StandingInviteIssued",
+            v: 1,
+            stream: UNJUDGED,
+            assertedBy: { kind: "person", id: "ada" },
+            occurredAt: context.now,
+            commandId: command.commandId,
+            payload: {
+              topology: BUILD,
+              covers: first.covers,
+              expiresAt: made(instant(9_000_000)),
+              issuedBy: { kind: "person", id: "ada" },
+              replaces: [first.id],
+            },
+          },
+        ]);
+      },
+      policies: [revokeReplacedInvite],
+    };
+    await expect(
+      world.within((host) =>
+        handle(host.storage, { handler: unjudged, command: { commandId: command("unjudged") }, context: at(3_000) }),
+      ),
+    ).rejects.toThrow("Policy RevokeReplacedInvite was refused standing_invite_already_replaced");
+    expect(await world.log()).toEqual(log);
+    expect(await world.everyValue()).not.toContain("UnjudgedReplacement");
   });
 
   it("refuses to replace an invite an owner revoked", async () => {

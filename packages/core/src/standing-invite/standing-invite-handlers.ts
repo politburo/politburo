@@ -39,7 +39,7 @@ import {
   standingInviteText,
 } from "./standing-invite.ts";
 import type { StandingInviteCovers, StandingInviteRedeemedPayload } from "./standing-invite-events.ts";
-import { bindStandingSession } from "./standing-invite-policies.ts";
+import { bindStandingSession, revokeReplacedInvite } from "./standing-invite-policies.ts";
 
 // Issuing, revoking and joining are commands through `handle`. Issuing then
 // computes the invite's text from what the command stored, under the host's
@@ -72,10 +72,11 @@ export type IssuedStandingInvite = {
  * Thin: the role bindings and the applied topology of the topology the
  * command names are read for reference, and the invite decides. Both streams
  * are keyed by the topology's name, which the command carries. A replacement
- * reads the invite it replaces too, which it revokes, with that invite's
- * chain and the positions it covers, as the command names them from the read
- * before it, so the seats its chain holds are judged in the command's own
- * transaction.
+ * reads the invite it replaces too, with that invite's chain and the
+ * positions it covers, as the command names them from the read before it, so
+ * the seats its chain holds are judged in the command's own transaction. The
+ * invite it replaces is revoked by a policy in that transaction, as that
+ * invite decides, so the decision writes the new invite's stream alone.
  */
 const issueStandingInviteHandler: Handler<IssueStandingInviteAs, IssueStandingInviteRefusal> = {
   name: "IssueStandingInvite",
@@ -93,7 +94,7 @@ const issueStandingInviteHandler: Handler<IssueStandingInviteAs, IssueStandingIn
         ...chain,
         ...positions,
       ],
-      writes: [StandingInvite.stream(command.invite), ...replaced],
+      writes: [StandingInvite.stream(command.invite)],
     };
   },
   async decide(models, command, context) {
@@ -109,6 +110,7 @@ const issueStandingInviteHandler: Handler<IssueStandingInviteAs, IssueStandingIn
     for (const id of command.replacing?.positions ?? []) positions.push((await models.load(Position, id)).model);
     return invite.issue(command, { bindings, topology, replaced: { invite: old, chain, positions } }, context);
   },
+  policies: [revokeReplacedInvite],
   async judgeRetry(models, command) {
     // As for a role invite's retry (#408): one who does not own the topology the retry names is refused, whoever
     // first sent it. An invite of another topology than the retry names is judged once the stored outcome is read.

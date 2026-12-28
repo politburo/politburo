@@ -72,6 +72,8 @@ export interface StandingInviteWorld {
   positions(topology: TopologyName): Promise<PositionListPage>;
   /** The whole log, in log order. */
   log(): Promise<readonly StoredEvent[]>;
+  /** A call of the test's own on the host, for a step no other method takes, such as a handler of its own. */
+  within<T>(run: (host: FakeHost) => Promise<T>): Promise<T>;
   /** Every value of every table, for a search for what must not be stored. */
   everyValue(): Promise<readonly SqlValue[]>;
   dispose(): void;
@@ -135,6 +137,7 @@ export function standingInviteWorld(): StandingInviteWorld {
           positions.readPositionList(tx, { topology, after: 0, limit: positions.POSITION_LIST_PAGE_MAX }),
         ),
       ),
+    within: (run) => call((_loaded, host) => run(host)),
     log: () =>
       call(({ core }, { storage }) =>
         storage.transaction(async (tx) => {

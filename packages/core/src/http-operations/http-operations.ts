@@ -584,7 +584,12 @@ export const issuedStandingInviteAnswer: z.ZodType<IssuedStandingInviteAnswer> =
 /**
  * An issue's command id is scoped to the invite it replaces too, so a client
  * that sends one id again naming another invite, or none, issues afresh
- * rather than meeting the outcome stored for what it first asked.
+ * rather than meeting the outcome stored for what it first asked. A
+ * replacement is stored under an operation word of its own, which always
+ * passes one part: {@link storedCommandId} keeps two callers apart only
+ * while one word passes as many parts on every call, and an owner's id may
+ * hold a colon. A plain issue passes none, so the ids it stored before the
+ * chain was built (#493) stay where they were.
  */
 const byOwnerReplacing = ({
   operation,
@@ -594,12 +599,14 @@ const byOwnerReplacing = ({
   PersonCaller,
   { readonly commandId: CommandId; readonly replaces?: StandingInviteId }
 >): Promise<CommandId> =>
-  storedCommandId({
-    operation,
-    owner: ownerOf(caller),
-    given: input.commandId,
-    ...(input.replaces === undefined ? {} : { about: [input.replaces] }),
-  });
+  input.replaces === undefined
+    ? storedCommandId({ operation, owner: ownerOf(caller), given: input.commandId })
+    : storedCommandId({
+        operation: `${operation}_replacing`,
+        owner: ownerOf(caller),
+        given: input.commandId,
+        about: [input.replaces],
+      });
 
 const issueStandingInviteRoute: Route<CallerRefusal | StandingInviteIssueError> = route({
   caller: PERSON,

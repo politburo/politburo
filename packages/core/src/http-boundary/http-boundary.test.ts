@@ -795,6 +795,7 @@ describe("refusals", () => {
       | "standing_invite_list_not_owner"
       | "standing_invite_already_replaced"
       | "standing_invite_replacement_elsewhere"
+      | "standing_invite_replacement_not_built"
       | "standing_invite_positions_left_out"
       | "standing_invite_seats_held"
       | "standing_invite_seats_out_of_range"
