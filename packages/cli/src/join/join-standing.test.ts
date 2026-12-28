@@ -330,7 +330,7 @@ describe("join --standing", () => {
 
     expect(again.exit, again.stderr).toBe(EXIT.ok);
     expect(again.stdout).toBe(
-      `Politburo: this conversation's session is joined already, as position payments/worker-1 (id ${position}), and its listener runs: carry on as that position.\n`,
+      `Politburo: this conversation's session is joined already, as position payments/worker-1 (id ${position}), and its listener runs: carry on as that position. If no monitor of this session's own runs for it, or its instructions are gone, run \`politburo join --again --take-from-session-at-work --position ${position}\`.\n`,
     );
     expect(again.stderr).toBe("");
   });

@@ -516,8 +516,8 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    positions its sessions may hold at
                                    once.
               --days <n>           Its lifetime, 1 to 365. Default 90.
-              --replaces <id>      Not built yet: the server refuses
-                                   it. Revoke the old invite instead.
+              --replaces <id>      Not built yet (issue #493): the
+                                   server refuses it.
               --allow-direct       Allow a role that may direct, which
                                    then holds one seat.
 `,

@@ -504,7 +504,7 @@ async function printAgain(
     // A prompt that joins at each turn's start costs one call and no seat, and the session goes on (#483's design):
     // it is joined, and its listener runs, so nothing is to be armed or bound.
     return printAnswer(io, {
-      text: `Politburo: this conversation's session is joined already, as position ${positionName(state)}, and its listener runs: carry on as that position.\n`,
+      text: `Politburo: this conversation's session is joined already, as position ${positionName(state)}, and its listener runs: carry on as that position. If no monitor of this session's own runs for it, or its instructions are gone, run \`${sessionCommand(io.cli, `join --again --${TAKE}`, state.position)}\`.\n`,
       json: false,
     });
   }

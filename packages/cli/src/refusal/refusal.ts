@@ -268,7 +268,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   standing_invite_list_not_owner:
     "Only an owner of the topology lists its standing invites: check the topology named, or ask one of its owners.",
   standing_invite_replacement_not_built:
-    "This server issues no standing invite that replaces another yet: issue one without --replaces, and revoke the old one once the sessions use the new.",
+    "This server issues no standing invite that replaces another yet (issue #493): replacing one is not built.",
   standing_invite_seats_out_of_range:
     "A standing invite to a role takes from one seat to as many as the role has positions in the team, and one seat when its sessions may direct: give --seats in that range.",
   standing_invite_lifetime_out_of_range: "A standing invite lasts from 1 to 365 days: give --days in that range.",
