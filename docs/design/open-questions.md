@@ -29,7 +29,7 @@ To test:
 
 ## Decisions
 
-The decisions are recorded in [docs/decisions.md](../decisions.md), one row each, with the reason and a link to where the rest is.
+The decisions are recorded with the reason and a link to where the rest is: those before issue #505 in [docs/decisions.md](../decisions.md), one row each, and those since in [docs/decisions/](../decisions/README.md), one file each.
 
 ## Considered and set aside
 

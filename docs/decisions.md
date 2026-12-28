@@ -1,6 +1,8 @@
 # Decisions
 
-Every decision the project has taken, one row each, moved here from the design's own Decisions section on 26 Dec 2026 (#428). A row says what was decided, by whom and when, with the reason in two or three sentences; the rest goes in the section of [the design](design.md) it is about, or in the pull request that acted on it. Rows run newest first; the order of rows on one day is not reliable, since rows were once added beside the rows they followed, and a row whose last cell carries no date stays under the row it continues. A new row goes at the top of the table, under its header, in the same pull request as the change that acts on it.
+Decisions taken since issue #505 are files of their own in [docs/decisions/](decisions/README.md), one per decision, named by its issue; this table is the record of those before it and takes no new row.
+
+Every decision the project took before issue #505, one row each, moved here from the design's own Decisions section on 26 Dec 2026 (#428). A row says what was decided, by whom and when, with the reason in two or three sentences; the rest goes in the section of [the design](design.md) it is about, or in the pull request that acted on it. Rows run newest first; the order of rows on one day is not reliable, since rows were once added beside the rows they followed, and a row whose last cell carries no date stays under the row it continues.
 
 | Question | Decision | Date |
 | --- | --- | --- |
