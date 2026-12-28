@@ -9,8 +9,10 @@
 // It runs the checks of what a team relies on side by side, each in a new
 // workspace of its own named for the run: the smoke run whole; a session
 // joining, listening, reading, acking and sending; a removed position's
-// drain and handover; the minute's limit on sending; and closing a workspace
-// and opening it. The host's readme says what each guards. The workspaces
+// drain and handover; the minute's limit on sending; closing a workspace
+// and opening it; a person's allowance, renewal and removal; and sessions on
+// CLI 0.4.1, 0.12.0 and the newest, each installed from npm, joining,
+// listening, reading, acking and sending. The host's readme says what each guards. The workspaces
 // keep the run's data, so give it a deployment kept for such runs: a
 // staging deployment, or one run on this machine. It closes one of its own
 // workspaces and opens it again, and touches no other.
@@ -28,6 +30,7 @@
 // no secret. As the smoke run's, Node 22's `fetch` ignores HTTPS_PROXY: run it
 // from a machine with direct access to the Worker.
 import { refusedConnection } from "../settings/settings.ts";
+import { npmClis } from "./clis.ts";
 import { runSuite } from "./suite-run.ts";
 
 const NAMES = ["POLITBURO_BASE_URL", "POLITBURO_OWNER_TOKEN"] as const;
@@ -53,5 +56,10 @@ if (typeof given === "string") {
   print(`Release suite not started: ${given}`);
   process.exitCode = 2;
 } else {
-  process.exitCode = (await runSuite({ ...given, fetch, print, tellOwner })) === "passed" ? 0 : 1;
+  const clis = npmClis();
+  try {
+    process.exitCode = (await runSuite({ ...given, fetch, print, tellOwner, clis })) === "passed" ? 0 : 1;
+  } finally {
+    clis.dispose();
+  }
 }
