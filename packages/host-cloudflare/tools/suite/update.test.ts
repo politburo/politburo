@@ -5,8 +5,17 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import { freePort } from "../local-server/local-server.ts";
+import { LONGEST_RESTART_MS } from "../local-server/restart.ts";
 import { cliAt } from "./clis.ts";
-import { type Clis, namedWithinBound, runSuite, type Update } from "./suite-run.ts";
+import {
+  type CliRun,
+  type Clis,
+  namedWithinBound,
+  runSuite,
+  UPDATE_LISTEN_MS,
+  type Update,
+  updateWaitBoundMs,
+} from "./suite-run.ts";
 
 // The update check against a Worker run on this machine, in Node, since it
 // runs a CLI as a program. The update ends the server and serves this
@@ -81,17 +90,22 @@ function dropBodies(state: string, holding: string): number {
   return dropped;
 }
 
-/** The source CLI as the newest, with a home of its own. */
-function sourceClis(): Clis {
+/** The source CLI as the newest, with a home of its own, its `listen` run as `listen` gives it when one is given. */
+function sourceClis(listen?: CliRun): Clis {
   return {
     newest: async () => "9.9.9",
-    install: async () => cliAt(SOURCE_CLI, folder("home")),
+    install: async () => {
+      const run = cliAt(SOURCE_CLI, folder("home"));
+      return (args, options) =>
+        listen !== undefined && args[0] === "listen" ? listen(args, options) : run(args, options);
+    },
   };
 }
 
 async function updateCheck(
   between?: (state: string) => void,
   update?: Update,
+  listen?: CliRun,
 ): Promise<{ readonly outcome: string; readonly out: string }> {
   const port = await freePort();
   const state = folder("state");
@@ -106,7 +120,7 @@ async function updateCheck(
       print: (line) => lines.push(line),
       tellOwner: () => {},
       checks: ["update"],
-      clis: sourceClis(),
+      clis: sourceClis(listen),
       update:
         update ??
         (async () => {
@@ -136,6 +150,24 @@ describe("the release suite's update check", () => {
     expect(out).toContain("CLI 9.9.9's listener did not end over the update");
     expect(out).toContain("The worker's unread mail is all there after the update, each body as sent");
     expect(out).not.toContain(OWNER_TOKEN);
+  }, 120_000);
+
+  it("fails before the update when the listener never asks the server for mail (#515)", async () => {
+    let updated = false;
+    const { outcome, out } = await updateCheck(
+      undefined,
+      async () => {
+        updated = true;
+      },
+      // A listener that stalls before its first call, and ends only when the check ends it.
+      (_args, { signal }) =>
+        new Promise((resolve) => signal?.addEventListener("abort", () => resolve({ code: -1, out: "" }))),
+    );
+    expect(outcome, out).toBe("failed");
+    expect(updated).toBe(false);
+    expect(failedAt(out)).toMatch(
+      /"CLI 9\.9\.9's listener asks the server for mail before the update": the server had no ask for mail from the listener \d+ ms after it started/,
+    );
   }, 120_000);
 
   it("fails when the update drops a stored message", async () => {
@@ -191,5 +223,38 @@ describe("the update check's bound on a message's wait", () => {
     expect(namedWithinBound({ waitedMs: 20_001, updateMs: 0 })).toBe(false);
     expect(namedWithinBound({ waitedMs: 50_000, updateMs: 30_000 })).toBe(true);
     expect(namedWithinBound({ waitedMs: 50_001, updateMs: 30_000 })).toBe(false);
+  });
+
+  it("grows with the update only as far as the CLI's longest backoff, 60 s", () => {
+    expect(namedWithinBound({ waitedMs: 80_000, updateMs: 60_000 })).toBe(true);
+    expect(namedWithinBound({ waitedMs: 80_001, updateMs: 60_000 })).toBe(false);
+    expect(namedWithinBound({ waitedMs: 80_000, updateMs: 100_000 })).toBe(true);
+    expect(namedWithinBound({ waitedMs: 80_001, updateMs: 100_000 })).toBe(false);
+  });
+});
+
+describe("the update check's limit on its listener", () => {
+  it("outlasts the longest update the run allows and the wait the bound then allows, with its ask before", () => {
+    // The listener's first ask may take 10 s, then the update the longest the local server allows, then the wait.
+    const longest = 10_000 + LONGEST_RESTART_MS + updateWaitBoundMs(LONGEST_RESTART_MS);
+    expect(LONGEST_RESTART_MS).toBe(130_000);
+    expect(UPDATE_LISTEN_MS).toBeGreaterThan(longest);
+    // And not so far past it that a listener that never comes back holds the run for long.
+    expect(UPDATE_LISTEN_MS - longest).toBeLessThanOrEqual(10_000);
+  });
+});
+
+describe("the suite's choice of checks", () => {
+  it("refuses to run the update check beside another, since it ends the server they share", async () => {
+    await expect(
+      runSuite({
+        fetch: () => Promise.reject(new Error("No request is made")),
+        baseUrl: "http://127.0.0.1:9/",
+        ownerToken: OWNER_TOKEN,
+        print: () => {},
+        tellOwner: () => {},
+        checks: ["smoke", "update"],
+      }),
+    ).rejects.toThrow("The update check runs alone: it ends the server the other checks are using.");
   });
 });

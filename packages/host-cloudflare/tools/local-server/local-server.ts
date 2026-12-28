@@ -5,13 +5,11 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
+import { END_MS, READY_MS } from "./restart.ts";
 
 // An installed package's Worker, served on the local runtime by the Wrangler
 // it installed, as its own dependency, with the settings its command uploads:
 // what the packed run (#500) and the update run (#501) serve.
-
-/** How long the local server may take to say it is ready, a first start of the runtime included. */
-const READY_MS = 120_000;
 
 /** A port on the loopback that was free a moment ago, for the local server to listen on. */
 export async function freePort(): Promise<number> {
@@ -72,7 +70,7 @@ async function end(child: ChildProcess): Promise<void> {
   const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, "exit");
   signalGroup(child, "SIGTERM");
   let timer: NodeJS.Timeout | undefined;
-  await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 10_000)))]);
+  await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, END_MS)))]);
   // Cleared, or the run would wait out the ten seconds after it has finished.
   clearTimeout(timer);
   // Wrangler's exit does not end the runtime it started, which may hold the pipes open, so the group is ended whole.

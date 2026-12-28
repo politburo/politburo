@@ -2,12 +2,15 @@ import {
   addedPersonAnswer,
   allowanceAnswer,
   appliedTopologyAnswer,
+  CHARTER_HEADER,
+  CHARTER_READS,
   DRAIN_HEADER,
   DRAIN_READS,
   DRAIN_TOLD,
   fetchedAnswer,
   handedOverAnswer,
   issuedEnrolmentCodeAnswer,
+  listedPositionsAnswer,
   listedReturnsAnswer,
   listedSentAnswer,
   RETURNS_HEADER,
@@ -35,6 +38,7 @@ import {
   stopOf,
   withoutHost,
 } from "../answers/answers.ts";
+import { LONGEST_RESTART_MS } from "../local-server/restart.ts";
 import { runSmoke, type SmokeFetch } from "../smoke/smoke-run.ts";
 
 // The host's release suite (#496): checks of what a team relies on, made
@@ -68,20 +72,37 @@ const CLI_LISTEN_SETTLE_MS = 3_000;
 /** How many messages the update check leaves unread across the update. */
 const UPDATE_UNREAD = 3;
 /**
- * How long the update check's listener is given in all, from before the
- * update to the mail after it: the update itself, two minutes at most as
- * the run that serves gives it, and the wait after.
+ * How long a listener may take to make its first ask for mail, as the
+ * server records it, before the update check takes it as one that never
+ * started waiting (#515): an update under a listener not yet asking would
+ * pass without testing that a listener keeps waiting across it.
  */
-const UPDATE_LISTEN_MS = 180_000;
+const LISTEN_ASK_BOUND_MS = 10_000;
+/** How often the owner's list is read while the update check waits for its listener's ask. */
+const LISTEN_ASK_POLL_MS = 250;
+/**
+ * The longest the CLI's listener waits between asks after a failure, as
+ * `BACKOFF_MAX` in the CLI's `mail/listen.ts` has it: it asks again at one
+ * second, then two, four and so on up to this.
+ */
+const CLI_BACKOFF_MAX_MS = 60_000;
 /**
  * How long a message sent after an update may wait before the listener that
- * waited across it names it, beyond the update's own length. The listener
- * asks again after a failure at one second, then two, four and so on, so a
- * server away for some seconds is asked again within about as many seconds
- * of answering: the bound grows with the update, and a slow runner's update
- * fails no release that has nothing wrong.
+ * waited across it names it, beyond what its backoff explains. A server away
+ * for some seconds is asked again within about as many seconds of answering,
+ * and never later than {@link CLI_BACKOFF_MAX_MS}, so the bound grows with
+ * the update up to that and no further: a slow runner's update fails no
+ * release that has nothing wrong, and a listener slower than its backoff
+ * explains fails.
  */
 const UPDATE_WAIT_BOUND_MS = 20_000;
+/** How long the update check's listener is allowed for the steps between its parts, past their own waits. */
+const UPDATE_STEPS_MS = 10_000;
+
+/** The longest a message sent after an update of `updateMs` may wait for the listener, as {@link namedWithinBound} judges. */
+export function updateWaitBoundMs(updateMs: number): number {
+  return UPDATE_WAIT_BOUND_MS + Math.min(updateMs, CLI_BACKOFF_MAX_MS);
+}
 
 /** Whether a message that waited `waitedMs` after an update of `updateMs` was named within the update check's bound. */
 export function namedWithinBound({
@@ -91,8 +112,19 @@ export function namedWithinBound({
   readonly waitedMs: number;
   readonly updateMs: number;
 }): boolean {
-  return waitedMs <= UPDATE_WAIT_BOUND_MS + updateMs;
+  return waitedMs <= updateWaitBoundMs(updateMs);
 }
+
+/**
+ * How long the update check's listener is given in all, from its start to
+ * the mail after the update, made of its parts (#515): its first ask, the
+ * longest update the run allows ({@link LONGEST_RESTART_MS}, the old
+ * server's end and the new one's start), the wait the bound allows the mail
+ * after an update that long, and the steps between. So a sound release whose
+ * update takes as long as the run allows is named before this ends it.
+ */
+export const UPDATE_LISTEN_MS: number =
+  LISTEN_ASK_BOUND_MS + LONGEST_RESTART_MS + updateWaitBoundMs(LONGEST_RESTART_MS) + UPDATE_STEPS_MS;
 /**
  * Where in the server's clock minute the limit's burst may start. The limit
  * counts the server's clock minute, not the last sixty seconds, so a burst
@@ -283,6 +315,10 @@ export async function runSuite(settings: SuiteSettings): Promise<SuiteOutcome> {
   const run = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
   const asked = settings.checks;
   const chosen: readonly RunName[] = asked === undefined ? CHECKS : EVERY_CHECK.filter((name) => asked.includes(name));
+  // The update check ends the server the others would be using side by side, so it runs alone.
+  if (chosen.includes(UPDATE_CHECK) && chosen.length > 1) {
+    throw new Error("The update check runs alone: it ends the server the other checks are using.");
+  }
 
   print("## Release suite");
   print("");
@@ -647,6 +683,35 @@ async function heard(waiting: ReturnType<typeof listen>): Promise<{ readonly ans
   const outcome = await waiting;
   if ("error" in outcome) throw outcome.error;
   return outcome;
+}
+
+/**
+ * Waits until the server records `position`'s first ask for mail, as the
+ * owner's list of positions shows it, and fails past
+ * {@link LISTEN_ASK_BOUND_MS}. Only a receive that holds for mail is an ask,
+ * so a listener that never reached the server, or stalled before its first
+ * call, is told from one waiting on it.
+ */
+async function askedForMail(t: Steps, as: string, position: string): Promise<void> {
+  const started = performance.now();
+  for (;;) {
+    const listed = resultOf(
+      await t.post(as, {
+        operation: "list_positions",
+        body: { topology: t.topology, after: 0 },
+        // Without it the list passes over each position's mail, as the released CLIs up to 0.5.0 read it.
+        headers: { [CHARTER_HEADER]: CHARTER_READS },
+      }),
+      listedPositionsAnswer,
+    );
+    if (listed.positions.find((each) => each.id === position)?.mail?.lastAskedAt !== undefined) return;
+    const waited = performance.now() - started;
+    check(
+      waited < LISTEN_ASK_BOUND_MS,
+      `the server had no ask for mail from the listener ${Math.round(waited)} ms after it started`,
+    );
+    await t.sleep(LISTEN_ASK_POLL_MS);
+  }
 }
 
 /** npm's newest CLI, as the run's {@link Clis} name it, in a step of its own. */
@@ -1305,8 +1370,8 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
       return `exit ${exit}: ${redacted(out, [code])}`;
     };
     try {
-      await t.sleep(CLI_LISTEN_SETTLE_MS);
-      await t.step(`CLI ${version}'s listener waits for mail before the update`, async () => {
+      await t.step(`CLI ${version}'s listener asks the server for mail before the update`, async () => {
+        await askedForMail(t, as, listener);
         if (await ended()) throw new StepFailed(`the listener ended before the update, ${await endedSaying()}`);
       });
       const tookMs = await t.step("The server is updated by the new package, its storage kept", async () => {
@@ -1325,14 +1390,14 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
         sentAt: performance.now(),
       }));
       await t.step(
-        `The listener names the delivery within ${UPDATE_WAIT_BOUND_MS / 1_000} s of the send, past the update's length`,
+        `The listener comes back after the update and names the delivery within ${UPDATE_WAIT_BOUND_MS / 1_000} s of the send, past its backoff`,
         async () => {
           const { code: exit, out, at } = await waiting;
           check(exit === 0, `expected listen --once to exit 0, got ${exit}: ${redacted(out, [code])}`);
           check(out.split(/\s+/).includes(delivery), "the listener's line does not name the delivery sent");
           check(
             namedWithinBound({ waitedMs: at - sentAt, updateMs: tookMs }),
-            `the message waited ${Math.round(at - sentAt)} ms for the listener, more than ${UPDATE_WAIT_BOUND_MS} ms past an update of ${Math.round(tookMs)} ms`,
+            `the message waited ${Math.round(at - sentAt)} ms for the listener, more than the ${updateWaitBoundMs(tookMs)} ms allowed after an update of ${Math.round(tookMs)} ms`,
           );
         },
       );

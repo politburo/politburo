@@ -40,6 +40,13 @@ export type UpdateSettings = {
 
 export type UpdateOutcome = "passed" | "failed";
 
+function reasonIn(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A failure the run expects, of npm's lookup or an install, which it prints as its reason and does not run further. */
+class NotRunFurther extends Error {}
+
 function versionOf(installed: string): string {
   const manifest: unknown = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
   return String(Reflect.get(Object(manifest), "version"));
@@ -81,14 +88,18 @@ export async function runUpdate(settings: UpdateSettings): Promise<UpdateOutcome
     );
 
     const previous = await settings.previous(home).catch((error: unknown) => {
-      throw new Error(
-        `npm named no version published before: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      throw new NotRunFurther(`npm named no version published before: ${reasonIn(error)}`);
     });
     if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(previous))
       return fail(`npm named no version published before, but "${previous}".`);
-    await settings.install({ from: `${PACKAGE}@${previous}`, folder: before, home });
-    await settings.install({ from: settings.tarball, folder: after, home });
+    for (const [from, folderOf] of [
+      [`${PACKAGE}@${previous}`, before],
+      [settings.tarball, after],
+    ] as const) {
+      await settings.install({ from, folder: folderOf, home }).catch((error: unknown) => {
+        throw new NotRunFurther(`npm could not install ${from}: ${reasonIn(error)}`);
+      });
+    }
     const installedBefore = join(before, "node_modules", ...PACKAGE.split("/"));
     const installedAfter = join(after, "node_modules", ...PACKAGE.split("/"));
     // The version published before is served by this checkout's layout of the package, which a later release may move.
@@ -177,7 +188,9 @@ export async function runUpdate(settings: UpdateSettings): Promise<UpdateOutcome
     );
     return passed ? "passed" : "failed";
   } catch (error) {
-    return fail(error instanceof Error ? error.message : String(error));
+    // Any other exception is a bug, and crashes with its stack.
+    if (error instanceof NotRunFurther) return fail(error.message);
+    throw error;
   } finally {
     await server?.end();
     rmSync(folder, { recursive: true, force: true });

@@ -92,6 +92,32 @@ describe("the update run", () => {
     expect(out).toContain("Not run further: npm named no version published before: npm could not reach its registry");
   });
 
+  test("fails when npm cannot install a package, with its reason", async () => {
+    const { outcome, out } = await updated(
+      async () => PUBLISHED,
+      () => Promise.reject(new Error("npm could not reach its registry")),
+    );
+    expect(outcome).toBe("failed");
+    expect(out).toContain(
+      `Not run further: npm could not install @politburo/host-cloudflare@${PUBLISHED}: npm could not reach its registry`,
+    );
+  });
+
+  test("lets an exception it does not expect crash, as a bug, not a line of the record", async () => {
+    const bug = new TypeError("a bug in the run");
+    await expect(
+      runUpdate({
+        tarball,
+        install: offline,
+        previous: async () => PUBLISHED,
+        print: (line) => {
+          if (line.startsWith("Installed ")) throw bug;
+        },
+        clis,
+      }),
+    ).rejects.toBe(bug);
+  });
+
   test("fails when npm names something other than a version", async () => {
     const { outcome, out } = await updated(async () => "");
     expect(outcome).toBe("failed");

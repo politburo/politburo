@@ -6,13 +6,13 @@
 //   node packages/host-cloudflare/tools/update/update.ts /tmp/package/politburo-host-cloudflare-0.1.0-local.1.tgz
 //
 // It asks npm, with no credential, for the version its `latest` tag names,
-// installs that and the tarball from the registry's public packages with the
-// npm the host pins, serves the first on this machine with the Wrangler it
-// installed, sets up a team, unread mail and a listener on a CLI from npm,
-// serves the tarball's Worker in its place on the same storage and address,
-// and checks nothing was lost, no send refused and no listener ended. It
-// exits 0 when it passed, 1 when it failed, and 2 when the tarball is not
-// given. CI runs it beside the packed run.
+// installs that from the registry's public packages and the tarball from the
+// path given, each with the npm the host pins, serves the first on this
+// machine with the Wrangler it installed, sets up a team, unread mail and a
+// listener on a CLI from npm, serves the tarball's Worker in its place on the
+// same storage and address, and checks nothing was lost, no send refused and
+// no listener ended. It exits 0 when it passed, 1 when it failed, and 2 when
+// the tarball is not given. CI runs it beside the packed run.
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { npmInstall, npmLatest } from "../npm-install/npm-install.ts";
