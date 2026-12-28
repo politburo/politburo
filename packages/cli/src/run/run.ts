@@ -123,12 +123,19 @@ const SESSION_SECTIONS: readonly Section[] = [
             delivery, message, cursor, and the returns of mail sent, with
             "returned" after the cursor. Never waits.
               --advance   Keep the cursor after what was listed.
-              --all       List from the start instead.
+              --all       List from the start instead, with "not-acked"
+                          after the cursor of each notice whose receipt
+                          this session has not acked.
+              --unread    List every notice whose receipt this session
+                          has not acked, before the saved cursor too,
+                          however many pages back.
             After the listener's "server failing:" line, run it about
-            every 15 minutes until it lists, empty or not, or the
-            listener prints a notice or a "returned:" line, which only a
-            receive brings. None of "server answering:", "draining:"
-            and "charter changed:" shows that mail moves, since each can
+            every 15 minutes until it lists, empty or not. A notice or a
+            "returned:" line from the listener does not end it, since as it
+            starts the listener prints again what this session has not
+            acked, which can come before a receive works. None of "server
+            answering:", "draining:" and "charter changed:" shows that mail
+            moves, since each can
             come before a receive works; and a listener armed again
             counts afresh, so it may never print "server answering:". A
             refusal from inbox does not end the wait for mail. inbox
@@ -208,7 +215,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             that started it ends, or until a line it writes to standard
             error while it goes on listening is lost, when it ends
             with 4.
-              --once          Exit after the first notices or returns.
+              --once          Exit after the first notices or returns, which
+                              may be ones printed again.
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
                               else ${LISTEN_WAIT_DEFAULT}.
@@ -229,6 +237,13 @@ const SESSION_SECTIONS: readonly Section[] = [
             minutes; when the server answers again, prints a line that
             begins "server answering:", or with --json
             {"server":{"answering":true}}. Neither ends --once.
+            As it starts, prints again each notice through the cursor whose
+            receipt this session has not acked, and each return printed and
+            not yet fetched, but for those it printed again in the last ten
+            minutes, which it prints once that time has passed if it is
+            still running. A run prints no line twice. A server from before
+            #523 cannot list the notices, so then it prints again only the
+            returns: inbox --all lists the rest.
             A person is never notified, so --as-person is refused.
 `,
   },

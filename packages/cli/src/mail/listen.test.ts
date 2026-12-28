@@ -845,6 +845,8 @@ describe("listen", () => {
     const { lead, worker } = await team();
     const first = await send(lead, worker, "One.");
     const heardFirst = await worker.as(["listen", "--once"]);
+    // Acked, so the run that resumes does not print it again as mail this session has not acked (#523).
+    expect((await worker.as(["ack", lines(heardFirst.stdout)[0]?.delivery ?? ""])).exit).toBe(EXIT.ok);
     const second = await send(lead, worker, "Two.");
     const third = await send(lead, worker, "Three.");
 
@@ -1387,6 +1389,8 @@ describe("listen", () => {
         await send(lead, worker);
         const heard = await worker.as(["listen", "--once", ...argv], { env });
         expect([heard.exit, heard.stderr]).toEqual([EXIT.ok, ""]);
+        // Acked, so the next run receives rather than printing it again (#523).
+        expect((await worker.as(["ack", lines(heard.stdout)[0]?.delivery ?? ""])).exit).toBe(EXIT.ok);
         return bodyOf(callsTo("receive").at(-1)).wait;
       };
 
@@ -2715,6 +2719,28 @@ describe("listen", () => {
       expect(readFileSync(listenerFileOf(worker), "utf8")).toBe(other);
     });
 
+    it("prints nothing again of a list answered after a later run replaced its promise, and ends (#523)", async () => {
+      const { lead, worker } = await team();
+      bindWorker(worker);
+      await send(lead, worker);
+      await worker.as(["listen", "--once"]);
+      clock += 1_000;
+      let other = "";
+      interceptions.push((seen) => {
+        if (seen.path.endsWith("/list_unacked") && other === "") {
+          other = anotherRun(worker);
+          writeFileSync(listenerFileOf(worker), other);
+        }
+        return undefined;
+      });
+      const receives = callsTo("receive").length;
+
+      const heard = await listenThreeTimes(worker, () => {});
+
+      expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, `${TAKEN_OVER_LINE}\n`]);
+      expect(callsTo("receive")).toHaveLength(receives);
+    });
+
     it("makes no receive more once a later run replaced its promise during its wait after a failed receive (#348)", async () => {
       const { worker } = await team();
       bindWorker(worker);
@@ -3176,4 +3202,497 @@ describe("a re-apply that changes some charters, heard by two CLIs side by side 
     expect(callsTo("fetch_charter")).toHaveLength(1);
     expect(charterOf(ops)).toEqual(opsCharter);
   }, 30_000);
+});
+
+describe("printing again what this session has not acked (#523)", () => {
+  /** Runs `listen` until its first wait, which a run that printed nothing again reaches once its receive answers. */
+  async function listenToFirstWait(session: Session): Promise<Ran> {
+    const interrupt = new AbortController();
+    return session.as(["listen"], { interrupt, onSleep: () => interrupt.abort() });
+  }
+
+  it("prints a notice again in a run a second after the run that printed it stopped, while this session had not acked it", async () => {
+    const { lead, worker } = await team();
+    const message = await send(lead, worker);
+    const first = await worker.as(["listen", "--once"]);
+    const receives = callsTo("receive").length;
+    clock += 1_000;
+
+    const again = await worker.as(["listen", "--once"]);
+
+    expect(again.exit).toBe(EXIT.ok);
+    expect(again.stdout).toBe(first.stdout);
+    expect(lines(again.stdout).map((line) => line.message)).toEqual([message]);
+    // It ended at the notice it printed again, with no receive.
+    expect(callsTo("receive")).toHaveLength(receives);
+    expect(bodyOf(callsTo("list_unacked").at(-1))).toEqual({
+      topology: "build",
+      after: 0,
+      through: lines(first.stdout)[0]?.cursor,
+    });
+  });
+
+  it("prints it no more in a run armed within ten minutes of its showing again, and again once they have passed", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    const first = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    await worker.as(["listen", "--once"]);
+    const shownAgain = clock;
+
+    clock = shownAgain + LISTENER_REARM_MS - 1;
+    const within = await listenToFirstWait(worker);
+    clock = shownAgain + LISTENER_REARM_MS;
+    const past = await worker.as(["listen", "--once"]);
+
+    expect([within.exit, within.stdout]).toEqual([EXIT.ok, ""]);
+    expect([past.exit, past.stdout]).toEqual([EXIT.ok, first.stdout]);
+  });
+
+  it("prints a notice no more once a session acked receipt of it", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    const first = await worker.as(["listen", "--once"]);
+    const delivery = lines(first.stdout)[0]?.delivery ?? "";
+    const acked = await worker.as(["ack", delivery]);
+    expect(acked.exit).toBe(EXIT.ok);
+    clock += 1_000;
+
+    const again = await listenToFirstWait(worker);
+
+    expect([again.exit, again.stdout]).toEqual([EXIT.ok, ""]);
+  });
+
+  it("lists nothing for a session whose cursor has not moved", async () => {
+    const { worker } = await team();
+
+    const heard = await listenToFirstWait(worker);
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, ""]);
+    expect(callsTo("list_unacked")).toHaveLength(0);
+  });
+
+  it("reads every page the server lists, each after the last one's cursor", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    await worker.as(["listen", "--once"]);
+    const pages = [
+      { notices: [{ delivery: "delivery-a", message: "message-a", cursor: 1 }], next: 1, more: true },
+      { notices: [{ delivery: "delivery-b", message: "message-b", cursor: 1 }], next: 1, more: false },
+    ];
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/list_unacked")) return undefined;
+      const page = pages.shift();
+      return page === undefined ? undefined : { kind: "answer", status: 200, body: JSON.stringify({ result: page }) };
+    });
+    const from = server.seen.length;
+    clock += 1_000;
+
+    const again = await worker.as(["listen", "--once"]);
+
+    expect(again.stdout).toBe("delivery-a message-a 1\ndelivery-b message-b 1\n");
+    expect(callsTo("list_unacked", from).map((seen) => bodyOf(seen).after)).toEqual([0, 1]);
+  });
+
+  it("prints nothing again from a server with no route for the list, and goes on to receive", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    await worker.as(["listen", "--once"]);
+    interceptions.push(answering("list_unacked", 404, { code: "route_unknown" }));
+    const receives = callsTo("receive").length;
+    clock += 1_000;
+
+    const again = await listenToFirstWait(worker);
+
+    expect([again.exit, again.stdout, again.stderr.includes("route_unknown")]).toEqual([EXIT.ok, "", false]);
+    expect(callsTo("receive").length).toBe(receives + 1);
+  });
+
+  it("keeps the times it printed notices again when a server has no route for the list, so a later list holds them to their window", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    await worker.as(["listen", "--once"]);
+    const shownAgain = clock;
+    interceptions.push(answering("list_unacked", 404, { code: "route_unknown" }));
+    clock += 1_000;
+    await listenToFirstWait(worker);
+    interceptions.length = 0;
+    clock = shownAgain + LISTENER_REARM_MS - 1;
+
+    const within = await listenToFirstWait(worker);
+
+    expect([within.exit, within.stdout]).toEqual([EXIT.ok, ""]);
+  });
+
+  it("receives new mail while the list of what this session has not acked keeps failing, saying each failure (#523)", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    await worker.as(["listen", "--once"]);
+    interceptions.push(answering("list_unacked", 500, { code: "internal" }, Number.POSITIVE_INFINITY));
+    const message = await send(lead, worker, "Ship the changelog.");
+    clock += 1_000;
+    const interrupt = new AbortController();
+
+    // Stopped at its fifth wait, so a run that only ever asks for the list ends.
+    const heard = await worker.as(["listen", "--once"], {
+      interrupt,
+      onSleep: (waits) => {
+        if (waits.length >= 5) interrupt.abort();
+      },
+    });
+
+    expect(lines(heard.stdout).map((line) => line.message)).toEqual([message]);
+    expect(heard.stderr).toContain("the server failed");
+  });
+
+  it("prints a notice held back by its window once the window has passed, however long a plain listen runs, and once", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    const first = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    const interrupt = new AbortController();
+    let receives = 0;
+    // Each receive holds a minute; stopped well after the window, so a notice printed twice would show.
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      receives += 1;
+      clock += 60_000;
+      if (receives * 60_000 > 3 * LISTENER_REARM_MS) interrupt.abort();
+      return undefined;
+    });
+
+    const heard = await worker.as(["listen"], { interrupt });
+
+    expect([heard.exit, heard.stdout]).toEqual([EXIT.ok, first.stdout]);
+  });
+
+  it("prints no notice twice in one run, though its window ends while the run waits for another's", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker, "First.");
+    await send(lead, worker, "Second.");
+    const first = await worker.as(["listen", "--once"]);
+    const [one, two] = lines(first.stdout);
+    // The second alone is shown again, so the next run finds the first due and the second within its window.
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_unacked")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { notices: [two], next: two?.cursor, more: false } }),
+          }
+        : undefined,
+    );
+    clock += 1_000;
+    await worker.as(["listen", "--once"]);
+    interceptions.length = 0;
+    clock += 1_000;
+    const interrupt = new AbortController();
+    let receives = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      receives += 1;
+      clock += 60_000;
+      if (receives * 60_000 > 3 * LISTENER_REARM_MS) interrupt.abort();
+      return undefined;
+    });
+
+    const heard = await worker.as(["listen"], { interrupt });
+
+    expect(lines(heard.stdout).map((line) => line.delivery)).toEqual([one?.delivery, two?.delivery]);
+  });
+
+  it("prints no return twice in one run that received it, when the run catches up again after a window", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    const first = await worker.as(["listen", "--once"]);
+    const cursor = lines(first.stdout)[0]?.cursor ?? 0;
+    clock += 1_000;
+    await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: cursor + 1 };
+    const interrupt = new AbortController();
+    let receives = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      receives += 1;
+      clock += 60_000;
+      if (receives * 60_000 > 3 * LISTENER_REARM_MS) interrupt.abort();
+      if (receives !== 1) return undefined;
+      const result = { notices: [], returns: [returned], next: cursor + 1 };
+      return { kind: "answer", status: 200, body: JSON.stringify({ result }) };
+    });
+
+    const heard = await worker.as(["listen"], { interrupt });
+
+    const printed = heard.stdout.split("\n").filter((line) => line !== "");
+    expect(printed.filter((line) => line.startsWith("returned: delivery-r "))).toHaveLength(1);
+    expect(printed.at(-1)).toBe(first.stdout.trimEnd());
+  });
+
+  it("ends with a fault, its cursor not moved, when a return it printed cannot be kept to print again", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+          }
+        : undefined,
+    );
+    mkdirSync(join(worker.home, "sessions", "acme", `${worker.position}.shown.json`));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect(heard.stderr).toMatch(
+      /^politburo: a return printed could not be kept in the session's state \([A-Z]+\)\. Run listen again, or /,
+    );
+    expect(stateIn(worker.file).cursor).toBe(0);
+  });
+
+  it("ends with a fault, not a stop, when the session's state cannot be read as a return it printed is kept", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      // Damaged while the return was on its way: no later session replaced this one.
+      writeFileSync(worker.file, "not a state\n");
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+      };
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect(heard.stderr).toMatch(
+      /^politburo: a return printed could not be kept in the session's state \(state_unreadable\)\. Run listen again, or /,
+    );
+    expect(readFileSync(worker.file, "utf8")).toBe("not a state\n");
+  });
+
+  it("stops when a later session replaced this one as a return it printed is kept", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      writeFileSync(worker.file, readFileSync(worker.file, "utf8").replace('"generation": 1', '"generation": 2'));
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+      };
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.stop);
+    expect(heard.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect(heard.stderr).toMatch(/this session must stop \(session_replaced\)/);
+    expect(stateIn(worker.file).cursor).toBe(0);
+  });
+
+  it("receives a return this run printed at its catch-up, past the cursor kept, without printing it again", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    const answer = {
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+    } as const;
+    // Kept to print again, but its cursor not kept: a run stopped between the two.
+    interceptions.push((seen) => (seen.path.endsWith("/receive") && bodyOf(seen).after === 0 ? answer : undefined));
+    await worker.as(["listen", "--once"]);
+    writeFileSync(worker.file, readFileSync(worker.file, "utf8").replace(/"cursor": 1\b/, '"cursor": 0'));
+    expect(stateIn(worker.file).cursor).toBe(0);
+    clock += LISTENER_REARM_MS;
+
+    const heard = await listenToFirstWait(worker);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout.match(/^returned: delivery-r /gm)).toHaveLength(1);
+    expect(stateIn(worker.file).cursor).toBe(1);
+  });
+
+  it("prints a notice again once the clock has gone back past its showing, so the window holds nothing for ever", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    const first = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    await worker.as(["listen", "--once"]);
+    clock -= 2_000;
+
+    const again = await listenToFirstWait(worker);
+
+    expect([again.exit, again.stdout]).toEqual([EXIT.ok, first.stdout]);
+  });
+
+  it("asks for a new mailbox token when the list is refused for the one it holds, and lists again with it", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    const first = await worker.as(["listen", "--once"]);
+    interceptions.push(answering("list_unacked", 401, { code: "mailbox_token_invalid" }));
+    const issued = callsTo("issue_mailbox_token").length;
+    clock += 1_000;
+
+    const again = await worker.as(["listen", "--once"]);
+
+    expect([again.exit, again.stdout]).toEqual([EXIT.ok, first.stdout]);
+    expect(callsTo("issue_mailbox_token")).toHaveLength(issued + 1);
+    expect(callsTo("list_unacked")).toHaveLength(2);
+  });
+
+  it("says a drain told in the list's answer before the mail it prints again", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    await worker.as(["listen", "--once"]);
+    interceptions.push((seen) =>
+      seen.path.endsWith("/list_unacked")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: { notices: [{ delivery: "delivery-a", message: "message-a", cursor: 1 }], next: 1, more: false },
+            }),
+            headers: { [DRAIN_HEADER]: DRAIN_TOLD },
+          }
+        : undefined,
+    );
+    clock += 1_000;
+
+    const again = await worker.as(["listen", "--once"]);
+
+    expect(again.stdout).toBe(`${DRAINING_PLAIN}\ndelivery-a message-a 1\n`);
+  });
+
+  // A draining session's read --ack acks nothing, so the list gives the notice at every arming: the window is what
+  // keeps a session that arms --once after each line from being shown it at once, again and again.
+  it("ends a --once run on a draining session's unacked notice only once in the window, whatever the list gives", async () => {
+    const { worker } = await team();
+    let receives = 0;
+    interceptions.push((seen) => {
+      const drain = { [DRAIN_HEADER]: DRAIN_TOLD };
+      if (seen.path.endsWith("/list_unacked")) {
+        const page = { notices: [{ delivery: "delivery-a", message: "message-a", cursor: 1 }], next: 1, more: false };
+        return { kind: "answer", status: 200, body: JSON.stringify({ result: page }), headers: drain };
+      }
+      if (!seen.path.endsWith("/receive")) return undefined;
+      receives += 1;
+      const notices = receives === 1 ? [{ delivery: "delivery-a", message: "message-a", cursor: 1 }] : [];
+      return { kind: "answer", status: 200, body: JSON.stringify({ result: { notices, next: 1 } }), headers: drain };
+    });
+    const first = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    const again = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+
+    const within = await listenToFirstWait(worker);
+
+    expect([first.stdout, again.stdout]).toEqual([
+      `${DRAINING_PLAIN}\ndelivery-a message-a 1\n`,
+      `${DRAINING_PLAIN}\ndelivery-a message-a 1\n`,
+    ]);
+    expect([within.exit, within.stdout]).toEqual([EXIT.ok, `${DRAINING_PLAIN}\n`]);
+  });
+
+  it("prints no more a return fetch-return fetched before any listener printed it", async () => {
+    const { worker } = await team();
+    interceptions.push((seen) =>
+      seen.path.endsWith("/fetch_return")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                delivery: "delivery-r",
+                message: "message-r",
+                recipient: "someone",
+                kind: "direct",
+                sentAt: 1,
+                returnedAt: 2,
+                reason: "unbound",
+                body: "Ship it.",
+              },
+            }),
+          }
+        : undefined,
+    );
+    const fetched = await worker.as(["fetch-return", "delivery-r"]);
+    let receives = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      receives += 1;
+      const returns = receives === 1 ? [{ delivery: "delivery-r", message: "message-r", cursor: 1 }] : [];
+      return { kind: "answer", status: 200, body: JSON.stringify({ result: { notices: [], returns, next: 1 } }) };
+    });
+    const first = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+
+    const again = await listenToFirstWait(worker);
+
+    expect(fetched.exit).toBe(EXIT.ok);
+    expect(first.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect([again.exit, again.stdout]).toEqual([EXIT.ok, ""]);
+  });
+
+  it("prints a return again in the next run, under the same window, until fetch-return fetches it", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    let receives = 0;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      receives += 1;
+      return receives === 1
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+          }
+        : undefined;
+    });
+    const first = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    const again = await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    const within = await listenToFirstWait(worker);
+    interceptions.push((seen) =>
+      seen.path.endsWith("/fetch_return")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({
+              result: {
+                delivery: "delivery-r",
+                message: "message-r",
+                recipient: "someone",
+                kind: "direct",
+                sentAt: 1,
+                returnedAt: 2,
+                reason: "unbound",
+                body: "Ship it.",
+              },
+            }),
+          }
+        : undefined,
+    );
+    const fetched = await worker.as(["fetch-return", "delivery-r"]);
+    clock += LISTENER_REARM_MS;
+    const after = await listenToFirstWait(worker);
+
+    expect(first.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect([again.exit, again.stdout]).toEqual([EXIT.ok, first.stdout]);
+    expect(within.stdout).toBe("");
+    expect(fetched.exit).toBe(EXIT.ok);
+    expect(after.stdout).toBe("");
+  });
 });

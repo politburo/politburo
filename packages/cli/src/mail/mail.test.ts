@@ -1209,6 +1209,193 @@ describe("inbox", () => {
       "politburo: the notices were listed, but the cursor could not be kept (state_absent). Run inbox --advance again, or run npx -y @politburo/cli@1.2.3 join again with the invite this session joined with, or npx -y @politburo/cli@1.2.3 enrol again with the code it enrolled with, whichever way it reported in.\n",
     );
   });
+
+  describe("--unread and the marks of --all (#523)", () => {
+    it("lists every notice the session has not acked receipt of, before the saved cursor too, and none it acked", async () => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      const first = await sent(lead, ["--to", worker.position, "--body", "One."]);
+      const second = await sent(lead, ["--to", worker.position, "--body", "Two."]);
+      // The cursor moves past both, so inbox without --all lists neither, while neither is acked.
+      expect((await worker.as(["inbox", "--advance"])).exit).toBe(EXIT.ok);
+      const [one] = await inboxOf(worker, "--all");
+      expect((await worker.as(["ack", one ?? ""])).exit).toBe(EXIT.ok);
+      const from = server.seen.length;
+
+      const ran = await worker.as(["inbox", "--unread"]);
+      const json = await worker.as(["inbox", "--unread", "--json"]);
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      expect(
+        ran.stdout
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.split(" ")[1]),
+      ).toEqual([second]);
+      expect(ran.stdout).not.toContain(first);
+      const listed = z.object({ notices: z.array(z.object({ message: z.string() })) }).parse(JSON.parse(json.stdout));
+      expect(listed.notices.map((notice) => notice.message)).toEqual([second]);
+      expect(bodyOf(callsTo("list_unacked", from)[0])).toEqual({
+        topology: "build",
+        after: 0,
+        through: Number.MAX_SAFE_INTEGER,
+      });
+      expect(callsTo("receive", from)).toHaveLength(0);
+    });
+
+    it("reads every page the server lists, past the ten pages inbox reads by cursor, each after the last one's next", async () => {
+      const { enrol } = await workspace();
+      const worker = await enrol("payments/worker");
+      const pages = Array.from({ length: INBOX_RECEIVES_MAX + 2 }, (_, index) => ({
+        notices: [{ delivery: `delivery-${index}`, message: `message-${index}`, cursor: index + 1 }],
+        next: index + 1,
+        more: index < INBOX_RECEIVES_MAX + 1,
+      }));
+      interceptions.push((seen) => {
+        if (!seen.path.endsWith("/list_unacked")) return undefined;
+        const page = pages.shift();
+        return page === undefined ? undefined : { kind: "answer", status: 200, body: JSON.stringify({ result: page }) };
+      });
+      const from = server.seen.length;
+
+      const ran = await worker.as(["inbox", "--unread"]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(ran.stdout.trimEnd().split("\n")).toHaveLength(INBOX_RECEIVES_MAX + 2);
+      expect(ran.stdout.trimEnd().split("\n").at(-1)).toBe(
+        `delivery-${INBOX_RECEIVES_MAX + 1} message-${INBOX_RECEIVES_MAX + 1} ${INBOX_RECEIVES_MAX + 2}`,
+      );
+      expect(callsTo("list_unacked", from).map((seen) => bodyOf(seen).after)).toEqual(
+        Array.from({ length: INBOX_RECEIVES_MAX + 2 }, (_, index) => index),
+      );
+    });
+
+    it("says so on standard error when nothing is unacked, and ends 0", async () => {
+      const { enrol } = await workspace();
+      const worker = await enrol("payments/worker");
+
+      const ran = await worker.as(["inbox", "--unread"]);
+
+      expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
+        EXIT.ok,
+        "",
+        "politburo: no mail this session has not acked receipt of.\n",
+      ]);
+    });
+
+    it("is refused by a server from before #523, naming inbox --all", async () => {
+      const { enrol } = await workspace();
+      const worker = await enrol("payments/worker");
+      interceptions.push((seen) =>
+        seen.path.endsWith("/list_unacked")
+          ? { kind: "answer", status: 404, body: JSON.stringify({ error: { code: "route_unknown" } }) }
+          : undefined,
+      );
+
+      const ran = await worker.as(["inbox", "--unread"]);
+
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
+      expect(ran.stderr).toBe(
+        "politburo: this server cannot list the mail this session has not acked, which came with #523. inbox --all lists every delivery from the start, those already acked too.\n",
+      );
+    });
+
+    it.each([["--all"], ["--advance"]])("is a usage error with %s, calling nothing", async (flag) => {
+      const { enrol } = await workspace();
+      const worker = await enrol("payments/worker");
+      const from = server.seen.length;
+
+      const ran = await worker.as(["inbox", "--unread", flag]);
+
+      expect([ran.exit, ran.stdout, server.seen.length - from]).toEqual([EXIT.usage, "", 0]);
+      expect(ran.stderr).toBe(
+        "politburo: --unread lists every notice not acked, whatever the cursor: give it without --all or --advance.\n",
+      );
+    });
+
+    it("marks under --all each notice the session has not acked receipt of, and no other", async () => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      await sent(lead, ["--to", worker.position, "--body", "Two."]);
+      const [one, two] = await inboxOf(worker, "--all");
+      expect((await worker.as(["ack", one ?? ""])).exit).toBe(EXIT.ok);
+
+      const ran = await worker.as(["inbox", "--all"]);
+      const json = await worker.as(["inbox", "--all", "--json"]);
+
+      expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+      const [acked, unacked] = ran.stdout.trimEnd().split("\n");
+      expect(acked?.split(" ")).toHaveLength(3);
+      expect([acked?.split(" ")[0], unacked?.split(" ")[0], unacked?.split(" ")[3]]).toEqual([one, two, "not-acked"]);
+      expect(JSON.parse(json.stdout).unacked).toEqual([two]);
+    });
+
+    it("marks nothing under --all from a server from before #523, and says it cannot tell", async () => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      interceptions.push((seen) =>
+        seen.path.endsWith("/list_unacked")
+          ? { kind: "answer", status: 404, body: JSON.stringify({ error: { code: "route_unknown" } }) }
+          : undefined,
+      );
+
+      const ran = await worker.as(["inbox", "--all"]);
+      const json = await worker.as(["inbox", "--all", "--json"]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(ran.stdout.trimEnd().split(" ")).toHaveLength(3);
+      expect(ran.stderr).toBe(
+        "politburo: this server cannot say which deliveries this session has not acked, so none is marked not-acked: take up only those this session has not yet acked as done.\n",
+      );
+      expect(Object.keys(JSON.parse(json.stdout))).toEqual(["notices", "returns", "next", "more"]);
+    });
+
+    it("lists the mail under --all unmarked when only the marks' call fails, and says why", async () => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      const [one] = await inboxOf(worker, "--all");
+      interceptions.push((seen) =>
+        seen.path.endsWith("/list_unacked")
+          ? { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "internal" } }) }
+          : undefined,
+      );
+
+      const ran = await worker.as(["inbox", "--all"]);
+      const json = await worker.as(["inbox", "--all", "--json"]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(ran.stdout.trimEnd().split(" ")).toEqual([one, expect.any(String), expect.stringMatching(/^[0-9]+$/)]);
+      expect(ran.stderr).toMatch(
+        /^politburo: which deliveries this session has not acked could not be listed \(the server failed: .+\), so none is marked not-acked: run inbox --all again to see them marked, or inbox --unread\.\n$/,
+      );
+      expect(json.exit).toBe(EXIT.ok);
+      expect(Object.keys(JSON.parse(json.stdout))).toEqual(["notices", "returns", "next", "more"]);
+      expect(JSON.parse(json.stderr)).toEqual({ warning: { code: "unacked_not_listed", reason: expect.any(String) } });
+    });
+
+    it("ends under --all with the stop code when the marks' call is told to stop, listing nothing", async () => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      interceptions.push((seen) =>
+        seen.path.endsWith("/list_unacked")
+          ? { kind: "answer", status: 401, body: JSON.stringify({ error: { code: "session_replaced", stop: true } }) }
+          : undefined,
+      );
+
+      const ran = await worker.as(["inbox", "--all"]);
+
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
+    });
+  });
 });
 
 describe("read", () => {

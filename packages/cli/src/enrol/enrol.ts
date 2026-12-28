@@ -796,8 +796,9 @@ function describe(cli: string, answer: SessionAnswer, state: SessionState, file:
 /**
  * The mail report-in handed over: a count, then one line per delivery in the
  * form the listener prints a notice. A new session's cursor kept is past it,
- * so the listener never prints it, and these lines are how the session learns
- * of it. The same session given back keeps its listener's cursor, which may be
+ * so no receive gives it, and these lines are how the session first learns of
+ * it; the listener's first start prints again each notice whose receipt the
+ * session has not acked (#523). The same session given back keeps its listener's cursor, which may be
  * before it, and then the listener prints it too: `cursorKept` says which.
  */
 export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
@@ -812,7 +813,9 @@ function deliveryLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
   const them = waiting === 1 ? "it" : "them";
   const listener =
     cursorKept >= last.cursor
-      ? `so the listener will not print ${them}`
+      ? waiting === 1
+        ? "so the listener prints it again when it starts while it is not acked"
+        : "so the listener prints again when it starts those still not acked"
       : waiting === 1
         ? "and the listener may print it too, since this session's listener had not passed it: handle it once"
         : "and the listener may print some or all of them too, since this session's listener had not passed them all: handle each once";
@@ -837,7 +840,7 @@ function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
   const them = count === 1 ? "it" : "them";
   const listener =
     cursorKept >= last.cursor
-      ? `the listener will not print ${them}`
+      ? `the listener will not print ${them} as new mail, though it prints again, as it starts, one it printed before that fetch-return has not fetched`
       : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
   return [
     `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: inbox --all lists them" : ""}; ${listener}. Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,

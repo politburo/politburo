@@ -464,12 +464,12 @@ describe("inbox --as-person", () => {
     expect(existsSync(join(root, "user-home"))).toBe(false);
   });
 
-  it.each([["--advance"], ["--all"]])("is a usage error with %s, calling nothing", async (flag) => {
+  it.each([["--advance"], ["--all"], ["--unread"]])("is a usage error with %s, calling nothing", async (flag) => {
     const ran = await asAda(["inbox", flag]);
 
     expect([ran.exit, ran.stdout, server.seen.length]).toEqual([EXIT.usage, "", 0]);
     expect(ran.stderr).toBe(
-      "politburo: --advance and --all are a session's, which keeps a cursor: a person keeps none, and lists from --after, 0 when absent.\n",
+      "politburo: --advance, --all and --unread are a session's, which keeps a cursor and acks: a person keeps none, and lists from --after, 0 when absent.\n",
     );
   });
 

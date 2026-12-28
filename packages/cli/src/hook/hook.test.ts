@@ -1206,7 +1206,7 @@ describe("the standing instructions", () => {
       "Mail enrol or join listed is read the same way, once",
       `read it once with \`${CLI} fetch-return <delivery>\`, which says why it came back, never ack it`,
       "arm it again each time that monitor ends, whatever ended it",
-      "or the listener prints a notice or a `returned:` line, as `inbox --help` says",
+      "until it lists, empty or not, as `inbox --help` says",
     ]) {
       expect(text).toContain(said);
     }

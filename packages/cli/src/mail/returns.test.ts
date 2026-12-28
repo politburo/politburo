@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import {
 import { giveDrain } from "@politburo/core/test-support/draining-session";
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { workspaceId } from "../configuration/configuration.ts";
 import { waitingLines } from "../enrol/enrol.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
@@ -450,7 +451,7 @@ describe("a return", () => {
     expect(notice.cursor).toBeGreaterThan(returned.cursor);
     expect(text).toEqual({
       exit: EXIT.ok,
-      stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n${notice.delivery} ${notice.message} ${notice.cursor}\n`,
+      stdout: `${returned.delivery} ${returned.message} ${returned.cursor} returned\n${notice.delivery} ${notice.message} ${notice.cursor} not-acked\n`,
       stderr: "",
     });
   });
@@ -590,6 +591,32 @@ describe("a return", () => {
       "",
       "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
+  });
+
+  // A return printed by no fetch-return reached nobody, so the listener keeps it to print again (#523).
+  it("is kept for the listener to print again while fetch-return could not print it, and no more once it did", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    const kept = (): unknown => {
+      const file = readdirSync(join(lead.home, "sessions"), { recursive: true, encoding: "utf8" }).find((name) =>
+        name.endsWith(".shown.json"),
+      );
+      if (file === undefined) return undefined;
+      return z
+        .object({ returns: z.array(z.object({ delivery: z.string() })), fetched: z.array(z.string()) })
+        .parse(JSON.parse(readFileSync(join(lead.home, "sessions", file), "utf8")));
+    };
+    const listened = await cli(lead.home, ["listen", "--once", "--wait", "1000"]);
+    expect(listened.stdout).toContain(returned.delivery);
+
+    const lost = await cli(lead.home, ["fetch-return", returned.delivery], {}, "closed");
+    const whileLost = kept();
+    const fetched = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect([lost.exit, fetched.exit]).toEqual([EXIT.fault, EXIT.ok]);
+    expect(whileLost).toEqual({ returns: [expect.objectContaining({ delivery: returned.delivery })], fetched: [] });
+    expect(kept()).toEqual({ returns: [], fetched: [] });
   });
 
   it("is printed whole as JSON by fetch-return --json", async () => {
@@ -818,8 +845,8 @@ describe("a return", () => {
     const said = (cursorKept: number): string => waitingLines(mail, cursorKept)[0] ?? "";
 
     expect(said(6)).toContain("the listener may print it too: read each once");
-    expect(said(7)).toContain("the listener will not print it.");
-    expect(said(8)).toContain("the listener will not print it.");
+    expect(said(7)).toContain("the listener will not print it as new mail, though it prints again");
+    expect(said(8)).toContain("the listener will not print it as new mail, though it prints again");
   });
 
   it("is listed by enrol past report-in's first page, every one before the cursor kept", {
@@ -1127,6 +1154,9 @@ async function givenBackPastTheCursor(): Promise<{ readonly lead: Enrolled; read
   await listReturns(lead.position, PAST_NEXT.slice(0, KEPT_PAST));
   for (let heard = 0; heard < 3; heard += 1) {
     expect((await cli(lead.home, ["listen", "--once", "--wait", "1000"])).exit).toBe(EXIT.ok);
+    // What each run printed is forgotten, so the next receives the page after it instead of
+    // printing those returns again as mail no session dealt with (#523): this walks the cursor.
+    rmSync(join(lead.home, "sessions", "acme", `${lead.position}.shown.json`), { force: true });
   }
   await listReturns(lead.position, PAST_NEXT.slice(KEPT_PAST), 10_000 + KEPT_PAST);
   return { lead, code };
@@ -1312,9 +1342,10 @@ describe("a server from before returns", () => {
 
     const listed = JSON.parse(inbox.stdout);
     const [notice] = listed.notices;
-    expect([inbox.exit, Object.keys(listed)]).toEqual([EXIT.ok, ["notices", "next", "more"]]);
+    // The not-acked marks are #523's, which this fake server, being of today otherwise, still gives.
+    expect([inbox.exit, Object.keys(listed)]).toEqual([EXIT.ok, ["notices", "next", "more", "unacked"]]);
     expect(listed.notices).toHaveLength(1);
-    expect(text.stdout).toBe(`${notice.delivery} ${notice.message} ${notice.cursor}\n`);
+    expect(text.stdout).toBe(`${notice.delivery} ${notice.message} ${notice.cursor} not-acked\n`);
     expect(listened).toEqual({
       exit: EXIT.ok,
       stdout: `${notice.delivery} ${notice.message} ${notice.cursor}\n`,
