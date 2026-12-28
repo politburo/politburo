@@ -495,8 +495,10 @@ function foldedWith(model: StandingInvite, event: StandingInviteEvent): Standing
   ]);
 }
 
-// The events a model was folded from, rebuilt from its state: an issue, its
-// joins, and a revocation, which is all these tests give it.
+// Events that fold to a model's state, rebuilt from it: an issue, the last
+// join at each position and a revocation. Earlier joins at a position are not
+// in the state, so a model folded from two joins of one seat is not rebuilt
+// from the events it came from.
 function history(model: StandingInvite): Parameters<typeof StandingInvite.fromEvents>[0] {
   const state = model.state;
   if (state.status === "absent") return [];
