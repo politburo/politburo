@@ -47,11 +47,15 @@ const PAUSE_MS = 1_000;
 const LISTEN_WAIT_MS = 30_000;
 /**
  * How far into a clock minute the limit's burst may start. The minute's limit
- * counts the clock's minute, not the last sixty seconds, so a burst that
- * crosses into the next minute passes whole with nothing wrong, as the owners
- * found: started in the first half, the burst ends well inside it.
+ * counts the server's clock minute, not the last sixty seconds, so a burst
+ * that crosses into the next minute passes whole with nothing wrong, as the
+ * owners found. Started in a minute's first ten seconds, thirty sends of a
+ * second each end inside it, with room for this machine's clock to differ
+ * from the server's by a few seconds.
  */
-const BURST_START_LATEST_MS = 30_000;
+const BURST_START_LATEST_MS = 10_000;
+/** How long past the refusal's `nextAt` the next minute's send waits, for the two clocks to differ. */
+const NEXT_MINUTE_MARGIN_MS = 2_000;
 const MINUTE_MS = 60_000;
 /**
  * The minute's limit: deliveries from one sender to positions in a clock
@@ -339,19 +343,24 @@ function positionOf(positions: ReadonlyMap<string, string>, key: string): string
 async function join(
   t: Steps,
   as: string,
-  { position, name, key }: { readonly position: string; readonly name: string; readonly key: string },
+  {
+    positions,
+    name,
+    key,
+  }: { readonly positions: ReadonlyMap<string, string>; readonly name: string; readonly key: string },
 ): Promise<Session> {
-  const code = await t.step(
-    `The owner issues an enrolment code for the ${name}`,
-    async () =>
-      resultOf(
-        await t.post(as, {
-          operation: "issue_enrolment_code",
-          body: { commandId: t.id(`issue-${key}`), topology: t.topology, position },
-        }),
-        issuedEnrolmentCodeAnswer,
-      ).code,
-  );
+  // Looked up in the step, so an apply whose answer lacks the position fails the check and not the run.
+  const { position, code } = await t.step(`The owner issues an enrolment code for the ${name}`, async () => {
+    const id = positionOf(positions, key);
+    const issued = resultOf(
+      await t.post(as, {
+        operation: "issue_enrolment_code",
+        body: { commandId: t.id(`issue-${key}`), topology: t.topology, position: id },
+      }),
+      issuedEnrolmentCodeAnswer,
+    );
+    return { position: id, code: issued.code };
+  });
   return t.step(`A session reports in as the ${name}`, async () => {
     const reported: ReportedInAnswer = resultOf(
       await t.post(undefined, { operation: "report_in", body: { commandId: t.id(`report-${key}`), code } }),
@@ -442,8 +451,8 @@ async function heard(waiting: ReturnType<typeof listen>): Promise<{ readonly ans
 const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: string) => Promise<void> } = {
   session: async (t, as) => {
     const positions = await applyTeam(t, as, ["worker"]);
-    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
-    const worker = await join(t, as, { position: positionOf(positions, "worker"), name: "worker", key: "worker" });
+    const lead = await join(t, as, { positions, name: "lead", key: "lead" });
+    const worker = await join(t, as, { positions, name: "worker", key: "worker" });
 
     const listening = new AbortController();
     try {
@@ -521,12 +530,8 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
 
   drain: async (t, as) => {
     const positions = await applyTeam(t, as, ["worker", "gone"]);
-    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
-    const gone = await join(t, as, {
-      position: positionOf(positions, "gone"),
-      name: "position to remove",
-      key: "gone",
-    });
+    const lead = await join(t, as, { positions, name: "lead", key: "lead" });
+    const gone = await join(t, as, { positions, name: "position to remove", key: "gone" });
     const taken = await t.step("The lead sends a first message to the position to remove", () =>
       sent(t, lead, { to: gone.position, kind: "direct", body: `Release suite ${t.topology}: taken.`, key: "taken" }),
     );
@@ -629,10 +634,10 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
 
   limit: async (t, as) => {
     const positions = await applyTeam(t, as, ["worker"]);
-    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
-    const worker = await join(t, as, { position: positionOf(positions, "worker"), name: "worker", key: "worker" });
+    const lead = await join(t, as, { positions, name: "lead", key: "lead" });
+    const worker = await join(t, as, { positions, name: "worker", key: "worker" });
     const bound = MINUTE_BOUND;
-    await t.step("The check waits for the first half of a clock minute", async () => {
+    await t.step("The check waits for the first seconds of a clock minute", async () => {
       const into = t.clock() % MINUTE_MS;
       if (into > BURST_START_LATEST_MS) await t.sleep(MINUTE_MS - into);
     });
@@ -647,8 +652,13 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         });
       }
     });
-    await t.step("The next is refused at the minute's limit, which the refusal names", async () => {
+    const nextAt = await t.step("The next is refused at the minute's limit, which the refusal names", async () => {
       const answer = await send(t, lead, { to: worker.position, kind: "direct", body: "One too many.", key: "over" });
+      // Judged first, so a burst that crossed a minute, which any limit passes, is not read as a broken limit.
+      check(
+        Math.floor(t.clock() / MINUTE_MS) === minute,
+        "the burst ran into the next clock minute, so it shows nothing of the limit: run the suite again",
+      );
       const error = fieldOf(answer.body, "error");
       check(
         answer.status === 429 && errorCode(answer.body) === "send_limit_reached",
@@ -659,14 +669,13 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         `expected the limit sender_per_minute, got ${String(fieldOf(error, "limit"))}`,
       );
       check(fieldOf(error, "bound") === bound, `expected the bound ${bound}, got ${String(fieldOf(error, "bound"))}`);
-      check(
-        Math.floor(t.clock() / MINUTE_MS) === minute,
-        "the burst ran into the next clock minute, so it shows nothing",
-      );
+      const at = fieldOf(error, "nextAt");
+      check(typeof at === "number", "the refusal names no time to send again");
+      return typeof at === "number" ? at : 0;
     });
-    await t.step("In the next clock minute the lead sends again", async () => {
-      const into = t.clock() % MINUTE_MS;
-      if (Math.floor(t.clock() / MINUTE_MS) === minute) await t.sleep(MINUTE_MS - into);
+    await t.step("After the time the refusal names, the lead sends again", async () => {
+      // `nextAt` is the server's clock: the margin covers this machine's differing from it.
+      await t.sleep(Math.max(0, nextAt - t.clock()) + NEXT_MINUTE_MARGIN_MS);
       await sent(t, lead, { to: worker.position, kind: "direct", body: "The next minute.", key: "after" });
     });
     await t.step("The worker acks the receipt of all it was sent, so no mail is left unread", async () => {
@@ -676,8 +685,8 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
 
   close: async (t, as) => {
     const positions = await applyTeam(t, as, ["worker"]);
-    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
-    const worker = await join(t, as, { position: positionOf(positions, "worker"), name: "worker", key: "worker" });
+    const lead = await join(t, as, { positions, name: "lead", key: "lead" });
+    const worker = await join(t, as, { positions, name: "worker", key: "worker" });
     const listening = new AbortController();
     try {
       const waiting = listen(t, worker, { after: worker.next, signal: listening.signal });

@@ -21,7 +21,7 @@ const OWNER_TOKEN = setting(env.OWNER_TOKEN, "OWNER_TOKEN");
 type Break = (operation: string, request: Request, answer: Response) => Promise<Response>;
 
 async function suite(
-  options: { readonly checks?: readonly CheckName[]; readonly broken?: Break } = {},
+  options: { readonly checks?: readonly CheckName[]; readonly broken?: Break; readonly clock?: () => number } = {},
 ): Promise<{ readonly outcome: string; readonly out: string; readonly told: readonly string[] }> {
   const lines: string[] = [];
   const told: string[] = [];
@@ -37,6 +37,7 @@ async function suite(
     print: (line) => lines.push(line),
     tellOwner: (line) => told.push(line),
     ...(options.checks === undefined ? {} : { checks: options.checks }),
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
   });
   return { outcome, out: lines.join("\n"), told };
 }
@@ -179,6 +180,39 @@ describe("the release suite", () => {
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("expected the limit sender_per_minute, got mail_not_taken");
   }, 90_000);
+
+  it("says a burst that ran into the next minute shows nothing, and does not blame the limit", async () => {
+    let sends = 0;
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      // The minute turns as the 31st send is answered, which the limit then passes.
+      clock: () => Date.now() + (sends > 30 ? 60_000 : 0),
+      broken: async (operation, _request, answer) => {
+        if (operation === "send") sends += 1;
+        return answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("the burst ran into the next clock minute");
+  }, 90_000);
+
+  it("fails a check, and runs the others on, when an apply's answer lacks a position", async () => {
+    const { outcome, out } = await suite({
+      checks: ["session", "close"],
+      broken: async (operation, request, answer) =>
+        operation === "apply_topology" && new URL(request.url).pathname.includes("-session/")
+          ? rewritten(answer, (body) => {
+              const result = objectAt(body, "result");
+              const positions = result.positions;
+              if (!Array.isArray(positions)) throw new Error("The answer lists no positions");
+              result.positions = positions.filter((each: unknown) => !(isRecord(each) && each.key === "suite/lead"));
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("the topology has no position lead");
+    expect(out).toContain("| Closing a workspace and opening it | pass |");
+  }, 60_000);
 
   it("fails the close check when a listener is not told the workspace is closed", async () => {
     const { outcome, out } = await suite({
