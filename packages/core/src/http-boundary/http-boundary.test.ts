@@ -637,6 +637,8 @@ describe("refusals", () => {
       | "workspace_closed"
       | "workspace_already_closed"
       | "workspace_already_open"
+      | "workspace_allowance_reached"
+      | "workspace_name_taken"
       | "topology_reapply_not_supported"
       | "topology_name_mismatch"
       | "topology_plan_stale"

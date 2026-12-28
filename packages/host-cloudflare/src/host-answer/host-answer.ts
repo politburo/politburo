@@ -113,3 +113,20 @@ export function routeUnknown(): Response {
     headers: { "content-type": "application/json" },
   });
 }
+
+/**
+ * A claim's refusal, answered before the core decides (#470 part 5):
+ * `workspace_allowance_reached`, 403, for a person who has made as many
+ * workspaces as their number allows, and `workspace_name_taken`, 409, for a
+ * name another holds.
+ */
+export function claimRefused(code: "allowance_reached" | "name_taken"): Response {
+  const answer =
+    code === "allowance_reached"
+      ? { code: "workspace_allowance_reached", status: 403 }
+      : { code: "workspace_name_taken", status: 409 };
+  return new Response(JSON.stringify({ error: { code: answer.code } }), {
+    status: answer.status,
+    headers: { "content-type": "application/json" },
+  });
+}

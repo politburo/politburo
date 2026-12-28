@@ -1,7 +1,7 @@
 import { type Caller, type OperationName, Secret } from "@politburo/core";
 import { describeIdentityContract } from "@politburo/core/contract/identity";
 import { describe, expect, it } from "vitest";
-import type { DirectoryPerson, DirectoryWorkspace } from "../directory-object/directory-object.ts";
+import type { DirectoryPerson, DirectoryWorkspace, NotedTopology } from "../directory-object/directory-object.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { DeploymentIdentity, DirectoryUnavailable, type PeopleDirectory } from "./deployment-identity.ts";
@@ -28,20 +28,32 @@ const NO_ALLOWANCE = { workspaces: 0, raisesLimits: "no" } as const;
 
 // A directory of the test's own, which counts what it is asked and told: the
 // people in `asked`, the workspaces in `askedWorkspaces`, and the workspaces
-// noted in `noted`.
+// noted in `noted`, and the claims asked in `claims`, each answered `claimed`.
 function directoryOf(
   people: Readonly<Record<string, DirectoryPerson>>,
   workspaces: Readonly<Record<string, DirectoryWorkspace>> = {},
-): PeopleDirectory & { readonly asked: string[]; readonly askedWorkspaces: string[]; readonly noted: string[] } {
+): PeopleDirectory & {
+  readonly asked: string[];
+  readonly askedWorkspaces: string[];
+  readonly noted: string[];
+  readonly claims: { readonly name: string; readonly person: string; readonly claimId: string; readonly now: number }[];
+} {
   const asked: string[] = [];
   const askedWorkspaces: string[] = [];
   const noted: string[] = [];
+  const claims: { readonly name: string; readonly person: string; readonly claimId: string; readonly now: number }[] =
+    [];
   return {
     asked,
     askedWorkspaces,
     noted,
+    claims,
     async noteWorkspace(name) {
       noted.push(name);
+    },
+    async claimWorkspace({ name, person, claimId, now }) {
+      claims.push({ name, person, claimId, now });
+      return { kind: "claimed" };
     },
     async person(id) {
       asked.push(id);
@@ -64,6 +76,7 @@ function failingWith(error: Error): PeopleDirectory {
     person: () => Promise.reject(error),
     workspace: () => Promise.reject(error),
     noteWorkspace: () => Promise.reject(error),
+    claimWorkspace: () => Promise.reject(error),
   };
 }
 
@@ -99,15 +112,16 @@ function identityMaking(make: () => PeopleDirectory, told: unknown[]): Deploymen
 const DOWN = failingWith(stubError("Durable Object reset because its code was updated.", { retryable: true }));
 
 // No default for the secret: a default applies to an explicit `undefined` too.
-function identityWith(directory: PeopleDirectory | undefined): DeploymentIdentity {
-  return identityOf({ directory, deploymentSecret: SECRET });
+function identityWith(directory: PeopleDirectory | undefined, topology: NotedTopology = "none"): DeploymentIdentity {
+  return identityOf({ directory, deploymentSecret: SECRET, topology });
 }
 
 function identityOf(given: {
   readonly directory: PeopleDirectory | undefined;
   readonly deploymentSecret: Secret<string> | undefined;
+  readonly topology?: NotedTopology;
 }): DeploymentIdentity {
-  const { directory, deploymentSecret } = given;
+  const { directory, deploymentSecret, topology = "none" } = given;
   return new DeploymentIdentity({
     owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
     ownerPersonId: "owner",
@@ -117,7 +131,7 @@ function identityOf(given: {
     noteMissed: () => undefined,
     standingUnknown: () => undefined,
     workspace: WORKSPACE,
-    topology: "none",
+    topology,
   });
 }
 
@@ -611,23 +625,42 @@ describe("whether a plan or an apply may raise the limits (#470)", () => {
   });
 });
 
-describe("a person's standing to make workspaces, from their number (#470 part 4)", () => {
-  const standingOf = async (workspaces: number, route: string) => {
+describe("a person's standing to make workspaces, from their number and their claim (#470 part 5)", () => {
+  const standingOf = async (given: { workspaces: number; route: string; maker?: string }) => {
+    const workspaces = given.maker === undefined ? {} : { [WORKSPACE]: { maker: given.maker, opened: false } };
     const caller = await identityWith(
-      directoryOf({ [ALICE]: { generation: 1, removed: false, workspaces, raisesLimits: "no" } }),
-    ).identify(requestWith(`Person ${aliceToken}`, route));
+      directoryOf(
+        { [ALICE]: { generation: 1, removed: false, workspaces: given.workspaces, raisesLimits: "no" } },
+        workspaces,
+      ),
+    ).identify(requestWith(`Person ${aliceToken}`, given.route));
     return caller.kind === "person" ? caller.standing?.makesWorkspaces : undefined;
   };
 
-  it("is no for every number, on every route, until the claim of part 5 turns it on", async () => {
-    for (const route of ["send", "apply_topology", "plan_topology", "bind_role"]) {
-      for (const workspaces of [0, 1, 100])
-        expect({ route, workspaces, standing: await standingOf(workspaces, route) }).toEqual({
+  it("is yes on a plan or an apply where their claim holds the name, with a number above 0, at the bound and past it", async () => {
+    for (const route of ["apply_topology", "plan_topology"]) {
+      for (const [workspaces, standing] of [
+        [0, "no"],
+        [1, "yes"],
+        [100, "yes"],
+      ] as const)
+        expect({ route, workspaces, standing: await standingOf({ workspaces, route, maker: ALICE }) }).toEqual({
           route,
           workspaces,
-          standing: "no",
+          standing,
         });
     }
+  });
+
+  it("is no where another holds the name, where nobody does, and off a plan or an apply, whatever the number", async () => {
+    const cases = [
+      { route: "apply_topology", maker: "p-1b6d3c1e-7a2f-4e9b-8c5d-1f2e3a4b5c6d" },
+      { route: "plan_topology" },
+      { route: "send", maker: ALICE },
+      { route: "list_positions", maker: ALICE },
+    ];
+    for (const given of cases)
+      expect({ given, standing: await standingOf({ ...given, workspaces: 3 }) }).toEqual({ given, standing: "no" });
   });
 
   it("gives no standing to start a topology in a workspace someone else made, whatever the number", async () => {
@@ -651,6 +684,7 @@ function noteFailingWith(answering: PeopleDirectory, error: Error): PeopleDirect
     person: (id) => answering.person(id),
     workspace: (name) => answering.workspace(name),
     noteWorkspace: () => Promise.reject(error),
+    claimWorkspace: (given) => answering.claimWorkspace(given),
   };
 }
 
@@ -658,7 +692,16 @@ function noteFailingWith(answering: PeopleDirectory, error: Error): PeopleDirect
 // and each unknown standing an owner's plan or apply went on with.
 type Told = { readonly again: unknown[]; readonly missed: unknown[]; readonly unknown: unknown[] };
 
-function identityTelling(directory: () => PeopleDirectory, told: Told) {
+function identityTelling(directory: () => PeopleDirectory, told: Told): DeploymentIdentity {
+  return tellingIn({ directory, told, topology: "none" });
+}
+
+function tellingIn(given: {
+  readonly directory: () => PeopleDirectory;
+  readonly told: Told;
+  readonly topology: NotedTopology;
+}): DeploymentIdentity {
+  const { directory, told, topology } = given;
   return new DeploymentIdentity({
     owner: new OwnerIdentity({ token: new Secret(OWNER_TOKEN), personId: "owner" }),
     ownerPersonId: "owner",
@@ -668,7 +711,7 @@ function identityTelling(directory: () => PeopleDirectory, told: Told) {
     noteMissed: (error) => told.missed.push(error),
     standingUnknown: (error) => told.unknown.push(error),
     workspace: WORKSPACE,
-    topology: "none",
+    topology,
   });
 }
 
@@ -676,16 +719,24 @@ describe("the note of each workspace, written by identity before the core (#420 
   const people = { [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } };
   const unsigned = `Person ${aliceToken.slice(0, -1)}${aliceToken.endsWith("A") ? "B" : "A"}`;
 
+  // A person's note is the one where a topology is applied: where none is,
+  // their first apply's claim wrote the row (#470 part 5).
   it("notes the workspace for the owner and for a person the directory holds on the noted routes alone", async () => {
     for (const route of ROUTES) {
       const directory = directoryOf(people);
-      const identity = identityWith(directory);
+      const identity = identityWith(directory, "applied");
 
       expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).toEqual(OWNER);
       expect(await identity.identify(requestWith(`Person ${aliceToken}`, route))).toMatchObject({ id: ALICE });
 
       const noted = Object.hasOwn(OWNER_ASKS, route) && Reflect.get(OWNER_ASKS, route) === "asks_and_notes";
       expect({ route, noted: directory.noted }).toEqual({ route, noted: noted ? [WORKSPACE, WORKSPACE] : [] });
+
+      const none = directoryOf(people);
+      expect(await identityWith(none).identify(requestWith(`Person ${aliceToken}`, route))).toMatchObject({
+        id: ALICE,
+      });
+      expect({ route, noted: none.noted }).toEqual({ route, noted: [] });
     }
   });
 
@@ -717,7 +768,7 @@ describe("the note of each workspace, written by identity before the core (#420 
     }
   });
 
-  it("tells the directory, in each note, whether the workspace holds a topology applied, as the object read it", async () => {
+  it("tells the directory, in each note, whether the workspace holds a topology applied, as the object read it, and the call's time", async () => {
     for (const topology of ["applied", "none"] as const) {
       const notes: unknown[] = [];
       const answering = directoryOf(people);
@@ -731,18 +782,21 @@ describe("the note of each workspace, written by identity before the core (#420 
         standingUnknown: () => undefined,
         workspace: WORKSPACE,
         topology,
+        now: 1_000,
       });
 
       expect(await identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).toEqual(OWNER);
-      expect({ topology, notes }).toEqual({ topology, notes: [[WORKSPACE, topology]] });
+      expect({ topology, notes }).toEqual({ topology, notes: [[WORKSPACE, topology, 1_000]] });
     }
   });
 
   it("asks a new stub once more when the note is cut off by a reset, telling it first", async () => {
     const reset = stubError("Durable Object reset because its code was updated.", { retryable: true });
     const answering = directoryOf(people);
-    // The owner's standing takes the first stub, the note the second, and the note's second try the third.
-    const stubs = stubsInTurn([answering, noteFailingWith(answering, reset), answering]);
+    // Where no topology is applied the note comes first (#470 part 5): it
+    // takes the first stub, its second try the second, and the owner's
+    // standing the third.
+    const stubs = stubsInTurn([noteFailingWith(answering, reset), answering, answering]);
     const told: Told = { again: [], missed: [], unknown: [] };
 
     expect(await identityTelling(stubs.make, told).identify(requestWith(`Owner ${OWNER_TOKEN}`, "bind_role"))).toEqual(
@@ -757,6 +811,11 @@ describe("the note of each workspace, written by identity before the core (#420 
     const down = stubError("Durable Object reset because its code was updated.", { retryable: true });
     const told: Told = { again: [], missed: [], unknown: [] };
     const identity = identityTelling(() => noteFailingWith(directoryOf(people), down), told);
+    const applied = tellingIn({
+      directory: () => noteFailingWith(directoryOf(people), down),
+      told,
+      topology: "applied",
+    });
 
     for (const route of ["bind_role", "unbind_role"]) {
       await expect(identity.identify(requestWith(`Owner ${OWNER_TOKEN}`, route))).rejects.toBeInstanceOf(
@@ -764,7 +823,7 @@ describe("the note of each workspace, written by identity before the core (#420 
       );
     }
     for (const route of ["apply_topology", "bind_role", "unbind_role"]) {
-      await expect(identity.identify(requestWith(`Person ${aliceToken}`, route))).rejects.toBeInstanceOf(
+      await expect(applied.identify(requestWith(`Person ${aliceToken}`, route))).rejects.toBeInstanceOf(
         DirectoryUnavailable,
       );
     }

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   PERSON_WORKSPACES_MAX,
   type RaisesLimits,
+  type SqlValue,
   type Storage,
   type StorageRow,
   type StorageTransaction,
@@ -164,7 +165,48 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
       CHECK (workspaces IS NOT NULL OR raises_limits IS NOT NULL)
     ) STRICT`,
   ],
+  // A person's claim of a name before their first apply there (#470 part
+  // 5): the claim's id, which a release must name, when it was made or last
+  // renewed, and whether it was released. A row from before, and a row the
+  // deployment owner's note wrote before their apply, hold no time, and read
+  // as a claim long lapsed.
+  [
+    "ALTER TABLE workspaces ADD COLUMN claim_id TEXT CHECK (claim_id IS NULL OR length(claim_id) > 0)",
+    "ALTER TABLE workspaces ADD COLUMN claimed_at INTEGER CHECK (claimed_at IS NULL OR claimed_at >= 0)",
+    "ALTER TABLE workspaces ADD COLUMN released INTEGER NOT NULL DEFAULT 0 CHECK (released IN (0, 1))",
+    "CREATE INDEX workspaces_by_maker ON workspaces (maker) WHERE maker IS NOT NULL",
+  ],
 ];
+
+/**
+ * How long a claim not opened and not released counts against its maker's
+ * number and holds its name against anyone else (#470 part 5): far longer
+ * than an apply runs, so a lost release or a lost opened mark costs a place
+ * only this long.
+ */
+export const CLAIM_HOLDS_MS: number = 10 * 60 * 1000;
+
+/**
+ * Who made a workspace's first apply, which the mark after it carries (#470
+ * part 5): the deployment's owner, or the person whose claim it waited for.
+ */
+export type FirstApply = { readonly by: "owner" } | { readonly by: "person"; readonly person: string };
+
+/**
+ * What a claim of a name gives (#470 part 5). `claimed` says the claim is
+ * held under the id it was sent with, so the workspace's object releases it
+ * if no topology is applied; `go_on` says the name is opened already, by the
+ * claimant or, where the workspace's storage holds a topology, by anyone,
+ * so the apply goes on with nothing to release. The refusals write nothing:
+ * `not_allowed` for a person the directory does not hold, removed, or
+ * allowed none, answered `route_unknown` as before; `allowance_reached`
+ * where the claim would take them past their number; `name_taken` where
+ * someone else holds the name.
+ */
+export type WorkspaceClaim =
+  | { readonly kind: "claimed" }
+  | { readonly kind: "go_on" }
+  | { readonly kind: "refused"; readonly code: "not_allowed" | "allowance_reached" | "name_taken" };
 
 /**
  * The deployment's directory of its people (#420): one Durable Object for
@@ -224,18 +266,30 @@ export class DirectoryObject extends DurableObject {
    * before part 3c of #420, which noted the name alone, while a deploy
    * settles: it says nothing of whether a topology is applied, so the note
    * leaves the mark as it is and the next note from a newer object fills it.
+   * Its arguments stay positional, past the bound of two, since a workspace
+   * object from before `now` was added calls it so while a deploy settles,
+   * and an object in their place would read as a name that is not one.
    */
-  async noteWorkspace(name: string, topology?: NotedTopology): Promise<void> {
+  async noteWorkspace(name: string, topology?: NotedTopology, now?: number): Promise<void> {
     checkWorkspaceName(name);
     switch (topology) {
       case "applied":
         await this.noteOpened(name);
         return;
       case undefined:
-      case "none":
         await this.#open((tx) =>
           tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]),
         );
+        return;
+      case "none":
+        if (now === undefined) {
+          await this.#open((tx) =>
+            tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]),
+          );
+          return;
+        }
+        checkTime(now);
+        await this.#open((tx) => this.#noteNone(tx, { name, now }));
         return;
       default:
         // Over RPC a caller may send any value the types would refuse, which throws here.
@@ -247,13 +301,117 @@ export class DirectoryObject extends DurableObject {
    * Marks the workspace `name` opened, noting it first where it is not noted,
    * as {@link noteWorkspace} would: called once an apply there was answered
    * 200, or by a note made where a topology was applied already, so the
-   * mark says a topology is there. Safe to call again.
+   * mark says a topology is there. Safe to call again. A mark clears a
+   * release. The mark after a first apply carries who applied (#470 part
+   * 5): where the row is not opened yet, it becomes theirs, the person's
+   * whose claim it waited for, or no one's for the deployment's owner, so
+   * an owner's apply in a name a person's claim still held is never noted as
+   * that person's; a row opened keeps its maker, and so does every row the
+   * mark of a note finds.
    */
-  async noteOpened(name: string): Promise<void> {
+  async noteOpened(name: string, first?: FirstApply): Promise<void> {
     checkWorkspaceName(name);
+    if (first === undefined) {
+      await this.#open((tx) =>
+        tx.exec(
+          "INSERT INTO workspaces (name, opened) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET opened = 1, released = 0",
+          [name],
+        ),
+      );
+      return;
+    }
+    const maker = first.by === "owner" ? null : first.person;
+    if (maker !== null && maker.length === 0) throw new Error("A workspace's maker is not an empty id");
     await this.#open((tx) =>
-      tx.exec("INSERT INTO workspaces (name, opened) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET opened = 1", [
-        name,
+      tx.exec(
+        "INSERT INTO workspaces (name, maker, opened) VALUES (?, ?, 1) ON CONFLICT (name) DO UPDATE SET maker = CASE WHEN opened = 0 THEN excluded.maker ELSE maker END, opened = 1, released = 0",
+        [name, maker],
+      ),
+    );
+  }
+
+  /**
+   * Claims the name `name` for the person `person`'s first apply there
+   * (#470 part 5), in one transaction, so the count, the age and the write
+   * agree. `topology` is what the workspace's own storage held, read before
+   * the call: where it is `applied`, the claim does what a note with
+   * `applied` does and goes on, whoever asks, so a live workspace whose
+   * opened mark was lost is never judged as a lapsed claim. Otherwise the
+   * person must be held, not removed, and allowed a number above 0. Their
+   * count is every workspace opened with them as its maker, closed ones
+   * included, and each of their claims not opened, not released and less
+   * than {@link CLAIM_HOLDS_MS} old, leaving out their own row for this
+   * name, so a retry, or a second apply of theirs to the same name, is not
+   * taken for another workspace; their own row opened goes on before the
+   * count, so a number lowered since refuses no apply in a workspace they
+   * made. Then the name: no row, or one not opened
+   * and older than {@link CLAIM_HOLDS_MS}, someone else's or the owner's,
+   * is written as theirs, under `claimId` at `now`; their own row not
+   * opened is renewed, its release taken back; any other row is
+   * `name_taken`.
+   */
+  async claimWorkspace(given: {
+    readonly name: string;
+    readonly person: string;
+    readonly claimId: string;
+    readonly topology: NotedTopology;
+    readonly now: number;
+  }): Promise<WorkspaceClaim> {
+    const { name, person, claimId, topology, now } = given;
+    checkWorkspaceName(name);
+    checkTime(now);
+    if (claimId.length === 0 || !claimId.isWellFormed()) {
+      throw new Error("A name is claimed only under a claim id that is not empty and is well formed");
+    }
+    if (topology === "applied") {
+      await this.noteOpened(name);
+      return { kind: "go_on" };
+    }
+    if (topology !== "none") return unreachable(topology);
+    return this.#open(async (tx) => {
+      const [held] = await tx.query("SELECT generation, removed, workspaces, raises_limits FROM people WHERE id = ?", [
+        person,
+      ]);
+      const allowed = held === undefined ? undefined : personOf(held);
+      if (allowed === undefined || allowed.removed || allowed.workspaces === 0) {
+        return { kind: "refused", code: "not_allowed" };
+      }
+      // A name they opened goes on before the count, so a number lowered
+      // since does not refuse an apply in a workspace they made.
+      const [row] = await tx.query("SELECT maker, opened, claimed_at, released FROM workspaces WHERE name = ?", [name]);
+      const noted = row === undefined ? undefined : workspaceOf(row);
+      if (noted?.maker === person && noted.opened) return { kind: "go_on" };
+      const counted = await countOf(tx, {
+        sql: "SELECT count(*) AS n FROM workspaces WHERE maker = ? AND name <> ? AND (opened = 1 OR (released = 0 AND claimed_at > ?))",
+        params: [person, name, now - CLAIM_HOLDS_MS],
+      });
+      if (counted >= allowed.workspaces) return { kind: "refused", code: "allowance_reached" };
+      if (row !== undefined && noted !== undefined && noted.maker !== person && (noted.opened || !lapsed(row, now))) {
+        return { kind: "refused", code: "name_taken" };
+      }
+      await tx.exec(
+        "INSERT INTO workspaces (name, maker, opened, claim_id, claimed_at, released) VALUES (?, ?, 0, ?, ?, 0) ON CONFLICT (name) DO UPDATE SET maker = excluded.maker, claim_id = excluded.claim_id, claimed_at = excluded.claimed_at, released = 0",
+        [name, person, claimId, now],
+      );
+      return { kind: "claimed" };
+    });
+  }
+
+  /**
+   * Releases the claim `claimId` of `name` (#470 part 5), once the core
+   * refused the apply it was made for and no topology is applied: the row
+   * stops counting against its maker, and is kept, since the name stays
+   * theirs until someone else takes it over. Only while the row still
+   * holds that claim's id and is not opened, so no release takes away a
+   * later claim, nor a workspace an apply of theirs opened. Safe to call
+   * again.
+   */
+  async releaseClaim(given: { readonly name: string; readonly claimId: string }): Promise<void> {
+    checkWorkspaceName(given.name);
+    await this.#open((tx) =>
+      tx.exec("UPDATE workspaces SET released = 1 WHERE name = ? AND claim_id = ? AND opened = 0", [
+        given.name,
+        given.claimId,
       ]),
     );
   }
@@ -482,8 +640,8 @@ export class DirectoryObject extends DurableObject {
   /**
    * The workspaces the directory noted whose maker is someone other than
    * the deployment's owner, by name: those `person list` shows, since the
-   * owner's own are no one else's cost. Until people may make workspaces
-   * there are none.
+   * owner's own are no one else's cost: those a person's first apply made,
+   * and names a first apply of theirs claimed that are not opened.
    */
   async othersWorkspaces(): Promise<readonly ListedWorkspace[]> {
     return this.#open(async (tx) => {
@@ -498,6 +656,27 @@ export class DirectoryObject extends DurableObject {
         return { name, ...workspaceOf(row) };
       });
     });
+  }
+
+  // The deployment owner's note before their first apply in a name (#470 part
+  // 5): it renews the time of a row with no maker, which is the owner's, and
+  // takes over a row not opened whose time has lapsed, another person's
+  // included, so it reads as the owner's; a row opened, or another person's claim still
+  // held, it leaves as it is.
+  async #noteNone(tx: StorageTransaction, given: { readonly name: string; readonly now: number }): Promise<void> {
+    const { name, now } = given;
+    const [row] = await tx.query("SELECT maker, opened, claimed_at, released FROM workspaces WHERE name = ?", [name]);
+    if (row === undefined) {
+      await tx.exec("INSERT INTO workspaces (name, claimed_at) VALUES (?, ?)", [name, now]);
+      return;
+    }
+    const noted = workspaceOf(row);
+    if (noted.opened) return;
+    if (noted.maker !== undefined && !lapsed(row, now)) return;
+    await tx.exec("UPDATE workspaces SET maker = NULL, claim_id = NULL, claimed_at = ?, released = 0 WHERE name = ?", [
+      now,
+      name,
+    ]);
   }
 
   /**
@@ -600,6 +779,35 @@ function workspaceOf(row: StorageRow): DirectoryWorkspace {
     throw new Error("A workspace's row in the directory holds a maker that is not one");
   }
   return { maker, opened: opened === 1 };
+}
+
+// Whether a row's claim no longer holds its name: released, after the apply
+// it was made for was refused, older than CLAIM_HOLDS_MS, or with no time,
+// as a row from before claims had one.
+function lapsed(row: StorageRow, now: number): boolean {
+  const { claimed_at, released } = row;
+  if (released !== 0 && released !== 1) {
+    throw new Error("A workspace's row in the directory holds a release mark that is not 0 or 1");
+  }
+  if (released === 1 || claimed_at === null) return true;
+  if (typeof claimed_at !== "number" || !Number.isSafeInteger(claimed_at)) {
+    throw new Error("A workspace's row in the directory holds a claim time that is not one");
+  }
+  return claimed_at <= now - CLAIM_HOLDS_MS;
+}
+
+async function countOf(
+  tx: StorageTransaction,
+  given: { readonly sql: string; readonly params: readonly SqlValue[] },
+): Promise<number> {
+  const [row] = await tx.query(given.sql, given.params);
+  const n = row?.n;
+  if (typeof n !== "number") throw new Error("A count in the directory read as no number");
+  return n;
+}
+
+function checkTime(now: number): void {
+  if (!Number.isSafeInteger(now) || now < 0) throw new Error("A claim is made only at a time in milliseconds");
 }
 
 // SQLite would keep a name that is not well formed as U+FFFD, and so note

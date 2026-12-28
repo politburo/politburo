@@ -2924,7 +2924,9 @@ describe("plan's route_unknown (#420)", () => {
     expect(PLAN_ROUTE_UNKNOWN.indexOf("names the workspace you mean")).toBeLessThan(
       PLAN_ROUTE_UNKNOWN.indexOf("politburo apply"),
     );
-    expect(PLAN_ROUTE_UNKNOWN).toContain("Only the deployment's owner applies the first topology");
+    expect(PLAN_ROUTE_UNKNOWN).toContain(
+      "Only the deployment's owner, or a person the deployment's owner allows workspaces of their own, applies the first topology",
+    );
     expect(json.exit).toBe(EXIT.refused);
   });
 

@@ -90,13 +90,14 @@ export async function plan(io: PrintingIo, args: readonly string[]): Promise<Exi
 
 /**
  * What `route_unknown` means to a plan. A server from #420 part 3c on gives it
- * to every request but the owner's first apply in a workspace where no
- * topology is applied. A first apply needs no plan, so the sentence says
- * that, and it asks for the workspace's name first, since an owner who
- * mistyped it and applied would start a workspace by the wrong name.
+ * to every request but a first apply, the owner's or that of a person allowed
+ * workspaces of their own, in a workspace where no topology is applied. A
+ * first apply needs no plan, so the sentence says that, and it asks for the
+ * workspace's name first, since an owner who mistyped it and applied would
+ * start a workspace by the wrong name.
  */
 export const PLAN_ROUTE_UNKNOWN =
-  "The server has no such route, which is also its answer in a workspace where no topology is applied yet. First check that POLITBURO_WORKSPACE or --workspace names the workspace you mean, and that POLITBURO_URL is the server's base URL, without /w/<workspace>. A person also checks that they hold a role there, since a server answers so for a workspace it does not show you. Only the deployment's owner applies the first topology, and a first apply needs no plan: run politburo apply on the file only to start a new workspace by that name. If all of these are right, check that the server runs a version of Politburo with this command.";
+  "The server has no such route, which is also its answer in a workspace where no topology is applied yet. First check that POLITBURO_WORKSPACE or --workspace names the workspace you mean, and that POLITBURO_URL is the server's base URL, without /w/<workspace>. A person also checks that they hold a role there, since a server answers so for a workspace it does not show you. Only the deployment's owner, or a person the deployment's owner allows workspaces of their own, applies the first topology, and a first apply needs no plan: run politburo apply on the file only to start a new workspace by that name. If all of these are right, check that the server runs a version of Politburo with this command.";
 
 /** How each change reads, after the key it names when it names one. */
 const CHANGE_WORDS: Readonly<Record<TopologyPlanAnswer["changes"][number]["change"], string>> = {

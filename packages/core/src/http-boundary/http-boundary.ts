@@ -35,7 +35,19 @@ export type BoundaryRefusal =
    * as a plain form or text POST, which a browser sends without asking the
    * workspace first.
    */
-  | { readonly code: "request_content_type_unsupported" };
+  | { readonly code: "request_content_type_unsupported" }
+  /**
+   * A host's answer to a person's first apply in a name nobody has opened,
+   * before the core is called (#470 part 5): the person has made as many
+   * workspaces as the deployment's owner allows them. Nothing was written.
+   */
+  | { readonly code: "workspace_allowance_reached" }
+  /**
+   * A host's answer to a person's first apply in a name nobody has opened,
+   * before the core is called (#470 part 5): someone else holds the name, by
+   * a workspace opened there or a claim still held. Nothing was written.
+   */
+  | { readonly code: "workspace_name_taken" };
 
 /** Every code an answer over HTTP can carry. */
 export type RefusalCode = BoundaryRefusal["code"] | OperationRefusal["code"];
@@ -64,6 +76,8 @@ export type RefusalAnswer = { readonly status: RefusalStatus; readonly stop?: tr
  */
 export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   route_unknown: { status: 404 },
+  workspace_allowance_reached: { status: 403 },
+  workspace_name_taken: { status: 409 },
   method_not_allowed: { status: 405 },
   request_content_type_unsupported: { status: 415 },
   request_body_too_large: { status: 413 },
