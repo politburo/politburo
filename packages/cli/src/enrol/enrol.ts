@@ -796,8 +796,9 @@ function describe(cli: string, answer: SessionAnswer, state: SessionState, file:
 /**
  * The mail report-in handed over: a count, then one line per delivery in the
  * form the listener prints a notice. A new session's cursor kept is past it,
- * so the listener never prints it, and these lines are how the session learns
- * of it. The same session given back keeps its listener's cursor, which may be
+ * so no receive gives it, and these lines are how the session first learns of
+ * it; the listener's first start prints again each notice whose receipt the
+ * session has not acked (#523). The same session given back keeps its listener's cursor, which may be
  * before it, and then the listener prints it too: `cursorKept` says which.
  */
 export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {

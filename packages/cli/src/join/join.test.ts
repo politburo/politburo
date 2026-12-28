@@ -1843,7 +1843,7 @@ describe("join", () => {
       expect(printed[0]).toBe(
         "2 deliveries are waiting. Report-in handed them over, so the listener prints again when it starts those still not acked; one line each, as the listener prints a notice (<delivery> <message> <cursor>):",
       );
-      // inbox --all marks them, since no session has acked them yet (#523); join prints the notice alone.
+      // inbox --all marks them, since this session has not acked them yet (#523); join prints the notice alone.
       expect(printed.slice(1, -1).map((line) => `${line} not-acked`)).toEqual(all.stdout.trimEnd().split("\n"));
       expect(printed.slice(1, -1).every((line) => NOTICE.test(line))).toBe(true);
       expect(printed.at(-1)).toBe(

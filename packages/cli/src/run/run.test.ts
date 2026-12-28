@@ -303,7 +303,7 @@ describe("help", () => {
     );
     // The second review of PR #532: the listener's catch-up can print before a receive works.
     expect(inbox).toContain(
-      'A notice or a "returned:" line from the listener does not end it, since as it starts the listener prints again what no session acked, which can come before a receive works',
+      'A notice or a "returned:" line from the listener does not end it, since as it starts the listener prints again what this session has not acked, which can come before a receive works',
     );
     // The second review of PR #325: the last two can come from a token's renewal or a charter left due.
     expect(inbox).toContain(

@@ -53,7 +53,7 @@ import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 // `politburo listen`: a loop of waiting receives with the session's mailbox
 // token, one at a time, that prints a line for each notice as mail arrives
 // and keeps the cursor after each line, so a stop and a start again lose no
-// notice. A start prints again what no session acked, and returns not yet
+// notice. A start prints again what this session has not acked, and returns not yet
 // fetched, but for those it printed again within ten minutes, and a run
 // prints none twice (#523); past that a line is printed again only when the
 // stop falls between printing it and keeping its cursor. It gets a
@@ -500,11 +500,17 @@ class Listener {
     // Notices and returns in the mailbox's order, each cursor kept once its line is printed.
     const mail = mailInOrder(notices, returns);
     for (const each of mail) {
-      const printed = await this.#print(each);
-      if (printed !== "written") return this.#unwritten(printed.unwritten);
-      this.#printed = new Set([...this.#printed, deliveryOf(each)]);
-      // Kept for the next run to print again until it is fetched, since a return has no ack (#523).
-      if (each.kind === "returned") await this.#keepReturnShown(each.returned);
+      // One this run printed at its catch-up, a return kept past the cursor kept, is not printed again, though its cursor is kept.
+      if (!this.#printed.has(deliveryOf(each))) {
+        const printed = await this.#print(each);
+        if (printed !== "written") return this.#unwritten(printed.unwritten);
+        this.#printed = new Set([...this.#printed, deliveryOf(each)]);
+        // Kept for the next run to print again until it is fetched, since a return has no ack (#523).
+        if (each.kind === "returned") {
+          const shown = await this.#keepReturnShown(each.returned);
+          if (shown.kind !== "kept") return this.#notKept(shown, "a return printed");
+        }
+      }
       const kept = await this.#keepCursor(cursorOf(each));
       if (kept.kind === "end") return kept;
     }
@@ -530,7 +536,7 @@ class Listener {
 
   /**
    * Prints again, once a run and before its first receive, each notice
-   * through the cursor that no session acked, as the server lists them, and
+   * through the cursor that this session has not acked, as the server lists them, and
    * each return printed and not yet fetched, but for those printed again
    * within {@link LISTENER_REARM_MS} (#523): a notice printed as a run
    * stopped, or lost behind a filter, reached nobody, and the cursor kept
@@ -551,6 +557,8 @@ class Listener {
     const limit = CALL_TIMEOUT_DEFAULT;
     const through = this.#state.cursor;
     const listed: Notice[] = [];
+    // A server from before #523 lists nothing, which says nothing of what was acked.
+    let listing: "listed" | "no_route" = "listed";
     for (let after = 0; after < through; ) {
       if (await this.#promise(limit)) return TAKEN_OVER;
       const started = this.#io.now();
@@ -567,7 +575,10 @@ class Listener {
       const fresh = this.#fresh;
       this.#fresh = false;
       if (result.kind !== "ok") {
-        if (result.kind === "refused" && result.code === "route_unknown") break;
+        if (result.kind === "refused" && result.code === "route_unknown") {
+          listing = "no_route";
+          break;
+        }
         if (result.kind === "refused" && result.code === "mailbox_token_invalid" && !fresh) {
           this.#refused = true;
           return (await this.#answered()) ?? AGAIN;
@@ -590,16 +601,18 @@ class Listener {
     const now = this.#io.now();
     // What is kept holds only the notices this list gave, so an acked one's time goes with it.
     const given = new Set(listed.map((notice) => notice.delivery));
-    await changeShown({
-      home,
-      session: this.#state,
-      change: (shown) => {
-        const kept = Object.entries(shown.notices).filter(([delivery]) => given.has(delivery));
-        return kept.length === Object.keys(shown.notices).length
-          ? shown
-          : { ...shown, notices: Object.fromEntries(kept) };
-      },
-    });
+    if (listing === "listed") {
+      await changeShown({
+        home,
+        session: this.#state,
+        change: (shown) => {
+          const kept = Object.entries(shown.notices).filter(([delivery]) => given.has(delivery));
+          return kept.length === Object.keys(shown.notices).length
+            ? shown
+            : { ...shown, notices: Object.fromEntries(kept) };
+        },
+      });
+    }
     const before = await readShown(home, this.#state);
     // A clock gone back past a showing counts as the window passed, so it holds nothing back for ever.
     const due = (at: number | undefined): boolean => at === undefined || now < at || now - at >= LISTENER_REARM_MS;
@@ -647,9 +660,10 @@ class Listener {
   }
 
   // A return printed is kept until fetch-return fetches it, so the next run prints it again (#523).
-  async #keepReturnShown(returned: Returned): Promise<void> {
+  // One not kept ends the run before its cursor is, so the next receive gives it again.
+  async #keepReturnShown(returned: Returned): Promise<StateKept> {
     const { delivery, message, cursor } = returned;
-    await changeShown({
+    return changeShown({
       home: this.#session.home,
       session: this.#state,
       change: (shown) => printedReturn(shown, { delivery, message, cursor }),

@@ -1,7 +1,15 @@
 import { join } from "node:path";
 import { z } from "zod";
 import { isFileSystemError } from "./kept-heartbeat.ts";
-import { keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder } from "./state.ts";
+import {
+  errorCode,
+  keepFile,
+  readKeptJson,
+  readStateAt,
+  type SessionState,
+  type StateKept,
+  workspaceFolder,
+} from "./state.ts";
 
 // What `listen` keeps beside a session's state so a notice it printed that no
 // session acked is printed again by the next run (#523). A notice printed as
@@ -95,18 +103,19 @@ export async function readShown(home: string, session: Session): Promise<Shown> 
  * Keeps what was shown, in place of what was kept, only while the session's
  * state is still this session's, as a listener's promise is kept. Says
  * whether it was kept: a file the file system refuses costs only a notice
- * shown again sooner than the window, so the caller goes on.
+ * shown again sooner than the window, so a caller keeping a notice goes on;
+ * a return not kept would be printed by no later run, so its caller stops.
  */
 export async function keepShown(given: {
   readonly home: string;
   readonly session: Session;
   readonly shown: Shown;
-}): Promise<"kept" | "not_kept"> {
+}): Promise<StateKept> {
   const { home, session, shown } = given;
   try {
     const current = await readStateAt(home, session);
     if (!current.ok || current.value.server !== session.server || current.value.generation !== session.generation) {
-      return "not_kept";
+      return { kind: "replaced" };
     }
     const value: KeptShown = {
       format: KEPT_SHOWN_FORMAT,
@@ -125,10 +134,10 @@ export async function keepShown(given: {
       file: shownFile(home, session),
       text: `${JSON.stringify(value)}\n`,
     });
-    return "kept";
+    return { kind: "kept" };
   } catch (error) {
     if (!isFileSystemError(error)) throw error;
-    return "not_kept";
+    return { kind: "not_kept", reason: errorCode(error) };
   }
 }
 
@@ -136,18 +145,18 @@ export async function keepShown(given: {
  * Reads what was shown, changes it and keeps the change, so each write
  * changes only what its caller changed and leaves what another command kept
  * since the caller last read. A change that leaves it as it was keeps
- * nothing.
+ * nothing, and counts as kept.
  */
 export async function changeShown(given: {
   readonly home: string;
   readonly session: Session;
   readonly change: (shown: Shown) => Shown;
-}): Promise<void> {
+}): Promise<StateKept> {
   const { home, session, change } = given;
   const shown = await readShown(home, session);
   const changed = change(shown);
-  if (changed === shown) return;
-  await keepShown({ home, session, shown: changed });
+  if (changed === shown) return { kind: "kept" };
+  return keepShown({ home, session, shown: changed });
 }
 
 /**

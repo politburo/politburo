@@ -84,7 +84,7 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
     }
   }
 
-  // `--all` lists acked mail too, so it marks what no session acked; a server from before #523 cannot say.
+  // `--all` lists acked mail too, so it marks what this session has not acked; a server from before #523 cannot say.
   const marks =
     values.all === true && notices.length > 0 && mailbox.value.caller === "session"
       ? await listUnacked(io, { server, topology, credential, through: next })
@@ -125,7 +125,7 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
   const hints = (): void => {
     if (marks?.kind === "unknown" && !json) {
       io.stderr(
-        "politburo: this server cannot say which deliveries no session acked, so none is marked not-acked: take up only those this session has not yet acked as done.\n",
+        "politburo: this server cannot say which deliveries this session has not acked, so none is marked not-acked: take up only those this session has not yet acked as done.\n",
       );
     }
     if (unlisted !== undefined) {
@@ -133,7 +133,7 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
       io.stderr(
         json
           ? `${JSON.stringify({ warning: { code: "unacked_not_listed", reason: why } })}\n`
-          : `${visibleLine(`politburo: which deliveries no session acked could not be listed (${why}), so none is marked not-acked: run inbox --all again to see them marked, or inbox --unread.`)}\n`,
+          : `${visibleLine(`politburo: which deliveries this session has not acked could not be listed (${why}), so none is marked not-acked: run inbox --all again to see them marked, or inbox --unread.`)}\n`,
       );
     }
     if (notices.length === 0 && returns.length === 0 && !json) {
@@ -228,7 +228,7 @@ function startOf(values: {
 // A notice as `<delivery> <message> <cursor>`, and a return with the word
 // `returned` after its cursor, so a script that reads three fields still reads
 // a notice's line as before and can tell a return by its fourth.
-// `--all` marks a notice no session acked receipt of with `not-acked` there.
+// `--all` marks a notice this session has not acked receipt of with `not-acked` there.
 function inboxLine(mail: Mail, unacked?: ReadonlySet<string>): string {
   const { delivery, message } = mail.kind === "notice" ? mail.notice : mail.returned;
   const mark = mail.kind === "returned" ? " returned" : unacked?.has(delivery) === true ? " not-acked" : "";
@@ -297,7 +297,7 @@ async function unread(
     io.stderr(
       given.json
         ? `${JSON.stringify({ error: { code: "route_unknown" } })}\n`
-        : "politburo: this server cannot list the mail no session acked, which came with #523. inbox --all lists every delivery from the start, those already acked too.\n",
+        : "politburo: this server cannot list the mail this session has not acked, which came with #523. inbox --all lists every delivery from the start, those already acked too.\n",
     );
     return EXIT.refused;
   }

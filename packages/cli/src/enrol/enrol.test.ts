@@ -322,7 +322,7 @@ describe("enrol", () => {
     expect(ran.exit).toBe(EXIT.ok);
     const all = await cli(["inbox", "--all"]);
     const marked = all.stdout.trimEnd().split("\n");
-    // inbox --all marks them, since no session has acked them yet (#523); enrol prints the notice alone.
+    // inbox --all marks them, since this session has not acked them yet (#523); enrol prints the notice alone.
     expect(marked.every((line) => line.endsWith(" not-acked"))).toBe(true);
     const notices = marked.map((line) => line.slice(0, -" not-acked".length));
     expect(notices).toHaveLength(2);

@@ -845,7 +845,7 @@ describe("listen", () => {
     const { lead, worker } = await team();
     const first = await send(lead, worker, "One.");
     const heardFirst = await worker.as(["listen", "--once"]);
-    // Acked, so the run that resumes does not print it again as mail no session acked (#523).
+    // Acked, so the run that resumes does not print it again as mail this session has not acked (#523).
     expect((await worker.as(["ack", lines(heardFirst.stdout)[0]?.delivery ?? ""])).exit).toBe(EXIT.ok);
     const second = await send(lead, worker, "Two.");
     const third = await send(lead, worker, "Three.");
@@ -3204,14 +3204,14 @@ describe("a re-apply that changes some charters, heard by two CLIs side by side 
   }, 30_000);
 });
 
-describe("printing again what no session acked (#523)", () => {
+describe("printing again what this session has not acked (#523)", () => {
   /** Runs `listen` until its first wait, which a run that printed nothing again reaches once its receive answers. */
   async function listenToFirstWait(session: Session): Promise<Ran> {
     const interrupt = new AbortController();
     return session.as(["listen"], { interrupt, onSleep: () => interrupt.abort() });
   }
 
-  it("prints a notice again in a run a second after the run that printed it stopped, while no session acked it", async () => {
+  it("prints a notice again in a run a second after the run that printed it stopped, while this session had not acked it", async () => {
     const { lead, worker } = await team();
     const message = await send(lead, worker);
     const first = await worker.as(["listen", "--once"]);
@@ -3308,7 +3308,25 @@ describe("printing again what no session acked (#523)", () => {
     expect(callsTo("receive").length).toBe(receives + 1);
   });
 
-  it("receives new mail while the list of what no session acked keeps failing, saying each failure (#523)", async () => {
+  it("keeps the times it printed notices again when a server has no route for the list, so a later list holds them to their window", async () => {
+    const { lead, worker } = await team();
+    await send(lead, worker);
+    await worker.as(["listen", "--once"]);
+    clock += 1_000;
+    await worker.as(["listen", "--once"]);
+    const shownAgain = clock;
+    interceptions.push(answering("list_unacked", 404, { code: "route_unknown" }));
+    clock += 1_000;
+    await listenToFirstWait(worker);
+    interceptions.length = 0;
+    clock = shownAgain + LISTENER_REARM_MS - 1;
+
+    const within = await listenToFirstWait(worker);
+
+    expect([within.exit, within.stdout]).toEqual([EXIT.ok, ""]);
+  });
+
+  it("receives new mail while the list of what this session has not acked keeps failing, saying each failure (#523)", async () => {
     const { lead, worker } = await team();
     await send(lead, worker);
     await worker.as(["listen", "--once"]);
@@ -3413,6 +3431,52 @@ describe("printing again what no session acked (#523)", () => {
     const printed = heard.stdout.split("\n").filter((line) => line !== "");
     expect(printed.filter((line) => line.startsWith("returned: delivery-r "))).toHaveLength(1);
     expect(printed.at(-1)).toBe(first.stdout.trimEnd());
+  });
+
+  it("ends with a fault, its cursor not moved, when a return it printed cannot be kept to print again", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    interceptions.push((seen) =>
+      seen.path.endsWith("/receive")
+        ? {
+            kind: "answer",
+            status: 200,
+            body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+          }
+        : undefined,
+    );
+    mkdirSync(join(worker.home, "sessions", "acme", `${worker.position}.shown.json`));
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect(heard.stderr).toMatch(
+      /^politburo: a return printed could not be kept in the session's state \([A-Z]+\)\. Run listen again, or /,
+    );
+    expect(stateIn(worker.file).cursor).toBe(0);
+  });
+
+  it("receives a return this run printed at its catch-up, past the cursor kept, without printing it again", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    const answer = {
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+    } as const;
+    // Kept to print again, but its cursor not kept: a run stopped between the two.
+    interceptions.push((seen) => (seen.path.endsWith("/receive") && bodyOf(seen).after === 0 ? answer : undefined));
+    await worker.as(["listen", "--once"]);
+    writeFileSync(worker.file, readFileSync(worker.file, "utf8").replace(/"cursor": 1\b/, '"cursor": 0'));
+    expect(stateIn(worker.file).cursor).toBe(0);
+    clock += LISTENER_REARM_MS;
+
+    const heard = await listenToFirstWait(worker);
+
+    expect(heard.exit).toBe(EXIT.ok);
+    expect(heard.stdout.match(/^returned: delivery-r /gm)).toHaveLength(1);
+    expect(stateIn(worker.file).cursor).toBe(1);
   });
 
   it("prints a notice again once the clock has gone back past its showing, so the window holds nothing for ever", async () => {

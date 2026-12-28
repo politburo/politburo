@@ -132,9 +132,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             After the listener's "server failing:" line, run it about
             every 15 minutes until it lists, empty or not. A notice or a
             "returned:" line from the listener does not end it, since as it
-            starts the listener prints again what no session acked, which
-            can come before a receive works. None of "server answering:", "draining:"
-            and "charter changed:" shows that mail moves, since each can
+            starts the listener prints again what this session has not
+            acked, which can come before a receive works. None of "server
+            answering:", "draining:" and "charter changed:" shows that mail
+            moves, since each can
             come before a receive works; and a listener armed again
             counts afresh, so it may never print "server answering:". A
             refusal from inbox does not end the wait for mail. inbox
@@ -237,10 +238,12 @@ const SESSION_SECTIONS: readonly Section[] = [
             begins "server answering:", or with --json
             {"server":{"answering":true}}. Neither ends --once.
             As it starts, prints again each notice through the cursor whose
-            receipt no session acked, and each return printed and not yet
-            fetched, but for those it printed again in the last ten
+            receipt this session has not acked, and each return printed and
+            not yet fetched, but for those it printed again in the last ten
             minutes, which it prints once that time has passed if it is
-            still running. A run prints no line twice.
+            still running. A run prints no line twice. A server from before
+            #523 cannot list the notices, so then it prints again only the
+            returns: inbox --all lists the rest.
             A person is never notified, so --as-person is refused.
 `,
   },

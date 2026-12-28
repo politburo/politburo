@@ -1297,7 +1297,7 @@ describe("inbox", () => {
 
       expect([ran.exit, ran.stdout]).toEqual([EXIT.refused, ""]);
       expect(ran.stderr).toBe(
-        "politburo: this server cannot list the mail no session acked, which came with #523. inbox --all lists every delivery from the start, those already acked too.\n",
+        "politburo: this server cannot list the mail this session has not acked, which came with #523. inbox --all lists every delivery from the start, those already acked too.\n",
       );
     });
 
@@ -1350,7 +1350,7 @@ describe("inbox", () => {
       expect(ran.exit).toBe(EXIT.ok);
       expect(ran.stdout.trimEnd().split(" ")).toHaveLength(3);
       expect(ran.stderr).toBe(
-        "politburo: this server cannot say which deliveries no session acked, so none is marked not-acked: take up only those this session has not yet acked as done.\n",
+        "politburo: this server cannot say which deliveries this session has not acked, so none is marked not-acked: take up only those this session has not yet acked as done.\n",
       );
       expect(Object.keys(JSON.parse(json.stdout))).toEqual(["notices", "returns", "next", "more"]);
     });
@@ -1373,7 +1373,7 @@ describe("inbox", () => {
       expect(ran.exit).toBe(EXIT.ok);
       expect(ran.stdout.trimEnd().split(" ")).toEqual([one, expect.any(String), expect.stringMatching(/^[0-9]+$/)]);
       expect(ran.stderr).toMatch(
-        /^politburo: which deliveries no session acked could not be listed \(the server failed: .+\), so none is marked not-acked: run inbox --all again to see them marked, or inbox --unread\.\n$/,
+        /^politburo: which deliveries this session has not acked could not be listed \(the server failed: .+\), so none is marked not-acked: run inbox --all again to see them marked, or inbox --unread\.\n$/,
       );
       expect(json.exit).toBe(EXIT.ok);
       expect(Object.keys(JSON.parse(json.stdout))).toEqual(["notices", "returns", "next", "more"]);

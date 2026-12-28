@@ -209,9 +209,9 @@ export function claimedHomeLine(cli: string, named: NamedPosition): string {
  * The line that tells a session, from its state alone, of the mail report-in
  * handed over: enrol or join listed it. A new session's cursor is kept past
  * it, so a receive never gives it again, though the listener prints again, as
- * it starts, each notice no session acked receipt of (#523); the same session
+ * it starts, each notice this session has not acked receipt of (#523); the same session
  * given back keeps its listener's cursor, and they print what that had not
- * passed. `inbox --unread` lists the notices no session acked receipt of, and
+ * passed. `inbox --unread` lists the notices this session has not acked receipt of, and
  * `inbox --all` every delivery from the start, marking those, but neither
  * shows which the session acked as done. An ack is no way to find out: a refused
  * receipt ack says receipt was acked, not that the session is done with the
