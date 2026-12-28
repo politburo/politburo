@@ -38,6 +38,7 @@ import {
   RECEIVER,
   type ReceiverRefusal,
   SESSION,
+  SESSION_OR_LISTENER,
   sessionOwnerOf,
   storedCommandId,
 } from "../http-caller/http-caller.ts";
@@ -59,6 +60,7 @@ import {
   type ListSentError,
   listReturns,
   listSent,
+  listUnacked,
   type ReceivedMail,
   type ReceiveError,
   type ReturnedMessage,
@@ -67,6 +69,7 @@ import {
   receiveMail,
   type SentList,
   type SentListed,
+  type UnackedPage,
 } from "../mailbox/mailbox.ts";
 import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { type MailboxToken, mailboxTokenFor } from "../mailbox-token/mailbox-token.ts";
@@ -1531,6 +1534,56 @@ const listReturnsRoute: Route<CallerRefusal | ReceiveError> = route({
   answer: (page: ReturnsPage): ListedReturnsAnswer => page,
 });
 
+// --- list_unacked --------------------------------------------------------------
+
+/**
+ * List the notices the calling session was given and has not acked receipt
+ * of (#523): the cursors after `after` and no later than `through`, the
+ * cursor its listener had reached. The caller is a position's session or
+ * its listener.
+ */
+export type ListUnackedRequest = { readonly topology: TopologyName; readonly after: number; readonly through: number };
+
+export const listUnackedRequest: z.ZodType<ListUnackedRequest> = z
+  .strictObject({
+    topology: idOf(topologyName),
+    // Integers a number holds exactly, which `listUnacked` requires.
+    after: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+    through: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+  })
+  .superRefine((request, context) => {
+    if (request.through < request.after) {
+      context.addIssue({ code: "custom", path: ["through"], message: "A page ends no earlier than it starts" });
+    }
+  });
+
+/**
+ * A page of notices not acked, oldest first, at most 100, the cursor of the
+ * last, to list the next page from, and whether one more follows by
+ * `through`. Nothing is handed over.
+ */
+export type ListedUnackedAnswer = {
+  readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly next: number;
+  readonly more: boolean;
+};
+
+export const listedUnackedAnswer: z.ZodType<ListedUnackedAnswer> = answerObject({
+  notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  next: z.int(),
+  more: z.boolean(),
+});
+
+const listUnackedRoute: Route<ReceiverRefusal | ReceiveError> = route({
+  caller: SESSION_OR_LISTENER,
+  input: listUnackedRequest,
+  run: (host, { caller, input }) =>
+    listUnacked(host, {
+      request: { ...input, caller: { kind: "position", position: caller.position, generation: caller.generation } },
+    }),
+  answer: (page: UnackedPage): ListedUnackedAnswer => page,
+});
+
 // --- list_sent ------------------------------------------------------------------
 
 /**
@@ -2531,6 +2584,7 @@ export type Operations = {
   readonly fetch: Route<CallerRefusal | HandOverError>;
   readonly fetch_return: Route<CallerRefusal | HandOverError>;
   readonly list_returns: Route<CallerRefusal | ReceiveError>;
+  readonly list_unacked: Route<ReceiverRefusal | ReceiveError>;
   readonly list_sent: Route<CallerRefusal | ListSentError>;
   readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
@@ -2563,6 +2617,7 @@ export const OPERATIONS: Operations = {
   fetch: fetchRoute,
   fetch_return: fetchReturnRoute,
   list_returns: listReturnsRoute,
+  list_unacked: listUnackedRoute,
   list_sent: listSentRoute,
   ack_receipt: ackReceiptRoute,
   ack_processing: ackProcessingRoute,
@@ -2609,6 +2664,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   fetch: "allowed",
   fetch_return: "allowed",
   list_returns: "allowed",
+  list_unacked: "allowed",
   list_sent: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",

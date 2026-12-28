@@ -47,6 +47,7 @@ const FIELDS = new Set([
   "subject",
   "team",
   "terminate",
+  "through",
   "to",
   "topology",
   "uses",

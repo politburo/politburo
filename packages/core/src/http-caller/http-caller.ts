@@ -114,6 +114,7 @@ export type CallerName =
   | "session"
   | "person_or_session"
   | "receiver"
+  | "session_or_listener"
   | "credential_in_body";
 
 /**
@@ -242,6 +243,24 @@ export const RECEIVER: CallerRule<PersonCaller | SessionCaller | ListenerCaller,
     if (!narrowed.ok) return narrowed;
     const caller = { ...narrowed.value.caller, validUntil: claimed.value.validUntil };
     return ok(narrowed.value.draining === undefined ? { caller } : { caller, draining: narrowed.value.draining });
+  },
+};
+
+/**
+ * A position's session or its listener, whichever token the request carries,
+ * as {@link RECEIVER} reads it, and never a person, who is refused as
+ * {@link SESSION} refuses one: a read only a session has, such as its
+ * unacked notices (#523), which its listener asks for when it starts.
+ */
+export const SESSION_OR_LISTENER: CallerRule<SessionCaller | ListenerCaller, ReceiverRefusal> = {
+  name: "session_or_listener",
+  async resolve(call) {
+    const resolved = await RECEIVER.resolve(call);
+    if (!resolved.ok) return resolved;
+    const { caller, draining, unknownHere } = resolved.value;
+    if (caller.kind === "person")
+      return err(unknownHere === true ? { code: "route_unknown" } : { code: "caller_not_allowed" });
+    return ok(draining === undefined ? { caller } : { caller, draining });
   },
 };
 

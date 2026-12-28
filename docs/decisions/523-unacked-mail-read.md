@@ -1,0 +1,5 @@
+# How a session learns which of its mail it has not acked (#523)
+
+`list_unacked` gives a session, or its listener with its mailbox token, the notices in (after, through] whose receipt the session bound now has not acked, by the rule an owner's count of unread mail uses, oldest first, 100 a page; `through` may run past the newest cursor, so a caller can read the whole mailbox by paging on `after`, and the read records nothing. A receipt an earlier session of the position acked lists as not acked by this one, and mail never handed over is listed as it stands. Schema step 27's two partial indexes keep a page from reading the mail the session acked and is not done with, measured at 94 rows read with one notice open and 98 after 20 or 60 such deliveries, for one row more written at a send, a handover and a first receipt ack; a rollback past step 27 fails every call until the newer code returns, as the owners accepted for #517.
+
+Decided by the lead, directing issue #523, 28 Dec 2026, with the owners' rule that a page must not grow with acked mail.
