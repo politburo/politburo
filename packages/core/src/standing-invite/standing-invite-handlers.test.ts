@@ -278,6 +278,20 @@ describe("joining by a standing invite", () => {
     expect(refused).toEqual({ ok: false, error: { code: "standing_invite_revoked" } });
   });
 
+  it("refuses a join at its expiry while the directory does not answer, asking it nothing", async () => {
+    const invite = await issued();
+    world.identity.signsIn("ada", "unavailable");
+    const refused = await world.join({ commandId: command("join-a"), invite: invite.id }, at(invite.expiresAt));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_expired" } });
+  });
+
+  it("asks the directory for a join the moment before its expiry, so one that does not answer throws", async () => {
+    const invite = await issued();
+    world.identity.signsIn("ada", "unavailable");
+    const join = { commandId: command("join-a"), invite: invite.id } as const;
+    await expect(world.join(join, at(invite.expiresAt - 1))).rejects.toThrow(/cannot tell whether ada signs in/);
+  });
+
   it("refuses an invite never issued as invalid, asking the directory nothing", async () => {
     world.identity.signsIn("ada", "unavailable");
     const refused = await world.join(

@@ -258,6 +258,7 @@ export {
   type ReportedInAnswer,
   type ReportInRequest,
   type RevokedStandingInviteAnswer,
+  type RevokeStandingInviteRefusalAnswer,
   type RevokeStandingInviteRequest,
   type RoleBindingAnswer,
   type RoleBindingRequest,
