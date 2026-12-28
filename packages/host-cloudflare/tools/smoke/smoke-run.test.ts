@@ -24,7 +24,7 @@ const ORIGIN = "https://politburo.invalid";
  * run's 1 second. Step 6 reads a round trip the test sets (see `setClock`),
  * but the later steps still rely on a pause covering a request reaching its
  * hold, which 200 ms left a loaded runner too little of (issue #170). It must
- * also fit the tests' hold limit of 3 seconds: the first receive asks to be
+ * also fit the tests' hold limit of 5 seconds: the first receive asks to be
  * held for twice the pause, and a listener's hold must outlast a pause and a
  * round trip.
  */
@@ -53,7 +53,7 @@ type Change =
    * Wrangler's local dev server does, so the Worker's hold outlives the
    * client: the run's request still ends at its abort, and the Worker's goes
    * on unseen. The Worker is given the request only at the abort, so its hold
-   * of the tests' 3-second limit starts one pause before the second send, not
+   * of the tests' 5-second limit starts one pause before the second send, not
    * two, and the run's next request, that send, throws if the hold has ended
    * all the same, so a runner too slow for it says so instead of passing.
    */

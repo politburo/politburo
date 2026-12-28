@@ -24,9 +24,16 @@ const IN_WORKERS: readonly CheckName[] = CHECKS.filter((name) => name !== "older
 
 /** Changes the Worker's answer to one request, or passes it on. */
 type Break = (operation: string, request: Request, answer: Response) => Promise<Response>;
+/** Answers one request in the Worker's place, before it is sent, or leaves it to the Worker. */
+type Stand = (operation: string, request: Request) => Promise<Response | undefined>;
 
 async function suite(
-  options: { readonly checks?: readonly CheckName[]; readonly broken?: Break; readonly clock?: () => number } = {},
+  options: {
+    readonly checks?: readonly CheckName[];
+    readonly broken?: Break;
+    readonly instead?: Stand;
+    readonly clock?: () => number;
+  } = {},
 ): Promise<{
   readonly outcome: string;
   readonly out: string;
@@ -38,9 +45,11 @@ async function suite(
   const answers: string[] = [];
   const worker: SmokeFetch = async (url, init) => {
     const request = new Request(url, init);
+    const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
+    const stood = await options.instead?.(operation, request);
+    if (stood !== undefined) return stood;
     const answer = await exports.default.fetch(request.clone());
     answers.push(await answer.clone().text());
-    const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
     return options.broken === undefined ? answer : options.broken(operation, request, answer);
   };
   // The smoke run's clock, as its own tests set it, so its round trip is not this runner's speed with four checks beside it.
@@ -124,6 +133,25 @@ describe("the release suite", () => {
     expect(failedAt(out)).toContain("expected the state done, got receipt_acked");
   }, 60_000);
 
+  it("fails the session check before the send when the server has no ask for mail from the listener (#514)", async () => {
+    const { outcome, out } = await suite({
+      checks: ["session"],
+      broken: async (operation, _request, answer) =>
+        operation === "list_positions" && answer.status === 200
+          ? rewritten(answer, (body) => {
+              // As a server that holds no ask: each position's mail without the time it was last asked for.
+              const positions = objectAt(body, "result").positions;
+              if (!Array.isArray(positions)) return;
+              for (const each of positions) if (isRecord(each) && isRecord(each.mail)) delete each.mail.lastAskedAt;
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain(
+      '"The worker\'s listener asks the server for mail": the server had no ask for mail from the listener',
+    );
+  }, 60_000);
+
   it("fails the session check when the send does not wake the listener, which the hold's end answers", async () => {
     let held = true;
     const { outcome, out } = await suite({
@@ -142,6 +170,25 @@ describe("the release suite", () => {
     expect(failedAt(out)).toMatch(
       /the listener was answered \d+ ms after the send, more than 1000 ms: the send did not wake it/,
     );
+  }, 60_000);
+
+  it("fails the session check's hold step with the fault, not the limit, when the hold is answered 500 (#514)", async () => {
+    let holds = 0;
+    const { outcome, out } = await suite({
+      checks: ["session"],
+      instead: async (operation, request) => {
+        if (operation !== "receive") return undefined;
+        const body: unknown = await request.clone().json();
+        if (typeof body !== "object" || body === null || !("wait" in body)) return undefined;
+        holds += 1;
+        // The wake's hold goes to the Worker; the hold with nothing to answer is answered at once with a fault.
+        return holds === 2 ? new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 }) : undefined;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('"A hold with nothing to answer lasts past the time the wake took"');
+    expect(failedAt(out)).toContain("500");
+    expect(failedAt(out)).not.toContain("hold limit is too short");
   }, 60_000);
 
   it("fails the session check when a held receive is not answered by the send", async () => {
@@ -433,6 +480,164 @@ describe("the release suite", () => {
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("The owner removes the person, and the removal closes both its workspaces");
     expect(out).toMatch(/\| The owner removes the person the failed check added \| pass \|/);
+  }, 60_000);
+
+  it("removes the person an add made when the add's answer is lost (#514)", async () => {
+    let adds = 0;
+    let made: unknown;
+    const removals: unknown[] = [];
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, request, answer) => {
+        if (operation === "remove_person") {
+          const body: unknown = await request.clone().json();
+          if (isRecord(body)) removals.push(body.person);
+        }
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        if (adds > 1) return answer;
+        // The person is added, and the answer that names them never arrives.
+        const body: unknown = await answer.json();
+        if (isRecord(body)) made = objectAt(body, "result").person;
+        return new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
+    expect(adds).toBe(2);
+    expect(typeof made).toBe("string");
+    // Every page of the removal names the person the first add made.
+    expect(removals.length).toBeGreaterThan(0);
+    expect(removals.every((person) => person === made)).toBe(true);
+  }, 60_000);
+
+  it("removes the person an add made when the add's answer and the next are lost, trying again a pause apart (#514)", async () => {
+    let adds = 0;
+    let made: unknown;
+    const removals: unknown[] = [];
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, request, answer) => {
+        if (operation === "remove_person") {
+          const body: unknown = await request.clone().json();
+          if (isRecord(body)) removals.push(body.person);
+        }
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        if (adds > 3) return answer;
+        // As a server restarting: the add and the clean-up's first two adds again are answered with a fault.
+        const body: unknown = await answer.json();
+        if (isRecord(body)) made = objectAt(body, "result").person;
+        return new Response(JSON.stringify({ error: { code: "fault" } }), { status: 503 });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
+    expect(adds).toBe(4);
+    expect(removals.length).toBeGreaterThan(0);
+    expect(removals.every((person) => person === made)).toBe(true);
+  }, 60_000);
+
+  it("removes the person an add's answer names when the rest of the answer does not parse (#514)", async () => {
+    let adds = 0;
+    let made: unknown;
+    const removals: unknown[] = [];
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, request, answer) => {
+        if (operation === "remove_person") {
+          const body: unknown = await request.clone().json();
+          if (isRecord(body)) removals.push(body.person);
+        }
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        // The person is added, and the answer names them but lacks their token.
+        return rewritten(answer, (body) => {
+          const result = objectAt(body, "result");
+          made = result.person;
+          delete result.token;
+        });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
+    // The answer named the person, so no add is sent again to learn who it was.
+    expect(adds).toBe(1);
+    expect(typeof made).toBe("string");
+    expect(removals.length).toBeGreaterThan(0);
+    expect(removals.every((person) => person === made)).toBe(true);
+  }, 60_000);
+
+  it("counts the person removed when the removal is made but its answer is lost, as the list of people shows (#514)", async () => {
+    let adds = 0;
+    let removals = 0;
+    let listed = 0;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation === "list_people") listed += 1;
+        if (operation === "remove_person") {
+          removals += 1;
+          // The person is removed, and no answer that says so arrives.
+          return new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 });
+        }
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        return adds === 1 ? new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 }) : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
+    // Once the second add named the person, no add was sent again.
+    expect(adds).toBe(2);
+    expect(removals).toBe(4);
+    expect(listed).toBe(1);
+  }, 60_000);
+
+  it("fails the clean-up when every removal fails and the person is not removed (#514)", async () => {
+    let adds = 0;
+    let removals = 0;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      instead: async (operation) => {
+        if (operation === "remove_person") {
+          removals += 1;
+          return new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 });
+        }
+        if (operation !== "add_person") return undefined;
+        adds += 1;
+        return adds === 1 ? new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 }) : undefined;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| FAIL \|/);
+    expect(removals).toBe(4);
+  }, 60_000);
+
+  it("removes nobody when the add is refused, as a refusal made nobody (#514)", async () => {
+    let adds = 0;
+    let removals = 0;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation === "remove_person") removals += 1;
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        return new Response(JSON.stringify({ error: { code: "name_invalid" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).not.toContain("The owner removes the person an unanswered add may have made");
+    expect(adds).toBe(1);
+    expect(removals).toBe(0);
   }, 60_000);
 
   it("passes the people check when only another run's workspace did not answer the removal", async () => {

@@ -1,23 +1,24 @@
 // The older-sessions check's CLIs as the release suite's script gets them:
 // npm names the newest, and each version is installed from the public
 // registry into a folder of its own, with its own home, so no CLI reads
-// another's state or the machine's own configuration.
+// another's state or the machine's own configuration, and npm reads none of
+// it either (#514).
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { NPM_BIN, npmEnvironment } from "../npm-install/npm-install.ts";
 import type { CliRun, Clis } from "./suite-run.ts";
 
 const REGISTRY = "https://registry.npmjs.org/";
 
-const SUITE_SETTINGS: ReadonlySet<string> = new Set(["POLITBURO_BASE_URL", "POLITBURO_OWNER_TOKEN"]);
-
 /**
- * npm's own settings for each call: the public registry, no user
- * configuration and never the global prefix, which an inherited
- * `npm_config_global` would otherwise install into, over an operator's own CLI.
+ * npm's own settings for each call, beside the configuration of its own that
+ * {@link npmEnvironment} gives it: the public registry, and never the global
+ * prefix, which a configuration could otherwise install into, over an
+ * operator's own CLI.
  */
-const NPM = [`--registry=${REGISTRY}`, "--userconfig=/dev/null", "--global=false", "--no-audit", "--no-fund"] as const;
+const NPM = [`--registry=${REGISTRY}`, "--global=false", "--no-audit", "--no-fund"] as const;
 
 /** Runs a program, ended by the signal if one is given: `out` holds its standard output and error together, `stdout` the output alone. */
 export async function runProgram({
@@ -74,35 +75,42 @@ export function cliAt(main: string, home: string): CliRun {
   return (args, options) => runProgram({ command: process.execPath, args: [main, ...args], env, ...options });
 }
 
-/** The CLIs from npm, and a way to take away the folders their installs made; `npm` names the program, for a test. */
-export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
+/**
+ * The CLIs from npm, and a way to take away the folders their installs made.
+ * npm is the one the host pins, as the packed run's, so every machine runs the
+ * same npm and none a version manager's, which an empty home could leave
+ * without its settings; `npm` names another program, for a test.
+ */
+export function npmClis(npm?: string): Clis & { readonly dispose: () => void } {
+  const [command, ...before] = npm === undefined ? [process.execPath, path.join(NPM_BIN, "npm-cli.js")] : [npm];
+  if (command === undefined) throw new Error("npm is a program to run");
   const folders: string[] = [];
-  // npm takes this machine's environment, its proxy and certificates included; only the CLI under test is kept apart.
-  // The suite's own settings are left out: npm has no use for the owner token or the deployment's address.
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] => entry[1] !== undefined && !SUITE_SETTINGS.has(entry[0]),
-    ),
-  );
+  /** A folder of the run's own with a `package.json`, so npm takes it as the project and reads no other's `.npmrc`. */
+  const own = (): string => {
+    const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-cli-"));
+    folders.push(folder);
+    writeFileSync(path.join(folder, "package.json"), '{"private":true}\n');
+    return folder;
+  };
   return {
     newest: async () => {
+      const folder = own();
       const { code, out, stdout } = await runProgram({
-        command: npm,
-        args: ["view", "@politburo/cli", "version", ...NPM],
-        env,
+        command,
+        args: [...before, "view", "@politburo/cli", "version", ...NPM],
+        env: npmEnvironment(folder),
+        cwd: folder,
       });
       if (code !== 0) throw new Error(`npm could not name the newest CLI, exit ${code}: ${npmCause(out)}`);
       // From standard output alone, as npm prints its notices and warnings to standard error.
       return stdout.trim();
     },
     install: async (version) => {
-      const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-cli-"));
-      folders.push(folder);
-      writeFileSync(path.join(folder, "package.json"), '{"private":true}\n');
+      const folder = own();
       const { code, out } = await runProgram({
-        command: npm,
-        args: ["install", "--ignore-scripts", ...NPM, `@politburo/cli@${version}`],
-        env: { ...env, npm_config_cache: path.join(folder, ".npm") },
+        command,
+        args: [...before, "install", "--ignore-scripts", ...NPM, `@politburo/cli@${version}`],
+        env: npmEnvironment(folder),
         // In its own folder, or npm installs into whatever project the suite was run from.
         cwd: folder,
       });

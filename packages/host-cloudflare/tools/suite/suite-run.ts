@@ -10,6 +10,7 @@ import {
   fetchedAnswer,
   handedOverAnswer,
   issuedEnrolmentCodeAnswer,
+  listedPeopleAnswer,
   listedPositionsAnswer,
   listedReturnsAnswer,
   listedSentAnswer,
@@ -58,28 +59,35 @@ const LISTEN_WAIT_MS = 30_000;
  * How long after a send's answer a waiting listener may be answered. A send
  * wakes the hold at once; a listener that missed it is still answered, by the
  * hold's last look at its end, so only a bound well under the shortest hold
- * the suite meets, three seconds in the tests, tells a wake from no wake.
+ * the suite meets, five seconds in the tests, tells a wake from no wake.
  */
 const WAKE_BOUND_MS = 1_000;
-/**
- * How long a CLI's listener is given to start and take its hold before the
- * lead sends to it. Without it the CLI finds the mail already waiting, and a
- * send that wakes nobody passes. Well under the shortest hold the suite meets,
- * five seconds in the tests, so a listener the send did not wake is answered
- * by the hold's end, past {@link WAKE_BOUND_MS}.
- */
-const CLI_LISTEN_SETTLE_MS = 3_000;
 /** How many messages the update check leaves unread across the update. */
 const UPDATE_UNREAD = 3;
 /**
  * How long a listener may take to make its first ask for mail, as the
- * server records it, before the update check takes it as one that never
- * started waiting (#515): an update under a listener not yet asking would
- * pass without testing that a listener keeps waiting across it.
+ * server records it, CLI 0.4.1's start under Node included, before a check
+ * takes it as one that never started waiting. A send to a listener that has
+ * not asked is found waiting by its first ask, so a wake check would pass
+ * with no wake (#514), and an update under a listener not yet asking would
+ * pass without testing that a listener keeps waiting across it (#515).
  */
 const LISTEN_ASK_BOUND_MS = 10_000;
-/** How often the owner's list is read while the update check waits for its listener's ask. */
+/** How often the owner's list is read while a check waits for its listener's ask. */
 const LISTEN_ASK_POLL_MS = 250;
+/**
+ * How far past the wake's bound a listener's hold must last, from the send,
+ * before a check takes a quick answer as a wake. A hold that ends unwoken has
+ * a last look, which finds a message sent just before as quickly as a wake
+ * would, so a hold ending within the bound of the send passes with no wake
+ * (#514): a deployment with a short hold limit, or a CLI asking a short wait.
+ * The checks catch the first and not the second, as the older-CLIs check
+ * times the lead's hold, with the suite's own wait; no CLI it runs asks a
+ * wait that short.
+ */
+const HOLD_MARGIN_MS = 1_000;
+/** How often the clean-up of an add that had no answer tries, a pause apart, so a server's restart does not leave the person active. */
+const CLEAN_UP_TRIES = 4;
 /**
  * The longest the CLI's listener waits between asks after a failure, as
  * `BACKOFF_MAX` in the CLI's `mail/listen.ts` has it: it asks again at one
@@ -687,31 +695,93 @@ async function heard(waiting: ReturnType<typeof listen>): Promise<{ readonly ans
 
 /**
  * Waits until the server records `position`'s first ask for mail, as the
- * owner's list of positions shows it, and fails past
- * {@link LISTEN_ASK_BOUND_MS}. Only a receive that holds for mail is an ask,
- * so a listener that never reached the server, or stalled before its first
- * call, is told from one waiting on it.
+ * owner's list of positions shows it; it fails past
+ * {@link LISTEN_ASK_BOUND_MS}, or with the listener's own reason as soon as
+ * `ended` gives one. Only a first ask is seen, as the server keeps a later
+ * ask's time only every few minutes. The server records
+ * an ask for each receive under the mailbox token, held or not, before it
+ * looks for mail; every listener the suite runs, 0.4.1's and 0.12.0's as
+ * published included, sends its wait on its first receive too, so the ask on
+ * record is that held receive's, and a listener that never reached the
+ * server, or stalled before its first call, is told from one waiting on it.
  */
-async function askedForMail(t: Steps, as: string, position: string): Promise<void> {
+async function askedForMail(
+  t: Steps,
+  as: string,
+  { position, ended }: { readonly position: string; readonly ended: Promise<string> },
+): Promise<void> {
   const started = performance.now();
+  // A listener that ended has a reason of its own, which waiting out the bound would lose.
+  const over = ended.then((reason) => ({ reason }));
   for (;;) {
-    const listed = resultOf(
-      await t.post(as, {
-        operation: "list_positions",
-        body: { topology: t.topology, after: 0 },
-        // Without it the list passes over each position's mail, as the released CLIs up to 0.5.0 read it.
-        headers: { [CHARTER_HEADER]: CHARTER_READS },
-      }),
-      listedPositionsAnswer,
-    );
-    if (listed.positions.find((each) => each.id === position)?.mail?.lastAskedAt !== undefined) return;
+    const asked = await lastAsked(t, as, position);
+    if (asked !== undefined) return;
     const waited = performance.now() - started;
     check(
       waited < LISTEN_ASK_BOUND_MS,
       `the server had no ask for mail from the listener ${Math.round(waited)} ms after it started`,
     );
-    await t.sleep(LISTEN_ASK_POLL_MS);
+    const stopped = await Promise.race([t.sleep(LISTEN_ASK_POLL_MS).then(() => undefined), over]);
+    if (stopped !== undefined) {
+      const after = Math.round(performance.now() - started);
+      throw new StepFailed(
+        `the server had no ask for mail from the listener ${after} ms after it started, and ${stopped.reason}`,
+      );
+    }
   }
+}
+
+/** The time of `position`'s last ask for mail as the owner's list of positions has it, absent before its first. */
+async function lastAsked(t: Steps, as: string, position: string): Promise<number | undefined> {
+  const listed = resultOf(
+    await t.post(as, {
+      operation: "list_positions",
+      body: { topology: t.topology, after: 0 },
+      // Without it the list passes over each position's mail, as the released CLIs up to 0.5.0 read it.
+      headers: { [CHARTER_HEADER]: CHARTER_READS },
+    }),
+    listedPositionsAnswer,
+  );
+  return listed.positions.find((each) => each.id === position)?.mail?.lastAskedAt;
+}
+
+/**
+ * Fails unless a hold by `by`'s listener, with nothing to answer, lasts
+ * `need` milliseconds: what a woken hold had lasted at the send, the wake's
+ * bound and {@link HOLD_MARGIN_MS}. A hold that would have ended sooner,
+ * under the deployment's limit, could have been answered by its last look
+ * with no wake.
+ */
+async function holdsPastTheWake(
+  t: Steps,
+  by: Session,
+  { after, need }: { readonly after: number; readonly need: number },
+): Promise<void> {
+  const probing = new AbortController();
+  const started = performance.now();
+  const probe = listen(t, by, { after, signal: probing.signal });
+  try {
+    const ended = await Promise.race([probe, t.sleep(need).then(() => undefined)]);
+    if (ended === undefined) return;
+    if ("error" in ended) throw ended.error;
+    // Any answer but an empty one is a fault of its own, not the limit's.
+    const answer = resultOf(ended.answer, receivedAnswer);
+    check(answer.notices.length === 0, "a hold with nothing to answer was answered with a notice");
+    throw new StepFailed(
+      `a hold with nothing to answer ended ${Math.round(ended.at - started)} ms after it was asked for, under the ${Math.round(need)} ms that tell a wake from a hold's end: the deployment's hold limit is too short to judge the wake`,
+    );
+  } finally {
+    probing.abort();
+    await probe;
+  }
+}
+
+/** How a listener the suite runs as a CLI ended: its exit and its output, the invite's code redacted. */
+function cliEnded(
+  waiting: Promise<{ readonly code: number; readonly out: string }>,
+  codes: readonly string[],
+): Promise<string> {
+  return waiting.then(({ code: exit, out }) => `exit ${exit}: ${redacted(out, codes)}`);
 }
 
 /** npm's newest CLI, as the run's {@link Clis} name it, in a step of its own. */
@@ -777,13 +847,25 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
     const listening = new AbortController();
     try {
       const waiting = listen(t, worker, { after: worker.next, signal: listening.signal });
+      const askedAt = await t.step("The worker's listener asks the server for mail", async () => {
+        await askedForMail(t, as, {
+          position: worker.position,
+          ended: waiting.then((outcome) =>
+            "error" in outcome
+              ? `its receive failed: ${reasonOf(outcome.error)}`
+              : `its receive was answered, status ${outcome.answer.status}`,
+          ),
+        });
+        return performance.now();
+      });
+      // The ask is recorded before the receive looks for mail: a send in between would be found, not woken for.
       await t.pause();
       const body = `Release suite ${t.topology}: to the worker.`;
       const { delivery, sentAt } = await t.step("The lead sends to the worker while the worker listens", async () => ({
         delivery: await sent(t, lead, { to: worker.position, kind: "direct", body, key: "to-worker" }),
         sentAt: performance.now(),
       }));
-      await t.step("The worker's listener is answered by the send", async () => {
+      const next = await t.step("The worker's listener is answered by the send", async () => {
         const { answer, at } = await heard(waiting);
         const got = resultOf(answer, receivedAnswer);
         check(
@@ -794,7 +876,11 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
           at - sentAt <= WAKE_BOUND_MS,
           `the listener was answered ${Math.round(at - sentAt)} ms after the send, more than ${WAKE_BOUND_MS} ms: the send did not wake it`,
         );
+        return got.next;
       });
+      await t.step("A hold with nothing to answer lasts past the time the wake took", () =>
+        holdsPastTheWake(t, worker, { after: next, need: sentAt - askedAt + WAKE_BOUND_MS + HOLD_MARGIN_MS }),
+      );
       await t.step("The worker reads the message", async () => {
         const fetched = resultOf(
           await t.post(worker.calls, { operation: "fetch", body: { topology: t.topology, delivery } }),
@@ -1096,16 +1182,40 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
 
   people: async (t, as) => {
     const second = `${t.workspace}-2`;
-    const added = await t.step("The owner adds a person, allowed no workspace", async () =>
-      resultOf(
-        await t.post(as, {
-          at: "deployment",
-          operation: "add_person",
-          body: { commandId: t.id("add"), name: `Release suite ${t.topology}` },
-        }),
-        addedPersonAnswer,
-      ),
-    );
+    const add = { commandId: t.id("add"), name: `Release suite ${t.topology}` };
+    // The add's last answer, absent while none came.
+    let answered: Answer | undefined;
+    const adding = async () => {
+      answered = undefined;
+      const answer = await t.post(as, { at: "deployment", operation: "add_person", body: add });
+      answered = answer;
+      return resultOf(answer, addedPersonAnswer);
+    };
+    let added: Awaited<ReturnType<typeof adding>>;
+    try {
+      added = await t.step("The owner adds a person, allowed no workspace", adding);
+    } catch (error) {
+      // A refusal made nobody, and the same add again would only be refused again.
+      if (answered !== undefined && answered.status >= 400 && answered.status < 500) throw error;
+      // An add whose answer was lost, failed or did not parse may have made the person all the same. The same add
+      // again, under its command id, names the person it made rather than adding another, and is tried a few
+      // times, a pause apart, so that a server restarting does not leave the person active (#514).
+      // Once an add names the person, later tries go straight to the removal, and a removal whose answer was lost
+      // is read back before it counts as failed.
+      let made = answered?.status === 200 ? personNamed(answered.body) : undefined;
+      await t.step("The owner removes the person an unanswered add may have made", async () => {
+        try {
+          await tried(t, async () => {
+            made ??= (await adding()).person;
+            const answer = await removeEveryPage(t, as, made);
+            check(answer.person === made, "the removal named another person");
+          });
+        } catch (error) {
+          if (made === undefined || !(await removedAlready(t, as, made))) throw error;
+        }
+      });
+      throw error;
+    }
     // Removed even where a step fails, so the run leaves no person active on the deployment.
     let removed = false;
     try {
@@ -1250,6 +1360,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
         return out;
       };
       const listening = new AbortController();
+      const listenedAt = performance.now();
       const waiting = run(["listen", "--once"], {
         signal: AbortSignal.any([listening.signal, AbortSignal.timeout(LISTEN_WAIT_MS)]),
       }).then(
@@ -1257,7 +1368,11 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
         (error: unknown) => ({ code: -1, out: reasonOf(error), at: performance.now() }),
       );
       try {
-        await t.sleep(CLI_LISTEN_SETTLE_MS);
+        await t.step(`CLI ${version}'s listener asks the server for mail`, () =>
+          askedForMail(t, as, { position, ended: cliEnded(waiting, [code]).then((how) => `it ended, ${how}`) }),
+        );
+        // The ask is recorded before the receive looks for mail: a send in between would be found, not woken for.
+        await t.pause();
         const body = `Release suite ${t.topology}: to CLI ${version}.`;
         const { delivery, sentAt } = await t.step(
           `The lead sends to the session on CLI ${version} while its listener waits`,
@@ -1277,6 +1392,11 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
           check(exit === 0, `expected listen --once to exit 0, got ${exit}: ${redacted(out, [code])}`);
           check(out.split(/\s+/).includes(delivery), "the listener's line does not name the delivery sent");
         });
+        // The CLI asks its own published wait, as the run gives it no setting, so the deployment's limit is what may
+        // end its hold sooner. The lead's listener asks for it with the suite's long wait, from the CLI's start.
+        await t.step(`The deployment's hold lasts past the time CLI ${version}'s wake took`, () =>
+          holdsPastTheWake(t, lead, { after: leadNext, need: sentAt - listenedAt + WAKE_BOUND_MS + HOLD_MARGIN_MS }),
+        );
         await t.step(`CLI ${version} reads the message`, async () => {
           const out = await cli("read", ["read", delivery]);
           check(out.includes(body), "read does not show the body sent");
@@ -1371,7 +1491,10 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
     };
     try {
       await t.step(`CLI ${version}'s listener asks the server for mail before the update`, async () => {
-        await askedForMail(t, as, listener);
+        await askedForMail(t, as, {
+          position: listener,
+          ended: endedSaying().then((how) => `it ended, ${how}`),
+        });
         if (await ended()) throw new StepFailed(`the listener ended before the update, ${await endedSaying()}`);
       });
       const tookMs = await t.step("The server is updated by the new package, its storage kept", async () => {
@@ -1455,6 +1578,40 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
  * workspaces a page, so on a deployment kept for the suite this run's own
  * come after many runs' others.
  */
+/** The person an add's answer names, where its body names one, as an answer the schema refuses still may. */
+function personNamed(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null || !("result" in body)) return undefined;
+  const { result } = body;
+  if (typeof result !== "object" || result === null || !("person" in result)) return undefined;
+  return typeof result.person === "string" ? result.person : undefined;
+}
+
+/** Whether the deployment's list of people has `person` removed: false where it cannot be read. */
+async function removedAlready(t: Steps, as: string, person: string): Promise<boolean> {
+  try {
+    const listed = resultOf(
+      await t.post(as, { at: "deployment", operation: "list_people", body: {} }),
+      listedPeopleAnswer,
+    );
+    return listed.people.find((each) => each.person === person)?.removed === true;
+  } catch {
+    // A list that cannot be read shows nothing removed, and the removal's own failure stands.
+    return false;
+  }
+}
+
+/** `attempt`, tried up to {@link CLEAN_UP_TRIES} times a pause apart, failing with its last failure. */
+async function tried(t: Steps, attempt: () => Promise<void>): Promise<void> {
+  for (let left = CLEAN_UP_TRIES; ; left -= 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (left <= 1) throw error;
+      await t.pause();
+    }
+  }
+}
+
 async function removeEveryPage(t: Steps, as: string, person: string): Promise<RemovalAnswer> {
   const commandId = t.id("remove");
   const workspaces: RemovalAnswer["workspaces"][number][] = [];

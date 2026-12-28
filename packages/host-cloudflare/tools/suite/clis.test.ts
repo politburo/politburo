@@ -1,8 +1,9 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { npmClis, runProgram } from "./clis.ts";
+import type { Clis } from "./suite-run.ts";
 
 const folders: string[] = [];
 afterEach(() => {
@@ -136,6 +137,95 @@ describe("npmClis", () => {
       expect(await clis.newest()).toBe("1.0.0");
     } finally {
       clis.dispose();
+    }
+  });
+
+  /**
+   * Runs the CLIs' npm as a program that answers with what it was given, with
+   * the machine's environment set to name another registry, cache and proxy.
+   */
+  async function givenToNpm(): Promise<unknown> {
+    const saved = {
+      registry: process.env.npm_config_registry,
+      cache: process.env.NPM_CONFIG_CACHE,
+      https: process.env.HTTPS_PROXY,
+      http: process.env.HTTP_PROXY,
+    };
+    const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-npm-"));
+    folders.push(folder);
+    const program = path.join(folder, "npm");
+    let clis: (Clis & { readonly dispose: () => void }) | undefined;
+    try {
+      process.env.npm_config_registry = "https://registry.elsewhere.example/";
+      process.env.NPM_CONFIG_CACHE = "/somewhere/else";
+      process.env.HTTPS_PROXY = "http://proxy.example:3128";
+      process.env.HTTP_PROXY = "http://plain-proxy.example:3128";
+      // It answers with what it was given, as a JSON text on one line. Paths are compared as the
+      // file system resolves them, as its working folder is, and a temporary folder may be a link.
+      writeFileSync(
+        program,
+        `#!${process.execPath}
+const { existsSync, readFileSync, realpathSync } = require("node:fs");
+const { dirname } = require("node:path");
+const env = process.env;
+process.stdout.write(JSON.stringify({
+  settings: Object.keys(env).filter((name) => name.toLowerCase().startsWith("npm_config_")).sort(),
+  user: readFileSync(env.npm_config_userconfig, "utf8"),
+  global: readFileSync(env.npm_config_globalconfig, "utf8"),
+  cache: realpathSync(dirname(env.npm_config_cache)) === realpathSync(process.cwd()),
+  project: existsSync("package.json") && !existsSync(".npmrc"),
+  proxy: [env.HTTPS_PROXY, env.HTTP_PROXY],
+  cwd: process.cwd(),
+}) + "\\n");
+`,
+      );
+      chmodSync(program, 0o755);
+      clis = npmClis(program);
+      const { cwd, ...given } = JSON.parse(await clis.newest());
+      expect(cwd).not.toBe(process.cwd());
+      return given;
+    } finally {
+      clis?.dispose();
+      for (const [name, value] of [
+        ["npm_config_registry", saved.registry],
+        ["NPM_CONFIG_CACHE", saved.cache],
+        ["HTTPS_PROXY", saved.https],
+        ["HTTP_PROXY", saved.http],
+      ] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  }
+
+  const ownConfiguration = {
+    settings: ["npm_config_cache", "npm_config_globalconfig", "npm_config_update_notifier", "npm_config_userconfig"],
+    user: "",
+    global: "",
+    cache: true,
+    project: true,
+    // npm sends a request to an https registry through HTTPS_PROXY alone, so HTTP_PROXY is not passed on.
+    proxy: ["http://proxy.example:3128", null],
+  };
+
+  it("runs npm on a configuration of its own, whatever the machine's environment and folder say (#514)", async () => {
+    expect(await givenToNpm()).toEqual(ownConfiguration);
+  });
+
+  it("runs npm on a configuration of its own where the temporary folder is reached through a link, as on macOS", async () => {
+    const real = mkdtempSync(path.join(tmpdir(), "politburo-suite-real-"));
+    folders.push(real);
+    const linked = `${real}-link`;
+    symlinkSync(real, linked);
+    folders.push(linked);
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = linked;
+    try {
+      expect(tmpdir()).toBe(linked);
+      expect(await givenToNpm()).toEqual(ownConfiguration);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
     }
   });
 
