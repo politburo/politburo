@@ -1,5 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, buildHostPackage, COMMAND_NAME } from "../build/build.ts";
@@ -185,7 +188,8 @@ describe("a package that drifted", () => {
   test("fails, with what Wrangler printed, when the local runtime never serves its Worker", async () => {
     const { outcome, lines } = await packedWith(
       changed(({ folder }) => {
-        // A Wrangler that deploys as the real one does, for the dry run, but serves nothing.
+        // A Wrangler that hands the dry run to the real one, as a child, but serves nothing, printing the
+        // arguments it was given instead, which hold both secrets the run made.
         const wrangler = join(folder, "node_modules", "wrangler");
         const real = realpathSync(wrangler);
         unlinkSync(wrangler);
@@ -193,14 +197,27 @@ describe("a package that drifted", () => {
         writeFileSync(join(wrangler, "package.json"), readFileSync(join(real, "package.json")));
         writeFileSync(
           join(wrangler, "bin", "wrangler.js"),
-          `if (process.argv[2] === "dev") {\n  console.log("No runtime here.");\n  process.exit(1);\n}\nrequire(${JSON.stringify(join(real, "bin", "wrangler.js"))});\n`,
+          [
+            "const args = process.argv.slice(2);",
+            'if (args[0] === "dev") {',
+            '  console.log("No runtime here, given " + args.join(" ") + ".");',
+            "  process.exit(1);",
+            "}",
+            `const ran = require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(join(real, "bin", "wrangler.js"))}, ...args], { stdio: "inherit" });`,
+            "process.exit(ran.status ?? 1);",
+            "",
+          ].join("\n"),
         );
       }),
     );
     expect(outcome).toBe("failed");
-    expect(lines.at(-1)).toBe(
-      "Not run further: the local runtime did not serve the installed Worker. Wrangler printed:\nNo runtime here.",
+    const said = lines.at(-1) ?? "";
+    expect(said).toMatch(
+      /^Not run further: the local runtime did not serve the installed Worker\. Wrangler printed:\nNo runtime here, given dev /,
     );
+    // Both secrets the run made are in what the stand-in printed, and neither reaches the record.
+    expect(said).toContain("--var OWNER_TOKEN:<owner token> --var DEPLOYMENT_SECRET:<deployment secret>");
+    expect(said).not.toMatch(/OWNER_TOKEN:packed-|DEPLOYMENT_SECRET:packed-/);
   }, 120_000);
 
   test("fails when its Worker tells its owner of a fault, as one with no directory does", async () => {
@@ -223,6 +240,43 @@ describe("a package that drifted", () => {
     expect(lines).toContain("### What the local server printed");
     expect(lines.at(-1)).toBe("The packed package failed.");
   }, 180_000);
+});
+
+describe("an interrupt", () => {
+  test("takes the run's folder away and ends the run, even while it installs", async () => {
+    const scripts = mkdtempSync(join(tmpdir(), "politburo-packed-interrupt-"));
+    try {
+      const script = join(scripts, "interrupted.ts");
+      writeFileSync(
+        script,
+        [
+          `import { runPacked } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "packed-run.ts")).href)};`,
+          "await runPacked({",
+          `  tarball: ${JSON.stringify(whole)},`,
+          `  npx: "npx",`,
+          "  print: () => {},",
+          '  checks: ["session"],',
+          "  install: async ({ folder }) => {",
+          "    console.log(folder);",
+          "    await new Promise(() => {});",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] });
+      const [printed] = await once(child.stdout.setEncoding("utf8"), "data");
+      const project = String(printed).trim();
+      expect(existsSync(project)).toBe(true);
+      const exited = once(child, "exit");
+      child.kill("SIGINT");
+      const [code] = await exited;
+      expect(code).toBe(130);
+      expect(existsSync(dirname(project))).toBe(false);
+    } finally {
+      rmSync(scripts, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("the smoke run on the local runtime", () => {

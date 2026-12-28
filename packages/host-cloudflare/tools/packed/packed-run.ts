@@ -147,7 +147,20 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
   mkdirSync(home);
   mkdirSync(project);
   let server: ChildProcess | undefined;
-  let onInterrupt: ((signal: NodeJS.Signals) => void) | undefined;
+  // From the folder's making to the run's very end, an interrupt ends the run at once: it reaches this process
+  // alone where it is sent to it, and the server has a group of its own, so the server is ended here and the
+  // folder taken away.
+  const onInterrupt = (signal: NodeJS.Signals): void => {
+    try {
+      if (server?.pid !== undefined) process.kill(-server.pid, "SIGKILL");
+    } catch (error) {
+      if (Reflect.get(Object(error), "code") !== "ESRCH") throw error;
+    }
+    rmSync(folder, { recursive: true, force: true });
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onInterrupt);
+  process.once("SIGTERM", onInterrupt);
   const fail = (reason: string): PackedOutcome => {
     print("");
     print(`Not run further: ${reason}`);
@@ -249,18 +262,6 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
       { cwd: folder, env: environment, detached: true, stdio: ["ignore", "pipe", "pipe"] },
     );
     server = child;
-    // Ended at once by an interrupt, which reaches this process alone, as the server has a group of its own.
-    onInterrupt = (signal: NodeJS.Signals): void => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-      } catch (error) {
-        if (Reflect.get(Object(error), "code") !== "ESRCH") throw error;
-      }
-      rmSync(folder, { recursive: true, force: true });
-      process.exit(signal === "SIGINT" ? 130 : 143);
-    };
-    process.once("SIGINT", onInterrupt);
-    process.once("SIGTERM", onInterrupt);
     let printed = "";
     // What Wrangler printed may name the bindings' values, the two the run made among them.
     const redacted = (): string =>
@@ -340,12 +341,11 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
     print(passed ? "The packed package passed." : "The packed package failed.");
     return passed ? "passed" : "failed";
   } finally {
-    if (onInterrupt !== undefined) {
-      process.off("SIGINT", onInterrupt);
-      process.off("SIGTERM", onInterrupt);
-    }
     if (server !== undefined) await end(server);
     rmSync(folder, { recursive: true, force: true });
+    // Last, since the wait for the server to end is one an interrupt may come in.
+    process.off("SIGINT", onInterrupt);
+    process.off("SIGTERM", onInterrupt);
   }
 }
 
