@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { personAuthorization } from "../../test-support/fake-identity.ts";
 import {
   type Answer,
@@ -265,6 +266,19 @@ describe("every route in the table", () => {
         ? { status: 401, error: { code: "enrolment_code_invalid" } }
         : { status: 401, error: { code: "session_token_invalid" } },
     );
+  });
+
+  it("names every field of the workspace and deployment request schemas in invite refusals", () => {
+    const invite = `pbsi_a.${"a".repeat(64)}`;
+    const fields = new Set<string>();
+    for (const [name, schema] of Object.entries(core)) {
+      if (!name.endsWith("Request") || !(schema instanceof z.ZodType)) continue;
+      const input = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" });
+      for (const field of Object.keys(input.properties ?? {})) fields.add(field);
+    }
+    expect(fields).toContain("delivery");
+    expect(fields).toContain("workspaces");
+    for (const field of fields) expect(core.standingInviteField("send", { [field]: invite }), field).toBe(field);
   });
 
   it.each(routes)("refuses a standing invite in the session link on %s", async (name, route) => {

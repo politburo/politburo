@@ -133,7 +133,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   request_body_too_large: "The call is larger than the server takes: send a shorter body.",
   request_body_too_deep: "The call nests deeper than the server takes, which this CLI does not do: report it as a bug.",
   request_body_not_json: "The server did not read the call as JSON, which this CLI always sends: report it as a bug.",
-  standing_invite_in_text: "The field shown contains a standing invite. Remove it before trying again.",
+  standing_invite_in_text:
+    "Remove the standing invite from the field shown. For politburo-session-link, correct or unset POLITBURO_SESSION_LINK.",
   request_invalid:
     "The server did not take a value in the call, at the path shown: check the ids and options given, or update the CLI to the server's version.",
   caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${REPORT_IN_AGAIN}; a person checks the token given in POLITBURO_OWNER_TOKEN or on standard input, and that a person token goes to a server of a version that takes them, since an older one takes only the owner token. A person whose person token is still refused asks the deployment's owner whether it still holds.`,

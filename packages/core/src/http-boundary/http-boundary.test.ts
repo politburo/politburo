@@ -135,6 +135,22 @@ describe("standing invites in request text", () => {
     },
   );
 
+  it("hides the workspace from a stranger even when the body or link holds an invite", async () => {
+    await apply();
+    world.host.identity.standing(BEA.person, { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "no" });
+    const hidden = { status: 404, error: { code: "route_unknown" } };
+    expect(refusal(await world.post("send", { ...send, body: invite }, BEA))).toEqual(hidden);
+    const headers = { "politburo-session-link": invite };
+    expect(refusal(await world.post("send", send, { ...BEA, headers }))).toEqual(hidden);
+  });
+
+  it("exempts only a string code on report-in", async () => {
+    await apply();
+    const refused = { status: 400, error: { code: "standing_invite_in_text", field: "code" } };
+    expect(refusal(await world.post("report_in", { commandId: "report", code: { text: invite } }))).toEqual(refused);
+    expect(refusal(await world.post("send", { ...send, code: invite }, ADA))).toEqual(refused);
+  });
+
   it("never echoes an unknown field name in a refusal", async () => {
     await apply();
     expect(refusal(await world.post("send", { ...send, [invite]: "text" }, ADA))).toEqual({
