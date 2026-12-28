@@ -22,7 +22,7 @@
 import { statSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { BUILT_COMMAND } from "../build/build.ts";
-import { npmInstall, npmVersions } from "../npm-install/npm-install.ts";
+import { npmDeprecated, npmInstall, npmVersions } from "../npm-install/npm-install.ts";
 import { npmClis } from "../suite/clis.ts";
 import { runSuite } from "../suite/suite-run.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
@@ -131,6 +131,7 @@ if (
     // With no install scripts: this process holds the token, which a dependency's script could read from it.
     install: (given) => npmInstall({ ...given, scripts: "ignored" }),
     published: (home) => npmVersions({ name: "@politburo/host-cloudflare", home }),
+    deprecated: (home) => npmDeprecated({ name: "@politburo/host-cloudflare", home }),
     platform: cloudflareWorkers({ fetch, account: account ?? "", token: token ?? "" }),
     deploy,
     suite,

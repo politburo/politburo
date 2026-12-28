@@ -102,9 +102,77 @@ export async function npmVersions({
     cwd: home,
     env: npmEnvironment(home),
   });
-  const read: unknown = JSON.parse(stdout);
+  return versionsPrinted(stdout);
+}
+
+/**
+ * The releases of the package that npm marks deprecated, read with no
+ * credential. The range `*` leaves out pre-releases, which the update passes
+ * over anyway.
+ */
+export async function npmDeprecated({
+  name,
+  home,
+}: {
+  readonly name: string;
+  readonly home: string;
+}): Promise<readonly string[]> {
+  const { stdout } = await run(
+    process.execPath,
+    [join(NPM_BIN, "npm-cli.js"), "view", `${name}@*`, "version", "deprecated", "--json"],
+    { cwd: home, env: npmEnvironment(home) },
+  );
+  return deprecatedPrinted(stdout);
+}
+
+/**
+ * The deprecated versions in what `npm view <name>@* version deprecated --json`
+ * printed. npm prints a version as its bare string when no version in the
+ * range is deprecated, and as an object with `deprecated` beside it when one
+ * is, each alone when the range holds one version and as a list when it holds
+ * more; it prints nothing when the range holds none. Anything else throws.
+ */
+export function deprecatedPrinted(stdout: string): readonly string[] {
+  if (stdout.trim() === "") return [];
+  const refused = (): Error =>
+    new Error(`npm printed no versions with their deprecation: ${stdout.trim().slice(0, 200)}`);
+  let read: unknown;
+  try {
+    read = JSON.parse(stdout);
+  } catch {
+    throw refused();
+  }
+  const each = Array.isArray(read) ? read : [read];
+  if (!each.every((seen) => typeof seen === "string" || isVersionSeen(seen))) throw refused();
+  return each.flatMap((seen) => (typeof seen !== "string" && seen.deprecated !== undefined ? [seen.version] : []));
+}
+
+/** One version as npm prints it with its deprecation: `{ version, deprecated? }`, nothing more. */
+function isVersionSeen(seen: unknown): seen is { readonly version: string; readonly deprecated?: string } {
+  if (typeof seen !== "object" || seen === null || Array.isArray(seen)) return false;
+  const keys = Object.keys(seen);
+  const fields: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(seen));
+  return (
+    keys.every((key) => key === "version" || key === "deprecated") &&
+    typeof fields.version === "string" &&
+    (fields.deprecated === undefined || typeof fields.deprecated === "string")
+  );
+}
+
+/**
+ * The versions in what `npm view <name> versions --json` printed: one version
+ * as a JSON string, several as a list, none as an empty list. Anything else,
+ * text that is no JSON included, throws, naming what npm printed.
+ */
+export function versionsPrinted(stdout: string): readonly string[] {
+  const refused = (): Error => new Error(`npm printed no list of versions: ${stdout.trim().slice(0, 200)}`);
+  let read: unknown;
+  try {
+    read = JSON.parse(stdout);
+  } catch {
+    throw refused();
+  }
   const versions = typeof read === "string" ? [read] : read;
-  if (!Array.isArray(versions) || !versions.every((version) => typeof version === "string"))
-    throw new Error(`npm printed no list of versions: ${stdout.trim().slice(0, 200)}`);
+  if (!Array.isArray(versions) || !versions.every((version) => typeof version === "string")) throw refused();
   return versions;
 }

@@ -135,6 +135,12 @@ export type PlatformSettings = {
    * line is tested as the update a team on that line makes (issue #536).
    */
   readonly published: (home: string) => Promise<readonly string[]>;
+  /**
+   * The releases the registry marks deprecated, read with no credential: one
+   * is passed over as the version before, as a release found broken is
+   * deprecated before its fix is tagged (the owners' ruling on issue #536).
+   */
+  readonly deprecated: (home: string) => Promise<readonly string[]>;
   readonly platform: Platform;
   readonly deploy: Deploy;
   readonly suite: Suite;
@@ -368,7 +374,11 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       });
       if (published.includes(version))
         return fail(`npm holds ${PACKAGE} ${version} already, and a version is published once.`);
-      const previous = versionBefore({ published, version });
+      const deprecated = await settings.deprecated(home).catch((error: unknown) => {
+        throw new NotRunFurther(`npm named no deprecated versions: ${reasonIn(error)}`);
+      });
+      const { previous, passedOver } = versionBefore({ published, deprecated, version });
+      if (passedOver.length > 0) out(`Passed over ${inWords(passedOver)}, which npm marks deprecated.`);
       if (previous === undefined)
         return fail(`npm holds no version of ${PACKAGE} below ${version}, so there is no update to test.`);
       await install(`${PACKAGE}@${previous}`, before);
@@ -558,22 +568,36 @@ async function removeServers({
 
 /**
  * The highest release published that comes before `version` by SemVer's
- * precedence, or nothing (issue #536). A pre-release is passed over, as a team
- * updates from a release, and so is a version in a form no release is built in.
+ * precedence and is not deprecated, or nothing (issue #536), with the
+ * deprecated releases above it that were passed over, lowest first. A
+ * pre-release is passed over too, as a team updates from a release, and so is
+ * a version in a form no release is built in; neither is named.
  */
 function versionBefore({
   published,
+  deprecated,
   version,
 }: {
   readonly published: readonly string[];
+  readonly deprecated: readonly string[];
   readonly version: string;
-}): string | undefined {
-  let highest: string | undefined;
-  for (const candidate of published.filter((each) => isReleaseVersion(each) && !each.includes("-")))
-    if (
-      compareReleaseVersions(candidate, version) < 0 &&
-      (highest === undefined || compareReleaseVersions(candidate, highest) > 0)
+}): { readonly previous: string | undefined; readonly passedOver: readonly string[] } {
+  const below = published.filter(
+    (each) => isReleaseVersion(each) && !each.includes("-") && compareReleaseVersions(each, version) < 0,
+  );
+  let previous: string | undefined;
+  for (const candidate of below)
+    if (!deprecated.includes(candidate) && (previous === undefined || compareReleaseVersions(candidate, previous) > 0))
+      previous = candidate;
+  const passedOver = below
+    .filter(
+      (each) => deprecated.includes(each) && (previous === undefined || compareReleaseVersions(each, previous) > 0),
     )
-      highest = candidate;
-  return highest;
+    .toSorted(compareReleaseVersions);
+  return { previous, passedOver };
+}
+
+/** Versions named in a sentence: `a`, `a and b`, `a, b and c`. */
+function inWords(versions: readonly string[]): string {
+  return versions.length < 2 ? versions.join("") : `${versions.slice(0, -1).join(", ")} and ${versions.at(-1)}`;
 }

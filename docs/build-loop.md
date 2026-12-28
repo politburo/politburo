@@ -52,7 +52,7 @@ When the team works through Politburo itself, the lead directs a team lead posit
   - the deletes at the start and the end, that no run's server is left to cost the account or answer anyone;
   - the environment, that no pull request, from a fork or not, and no other job can reach the token.
 
-  A failed suite publishes nothing, and its record in the job's log says which check failed with no address, account id or token in it. The lead reads it and directs the fix; a tag is never moved, so the fix goes out under a new version. A suite cancelled because a third tag queued behind two leaves its tag unpublished, and a re-run of that tag's workflow runs it. The host's README, under [the suite on the platform](../packages/host-cloudflare/README.md#the-suite-on-the-platform), says what the environment holds and how to run it by hand.
+  A release found broken is deprecated on npm by the maintainer before its fix is tagged, so the suite updates from the release below it and not from the broken one; its record names each release it passed over ([#536](https://github.com/politburo/politburo/issues/536)). A failed suite publishes nothing, and its record in the job's log says which check failed with no address, account id or token in it. The lead reads it and directs the fix; a tag is never moved, so the fix goes out under a new version. A suite cancelled because a third tag queued behind two leaves its tag unpublished, and a re-run of that tag's workflow runs it. The host's README, under [the suite on the platform](../packages/host-cloudflare/README.md#the-suite-on-the-platform), says what the environment holds and how to run it by hand.
 
 ## When the control plane is down
 

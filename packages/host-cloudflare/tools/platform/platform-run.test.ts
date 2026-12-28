@@ -214,6 +214,7 @@ async function runWith(
       await offline(given);
     },
     published: async () => [PUBLISHED],
+    deprecated: async () => [],
     platform: given.platform,
     deploy: given.deploy,
     suite: given.suite,
@@ -271,6 +272,41 @@ describe("the release suite on the platform", () => {
     expect(given.asked).toContain(`deploy ${PUBLISHED} as ${UPDATED}`);
     expect(record).toContain(`### An update from ${PUBLISHED} to 9.9.1`);
     expect(record).toContain(`${PUBLISHED}, the highest version published below the tarball's`);
+  });
+
+  test("passes over a version npm marks deprecated for the next one down, and names it", async () => {
+    const given = world();
+    // Only the versions the tests build can be installed, so the run ends at 9.8.0's install: what it chose is what counts.
+    const { record, installs } = await runWith("9.9.1", given, {
+      published: async () => ["9.7.0", "9.8.0", PUBLISHED],
+      // 9.7.0 is below the version chosen, so it was never passed over and is not named.
+      deprecated: async () => ["9.7.0", PUBLISHED],
+    });
+    expect(installs).toEqual(["the tarball", "@politburo/host-cloudflare@9.8.0"]);
+    expect(record).toContain(`Passed over ${PUBLISHED}, which npm marks deprecated.`);
+  });
+
+  test("refuses before any deploy when every version below the tarball's is deprecated", async () => {
+    const given = world();
+    const { outcome, record, installs } = await runWith("9.9.1", given, {
+      // Named lowest first, whatever order npm lists them in.
+      published: async () => [PUBLISHED, "9.7.0", "9.8.0"],
+      deprecated: async () => [PUBLISHED, "9.8.0", "9.7.0"],
+    });
+    expect(outcome).toBe("failed");
+    expect(installs).toEqual(["the tarball"]);
+    expect(given.asked).toEqual([]);
+    expect(record).toContain(`Passed over 9.7.0, 9.8.0 and ${PUBLISHED}, which npm marks deprecated.`);
+    expect(record).toContain(
+      "npm holds no version of @politburo/host-cloudflare below 9.9.1, so there is no update to test.",
+    );
+  });
+
+  test("updates from the highest release below the tarball's, in whatever order npm lists them", async () => {
+    const given = world();
+    // Neither the first nor the last nor the lowest of those below: each of the three a wrong choice would pick.
+    const { installs } = await runPublished("9.9.1", given, ["9.8.0", PUBLISHED, "9.7.0"]);
+    expect(installs).toEqual(["the tarball", `@politburo/host-cloudflare@${PUBLISHED}`]);
   });
 
   test("updates from the highest release below the tarball's, passing over a pre-release between them", async () => {
