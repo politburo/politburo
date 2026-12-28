@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Position } from "../position/position.ts";
-import { HARNESS_ID_MAX_LENGTH, standingInviteEvents } from "./standing-invite-events.ts";
+import { HARNESS_ID_MAX_LENGTH, HARNESS_VARIABLE_MAX_LENGTH, standingInviteEvents } from "./standing-invite-events.ts";
 
 // The schemas of the standing invite's events, which nothing writes yet
 // (#487): what each refuses, so that the model built on them (#489) can only
@@ -94,11 +94,17 @@ describe("StandingInviteRedeemed v1", () => {
     expect(redeem(redeemed).success).toBe(true);
   });
 
-  it("reads a harness id of each variable known, and refuses another variable", () => {
-    for (const variable of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "POLITBURO_HARNESS_ID"]) {
-      expect(redeem({ ...redeemed, harness: { variable, id: "abc" } }).success).toBe(true);
+  it("reads a harness id from any variable a shell can name, so a name the CLI stops reading still loads", () => {
+    const from = (variable: string) => redeem({ ...redeemed, harness: { variable, id: "abc" } });
+
+    for (const variable of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "POLITBURO_HARNESS_ID", "_A", "a1"]) {
+      expect(from(variable).success).toBe(true);
     }
-    expect(redeem({ ...redeemed, harness: { variable: "CODEX_ENVIRONMENT_ID", id: "abc" } }).success).toBe(false);
+    for (const variable of ["", "1A", "A-B", "A B", "A=B", "\u00c9"]) {
+      expect(from(variable).success).toBe(false);
+    }
+    expect(from("A".repeat(HARNESS_VARIABLE_MAX_LENGTH)).success).toBe(true);
+    expect(from("A".repeat(HARNESS_VARIABLE_MAX_LENGTH + 1)).success).toBe(false);
   });
 
   it("reads a harness id at its longest and refuses one a character longer", () => {
@@ -119,12 +125,18 @@ describe("StandingInviteRedeemed v1", () => {
     expect(id("a!~b").success).toBe(true);
   });
 
-  it("reads a seat taken back from an older session and refuses one from a session no older than the one bound", () => {
-    const back = (generation: number) => redeem({ ...redeemed, replaced: { generation, lastHeardAt: DAY } });
+  it("reads a seat taken back from the session before the one bound, and refuses one from any other", () => {
+    const back = (generation: number) =>
+      redeem({ ...redeemed, generation: 3, replaced: { generation, lastHeardAt: DAY } });
 
-    expect(back(1).success).toBe(true);
-    expect(back(2).success).toBe(false);
+    expect(back(2).success).toBe(true);
+    expect(back(1).success).toBe(false);
     expect(back(3).success).toBe(false);
+    expect(back(4).success).toBe(false);
+  });
+
+  it("reads a seat taken back from a session never heard from, with no instant of contact", () => {
+    expect(redeem({ ...redeemed, replaced: { generation: 1 } }).success).toBe(true);
   });
 
   it("refuses a key it does not know, at the top and in its parts", () => {

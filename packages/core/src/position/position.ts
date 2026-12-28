@@ -1970,7 +1970,6 @@ const RETURN_REASONS: { readonly [Ended in DrainEndedBy]: ReturnReason } = {
   expired: "drain_expired",
 };
 
-/** The generation the next binding takes: 1 for a position never bound, else one past the bound session's. */
 // Copied field by field, so a key the command happened to carry never reaches
 // the strict schema.
 function sourceOf(source: SessionSource): SessionSource {
@@ -1986,6 +1985,7 @@ function sourceOf(source: SessionSource): SessionSource {
   }
 }
 
+/** The generation the next binding takes: 1 for a position never bound, else one past the bound session's. */
 function nextGeneration(state: Exclude<PositionState, { readonly status: "absent" | "draining" | "retired" }>): number {
   return state.status === "bound" ? state.session.generation + 1 : 1;
 }

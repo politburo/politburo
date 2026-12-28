@@ -21,7 +21,9 @@ import { made, type TopologyWorld, topologyWorld } from "../topology/topology-wo
 // decides them (#489), so until it does each is written as the model will
 // write one: its body read back through the schema a load reads it by, then
 // stored through the event store. Each carries every field its version has,
-// the optional ones included, so a reopen reads all of them. When the model
+// the optional ones included, so a reopen reads all of them, and the issue of
+// an invite to one position, the other shape of what an invite covers, is
+// kept beside them as the variant `position`. When the model
 // arrives, "is what the code writes" moves to its decisions.
 
 const ISSUED_AT = 1_797_379_200_000;
@@ -111,6 +113,31 @@ async function writtenByThisVersion(): Promise<readonly StoredEvent[]> {
 
 const TYPES = ["StandingInviteIssued", "StandingInviteRedeemed", "StandingInviteRevoked"] as const;
 
+const issuedToPosition: StandingInviteIssuedPayload = {
+  topology: made(topologyName("build")),
+  covers: { kind: "position", position: made(positionId("position-9")), direct: "allowed" },
+  expiresAt: made(instant(ISSUED_AT + 90 * DAY)),
+  issuedBy: ADA,
+  replaces: [],
+};
+
+/** The issue of an invite to one position, in a stream of its own. */
+async function issuedToPositionByThisVersion(): Promise<StoredEvent> {
+  const body = { type: "StandingInviteIssued", v: 1, payload: issuedToPosition } as const;
+  standingInviteEvents.parse(body);
+  const event: NewEvent = {
+    ...body,
+    stream: { kind: "standing-invite", id: made(standingInviteId("standing-9")) },
+    assertedBy: ADA,
+    occurredAt: made(instant(ISSUED_AT)),
+    commandId: made(commandId("issue-position")),
+  };
+  await world.record([event], made(instant(ISSUED_AT)));
+  const [stored, ...rest] = await world.log();
+  if (stored === undefined || rest.length > 0) throw new Error("Expected the one issue in the log");
+  return stored;
+}
+
 describe("the stored standing invite events v1", () => {
   // While v1 is the version written. When a v2 of one arrives, its test moves
   // to the v2 fixture, and this one is only reopened.
@@ -134,5 +161,24 @@ describe("the stored standing invite events v1", () => {
       { type: "StandingInviteRedeemed", v: 1, payload: redeemed },
       { type: "StandingInviteRevoked", v: 1, payload: revoked },
     ]);
+  });
+
+  it("keep the issue of an invite to one position, the other shape of what it covers, as the code writes it", async () => {
+    const written = await issuedToPositionByThisVersion();
+
+    expect(eventFixture(written, "position")).toEqual(written);
+  });
+
+  it("reopen the issue of an invite to one position, reading back its direct grant", async () => {
+    const fixture = readEventFixture("StandingInviteIssued", 1, "position");
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+    await world.record([event], recordedAt);
+
+    expect(await world.log()).toEqual([fixture]);
+    expect(standingInviteEvents.parse({ type: fixture.type, v: fixture.v, payload: fixture.payload })).toEqual({
+      type: "StandingInviteIssued",
+      v: 1,
+      payload: issuedToPosition,
+    });
   });
 });

@@ -58,22 +58,27 @@ export type StandingInviteIssuedPayload = {
 /** Asserted by the person who issued the invite: issuing is their act, which the control plane records. */
 export type StandingInviteIssued = NewEvent<"StandingInviteIssued", 1, StandingInviteIssuedPayload>;
 
-/**
- * The variables a harness gives its own id for a conversation in, harnesses'
- * own first, so a value set by hand never hides one. A join reads the first
- * that is set; a session's own seat is found only by an id from the same one.
- */
-export const HARNESS_VARIABLES = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "POLITBURO_HARNESS_ID"] as const;
-export type HarnessVariable = (typeof HARNESS_VARIABLES)[number];
-
 /** The longest harness id kept, in characters. The ids known are UUIDs and shorter. */
 export const HARNESS_ID_MAX_LENGTH = 128;
 
-/** The harness id a join gave and the variable it came from. It is not a secret and proves nothing. */
-export type StandingJoinHarness = { readonly variable: HarnessVariable; readonly id: string };
+/** The longest name of the variable a harness id came from, in characters. */
+export const HARNESS_VARIABLE_MAX_LENGTH = 64;
 
-/** The session a join took a seat back from: its generation, and when it was last heard from. */
-export type StandingJoinReplaced = { readonly generation: number; readonly lastHeardAt: Instant };
+/**
+ * The harness id a join gave and the name of the variable it came from. It is
+ * not a secret and proves nothing. Both are opaque to the event: which
+ * variables a join reads is the CLI's list, which may change, while a
+ * redemption once stored is read for good, so the schema checks only their
+ * syntax and never a list of names.
+ */
+export type StandingJoinHarness = { readonly variable: string; readonly id: string };
+
+/**
+ * The session a join took a seat back from: its generation, the bound one's
+ * less one, and when the control plane last heard from it, absent for a
+ * session never heard from, which a join counts as heard from at its binding.
+ */
+export type StandingJoinReplaced = { readonly generation: number; readonly lastHeardAt?: Instant };
 
 export type StandingInviteRedeemedPayload = {
   /** The position the join took, which the policy that follows binds. */
@@ -127,6 +132,9 @@ const storedPerson: z.ZodType<RecordedPerson> = z.discriminatedUnion("kind", [
 // it is shown to owners in their list of positions.
 const HARNESS_ID_SYNTAX = /^[!-~]+$/;
 
+// A name a shell can set: a letter or an underscore, then letters, digits and underscores.
+const HARNESS_VARIABLE_SYNTAX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 const storedCovers = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("position"),
@@ -176,15 +184,17 @@ export const standingInviteEvents: z.ZodType<EventBody<StandingInviteEvent>> = z
         generation: z.int().min(1),
         harness: z
           .strictObject({
-            variable: z.enum(HARNESS_VARIABLES),
+            variable: z.string().min(1).max(HARNESS_VARIABLE_MAX_LENGTH).regex(HARNESS_VARIABLE_SYNTAX),
             id: z.string().min(1).max(HARNESS_ID_MAX_LENGTH).regex(HARNESS_ID_SYNTAX),
           })
           .exactOptional(),
-        replaced: z.strictObject({ generation: z.int().min(1), lastHeardAt: storedInstant }).exactOptional(),
+        replaced: z
+          .strictObject({ generation: z.int().min(1), lastHeardAt: storedInstant.exactOptional() })
+          .exactOptional(),
       })
       .refine(
-        (payload) => payload.replaced === undefined || payload.replaced.generation < payload.generation,
-        "a replaced session no older than the one bound",
+        (payload) => payload.replaced === undefined || payload.replaced.generation === payload.generation - 1,
+        "a replaced session other than the one before the one bound",
       ),
   }),
   z.strictObject({
