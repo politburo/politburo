@@ -711,6 +711,7 @@ describe("the cap on holds", () => {
   it(`holds a receive that is its position's ${HOLDS_PER_POSITION_MAX}th, and answers one past that at once`, async () => {
     const workspace = "cap-gamma";
     const { listen, send, worker } = await world(workspace);
+    const started = performance.now();
     const before = Array.from({ length: HOLDS_PER_POSITION_MAX - 1 }, () => listen({ wait: RECEIVE_WAIT_MAX }));
     await held(workspace, HOLDS_PER_POSITION_MAX - 1);
     const atTheCap = listen({ wait: RECEIVE_WAIT_MAX });
@@ -723,12 +724,15 @@ describe("the cap on holds", () => {
     for (const answer of await Promise.all([...before, atTheCap])) {
       expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
     }
+    // Answered by the notice, not by the final ask at the limit, which would find the mail too.
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
     await evictDurableObject(stubOf(workspace));
   }, 20_000);
 
   it(`takes the ${HOLDS_PER_POSITION_MAX}th place of a hold whose caller went away, and answers one past that at once`, async () => {
     const workspace = "cap-delta";
     const { listen, send, worker } = await world(workspace);
+    const started = performance.now();
     const going = new AbortController();
     const leaving = listen({ wait: RECEIVE_WAIT_MAX, signal: going.signal }).catch(() => "gone");
     const before = Array.from({ length: HOLDS_PER_POSITION_MAX - 1 }, () => listen({ wait: RECEIVE_WAIT_MAX }));
@@ -746,6 +750,8 @@ describe("the cap on holds", () => {
     for (const answer of await Promise.all([...before, atTheCap])) {
       expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
     }
+    // Answered by the notice, not by the final ask at the limit, which would find the mail too.
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
     await evictDurableObject(stubOf(workspace));
   }, 20_000);
 });
@@ -791,6 +797,7 @@ describe("a receive that carries the Worker's marks from outside", () => {
     const workspace = "forged-alpha";
     const { send, worker } = await world(workspace);
     const forged = btoa(JSON.stringify({ topology: "build", after: worker.mail.next, wait: 0 }));
+    const started = performance.now();
 
     const listening = post(workspace, {
       operation: "receive",
@@ -804,6 +811,8 @@ describe("a receive that carries the Worker's marks from outside", () => {
 
     expect(answer.status).toBe(200);
     expect(receivedAnswer.parse(resultOf(answer)).notices.map(({ message }) => message)).toEqual([sent.message]);
+    // Answered by the notice, not by the final ask at the limit, which would find the mail too.
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
     await evictDurableObject(stubOf(workspace));
   }, 20_000);
 
