@@ -898,3 +898,38 @@ describe("a receive that carries the Worker's marks from outside", () => {
     await evictDurableObject(stubOf(workspace));
   }, 20_000);
 });
+
+describe("a held socket the platform reports to the object (#481)", () => {
+  /**
+   * Accepts a hold inside the workspace's object, ends it as `end` does, and
+   * says whether the object's end is still open and how many places its
+   * position holds before and after. The Worker's end stays unaccepted, since
+   * a pair cannot have one end accepted by the object and the other plainly.
+   */
+  function heldThenEnded(workspace: string, end: (object: WorkspaceObject, socket: WebSocket) => void) {
+    return runInDurableObject(stubOf(workspace), (object: WorkspaceObject) => {
+      const [, objectEnd] = Object.values(new WebSocketPair());
+      if (objectEnd === undefined) throw new Error("The pair has no two ends");
+      object.holds.accept(objectEnd, { position: "reported", until: Date.now() + 600_000 });
+      const before = object.holds.open("reported");
+      end(object, objectEnd);
+      return { before, after: object.holds.open("reported"), open: objectEnd.readyState === WebSocket.OPEN };
+    });
+  }
+
+  it("closes a socket the platform reports broken, which then holds no place", async () => {
+    expect(await heldThenEnded("socket-error", (object, socket) => object.webSocketError(socket))).toEqual({
+      before: 1,
+      after: 0,
+      open: false,
+    });
+  });
+
+  it("closes its end of a socket the Worker closed, which then holds no place", async () => {
+    expect(await heldThenEnded("socket-close", (object, socket) => object.webSocketClose(socket))).toEqual({
+      before: 1,
+      after: 0,
+      open: false,
+    });
+  });
+});
