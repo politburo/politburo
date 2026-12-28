@@ -96,11 +96,14 @@ export const STANDING_ALREADY_JOINED = "standing_invite_already_joined";
  */
 export const STANDING_SENTENCES: OwnSentences<
   "report_in",
+  | "enrolment_code_invalid"
   | "standing_invite_no_position"
   | "standing_invite_outdated"
   | "standing_invite_direct_not_allowed"
   | "standing_invite_issuer_gone"
 > = {
+  enrolment_code_invalid:
+    "The server knows no standing invite by the text this join sent. Check that POLITBURO_STANDING_INVITE holds the whole invite, and the server and workspace beside it are the ones it was issued for. Where the environment's proxy holds the invite and the variable holds a placeholder, check that the proxy keeps its secret for this server's host, since a placeholder it does not fill reaches the server as it is.",
   standing_invite_no_position:
     "Every seat this standing invite covers is held by a session heard from lately, so this join took none. One of them may be this same session from before its machine was replaced. Where the line above gives a time to try again, run join --standing again then, when a seat may have come free. Where the server gives a reason instead: chain_draining, a seat is being drained, and its drain's end frees no place, so ask an owner of the topology; held_by_another_credential, the seats are held by sessions that joined by another credential, which never fall silent for this invite, so ask an owner which position to take; invite_expires_first, the invite ends before a seat comes free, so ask an owner for a new one.",
   standing_invite_outdated:

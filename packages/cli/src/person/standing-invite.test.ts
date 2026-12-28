@@ -247,6 +247,37 @@ describe("issue-code --standing", () => {
     expect(role.stdout).toContain("one seat among its one position");
   });
 
+  it.each([[["payments/lead"]], [["--team", "payments", "--role", "lead", "--seats", "1"]]])(
+    "names --allow-direct, and --seats 1 for a role, when the place %j may direct",
+    async (place) => {
+      await applied();
+
+      const ran = await cli(["issue-code", "--standing", ...place]);
+
+      expect(ran.exit).toBe(EXIT.refused);
+      expect(ran.stderr).toContain("issue it again with --allow-direct, and for a role also --seats 1");
+      expect(ran.stdout).toBe("");
+    },
+  );
+
+  it("says that a --command-id an earlier run used gives back that run's invite, and says nothing of it without one", async () => {
+    await applied();
+
+    const first = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "kept"]);
+    const again = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "kept"]);
+    const fresh = await cli(["issue-code", "--standing", "payments/worker-1"]);
+
+    expect([first.exit, again.exit, fresh.exit], first.stderr + again.stderr + fresh.stderr).toEqual([
+      EXIT.ok,
+      EXIT.ok,
+      EXIT.ok,
+    ]);
+    expect(issuedId(again)).toBe(issuedId(first));
+    expect(issuedId(fresh)).not.toBe(issuedId(first));
+    const line = "Under a --command-id an earlier run used, this is that run's invite";
+    expect([first.stderr, again.stderr, fresh.stderr].map((each) => each.includes(line))).toEqual([true, true, false]);
+  });
+
   it("says the server's refusal of a replacement, which it does not issue yet, and prints no settings", async () => {
     await applied();
 
@@ -508,10 +539,15 @@ describe("standing-invites", () => {
     expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, "Topology build has no standing invites.\n"]);
   });
 
-  it("takes no argument", async () => {
-    const ran = await cli(["standing-invites", "inv-1"]);
+  it.each([
+    [["inv-1"], "This command takes no arguments"],
+    [["--topology"], "--topology"],
+  ])("refuses %j with the parser's own words, and calls nothing", async (given, words) => {
+    const ran = await cli(["standing-invites", ...given]);
 
     expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).toContain(words);
+    expect(ran.stderr).not.toContain("takes no argument.");
     expect(server.seen).toEqual([]);
   });
 });

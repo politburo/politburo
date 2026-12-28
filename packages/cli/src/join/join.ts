@@ -166,7 +166,19 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
   const keyed = harness === undefined ? undefined : { server: server.value, topology: topology.value, harness };
   let keeping: StandingKeeping;
   try {
-    keeping = keyed === undefined ? keptInCommand(invite) : await keptByHarness(home, { ...keyed, invite });
+    keeping =
+      keyed === undefined
+        ? keptInCommand(invite)
+        : await keptByHarness(home, {
+            ...keyed,
+            invite,
+            // A session whose state is gone, or of another server, is not sent: the server would say it is this
+            // join's own, and printAgain would have no state to go on with (second review).
+            opens: async (own) => {
+              const found = await findState({ home, workspace: server.value.workspace, position: own.position });
+              return found.ok && found.value.server === server.value.base;
+            },
+          });
   } catch (error) {
     io.stderr(
       `politburo: what this home keeps of its standing joins could not be read in ${home} (${errorCode(error)}), so nothing was sent. Make the folder readable and run join --standing again.\n`,
@@ -190,7 +202,7 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
     own: {
       code: STANDING_ALREADY_JOINED,
       // Sent only with a session kept under this harness id, which the server found current and this join's own.
-      goOn: async () => await printAgain(io, { position: keeping.own?.position, take: given.take }),
+      goOn: async () => await printAgain(io, { position: keeping.own?.position, take: given.take, own: true }),
     },
     keepBeside: async ({ state, home: kept }) => {
       try {
@@ -201,10 +213,13 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
           topology: state.topology,
         });
         if (keyed !== undefined) {
-          await keepStandingSession(kept, {
-            ...keyed,
-            session: { position: state.position, generation: state.generation },
-          });
+          const session = { position: state.position, generation: state.generation };
+          await keepStandingSession(kept, { ...keyed, session });
+          // Under the invite's own topology too, which the run says to set the variable to: kept under the variable's
+          // alone, the session would be lost once a person did so, and the next join take a second seat (second review).
+          if (state.topology !== keyed.topology) {
+            await keepStandingSession(kept, { ...keyed, topology: state.topology, session });
+          }
         }
         return true;
       } catch (error) {
@@ -465,7 +480,16 @@ function differs(name: string, what: string): string {
  */
 async function printAgain(
   io: PrintingIo,
-  given: { readonly position?: string | undefined; readonly take: boolean },
+  given: {
+    readonly position?: string | undefined;
+    readonly take: boolean;
+    /**
+     * Set where the server has just said the session is this conversation's
+     * own (a standing join's), so a listener running for it is this
+     * conversation's too, and the session goes on as it is.
+     */
+    readonly own?: true;
+  },
 ): Promise<ExitCode> {
   const session = await openSession(io, { position: given.position });
   if (!session.ok) return failUsage(io, { json: false, message: session.error.message });
@@ -476,6 +500,14 @@ async function printAgain(
   }
   const text = await joinedText(io.cli, { server, home, state, opening: { kind: "again" } });
   if ((await readStop(home, state)) !== undefined) return printAnswer(io, { text, json: false });
+  if (!given.take && given.own === true && (await listenerRuns(io, home, state))) {
+    // A prompt that joins at each turn's start costs one call and no seat, and the session goes on (#483's design):
+    // it is joined, and its listener runs, so nothing is to be armed or bound.
+    return printAnswer(io, {
+      text: `Politburo: this conversation's session is joined already, as position ${positionName(state)}, and its listener runs: carry on as that position.\n`,
+      json: false,
+    });
+  }
   if (!given.take && (await listenerRuns(io, home, state))) {
     // The paragraph alone, as a refusal: the CLI knows only that a listener runs for the state and whether a
     // binding is kept, not whose the listener is, and the texts would have the reader arm one in its place.

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, issuedStandingInviteAnswer } from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -80,6 +80,43 @@ async function joinedAnswer(): Promise<{ readonly body: string; readonly positio
   resultOf(reported);
   return { body: JSON.stringify(reported.body), position: position.id };
 }
+
+/**
+ * A standing invite the world really issues, for a role of `seats` seats in a
+ * team of as many workers, so a test's joins are judged by #490's routes
+ * rather than answered at the boundary (second review).
+ */
+async function realInvite(seats: number): Promise<string> {
+  const world = server.world("acme");
+  world.host.identity.signIn(ADA.person, "ada");
+  const workers = Object.fromEntries(
+    Array.from({ length: seats }, (_, index) => [`worker-${index + 1}`, { role: "worker" }]),
+  );
+  const applied = await world.post(
+    "apply_topology",
+    {
+      commandId: commandId("apply"),
+      topology: "build",
+      baseVersion: 0,
+      document: { ...TEAM, teams: { payments: workers } },
+    },
+    ADA,
+  );
+  resultOf(applied);
+  const issued = await world.post(
+    "issue_standing_invite",
+    {
+      commandId: commandId("standing"),
+      topology: "build",
+      covers: { kind: "role", team: "payments", role: "worker", seats },
+    },
+    ADA,
+  );
+  return issuedStandingInviteAnswer.parse(resultOf(issued)).code;
+}
+
+/** The position a join printed it holds, by the name a run prints. */
+const joinedAs = (ran: Ran): string | undefined => /payments\/worker-\d/u.exec(ran.stdout)?.[0];
 
 const reportIns = (): readonly SeenRequest[] => server.seen.filter((seen) => seen.path.endsWith("/v1/report_in"));
 
@@ -217,17 +254,19 @@ describe("join --standing", () => {
     expect(second?.commandId).not.toBe(first?.commandId);
   });
 
-  it.each(["standing_invite_outdated", "standing_invite_direct_not_allowed", "standing_invite_issuer_gone"] as const)(
-    "says %s in plain words",
-    async (code) => {
-      interceptions.push(refusing(code));
+  it.each([
+    "enrolment_code_invalid",
+    "standing_invite_outdated",
+    "standing_invite_direct_not_allowed",
+    "standing_invite_issuer_gone",
+  ] as const)("says %s in plain words", async (code) => {
+    interceptions.push(refusing(code));
 
-      const ran = await cli(["join", "--standing"]);
+    const ran = await cli(["join", "--standing"]);
 
-      expect(ran.exit).toBe(EXIT.refused);
-      expect(ran.stderr).toContain(STANDING_SENTENCES[code]);
-    },
-  );
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain(STANDING_SENTENCES[code]);
+  });
 
   it("says what the home keeps could not be read, and sends nothing, when its standing joins' folder cannot be read", async () => {
     mkdirSync(home, { recursive: true });
@@ -252,6 +291,80 @@ describe("join --standing", () => {
     expect(ran.stderr).toContain(
       "this standing invite is for topology build, not the ops that POLITBURO_TOPOLOGY names",
     );
+  });
+
+  it.each([1, 2])(
+    "gives the same session back to a conversation that set the variable as the join advised, with an invite of %i seats",
+    async (seats) => {
+      const invite = await realInvite(seats);
+      const settings = { POLITBURO_STANDING_INVITE: invite };
+      const first = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+      expect(first.exit, first.stderr).toBe(EXIT.ok);
+      expect(first.stderr).toContain("Set POLITBURO_TOPOLOGY to build");
+
+      const again = await cli(["join", "--standing"], settings);
+
+      expect(again.exit, again.stderr).toBe(EXIT.ok);
+      expect(bodyOf(reportIns().slice(-1)[0]).session).toEqual({ position: expect.any(String), generation: 1 });
+      expect(joinedAs(again)).toBe(joinedAs(first));
+    },
+  );
+
+  it("tells a conversation whose listener runs that it is joined, and to carry on, when it joins again", async () => {
+    const invite = await realInvite(1);
+    const settings = { POLITBURO_STANDING_INVITE: invite };
+    await cli(["join", "--standing"], settings);
+    const [name] = readdirSync(join(home, "sessions", "acme")).filter((file) => /^[^.]+\.json$/u.test(file));
+    if (name === undefined) throw new Error("The join kept a state");
+    const kept: unknown = JSON.parse(readFileSync(join(home, "sessions", "acme", name), "utf8"));
+    if (typeof kept !== "object" || kept === null || !("generation" in kept) || !("server" in kept)) {
+      throw new Error("A state names its server and generation");
+    }
+    const position = name.slice(0, -".json".length);
+    writeFileSync(
+      join(home, "sessions", "acme", `${position}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+
+    const again = await cli(["join", "--standing"], settings);
+
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(again.stdout).toBe(
+      `Politburo: this conversation's session is joined already, as position payments/worker-1 (id ${position}), and its listener runs: carry on as that position.\n`,
+    );
+    expect(again.stderr).toBe("");
+  });
+
+  it("sends no session whose state is gone, so the server judges the join and the run goes on", async () => {
+    const invite = await realInvite(2);
+    const settings = { POLITBURO_STANDING_INVITE: invite };
+    const first = await cli(["join", "--standing"], settings);
+    for (const file of readdirSync(join(home, "sessions", "acme"))) {
+      if (/^[^.]+\.json$/u.test(file)) rmSync(join(home, "sessions", "acme", file));
+    }
+
+    const again = await cli(["join", "--standing"], settings);
+
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(bodyOf(reportIns().slice(-1)[0]).session).toBeUndefined();
+    expect(joinedAs(again)).toBeDefined();
+    expect(joinedAs(again)).not.toBe(joinedAs(first));
+  });
+
+  it("refuses, before any call, to join another workspace from a home whose joined session is still kept", async () => {
+    const invite = await realInvite(1);
+    const first = await cli(["join", "--standing"], { POLITBURO_STANDING_INVITE: invite });
+    expect(first.exit, first.stderr).toBe(EXIT.ok);
+    const callsBefore = server.seen.length;
+
+    const elsewhere = await cli(["join", "--standing"], {
+      POLITBURO_STANDING_INVITE: invite,
+      POLITBURO_WORKSPACE: "globex",
+    });
+
+    expect([elsewhere.exit, elsewhere.stdout]).toEqual([EXIT.usage, ""]);
+    expect(elsewhere.stderr).toContain("This home joined workspace acme");
+    expect(server.seen.length).toBe(callsBefore);
   });
 
   it("keeps nothing in the home for a join that gives no harness id", async () => {

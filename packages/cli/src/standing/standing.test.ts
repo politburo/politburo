@@ -99,13 +99,15 @@ describe("a standing join kept in the home", () => {
   const first = { server, topology: "build", harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "one" } } as const;
   const second = { ...first, harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "two" } } as const;
   const invite = new Secret(PLACEHOLDER);
+  // Every kept session's state opens, but where a test says otherwise.
+  const opens = () => Promise.resolve(true);
 
   it("keeps one command id per harness id until its answer is read, so a join whose answer was lost is replayed", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
 
-    const made1 = await (await keptByHarness(home, { ...first, invite })).commandId("command-1");
-    const lost = await (await keptByHarness(home, { ...first, invite })).commandId("command-x");
-    const other = await (await keptByHarness(home, { ...second, invite })).commandId("command-2");
+    const made1 = await (await keptByHarness(home, { ...first, invite, opens })).commandId("command-1");
+    const lost = await (await keptByHarness(home, { ...first, invite, opens })).commandId("command-x");
+    const other = await (await keptByHarness(home, { ...second, invite, opens })).commandId("command-2");
 
     expect([made1, lost, other]).toEqual([
       { commandId: "command-1", earlier: false },
@@ -117,10 +119,10 @@ describe("a standing join kept in the home", () => {
   it("keeps the session in place of the command id once a join's answer is read, so the next join is a new command that sends it", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
 
-    await (await keptByHarness(home, { ...first, invite })).commandId("command-1");
+    await (await keptByHarness(home, { ...first, invite, opens })).commandId("command-1");
     await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
-    const again = await keptByHarness(home, { ...first, invite });
-    const other = await keptByHarness(home, { ...second, invite });
+    const again = await keptByHarness(home, { ...first, invite, opens });
+    const other = await keptByHarness(home, { ...second, invite, opens });
 
     expect([await again.commandId("command-3"), await other.commandId("command-2")]).toEqual([
       { commandId: "command-3", earlier: false },
@@ -143,19 +145,19 @@ describe("a standing join kept in the home", () => {
   it("keeps two conversations' joins apart when they keep at the same moment", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
     const [one, two] = await Promise.all([
-      keptByHarness(home, { ...first, invite }),
-      keptByHarness(home, { ...second, invite }),
+      keptByHarness(home, { ...first, invite, opens }),
+      keptByHarness(home, { ...second, invite, opens }),
     ]);
 
     await Promise.all([one.commandId("command-1"), two.commandId("command-2")]);
     await Promise.all([
       keepStandingSession(home, { ...first, session: { position: "p-1", generation: 1 } }),
-      (await keptByHarness(home, { ...second, invite })).keep("command-2", { position: "p-2" }),
+      (await keptByHarness(home, { ...second, invite, opens })).keep("command-2", { position: "p-2" }),
     ]);
 
     expect([
-      (await keptByHarness(home, { ...first, invite })).own,
-      await (await keptByHarness(home, { ...second, invite })).commandId("command-x"),
+      (await keptByHarness(home, { ...first, invite, opens })).own,
+      await (await keptByHarness(home, { ...second, invite, opens })).commandId("command-x"),
     ]).toEqual([
       { position: "p-1", generation: 1 },
       { commandId: "command-2", earlier: true, position: "p-2" },
@@ -164,12 +166,12 @@ describe("a standing join kept in the home", () => {
 
   it("forgets the command id after a refusal, keeping the session beside it, so the next join is a new command", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
-    await (await keptByHarness(home, { ...first, invite })).commandId("command-1");
+    await (await keptByHarness(home, { ...first, invite, opens })).commandId("command-1");
     await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
-    await (await keptByHarness(home, { ...first, invite })).keep("command-1", { position: "p-1" });
+    await (await keptByHarness(home, { ...first, invite, opens })).keep("command-1", { position: "p-1" });
 
-    await (await keptByHarness(home, { ...first, invite })).forget();
-    const next = await keptByHarness(home, { ...first, invite });
+    await (await keptByHarness(home, { ...first, invite, opens })).forget();
+    const next = await keptByHarness(home, { ...first, invite, opens });
 
     expect([await next.commandId("command-3"), next.body("command-3")]).toEqual([
       { commandId: "command-3", earlier: false },
@@ -180,6 +182,29 @@ describe("a standing join kept in the home", () => {
         session: { position: "p-1", generation: 2 },
       },
     ]);
+  });
+
+  it("sends no session whose state does not open, asking for the one kept, and keeps it for a later join", async () => {
+    const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
+    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
+    const asked: unknown[] = [];
+
+    const gone = await keptByHarness(home, {
+      ...first,
+      invite,
+      opens: (own) => {
+        asked.push(own);
+        return Promise.resolve(false);
+      },
+    });
+    const back = await keptByHarness(home, { ...first, invite, opens });
+
+    expect([asked, gone.own, gone.body("command-1")]).toEqual([
+      [{ position: "p-1", generation: 2 }],
+      undefined,
+      { commandId: "command-1", code: PLACEHOLDER, harness: first.harness },
+    ]);
+    expect(back.own).toEqual({ position: "p-1", generation: 2 });
   });
 
   it("keeps nothing in the home for a join that gives no harness id, only in the running command", async () => {

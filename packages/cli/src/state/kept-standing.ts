@@ -71,12 +71,21 @@ export type StandingKeeping = ReportInKeeping & { readonly own: OwnSession | und
  * beside it, and its body carrying the session kept under that harness id,
  * read once here. A refusal forgets the id and what is beside it, and keeps
  * the session, since the server still judges whether it is this join's own.
+ * A session is sent only when `opens` finds its state in the home: the server
+ * would say a session whose state is gone is this join's own, and the run
+ * would have nothing to go on with, whatever it was run again for (second
+ * review). Sent nothing, the server judges the join by its own rules, which
+ * give a seat back once the presence window has passed.
  */
 export async function keptByHarness(
   home: string,
-  given: StandingFor & { readonly invite: Secret<string> },
+  given: StandingFor & {
+    readonly invite: Secret<string>;
+    readonly opens: (own: OwnSession) => Promise<boolean>;
+  },
 ): Promise<StandingKeeping> {
-  const own = (await readKept(home, given))?.session;
+  const kept = (await readKept(home, given))?.session;
+  const own = kept !== undefined && (await given.opens(kept)) ? kept : undefined;
   const write = async (change: (found: Kept | undefined) => Kept | undefined): Promise<void> => {
     const changed = change(await readKept(home, given));
     if (changed === undefined) {

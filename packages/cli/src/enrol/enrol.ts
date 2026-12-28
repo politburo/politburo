@@ -58,8 +58,8 @@ export const ENROL_OPTIONS: Options = OPTIONS;
  * older than that route refuses it as `route_unknown`, and enrol then reads
  * on by receiving, which hands over every delivery it meets, those acked as
  * done long since included, as it did before #259's part 3c. A call that
- * fails leaves `moreReturns` true, and the lines then say a report-in again
- * reads them; a stop it meets is given back, for the caller to keep and end
+ * fails leaves `moreReturns` true, and the lines then name `inbox --all`,
+ * which reads them whatever joined this session; a stop it meets is given back, for the caller to keep and end
  * with.
  */
 async function withEveryReturn(
@@ -838,7 +838,7 @@ function returnedLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
       ? `the listener will not print ${them}`
       : `the listener may print ${count === 1 ? "it" : "some or all of them"} too: read each once`;
   return [
-    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: enrol or join again with the same code or invite reads them" : ""}; ${listener}. Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
+    `${count} ${count === 1 ? "message" : "messages"} this session's position sent ${count === 1 ? "has" : "have"} come back${mail.moreReturns === true ? ", and more after them, which could not be read now: inbox --all lists them, and so does the next report-in" : ""}; ${listener}. Read each with fetch-return, which says why it came back; a return needs no ack, and enrol and join list every return again at each report-in, so one already read needs no second read. One line each, as the listener prints a return:`,
     ...returns.map(returnedLine),
   ];
 }

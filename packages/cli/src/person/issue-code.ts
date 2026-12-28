@@ -200,7 +200,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
     if (place.kind === "ended") return place.exit;
     return await issueStanding(
       { ...call, version: named.kind === "text" ? named.version : undefined },
-      { commandId, place: place.place, ...standing },
+      { commandId, commandIdFrom: given.value === undefined ? "new" : "option", place: place.place, ...standing },
     );
   }
   let handed: Handed;

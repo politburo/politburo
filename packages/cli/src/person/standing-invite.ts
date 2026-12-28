@@ -9,7 +9,7 @@ import {
   type TopologyName,
 } from "@politburo/core";
 import type { z } from "zod";
-import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
+import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { ENV, type Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -17,6 +17,7 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import type { OwnSentences } from "../refusal/refusal.ts";
 import { STANDING_INVITE } from "../standing/standing.ts";
 import { when } from "../time-text/time-text.ts";
 import { visibleJson, visibleLine } from "../visible/visible.ts";
@@ -114,7 +115,12 @@ export async function issueStanding(
     /** The CLI version the join line names, or undefined with --json, which prints none. */
     readonly version: string | undefined;
   },
-  given: { readonly commandId: string; readonly place: StandingPlace } & StandingGiven,
+  given: {
+    readonly commandId: string;
+    /** Whether the id came from `--command-id`, under which a run may give back an earlier run's invite. */
+    readonly commandIdFrom: "option" | "new";
+    readonly place: StandingPlace;
+  } & StandingGiven,
 ): Promise<ExitCode> {
   const { io, json, server, credential, topology, place } = { ...call, place: given.place };
   const result = await callRetrying(
@@ -143,7 +149,8 @@ export async function issueStanding(
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
+  if (result.kind !== "ok")
+    return failCall(io, { json, failure: result, caller: "person", sentences: ISSUE_SENTENCES });
   const invite = result.value;
   if (invite.topology !== topology || !coversAsked(invite.covers, { ...place, allowDirect: given.allowDirect })) {
     return failUsage(io, {
@@ -176,6 +183,11 @@ export async function issueStanding(
     io.stderr(
       `Standing invite ${visibleLine(invite.id)} expires at ${when(invite.expiresAt)}. ${io.cli} standing-invites --topology ${topology} lists it, and ${io.cli} revoke-invite ${visibleLine(invite.id)} --topology ${topology} stops new joins by it.\n`,
     );
+    if (given.commandIdFrom === "option") {
+      io.stderr(
+        "Under a --command-id an earlier run used, this is that run's invite, with the expiry it was issued with, and no new one: give a new id, or none, for another.\n",
+      );
+    }
   }
   return EXIT.ok;
 }
@@ -231,14 +243,18 @@ function placesOf(covers: StandingInviteCoversAnswer): string {
     : `role ${visibleLine(covers.role)} in team ${visibleLine(covers.team)}, ${seatsOf(covers.seats)}${word}  positions ${covers.positions.map(visibleLine).join(", ")}`;
 }
 
+/** What issuing says of a refusal whose remedy is an option of this command, beyond the table's sentence. */
+const ISSUE_SENTENCES: OwnSentences<"issue_standing_invite", "standing_invite_direct_not_allowed"> = {
+  standing_invite_direct_not_allowed:
+    "The place this invite covers may direct others, which a standing invite admits only with the owner's word: issue it again with --allow-direct, and for a role also --seats 1, since an invite that may direct holds one seat.",
+};
+
 /** `politburo standing-invites`: the standing invites of a topology, never their text. */
 export async function standingInvites(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptionsAndOne({ args: [...args, "-"], options: LIST_OPTIONS, what: "nothing" });
-  const json = options.ok ? options.value.values.json === true : args.includes("--json");
-  if (!options.ok || options.value.argument !== "-") {
-    return failUsage(io, { json, message: options.ok ? "standing-invites takes no argument." : options.error.message });
-  }
-  const values = options.value.values;
+  const options = parseOptions(args, LIST_OPTIONS);
+  const json = options.ok ? options.value.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const values = options.value;
   const topology = topologyFrom(io, values.topology);
   if (!topology.ok) return failUsage(io, { json, message: topology.error.message });
   const owner = await openOwner(io, values);

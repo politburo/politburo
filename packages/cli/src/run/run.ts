@@ -516,8 +516,8 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    positions its sessions may hold at
                                    once.
               --days <n>           Its lifetime, 1 to 365. Default 90.
-              --replaces <id>      The standing invite it replaces,
-                                   which then admits no one new.
+              --replaces <id>      Not built yet: the server refuses
+                                   it. Revoke the old invite instead.
               --allow-direct       Allow a role that may direct, which
                                    then holds one seat.
 `,
@@ -526,9 +526,8 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["standing-invites"],
     text: `  standing-invites
             List a topology's standing invites: what each covers, its
-            positions, its expiry or revoke, its last use, the invite it
-            replaced and any reason joins by it are refused. Never their
-            text.
+            positions, its expiry or revoke, its last use and any
+            reason joins by it are refused. Never their text.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },

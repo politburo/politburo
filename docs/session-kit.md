@@ -117,7 +117,7 @@ politburo issue-code --standing payments/worker
 politburo issue-code --standing --team payments --role worker --seats 2
 ```
 
-It lasts 90 days unless `--days` gives another lifetime, from 1 to 365. `--replaces <id>` names an invite for the same places that it takes over from, so the sessions that joined by the old one keep their seats. A role that may direct a team needs `--allow-direct`, the owner's word, and the invite then holds one seat. The command prints the four settings and the line that tells a session to join; the invite's text is on one line of them alone, and nothing else it prints holds it:
+It lasts 90 days unless `--days` gives another lifetime, from 1 to 365. A role that may direct a team needs `--allow-direct`, the owner's word, and the invite then holds one seat. The command prints the four settings and the line that tells a session to join; the invite's text is on one line of them alone, and nothing else it prints holds it:
 
 | Setting | What it is |
 | --- | --- |
@@ -148,7 +148,7 @@ Every session in the environment sees the variable, so its being set starts noth
 npx -y @politburo/cli@<version> join --standing
 ```
 
-The join then goes on as any join: the charter, the standing instructions and the listener to arm. After a wipe, the same line takes the session back to its seat once it has been silent for the presence window. A session that runs it again in the same conversation goes on with the session it kept, under the same command id, since a join that reached the server and lost its answer must not take a second seat. The server keeps each invite's joins apart, so if the environment gives another standing invite in between, the same command id is a new join by it, and the line says it cannot tell which happened, since it never reads the invite. A refusal is said in plain words: where every seat is held, one may be this same session from before its machine was replaced, and the line gives the minute to try again.
+The join then goes on as any join: the charter, the standing instructions and the listener to arm. After a wipe, the same line takes the session back to its seat once it has been silent for the presence window. A session that runs it again in the same conversation, after a join that went on, sends the session it kept as its own, under a new command id: the server gives that session back while it is current, and where its listener runs, the line says the session is joined already and to carry on. A session whose state in the home is gone sends none, and the server judges the join as a new one. Where the first run's answer was lost, the second sends the same command id instead, since a join that reached the server must not take a second seat. The server keeps each invite's joins apart, so if the environment gives another standing invite in between, that command id is a new join by it, and the line says it cannot tell which happened, since it never reads the invite. A refusal is said in plain words: where every seat is held, one may be this same session from before its machine was replaced, and the line gives the minute to try again.
 
 ### The owner's list
 
@@ -156,7 +156,7 @@ The join then goes on as any join: the charter, the standing instructions and th
 politburo standing-invites --topology build
 ```
 
-lists each invite with the places it covers, a role's seats, its positions, its expiry or revocation, its last use, the invite it replaces and any reason it now refuses joins, never its text. `politburo revoke-invite <id> --topology build` revokes one: it admits no new session, and the sessions that joined by it stay until they leave. To end a session, give its position a new invite, as for any session.
+lists each invite with the places it covers, a role's seats, its positions, its expiry or revocation, its last use and any reason it now refuses joins, never its text. `politburo revoke-invite <id> --topology build` revokes one: it admits no new session, and the sessions that joined by it stay until they leave. To end a session, give its position a new invite, as for any session.
 
 ## The kit in another repository
 
