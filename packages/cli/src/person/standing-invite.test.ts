@@ -278,22 +278,42 @@ describe("issue-code --standing", () => {
     expect([first.stderr, again.stderr, fresh.stderr].map((each) => each.includes(line))).toEqual([true, true, false]);
   });
 
-  it("says the server's refusal of a replacement, which it does not issue yet, and prints no settings", async () => {
+  it("issues a replacement for the invite named, which the server then refuses to replace again or for other places", async () => {
     await applied();
+    const first = issuedId(await cli(["issue-code", "--standing", "payments/worker-1"]));
 
-    const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--replaces", "inv-0"]);
+    const replaced = await cli(["issue-code", "--standing", "payments/worker-1", "--replaces", first]);
+    const again = await cli(["issue-code", "--standing", "payments/worker-1", "--replaces", first]);
+    const elsewhere = await cli(["issue-code", "--standing", "payments/worker-2", "--replaces", issuedId(replaced)]);
 
-    expect(ran.exit).toBe(EXIT.refused);
-    expect(issueBodies()).toEqual([
+    expect(replaced.exit, replaced.stderr).toBe(EXIT.ok);
+    expect(issuedId(replaced)).not.toBe(first);
+    expect(issueBodies().slice(1)).toEqual([
       {
-        commandId: "cli-1",
+        commandId: "cli-2",
         topology: "build",
         covers: { kind: "position", position: "payments/worker-1" },
-        replaces: "inv-0",
+        replaces: first,
+      },
+      {
+        commandId: "cli-3",
+        topology: "build",
+        covers: { kind: "position", position: "payments/worker-1" },
+        replaces: first,
+      },
+      {
+        commandId: "cli-4",
+        topology: "build",
+        covers: { kind: "position", position: "payments/worker-2" },
+        replaces: issuedId(replaced),
       },
     ]);
-    expect(ran.stderr).toContain("standing_invite_replacement_not_built");
-    expect(ran.stdout).toBe("");
+    expect([again.exit, elsewhere.exit]).toEqual([EXIT.refused, EXIT.refused]);
+    expect(again.stderr).toContain("standing_invite_already_replaced");
+    expect(again.stderr).toContain("only the newest invite of a chain can be replaced");
+    expect(elsewhere.stderr).toContain("standing_invite_replacement_elsewhere");
+    expect(elsewhere.stderr).toContain("covers the same places as the invite it replaces");
+    expect([again.stdout, elsewhere.stdout]).toEqual(["", ""]);
   });
 
   it("refuses a position given by its id before issuing, since the route names it by key", async () => {
@@ -568,7 +588,7 @@ describe("revoke-invite", () => {
       { commandId: "cli-3", topology: "build", invite: id },
     ]);
     expect(ran.stdout).toBe(
-      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. Replacing an invite is not built yet (issue #493), so until then no later standing invite can take a seat one of them holds; an enrolment code from \`politburo issue-code <position> --topology build\` can.\n`,
+      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. An invite for the same places issued with \`politburo issue-code --standing --replaces ${id} --topology build\` keeps their seats; one issued without --replaces cannot take them.\n`,
     );
     expect(again.exit).toBe(EXIT.refused);
     expect(again.stderr).toContain("standing_invite_already_revoked");

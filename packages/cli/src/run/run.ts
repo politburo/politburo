@@ -519,8 +519,11 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    positions its sessions may hold at
                                    once.
               --days <n>           Its lifetime, 1 to 365. Default 90.
-              --replaces <id>      Not built yet (issue #493): the
-                                   server refuses it.
+              --replaces <id>      Renew that standing invite: the new
+                                   one revokes it and keeps the seats
+                                   its sessions hold. It covers the
+                                   same places, and may name an invite
+                                   revoked or expired.
               --allow-direct       Allow a role that may direct, which
                                    then holds one seat.
 `,
@@ -539,10 +542,10 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  revoke-invite <id>
             Revoke a standing invite, named by its id: it admits no new
             session, and the sessions that joined by it stay until they
-            leave. Replacing an invite is not built yet (issue #493),
-            so until then no later standing invite can take a seat a
-            session joined by a revoked or expired invite holds; an
-            enrolment code issue-code gives for the position can.
+            leave. A standing invite that issue-code --standing gives
+            with --replaces <id> keeps their seats; one given without
+            it cannot take them, and an enrolment code issue-code
+            gives for a position takes its seat.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
