@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { link, lstat, mkdir, readFile, rm } from "node:fs/promises";
+import { constants, copyFile, link, lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Secret } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
 import { HARNESS_ID_VARIABLES, type Harness, type OwnSession, standingReportInBody } from "../standing/standing.ts";
-import { withFileClaim } from "./kept-heartbeat.ts";
+import { makesNoLinks, withFileClaim } from "./kept-heartbeat.ts";
 import type { KeptBeside, ReportInCommand, ReportInKeeping } from "./kept-report-in.ts";
 import { isAbsent, replaceFile } from "./state.ts";
 
@@ -66,9 +66,14 @@ export function standingFile(home: string, given: StandingFor): string {
 
 /**
  * The clock and the pause a run waits on while another run of the same join
- * holds its claim: `io.now` and `io.sleep`, given so a test runs without waiting.
+ * holds its claim: `io.now` and `io.sleep`, given so a test runs without waiting,
+ * and, for a test alone, the `link` that makes the claim.
  */
-export type Claiming = { readonly now: () => number; readonly sleep: (milliseconds: number) => Promise<void> };
+export type Claiming = {
+  readonly now: () => number;
+  readonly sleep: (milliseconds: number) => Promise<void>;
+  readonly link?: (made: string, claim: string) => Promise<void>;
+};
 
 /**
  * How long a run watches one claim stay in place, on its own clock, before it
@@ -89,15 +94,31 @@ const CLAIM_PAUSE = 25;
 export const CLAIM_STEP_MAX = 2_000;
 
 /**
+ * How many tries in a row may take {@link CLAIM_STEP_MAX} or more before the
+ * run stops waiting and fails: such a step counts for nothing toward
+ * {@link CLAIM_HOLDS}, so where every try is that slow a claim left behind
+ * would never be taken over, and the run would wait for ever (second review).
+ * Thirty is a minute or more, past the few steps a laptop waking from sleep makes.
+ */
+export const CLAIM_UNCOUNTED_MAX = 30;
+
+/** The code of the fault a run ends with when its wait for the claim reached {@link CLAIM_UNCOUNTED_MAX}. */
+export const CLAIM_WAIT_ENDED = "standing_claim_held";
+
+/**
  * Runs `decide` while this run holds the claim beside the join's file, made
  * by an exclusive create, so the read of a kept command id and the write of
  * a new one are never split by another run's: two runs that start together
  * in one home under one harness id each find no id and send their own
- * otherwise, which the atomic rename does not stop (issue #516). A run that
- * finds the claim held waits and tries again. It takes a claim as left by a
- * run that ended once it has watched that same claim stay in place for
- * {@link CLAIM_HOLDS} of ordinary steps of its own clock, never by the time
- * written in it, which a clock that jumped would make look old (second review).
+ * otherwise, which the atomic rename does not stop (issue #516). Where the
+ * file system makes no hard links, the claim is made by an exclusive copy in
+ * place of the link, so such a home is claimed too, where the heartbeat's claim
+ * goes without (second review). A run that finds the claim held waits and tries
+ * again. It takes a claim as left by a run that ended once it has watched that
+ * same claim stay in place for {@link CLAIM_HOLDS} of ordinary steps of its own
+ * clock, never by the time written in it, which a clock that jumped would make
+ * look old (second review); after {@link CLAIM_UNCOUNTED_MAX} slower tries in a
+ * row it fails, naming the claim.
  */
 async function underClaim<T>(
   home: string,
@@ -107,8 +128,18 @@ async function underClaim<T>(
   const claim = `${standingFile(home, given)}.claim`;
   const taking = `${claim}.taking`;
   const { now, sleep } = given.claiming;
+  const linking = given.claiming.link ?? link;
+  const claimBy = async (made: string, at: string): Promise<void> => {
+    try {
+      await linking(made, at);
+    } catch (error) {
+      if (!makesNoLinks(error)) throw error;
+      await copyFile(made, at, constants.COPYFILE_EXCL);
+    }
+  };
   let watchedClaim: Watched | undefined;
   let watchedTaking: Watched | undefined;
+  let uncounted = 0;
   let last = now();
   for (;;) {
     const claimed = await withFileClaim({
@@ -117,16 +148,26 @@ async function underClaim<T>(
       // Never by its time: a claim is taken over below, by what this run has watched of it.
       interval: Number.POSITIVE_INFINITY,
       decide: given.decide,
-      link,
+      link: claimBy,
     });
     if (claimed.kind === "decided") return claimed.decision;
     await sleep(CLAIM_PAUSE);
     const at = now();
-    const step = at < last || at - last >= CLAIM_STEP_MAX ? 0 : at - last;
+    const counts = at >= last && at - last < CLAIM_STEP_MAX;
+    const step = counts ? at - last : 0;
+    uncounted = counts ? 0 : uncounted + 1;
+    if (uncounted > CLAIM_UNCOUNTED_MAX) {
+      throw Object.assign(
+        new Error(
+          `${claim} stayed held through ${CLAIM_UNCOUNTED_MAX} tries in a row too slow to count, so this run stopped waiting for it.`,
+        ),
+        { code: CLAIM_WAIT_ENDED },
+      );
+    }
     last = at;
     watchedClaim = await watch(claim, watchedClaim, step);
     if (watchedClaim === undefined || watchedClaim.held < CLAIM_HOLDS) continue;
-    if (await takeOver({ claim, taking, identity: watchedClaim.identity, now: at })) {
+    if (await takeOver({ claim, taking, identity: watchedClaim.identity, now: at, link: claimBy })) {
       watchedClaim = undefined;
       watchedTaking = undefined;
       continue;
@@ -176,14 +217,19 @@ export async function claimIdentity(claim: string): Promise<string | undefined> 
  * one command id). Under `taking`, a run reads the claim again and removes it
  * only if it is still the one watched; no claim can be made while that one
  * stands, and no other run removes it without `taking`, so nothing takes its
- * place between the reading and the removal. Answers whether this run held
- * `taking`.
+ * place between the reading and the removal. The holder itself removes its
+ * claim without `taking`, but only while it is still its own, as
+ * `withFileClaim` lets go, so a holder that stalled past the take-over leaves
+ * the next run's claim in place when it finishes (second review); only a
+ * holder that finishes in the instant between its look and its removal could
+ * still take another's. Answers whether this run held `taking`.
  */
 export async function takeOver(given: {
   readonly claim: string;
   readonly taking: string;
   readonly identity: string;
   readonly now: number;
+  readonly link?: (made: string, claim: string) => Promise<void>;
 }): Promise<boolean> {
   const { claim, taking, identity, now } = given;
   const took = await withFileClaim({
@@ -193,7 +239,7 @@ export async function takeOver(given: {
     decide: async () => {
       if ((await claimIdentity(claim)) === identity) await rm(claim, { force: true });
     },
-    link,
+    link: given.link ?? link,
   });
   return took.kind === "decided";
 }
@@ -236,6 +282,10 @@ export async function keptByHarness(
   };
   const withSession = (found: Kept | undefined): Pick<Kept, "session"> =>
     found?.session === undefined ? {} : { session: found.session };
+  // The id this run sent, which `keep` and `forget` change only while the file still holds it: two runs that sent one
+  // id may each come to change it, and the later must not undo what the earlier, or a third run since, kept.
+  let sent: string | undefined;
+  const ownId = (found: Kept | undefined): boolean => found?.commandId === undefined || found.commandId === sent;
   return {
     get own() {
       return own;
@@ -248,6 +298,7 @@ export async function keptByHarness(
           own = await ownOf(found);
           if (found?.commandId !== undefined) {
             const { commandId, position, afterRetired, clearsTold } = found;
+            sent = commandId;
             return {
               commandId,
               earlier: true,
@@ -257,19 +308,32 @@ export async function keptByHarness(
             };
           }
           await write((was) => ({ ...keyOf(given), commandId: made, ...withSession(was) }));
+          sent = made;
           return { commandId: made, earlier: false };
         },
       }),
     keep: async (commandId, kept: KeptBeside) =>
       await underClaim(home, {
         ...given,
-        decide: async () => await write((was) => ({ ...keyOf(given), commandId, ...kept, ...withSession(was) })),
+        decide: async () => {
+          const found = await readKept(home, given);
+          if (!ownId(found) && found?.commandId !== undefined) {
+            sent = found.commandId;
+            return found.commandId;
+          }
+          await write((was) => ({ ...keyOf(given), commandId, ...kept, ...withSession(was) }));
+          sent = commandId;
+          return commandId;
+        },
       }),
     forget: async () =>
       await underClaim(home, {
         ...given,
-        decide: async () =>
-          await write((was) => (was?.session === undefined ? undefined : { ...keyOf(given), session: was.session })),
+        decide: async () => {
+          if (!ownId(await readKept(home, given))) return;
+          await write((was) => (was?.session === undefined ? undefined : { ...keyOf(given), session: was.session }));
+          sent = undefined;
+        },
       }),
     body: (commandId) => standingReportInBody({ commandId, invite: given.invite, harness: given.harness, own }),
   };
@@ -290,7 +354,7 @@ export function keptInCommand(invite: Secret<string>): StandingKeeping {
     },
     keep: async (commandId, beside) => {
       kept = { commandId, earlier: false, ...beside };
-      await Promise.resolve();
+      return await Promise.resolve(commandId);
     },
     forget: async () => {
       kept = undefined;

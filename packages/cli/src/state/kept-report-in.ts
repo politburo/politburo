@@ -89,8 +89,13 @@ export type KeptBeside =
 export interface ReportInKeeping {
   /** The id kept, or `made` kept in its place. */
   readonly commandId: (made: string) => Promise<ReportInCommand>;
-  /** Keeps `commandId` in place of any kept, with what is kept beside it. */
-  readonly keep: (commandId: string, kept: KeptBeside) => Promise<void>;
+  /**
+   * Keeps `commandId` in place of the id this run sent, with what is kept
+   * beside it, and answers the id now kept: `commandId`, or, where runs share
+   * the keeping, the one another run kept in place of this run's, which this
+   * run then sends too, so the two send one id (second review).
+   */
+  readonly keep: (commandId: string, kept: KeptBeside) => Promise<string>;
   /** Forgets the id, which the server refused: the next is a new command. */
   readonly forget: () => Promise<void>;
   /** The report-in's body under `commandId`, the one place its credential is revealed. */
@@ -101,7 +106,10 @@ export interface ReportInKeeping {
 export function keptByCode(home: string, given: ReportInFor): ReportInKeeping {
   return {
     commandId: async (made) => await reportInCommandId(home, { ...given, made }),
-    keep: async (commandId, kept) => await keepReportIn(home, { ...given, commandId, kept }),
+    keep: async (commandId, kept) => {
+      await keepReportIn(home, { ...given, commandId, kept });
+      return commandId;
+    },
     forget: async () => await forgetReportIn(home, given),
     body: (commandId) => ({ commandId, code: given.code.reveal() }),
   };

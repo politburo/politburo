@@ -209,10 +209,12 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
   // prints the session; the commands it then runs need no joined.json, as the variables a standing join needs name
   // the server and the workspace. A run that took the seat from a session at work says so again, since that
   // session's listener may still run for the state, and without the option the print would be refused (issue #516).
+  // With a harness id the run again is the join itself, which takes the seat from that session again (second review).
+  const taking = given.take ? ` --${TAKE}` : "";
   const goOnWith = (position: string): string =>
     keyed === undefined
-      ? `run \`${sessionCommand(io.cli, "join --again", position)}${given.take ? ` --${TAKE}` : ""}\`, which prints the session it joined`
-      : `run \`${io.cli} join --standing\` again: it gives the same session back`;
+      ? `run \`${sessionCommand(io.cli, "join --again", position)}${taking}\`, which prints the session it joined`
+      : `run \`${io.cli} join --standing${taking}\` again: it gives the same session back`;
   const held = await findState({ home, workspace: server.value.workspace, position: undefined });
   const redeemed = await redeem(io, {
     server: server.value,
@@ -223,7 +225,7 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
     // bound to no one.
     again: "join",
     rerun: {
-      words: `run \`${io.cli} join --standing\` again`,
+      words: `run \`${io.cli} join --standing${taking}\` again`,
       session: keyed === undefined ? "not_promised" : "given_back",
     },
     take: given.take,
@@ -391,7 +393,7 @@ const EARLIER: Readonly<Record<"invite" | "standing", string>> = {
   // replayed. The server scopes the stored id by the invite, which the CLI
   // never reads, so it cannot tell a replay from a join by another invite.
   standing: [
-    "Politburo: this conversation's earlier join --standing from this home lost its answer, so join sent it again under the same command id.",
+    "Politburo: this conversation's earlier join --standing from this home kept its command id, so join sent it again under that id: that run lost its answer, got it, or is still going.",
     "With the same standing invite that gives back the session it took then; if the environment now gives another invite, the server took this as a new join.",
   ].join("\n"),
 };

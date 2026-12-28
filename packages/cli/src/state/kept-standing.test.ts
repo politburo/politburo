@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { serverFrom } from "../configuration/configuration.ts";
 import { harnessFrom } from "../standing/standing.ts";
 import {
+  CLAIM_STEP_MAX,
+  CLAIM_UNCOUNTED_MAX,
   type Claiming,
   claimIdentity,
   keepStandingSession,
@@ -52,9 +54,21 @@ describe("a standing join's file", () => {
   it.each([
     {
       change: "keep",
-      run: async (claiming: Claiming) => await (await keeping(claiming)).keep("cli-2", { position: "p-1" }),
+      // It takes the id first, under the same claim, as a run does, since it keeps one only in place of its own.
+      run: async (claiming: Claiming) => {
+        const kept = await keeping(claiming);
+        await kept.commandId("cli-9");
+        return await kept.keep("cli-2", { position: "p-1" });
+      },
     },
-    { change: "forget", run: async (claiming: Claiming) => await (await keeping(claiming)).forget() },
+    {
+      change: "forget",
+      run: async (claiming: Claiming) => {
+        const kept = await keeping(claiming);
+        await kept.commandId("cli-9");
+        await kept.forget();
+      },
+    },
     {
       change: "keepStandingSession",
       run: async (claiming: Claiming) =>
@@ -93,5 +107,177 @@ describe("a standing join's file", () => {
 
     expect(await takeOver({ claim, taking: `${claim}.taking`, identity: watched, now: 10_000 })).toBe(true);
     expect(readFileSync(claim, "utf8")).toBe("10000\n");
+  });
+
+  it("leaves alone an id another run kept since, when a run forgets the one it sent (second review)", async () => {
+    const a = await keeping(free);
+    const b = await keeping(free);
+    await a.commandId("cli-x");
+    await b.commandId("cli-other");
+    await a.forget();
+    await (await keeping(free)).commandId("cli-y");
+
+    await b.forget();
+
+    const file = standingFile(home, standingFor());
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ join: { commandId: "cli-y" } });
+  });
+
+  it("leaves alone an id another run kept since, when a run keeps one in place of the one it sent (second review)", async () => {
+    const a = await keeping(free);
+    const b = await keeping(free);
+    await a.commandId("cli-x");
+    await b.commandId("cli-other");
+    await a.keep("cli-y", { afterRetired: true });
+
+    const kept = await b.keep("cli-z", { afterRetired: true });
+
+    expect(kept).toBe("cli-y");
+    const file = standingFile(home, standingFor());
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ join: { commandId: "cli-y" } });
+  });
+
+  it("keeps the id a run keeps in place of the one it sent, and one where none is kept (second review)", async () => {
+    const a = await keeping(free);
+    await a.commandId("cli-x");
+    await a.keep("cli-y", { afterRetired: true });
+    const file = standingFile(home, standingFor());
+    const kept = () => JSON.parse(readFileSync(file, "utf8"));
+    expect(kept()).toMatchObject({ join: { commandId: "cli-y" } });
+
+    await a.forget();
+    await a.keep("cli-z", { afterRetired: true });
+
+    expect(kept()).toMatchObject({ join: { commandId: "cli-z" } });
+  });
+
+  it("forgets the id a run sent (second review)", async () => {
+    const a = await keeping(free);
+    await a.commandId("cli-x");
+
+    await a.forget();
+
+    expect(existsSync(standingFile(home, standingFor()))).toBe(false);
+  });
+
+  it("leaves the claim of the run that took it over in place when a holder stalled past the take-over finishes (second review)", async () => {
+    // A session kept, so each run's claim asks `opens`, which is how the test stalls the first holder inside it.
+    await keepStandingSession(home, { ...standingFor(), session: { position: "p-1", generation: 1 }, claiming: free });
+    const claim = `${standingFile(home, standingFor())}.claim`;
+    let release = () => {};
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let asked = 0;
+    const first = keptByHarness(home, {
+      ...standingFor(),
+      invite: new Secret("an invite"),
+      // Asked once on making the keeping and once under the claim, where it stalls.
+      opens: async () => {
+        asked += 1;
+        if (asked === 2) await stalled;
+        return true;
+      },
+      claiming: free,
+    });
+    const holding = (await first).commandId("cli-1");
+    while (asked < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+    let now = 10_000;
+    let heldAfter: boolean | undefined;
+    let askedSecond = 0;
+    const second = await keptByHarness(home, {
+      ...standingFor(),
+      invite: new Secret("an invite"),
+      opens: async () => {
+        askedSecond += 1;
+        if (askedSecond === 2) {
+          // The second run holds the claim it took over: the stalled holder now finishes and lets go.
+          release();
+          await holding;
+          heldAfter = existsSync(claim);
+        }
+        return true;
+      },
+      claiming: {
+        now: () => now,
+        sleep: () => {
+          now += 1_000;
+          return Promise.resolve();
+        },
+      },
+    });
+
+    await second.commandId("cli-2");
+
+    expect(heldAfter).toBe(true);
+  });
+
+  it("ends a wait whose every step is too long to count, at the bound and not before (second review)", async () => {
+    await (await keeping(free)).commandId("cli-1");
+    const claim = `${standingFile(home, standingFor())}.claim`;
+    const waited = async (releasedAt: number) => {
+      writeFileSync(claim, "10000\n");
+      let now = 10_000;
+      let paused = 0;
+      return await (
+        await keeping({
+          now: () => now,
+          sleep: () => {
+            paused += 1;
+            now += CLAIM_STEP_MAX;
+            if (paused === releasedAt) rmSync(claim);
+            return Promise.resolve();
+          },
+        })
+      ).forget();
+    };
+
+    await expect(waited(CLAIM_UNCOUNTED_MAX)).resolves.toBeUndefined();
+    await expect(waited(CLAIM_UNCOUNTED_MAX + 1)).rejects.toThrow(claim);
+  });
+
+  it("counts only the slow tries in a row toward that bound, so one ordinary step starts it again (second review)", async () => {
+    await (await keeping(free)).commandId("cli-1");
+    const claim = `${standingFile(home, standingFor())}.claim`;
+    writeFileSync(claim, "10000\n");
+    let now = 10_000;
+    let paused = 0;
+    const kept = await keeping({
+      now: () => now,
+      sleep: () => {
+        paused += 1;
+        // Every tenth try is an ordinary step; the rest are too slow to count, more than the bound in all.
+        now += paused % 10 === 0 ? 1 : CLAIM_STEP_MAX;
+        if (paused === CLAIM_UNCOUNTED_MAX + 10) rmSync(claim);
+        return Promise.resolve();
+      },
+    });
+
+    await kept.commandId("cli-9");
+
+    expect(paused).toBe(CLAIM_UNCOUNTED_MAX + 10);
+  });
+
+  it("claims the file by an exclusive create where the file system makes no hard links (second review)", async () => {
+    await (await keeping(free)).commandId("cli-1");
+    const file = standingFile(home, standingFor());
+    writeFileSync(`${file}.claim`, "10000\n");
+    const noLinks = () => Promise.reject(Object.assign(new Error("no links"), { code: "EPERM", syscall: "link" }));
+    let paused = 0;
+    const kept = await keeping({
+      now: () => 10_000,
+      sleep: () => {
+        paused += 1;
+        if (paused === 3) rmSync(`${file}.claim`);
+        return Promise.resolve();
+      },
+      link: noLinks,
+    });
+
+    await kept.commandId("cli-9");
+    await kept.forget();
+
+    expect(paused).toBe(3);
+    expect(existsSync(file)).toBe(false);
   });
 });

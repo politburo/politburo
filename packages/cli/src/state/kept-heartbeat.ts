@@ -144,7 +144,9 @@ export async function keepHeartbeatWindow(given: {
  * removed by its holder, and nothing is removed, since the name may already
  * be a new hook's claim. A claim that is not a plain file, which no hook
  * makes, is broken too. A claim is removed by name, so two hooks that break
- * one left behind may, rarely, both decide, which costs a heartbeat more.
+ * one left behind may, rarely, both decide, which costs a heartbeat more. Its
+ * holder lets go of it only while it is still its own, so a holder that stalled
+ * past a break leaves the claim made in its place.
  * Where the file system makes no links, `decide` runs with no claim: two
  * hooks at once may then both start a heartbeat, which costs one more, where
  * refusing would send none.
@@ -200,10 +202,23 @@ export async function withFileClaim<T>(given: {
   } finally {
     await rm(made, { force: true });
   }
+  const mine = await fileIdentity(claim);
   try {
     return { kind: "decided", decision: await decide() };
   } finally {
-    await rm(claim, { force: true });
+    // Let go only while the claim is still this one: another may have broken it as left, and made its own in its place.
+    if (mine !== undefined && (await fileIdentity(claim)) === mine) await rm(claim, { force: true });
+  }
+}
+
+/** The file at `path` as told from one made in its place: its device, its inode and when it was written. */
+async function fileIdentity(path: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}`;
+  } catch (error) {
+    if (isCode(error, "ENOENT")) return undefined;
+    throw error;
   }
 }
 

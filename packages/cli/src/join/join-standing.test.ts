@@ -557,6 +557,34 @@ describe("join --standing", () => {
     expect(again.stdout).toContain(position);
   });
 
+  it("keeps the take option in the line a harness id's join prints after a failed joined.json write (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    mkdirSync(join(joinedFile(home), "in-the-way"), { recursive: true });
+
+    const failed = await cli(["join", "--standing", "--take-from-session-at-work"], settings);
+    const command = /run `(politburo [^`]+)`/u.exec(failed.stderr)?.[1];
+    if (command === undefined) throw new Error(`No command in: ${failed.stderr}`);
+    const [name] = readdirSync(join(home, "sessions", "acme")).filter((file) => /^[^.]+\.json$/u.test(file));
+    if (name === undefined) throw new Error("The join kept a state");
+    const kept: unknown = JSON.parse(readFileSync(join(home, "sessions", "acme", name), "utf8"));
+    if (typeof kept !== "object" || kept === null || !("generation" in kept) || !("server" in kept)) {
+      throw new Error("A state names its server and generation");
+    }
+    const position = name.slice(0, -".json".length);
+    // The listener of the session the run took the seat from, which has not yet heard that it was taken.
+    writeFileSync(
+      join(home, "sessions", "acme", `${position}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+    rmSync(joinedFile(home), { recursive: true });
+    const again = await cli(command.split(" ").slice(1), settings);
+
+    expect(failed.exit).toBe(EXIT.fault);
+    expect(command).toBe("politburo join --standing --take-from-session-at-work");
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(again.stdout).toContain(position);
+  });
+
   it("tells a conversation whose listener runs that it is joined, and to carry on, when it joins again", async () => {
     const invite = await realInvite(1);
     const settings = { POLITBURO_STANDING_INVITE: invite };

@@ -505,16 +505,18 @@ export async function redeem(
   if (result.kind === "stop" && result.code === POSITION_RETIRED) {
     const retired = command.position;
     if (retired !== undefined) await tellRetired(io, { home, server, position: retired, json });
-    const made = io.newCommandId();
+    // Another run that replayed the same retired session may have kept its new id first: this run then sends that one.
+    let made = io.newCommandId();
     const changed = await changingReportIn(io, {
       home,
       json,
       sameAgain,
-      change: async () =>
-        await reportIn.keep(
+      change: async () => {
+        made = await reportIn.keep(
           made,
           retired === undefined ? { afterRetired: true } : { afterRetired: true, position: retired },
-        ),
+        );
+      },
     });
     if (changed !== undefined) return changed;
     // The retired position stays beside the new id, so a run whose answer is lost leaves the next its state to clear.

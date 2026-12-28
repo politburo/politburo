@@ -159,7 +159,8 @@ describe("a standing join kept in the home", () => {
     await Promise.all([one.commandId("command-1"), two.commandId("command-2")]);
     await Promise.all([
       keepStandingSession(home, { ...first, session: { position: "p-1", generation: 1 } }),
-      (await keptByHarness(home, { ...second, invite, opens })).keep("command-2", { position: "p-2" }),
+      // A run keeps with the keeping it took its id from, since it keeps one only in place of its own.
+      two.keep("command-2", { position: "p-2" }),
     ]);
 
     expect([
@@ -173,11 +174,13 @@ describe("a standing join kept in the home", () => {
 
   it("forgets the command id after a refusal, keeping the session beside it, so the next join is a new command", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
-    await (await keptByHarness(home, { ...first, invite, opens })).commandId("command-1");
+    // One run's keeping throughout, as a run takes its id, keeps it and forgets it.
+    const run = await keptByHarness(home, { ...first, invite, opens });
+    await run.commandId("command-1");
     await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
-    await (await keptByHarness(home, { ...first, invite, opens })).keep("command-1", { position: "p-1" });
+    await run.keep("command-1", { position: "p-1" });
 
-    await (await keptByHarness(home, { ...first, invite, opens })).forget();
+    await run.forget();
     const next = await keptByHarness(home, { ...first, invite, opens });
 
     expect([await next.commandId("command-3"), next.body("command-3")]).toEqual([
