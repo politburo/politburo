@@ -115,7 +115,7 @@ export POLITBURO_TOPOLOGY=my-team
 read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
 ```
 
-npm says what it added, and `politburo --version` then prints `politburo 0.20.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.20.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `POLITBURO_URL` is the address step 1's deploy printed. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
+npm says what it added, and `politburo --version` then prints `politburo 0.20.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.20.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `POLITBURO_URL` is the address step 1's deploy printed. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The commands for a person](cli.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
 
 **What goes wrong.** These variables are for your own shell. Leave them out of the environment your sessions start in. The owner token above all: a session whose environment holds it can act as you, and the allow rules of step 4 let its commands run without anyone asking. A session needs none of them, since it joins from its invite, and a `POLITBURO_URL` that names another server makes `join` refuse.
 
@@ -364,7 +364,7 @@ A position is listed once its mail has waited about 16 minutes and no listener h
 
 ## Where to read more
 
-- [The README](../README.md): every person's and session's command, and joining from any repository.
+- [The command line](cli.md): every person's and session's command, and joining from any repository.
 - [The host package's readme](../packages/host-cloudflare/tools/build/package-readme.md): the deploy command, each of its options, and upgrading.
 - [The host's README](../packages/host-cloudflare/README.md): deploying from a checkout, the secrets, the smoke run and the daily limits.
 - [The session kit](session-kit.md): what the hooks do at each moment, and what a cloud session's environment needs.
