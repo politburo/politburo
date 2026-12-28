@@ -181,7 +181,7 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
           });
   } catch (error) {
     io.stderr(
-      `politburo: what this home keeps of its standing joins could not be read in ${home} (${errorCode(error)}), so nothing was sent. Make the folder readable and run join --standing again.\n`,
+      `politburo: what this home keeps of its standing joins could not be read in ${home} (${errorCode(error)}), so nothing was sent. Make the folder readable and run \`${io.cli} join --standing\` again.\n`,
     );
     return EXIT.fault;
   }
@@ -196,7 +196,10 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
     // (#490), so the answer's is taken, as refusing it would leave the seat
     // bound to no one.
     again: "join",
-    rerun: { words: "run join --standing again", session: keyed === undefined ? "not_promised" : "given_back" },
+    rerun: {
+      words: `run \`${io.cli} join --standing\` again`,
+      session: keyed === undefined ? "not_promised" : "given_back",
+    },
     take: given.take,
     sentences: STANDING_SENTENCES,
     own: {
@@ -224,7 +227,7 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
         return true;
       } catch (error) {
         io.stderr(
-          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and run join --standing again${sameBack}.\n`,
+          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and run \`${io.cli} join --standing\` again${sameBack}.\n`,
         );
         return false;
       }
@@ -298,7 +301,7 @@ async function printJoined(
     text: output,
     json: false,
     taken: {
-      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} ${JOIN_AGAIN[by]} to print what it says${rerun === "given_back" ? ", which gives this session back with a new binding claim" : ""}.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: ${joinAgain(io.cli, { by, rerun, position: state.position })}.`,
       fields: { position: state.position },
     },
   });
@@ -365,11 +368,25 @@ const EARLIER: Readonly<Record<"invite" | "standing", string>> = {
   ].join("\n"),
 };
 
-// How a session runs its join again, which gives the same session back.
-const JOIN_AGAIN: Readonly<Record<"invite" | "standing", string>> = {
-  invite: "join again with the same invite",
-  standing: "join --standing again",
-};
+/**
+ * How a session whose answer was lost goes on: a join by the same invite gives the session back with a new binding
+ * claim, and so does a standing join under a harness id. A standing join without one keeps no command id, so running
+ * it again would be a new join that may take a second seat: such a session prints its kept state instead.
+ */
+function joinAgain(
+  cli: string,
+  given: {
+    readonly by: "invite" | "standing";
+    readonly rerun: "given_back" | "not_promised";
+    readonly position: string;
+  },
+): string {
+  if (given.by === "invite")
+    return `run ${cli} join again with the same invite to print what it says, which gives this session back with a new binding claim`;
+  if (given.rerun === "given_back")
+    return `run \`${cli} join --standing\` again to print what it says, which gives this session back with a new binding claim`;
+  return `run \`${sessionCommand(cli, "join --again", given.position)}\` to print what it says`;
+}
 
 function named(io: PrintingIo): boolean {
   const position = io.env[ENV.position];

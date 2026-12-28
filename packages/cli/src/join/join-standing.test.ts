@@ -140,7 +140,11 @@ const refusing = (code: string, fields: Readonly<Record<string, unknown>> = {}) 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
 /** Runs the CLI in-process with a standing invite's settings, and those the test gives over them. */
-async function cli(argv: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<Ran> {
+async function cli(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+  given: { readonly outputClosed?: true } = {},
+): Promise<Ran> {
   let stdout = "";
   let stderr = "";
   const io: Io = {
@@ -163,6 +167,7 @@ async function cli(argv: readonly string[], env: Readonly<Record<string, string>
       stderr += text;
     },
     print: (text) => {
+      if (given.outputClosed === true) return Promise.resolve({ unwritten: "EPIPE" });
       io.stdout(text);
       return Promise.resolve("written");
     },
@@ -381,6 +386,30 @@ describe("join --standing", () => {
     expect(bodyOf(reportIns().slice(-1)[0]).harness).toBeUndefined();
     expect(existsSync(standingFolder(home))).toBe(false);
   });
+
+  it.each([
+    {
+      harness: "conversation-1",
+      printed: /run `(politburo join --standing)` again to print what it says, which gives this session back/u,
+    },
+    { harness: "", printed: /run `(politburo join --again --position [^`]+)` to print what it says\./u },
+  ])(
+    "prints, when its answer is lost, a command that runs as written and prints the session (harness id $harness)",
+    async ({ harness, printed }) => {
+      const settings = { POLITBURO_STANDING_INVITE: await realInvite(2), CLAUDE_CODE_SESSION_ID: harness };
+      const lost = await cli(["join", "--standing"], settings, { outputClosed: true });
+      const command = printed.exec(lost.stderr)?.[1];
+      if (command === undefined) throw new Error(`No command in: ${lost.stderr}`);
+      const joined = /payments\/worker-\d/u.exec(lost.stderr)?.[0];
+
+      const again = await cli(command.split(" ").slice(1), settings);
+
+      expect(lost.exit).toBe(EXIT.fault);
+      expect(again.exit, again.stderr).toBe(EXIT.ok);
+      expect(joinedAs(again)).toBe(joined);
+      expect(joined).toBeDefined();
+    },
+  );
 
   it("names every setting it lacks and calls nothing, taking any text at all but an empty one as the invite", async () => {
     const ran = await cli(["join", "--standing"], {

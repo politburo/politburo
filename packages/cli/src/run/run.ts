@@ -76,15 +76,18 @@ const SESSION_SECTIONS: readonly Section[] = [
                                  resumed.
               --standing         Report in with the standing invite in
                                  POLITBURO_STANDING_INVITE, sent as it is
-                                 set, at the server, workspace and
-                                 topology that POLITBURO_URL,
-                                 POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY
-                                 name, all four required. The harness's
-                                 conversation id, where it sets one, keys
-                                 what this home keeps, so the next join
-                                 in the same conversation goes on with
-                                 the same session. Takes no invite,
-                                 --again or --position.
+                                 set, at the server and workspace that
+                                 POLITBURO_URL and POLITBURO_WORKSPACE
+                                 name, with POLITBURO_TOPOLOGY set too, all
+                                 four required. The session joins the
+                                 invite's own topology, as the server
+                                 answers, and says so where
+                                 POLITBURO_TOPOLOGY names another. The
+                                 harness's conversation id, where it sets
+                                 one, keys what this home keeps, so the
+                                 next join in the same conversation goes
+                                 on with the same session. Takes no
+                                 invite, --again or --position.
 `,
   },
   {
