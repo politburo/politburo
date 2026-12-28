@@ -83,7 +83,9 @@ Node 22's `fetch` ignores the proxy named by `HTTPS_PROXY`. From a cloud session
 
 The smoke run is tested without an account: its steps in the Workers runtime through the Worker's own `fetch`, where every step passes, and the script itself with Node against Wrangler's local dev server. The local server cannot pass on a client's disconnect to the Worker, so there the run stops at the step that checks it; only a deployed Worker shows that step passing.
 
-### 5. Run the release suite against it
+### 5. On a deployment kept for tests, run the release suite
+
+Run the suite only against a deployment with no chat webhook set, and never against production.
 
 ```sh
 POLITBURO_BASE_URL=https://politburo.example.org \
@@ -91,7 +93,7 @@ POLITBURO_OWNER_TOKEN="$(cat ~/politburo-deploy/owner-token)" \
 pnpm --dir packages/host-cloudflare run suite
 ```
 
-The release suite ([#496](https://github.com/politburo/politburo/issues/496)) checks what a team relies on, each check in a new workspace of its own named for the run, `suite-<run>-<check>`, so it can run again on the same server and no check reads another's mail. It prints each check's steps, then a summary of pass or fail for each, with no token, code or base URL, and exits 1 when any check failed and 2, before any request, when a setting is missing or malformed. Run the suite only against a deployment with no chat webhook set, and never against production. Give it a deployment kept for such runs, such as a staging one: the workspaces keep the run's data, and it closes one of its own and opens it again. A run takes up to about two minutes, as the minute's limit waits. The checks, and what each guards:
+The release suite ([#496](https://github.com/politburo/politburo/issues/496)) checks what a team relies on, each check in a new workspace of its own named for the run, `suite-<run>-<check>`, so it can run again on the same server and no check reads another's mail. It prints each check's steps, then a summary of pass or fail for each, with no token, code or base URL, and exits 1 when any check failed and 2, before any request, when a setting is missing or malformed. Give it a deployment kept for such runs, such as a staging one: the workspaces keep the run's data, and it closes one of its own and opens it again. A run takes up to about two minutes, as the minute's limit waits. The checks, and what each guards:
 
 - **The smoke run, whole,** as step 4 runs it: the minimum version end to end.
 - **A session joins, listens, reads, acks and sends:** two sessions report in, the worker's waiting receive is answered by the lead's send, the worker reads the message and acks its receipt and that it is done with it, the lead's `list_sent` says so, and the worker's message to the lead arrives.

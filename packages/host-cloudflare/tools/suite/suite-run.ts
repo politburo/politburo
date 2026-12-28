@@ -211,7 +211,7 @@ export async function runSuite(settings: SuiteSettings): Promise<SuiteOutcome> {
   print(failed === 0 ? `All ${ran.length} checks passed.` : `${failed} of ${ran.length} checks failed.`);
   print("");
   print(
-    `Each check's workspace, named suite-${run}-<check>, now holds this run's test data on this deployment, in a topology named team-${run}.`,
+    `Each check's workspace, named suite-${run}-<check>, now holds this run's test data on this deployment, in a topology named team-${run}, or for the smoke run the one its own record names.`,
   );
   // After the record's last line, as the smoke run does, so the record can be selected without it.
   for (const line of told) settings.tellOwner(line);
@@ -708,10 +708,15 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
       const error = fieldOf(answer.body, "error");
       const at = fieldOf(error, "nextAt");
       // Judged first, by the server's own minute, so a burst that crossed one, which any limit passes, is not read as a broken limit.
-      const answeredIn =
-        answer.status === 429 && typeof at === "number"
-          ? Math.floor(at / MINUTE_MS) - 1
-          : Math.floor(serverTime(answer, serverNow) / MINUTE_MS);
+      // Only this limit's refusal names the minute by its end; any other answer is dated by its Date header, so a wrong limit is named below.
+      const atThisLimit =
+        answer.status === 429 &&
+        errorCode(answer.body) === "send_limit_reached" &&
+        fieldOf(error, "limit") === "sender_per_minute" &&
+        typeof at === "number";
+      const answeredIn = atThisLimit
+        ? Math.floor(at / MINUTE_MS) - 1
+        : Math.floor(serverTime(answer, serverNow) / MINUTE_MS);
       check(
         answeredIn === minute,
         "the burst ran into the server's next clock minute, so it shows nothing of the limit: run the suite again",
@@ -741,7 +746,8 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
           key: "after",
         });
         if (answer.status === 200) {
-          resultOf(answer, sentAnswer);
+          const result = resultOf(answer, sentAnswer);
+          check(result.deliveries.length === 1, `expected one delivery, got ${result.deliveries.length}`);
           return;
         }
         const refusedFor = fieldOf(fieldOf(answer.body, "error"), "nextAt");

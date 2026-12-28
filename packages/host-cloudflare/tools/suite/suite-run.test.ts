@@ -88,11 +88,11 @@ describe("the release suite", () => {
     expect(out).toContain(`All ${CHECKS.length} checks passed.`);
     expect(out.match(/^\| [^|]+ \| pass \| \d+ s \|$/gm)?.length).toBe(CHECKS.length);
     expect(out).not.toContain(ORIGIN);
-    // The search finds what it looks for: every check's codes, and from each report-in a session token and a mailbox token.
+    // The search finds what it looks for: from each team check's two report-ins, a code, a session token and a mailbox token.
     const credentials = credentialsIn(answers.filter((text) => text.startsWith("{"))).filter(
       (value) => value.length >= 32,
     );
-    expect(credentials.length).toBeGreaterThanOrEqual(3 * (CHECKS.length - 1));
+    expect(credentials.length).toBeGreaterThanOrEqual(3 * 2 * (CHECKS.length - 1));
     for (const secret of [OWNER_TOKEN, ...credentials]) {
       for (const part of slices(secret)) {
         expect(out).not.toContain(part);
@@ -239,6 +239,61 @@ describe("the release suite", () => {
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("the burst ran into the server's next clock minute");
   }, 90_000);
+
+  it("says a burst whose last send was stored in the server's next minute shows nothing, and does not blame the limit", async () => {
+    let stored = "";
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      // The commoner crossing: the minute turned before the 31st send, so it is stored, dated a minute on.
+      broken: async (operation, _request, answer) => {
+        if (operation !== "send") return answer;
+        if (answer.status === 200) {
+          stored = await answer.clone().text();
+          return answer;
+        }
+        const headers = new Headers(answer.headers);
+        headers.set("date", new Date(Date.now() + 60_000).toUTCString());
+        return new Response(stored, { status: 200, headers });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("the burst ran into the server's next clock minute");
+  }, 90_000);
+
+  it("fails the limit check as a broken limit when the refusal names another limit, with its own time", async () => {
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      broken: async (operation, _request, answer) =>
+        operation === "send" && answer.status === 429
+          ? rewritten(answer, (body) => {
+              const error = objectAt(body, "error");
+              if (typeof error.nextAt !== "number") throw new Error("The refusal names no time");
+              error.limit = "pair_per_hour";
+              error.nextAt += 3_600_000;
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("expected the limit sender_per_minute, got pair_per_hour");
+  }, 90_000);
+
+  it("fails the limit check when the send after the limit is answered with no delivery", async () => {
+    let refused = false;
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      broken: async (operation, _request, answer) => {
+        if (operation !== "send") return answer;
+        if (answer.status === 429) refused = true;
+        else if (refused && answer.status === 200)
+          return rewritten(answer, (body) => {
+            objectAt(body, "result").deliveries = [];
+          });
+        return answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("expected one delivery, got 0");
+  }, 150_000);
 
   it("fails the limit check when the refusal names a time other than the next minute's start", async () => {
     const { outcome, out } = await suite({
