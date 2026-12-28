@@ -551,6 +551,44 @@ describe("a person token through the Worker", () => {
     ).toEqual({ kind: "claimed" });
   });
 
+  it("keeps a person's claim where a call throws after their topology landed, so the name still counts (#470 part 5)", async () => {
+    const workspace = "people-claim-landed-then-throws";
+    const person = await directory().addPerson({ name: "Pia", workspaces: 1 });
+    const failing = () =>
+      Promise.reject(
+        Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true }),
+      );
+    await giveDirectory(workspace, (id) => directory().person(id), { noteOpened: failing });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // The notice of the opened mark it cannot write stands for any throw
+    // once the topology is applied: none of this object's own steps there
+    // throws, so the logger is made to.
+    vi.spyOn(console, "info").mockImplementation((line: unknown) => {
+      if (typeof line === "string" && line.includes("could not mark this workspace opened")) {
+        throw new Error("the log line could not be written");
+      }
+    });
+
+    const thrown = await answer(`/w/${workspace}/v1/apply_topology`, `Person ${await tokenFor(person.id, 1)}`, {
+      commandId: "pia-apply",
+      topology: "pia",
+      baseVersion: 0,
+      document: { ...TEAM, topology: "pia" },
+    });
+
+    expect(thrown.status).toBe(500);
+    // Kept, the claim still holds the one place they are allowed.
+    expect(
+      await directory().claimWorkspace({
+        name: "people-claim-landed-elsewhere",
+        person: person.id,
+        claimId: "elsewhere",
+        topology: "none",
+        now: Date.now(),
+      }),
+    ).toEqual({ kind: "refused", code: "allowance_reached" });
+  });
+
   it("answers a person's apply where nothing is applied 503 host_unavailable while the directory cannot answer, writing nothing (#470 part 5)", async () => {
     const workspace = "people-claim-down";
     const person = await directory().addPerson({ name: "Dot", workspaces: 1 });

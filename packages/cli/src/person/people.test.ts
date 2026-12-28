@@ -254,7 +254,7 @@ describe("person add", () => {
         "  POLITBURO_WORKSPACE=acme",
         "  POLITBURO_OWNER_TOKEN=<the token above>",
         "",
-        "Until an owner of a topology binds a role to their id, they can do nothing in a workspace another made, and every call of theirs there is answered as if the workspace were not there; where they are allowed workspaces of their own, they may still make one, by applying a topology in a name no one has opened. A role is bound so:",
+        "Until an owner of a topology binds a role to their id, they can do nothing in a workspace another made, and every call of theirs there but an apply is answered as if the workspace were not there; where they are allowed workspaces of their own, they may still make one, by applying a topology in a name no one has opened. A role is bound so:",
         `  politburo bind-role --workspace acme --person ${made?.person} --topology <topology>`,
         "",
         "Politburo's page for a guest, docs/guest.md in its repository, says what you can see of their work. Pass it on with the token.",

@@ -178,20 +178,24 @@ export class WorkspaceObject extends DurableObject {
       }
       return response;
     } catch (error) {
+      // Logged before storage is read, so a read that fails too leaves this
+      // error, the cause, in the log.
+      const unavailable = error instanceof DirectoryUnavailable;
+      if (unavailable) {
+        logNotice({
+          where: "the workspace object",
+          what: "the deployment's directory could not answer a person's request",
+          error,
+          ending: "points_to_readme",
+        });
+      } else {
+        logFault("the workspace object", error);
+      }
+      // A claim whose topology landed stays: the name is the person's now.
       if (claimed !== undefined && !(await topologyApplied(this.storage))) {
         await this.#releaseClaim(claimed.workspace, claimed.claimId);
       }
-      if (!(error instanceof DirectoryUnavailable)) {
-        logFault("the workspace object", error);
-        return faultResponse();
-      }
-      logNotice({
-        where: "the workspace object",
-        what: "the deployment's directory could not answer a person's request",
-        error,
-        ending: "points_to_readme",
-      });
-      return unavailableResponse();
+      return unavailable ? unavailableResponse() : faultResponse();
     }
   }
 

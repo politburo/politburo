@@ -149,8 +149,9 @@ const NOBODY: Caller = { kind: "none" };
  * its note, told through `noteMissed`: the most it can bind is the
  * deployment's owner, by a topology's first apply where the directory
  * answered the standing a moment before, and the owner is no person a
- * removal looks for. A person's first apply binds the person, so a person's
- * call waits for its note.
+ * removal looks for. A person's first apply binds the person, so it waits
+ * for the claim of its name, which the workspace object takes before
+ * identity, and a person's other calls wait for their note (#470 part 5).
  */
 export class DeploymentIdentity implements Identity {
   readonly #owner: OwnerIdentity;
