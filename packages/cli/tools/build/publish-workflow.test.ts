@@ -837,11 +837,13 @@ describe("running the published version", () => {
       };
     }
 
+    // The step waits in whole seconds of bash's own clock, which no test can fake, so the runs below, each with its own
+    // fake npx and folder, wait side by side.
     const ran: Answer = { out: "0.9.0\n", code: 0 };
     const notAnswering =
       /^@politburo\/cli@0\.9\.0 could not be fetched, as the registry did not answer, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
 
-    it("fails, saying the release is unchecked, when the version never appears within the wait, trying until then", async () => {
+    it.concurrent("fails, saying the release is unchecked, when the version never appears within the wait, trying until then", async () => {
       const missing: Answer = { out: "npm error 404  '@politburo/cli@0.9.0' is not in this registry.\n", code: 1 };
       const ended = await runFake({ answers: [missing], wait: 8 });
 
@@ -873,7 +875,7 @@ describe("running the published version", () => {
       "ERESPONSETIMEOUT",
       "ETRANSFERTIMEOUT",
     ])
-      it(`waits out a registry that does not answer, as npm's ${code} says`, async () => {
+      it.concurrent(`waits out a registry that does not answer, as npm's ${code} says`, async () => {
         const ended = await runFake({
           answers: [{ out: `npm error code ${code}\nnpm error request failed\n`, code: 1 }, ran],
           wait: 30,
@@ -889,7 +891,7 @@ describe("running the published version", () => {
     const pastBound =
       /^@politburo\/cli@0\.9\.0 did not finish within 1 seconds, as the registry did not answer or the command itself hung, \d+ seconds after this step started; trying again in 1 seconds\.$/m;
 
-    it("waits out a try that runs past its bound, as a registry that does not answer may", async () => {
+    it.concurrent("waits out a try that runs past its bound, as a registry that does not answer may", async () => {
       const ended = await runFake({ answers: [{ out: "", code: 0, sleep: 5 }, ran], wait: 30, trySeconds: 1 });
 
       expect(ended.status).toBe(0);
@@ -897,7 +899,7 @@ describe("running the published version", () => {
       expect(ended.stdout).toMatch(/^@politburo\/cli@0\.9\.0 ran from the registry, /m);
     }, 60_000);
 
-    it("kills a try that ignores the bound's SIGTERM, as npm does partway through a download, and tries again", async () => {
+    it.concurrent("kills a try that ignores the bound's SIGTERM, as npm does partway through a download, and tries again", async () => {
       const ended = await runFake({
         answers: [{ out: "", code: 0, sleep: 20, ignoresTerm: true }, ran],
         wait: 30,
@@ -912,7 +914,7 @@ describe("running the published version", () => {
       expect(ended.seconds).toBeLessThan(10);
     }, 60_000);
 
-    it("fails, saying the release may be broken, when every try runs past its bound until the wait ends", async () => {
+    it.concurrent("fails, saying the release may be broken, when every try runs past its bound until the wait ends", async () => {
       const ended = await runFake({ answers: [{ out: "", code: 0, sleep: 5 }], wait: 3, trySeconds: 1 });
 
       expect(ended.status).toBe(1);
@@ -921,7 +923,7 @@ describe("running the published version", () => {
       expect(ended.stdout).not.toMatch(unchecked);
     }, 60_000);
 
-    it("still says the release may be broken when a try ran past its bound and a later one met another wait", async () => {
+    it.concurrent("still says the release may be broken when a try ran past its bound and a later one met another wait", async () => {
       const past: Answer = { out: "", code: 0, sleep: 5 };
       const notAnswered: Answer = { out: "npm error code E503\nnpm error request failed\n", code: 1 };
       const ended = await runFake({ answers: [past, past, notAnswered], wait: 12, trySeconds: 1 });
@@ -932,7 +934,7 @@ describe("running the published version", () => {
       expect(ended.stdout).not.toMatch(unchecked);
     }, 60_000);
 
-    it("clears what a killed try left in npx's cache, so the next try installs again", async () => {
+    it.concurrent("clears what a killed try left in npx's cache, so the next try installs again", async () => {
       const ended = await runFake({
         answers: [{ out: "", code: 0, sleep: 20, ignoresTerm: true, leavesPartialInstall: true }, ran],
         wait: 30,
@@ -947,7 +949,7 @@ describe("running the published version", () => {
       expect(existsSync(join(decoyCache, "_npx", "kept"))).toBe(true);
     }, 60_000);
 
-    it("says a failed clean-up of npx's cache and goes on waiting", async () => {
+    it.concurrent("says a failed clean-up of npx's cache and goes on waiting", async () => {
       const ended = await runFake({
         answers: [{ out: "", code: 0, sleep: 5 }, ran],
         wait: 30,
@@ -972,7 +974,7 @@ describe("running the published version", () => {
       ["a cache path with a parent segment", "/tmp/../"],
       ["a relative cache path", "npm-cache"],
     ] as const)
-      it(`leaves ${what} alone, saying the clean-up failed, and goes on waiting`, async () => {
+      it.concurrent(`leaves ${what} alone, saying the clean-up failed, and goes on waiting`, async () => {
         const ended = await runFake({
           answers: [{ out: "", code: 0, sleep: 5 }, ran],
           wait: 30,
@@ -988,7 +990,7 @@ describe("running the published version", () => {
         expect(ended.status).toBe(0);
       }, 60_000);
 
-    it("clears the cache an absolute path names, as the fake npm prints it", async () => {
+    it.concurrent("clears the cache an absolute path names, as the fake npm prints it", async () => {
       // The same fake npm as the paths left alone, so their test fails for the path and not for the fake.
       const cache = mkdtempSync(join(scratch, "printed-cache-"));
       const ended = await runFake({
@@ -1003,7 +1005,7 @@ describe("running the published version", () => {
       expect(ended.status).toBe(0);
     }, 60_000);
 
-    it("fails at once, as a possibly broken release, when the command itself exits 124 before its bound", async () => {
+    it.concurrent("fails at once, as a possibly broken release, when the command itself exits 124 before its bound", async () => {
       // `timeout` passes the command's own code through, so only the time the try took tells this 124 from the
       // one `timeout` gives once its bound has passed, which the test of a try that runs past its bound holds.
       const ended = await runFake({ answers: [{ out: "", code: 124 }, ran], wait: 30, trySeconds: 30 });
@@ -1015,7 +1017,7 @@ describe("running the published version", () => {
       expect(ended.seconds).toBeLessThan(10);
     }, 60_000);
 
-    it("fails at once, as a possibly broken release, when npx is killed before its bound", async () => {
+    it.concurrent("fails at once, as a possibly broken release, when npx is killed before its bound", async () => {
       const ended = await runFake({
         answers: [{ out: "", code: 0, killsItself: true }, ran],
         wait: 30,
@@ -1040,7 +1042,7 @@ describe("running the published version", () => {
         ["this version", "@politburo/cli@0.9.0"],
         ["this version's tarball", "@politburo/cli@http://registry.test/politburo-cli-0.9.0.tgz"],
       ] as const)
-        it(`waits out ${what} missing, in ${npm}'s words, and runs it once it is there`, async () => {
+        it.concurrent(`waits out ${what} missing, in ${npm}'s words, and runs it once it is there`, async () => {
           const ended = await runFake({ answers: [{ out: words(spec), code: 1 }, ran], wait: 30 });
 
           expect(ended.stdout).toMatch(waiting);
@@ -1054,7 +1056,7 @@ describe("running the published version", () => {
         ["another version's tarball", "@politburo/cli@http://registry.test/cli-0.8.0.tgz"],
         ["another version", "@politburo/cli@0.9.01"],
       ] as const)
-        it(`fails at once, as a possibly broken release, when ${npm} says ${what} is missing`, async () => {
+        it.concurrent(`fails at once, as a possibly broken release, when ${npm} says ${what} is missing`, async () => {
           const ended = await runFake({ answers: [{ out: words(spec), code: 1 }, ran], wait: 30 });
 
           expect(ended.status).toBe(1);
@@ -1063,7 +1065,7 @@ describe("running the published version", () => {
         }, 60_000);
     }
 
-    it("fails at once, as a possibly broken release, when npm gives an error code for something else", async () => {
+    it.concurrent("fails at once, as a possibly broken release, when npm gives an error code for something else", async () => {
       const ended = await runFake({ answers: [{ out: "npm error code EINTEGRITY\n", code: 1 }, ran], wait: 30 });
 
       expect(ended.status).toBe(1);

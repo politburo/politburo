@@ -27,3 +27,7 @@ knowledge_base:
         applyTo: "package.json"
       - files: "tools/check/AGENTS.md"
         applyTo: "packages/*/package.json"
+      # The workflows run the checks in parts (#530), which this file rules on,
+      # mapped whole on the owners' word of 28 Dec 2026.
+      - files: "tools/check/AGENTS.md"
+        applyTo: ".github/workflows/**"

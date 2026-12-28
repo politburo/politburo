@@ -247,6 +247,12 @@ export type SuiteSettings = {
    */
   readonly clock?: () => number;
   /**
+   * How the limit check waits for a time of the server's clock minute, a
+   * timer when absent. Tests move a fake clock that the Worker reads too,
+   * so no test waits a real minute.
+   */
+  readonly minuteWait?: (milliseconds: number) => Promise<void>;
+  /**
    * The clock the smoke run measures with, passed to it as its `now`;
    * `performance.now` when absent. Tests set it, as the smoke run's own do,
    * so no test of the run hangs on the runner's speed.
@@ -275,6 +281,8 @@ type Steps = {
   readonly post: (authorization: string | undefined, sent: Sent) => Promise<Answer>;
   readonly pause: () => Promise<void>;
   readonly sleep: (milliseconds: number) => Promise<void>;
+  /** The wait for a time of the server's clock minute, as {@link SuiteSettings.minuteWait}. */
+  readonly minuteWait: (milliseconds: number) => Promise<void>;
   readonly clock: () => number;
   /** The base URL's origin, as an invite names the server. */
   readonly origin: string;
@@ -468,6 +476,7 @@ async function runCheck({
     post,
     pause: () => sleep(pauseMs),
     sleep,
+    minuteWait: settings.minuteWait ?? sleep,
     clock: settings.clock ?? ((): number => Date.now()),
     origin: base.origin,
     clis: settings.clis,
@@ -1062,7 +1071,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
       check(answer.status === 200, `expected 200, got ${describe(answer)}`);
       const offset = serverTime(answer, t.clock) - t.clock();
       const now = (): number => t.clock() + offset;
-      await t.sleep(burstWait(now() % MINUTE_MS));
+      await t.minuteWait(burstWait(now() % MINUTE_MS));
       return now;
     });
     const minute = Math.floor(serverNow() / MINUTE_MS);
@@ -1109,7 +1118,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
       return next;
     });
     await t.step("After the time the refusal names, the lead sends again", async () => {
-      await t.sleep(Math.max(0, nextAt - serverNow()));
+      await t.minuteWait(Math.max(0, nextAt - serverNow()));
       // Tried again while the server still refuses for this minute, so the clocks need not agree to the second.
       for (let tries = 1; ; tries += 1) {
         const answer = await send(t, lead, {
@@ -1128,7 +1137,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
           answer.status === 429 && refusedFor === nextAt && tries < NEXT_MINUTE_TRIES,
           `expected 200 with a result, got ${describe(answer)}`,
         );
-        await t.sleep(NEXT_MINUTE_RETRY_MS);
+        await t.minuteWait(NEXT_MINUTE_RETRY_MS);
       }
     });
     await t.step("The worker acks the receipt of all it was sent, so no mail is left unread", async () => {
