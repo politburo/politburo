@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import {
 import { giveDrain } from "@politburo/core/test-support/draining-session";
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { workspaceId } from "../configuration/configuration.ts";
 import { waitingLines } from "../enrol/enrol.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
@@ -590,6 +591,32 @@ describe("a return", () => {
       "",
       "politburo: the answer could not be written to standard output (EPIPE). Run the command again to print it.\n",
     ]);
+  });
+
+  // A return printed by no fetch-return reached nobody, so the listener keeps it to print again (#523).
+  it("is kept for the listener to print again while fetch-return could not print it, and no more once it did", async () => {
+    const { lead } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    const kept = (): unknown => {
+      const file = readdirSync(join(lead.home, "sessions"), { recursive: true, encoding: "utf8" }).find((name) =>
+        name.endsWith(".shown.json"),
+      );
+      if (file === undefined) return undefined;
+      return z
+        .object({ returns: z.array(z.object({ delivery: z.string() })), fetched: z.array(z.string()) })
+        .parse(JSON.parse(readFileSync(join(lead.home, "sessions", file), "utf8")));
+    };
+    const listened = await cli(lead.home, ["listen", "--once", "--wait", "1000"]);
+    expect(listened.stdout).toContain(returned.delivery);
+
+    const lost = await cli(lead.home, ["fetch-return", returned.delivery], {}, "closed");
+    const whileLost = kept();
+    const fetched = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect([lost.exit, fetched.exit]).toEqual([EXIT.fault, EXIT.ok]);
+    expect(whileLost).toEqual({ returns: [expect.objectContaining({ delivery: returned.delivery })], fetched: [] });
+    expect(kept()).toEqual({ returns: [], fetched: [] });
   });
 
   it("is printed whole as JSON by fetch-return --json", async () => {

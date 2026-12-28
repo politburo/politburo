@@ -14,7 +14,9 @@ import { keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder
 // the first print, so a notice printed just as its run stopped comes back at
 // once. A return has no ack and no server listing of what is unread, so the
 // return printed is kept here until `fetch-return` fetches it, under the same
-// window. Nothing in the file is secret.
+// window; one fetched before any listener printed it is kept as fetched, so
+// the receive that later brings it does not keep it to print again. Nothing
+// in the file is secret.
 
 /** The version of the file's shape. */
 export const KEPT_SHOWN_FORMAT: 1 = 1;
@@ -28,16 +30,26 @@ export type ShownReturn = {
 };
 
 /**
- * What was shown: each notice printed again, by its delivery, with when, and
- * each return printed and not yet fetched.
+ * What was shown: each notice printed again, by its delivery, with when, each
+ * return printed and not yet fetched, and each return fetched before a
+ * listener printed it, by its delivery.
  */
 export type Shown = {
   readonly notices: Readonly<Record<string, number>>;
   readonly returns: readonly ShownReturn[];
+  readonly fetched: readonly string[];
 };
 
 /** Nothing shown, which a session with no file has. */
-export const NOTHING_SHOWN: Shown = { notices: {}, returns: [] };
+export const NOTHING_SHOWN: Shown = { notices: {}, returns: [], fetched: [] };
+
+/**
+ * The most returns kept as fetched. One is taken out when a receive brings it,
+ * so only those no listener will receive stay, such as one read by `inbox
+ * --advance`; past the bound the oldest goes, which costs at most a return
+ * printed once more.
+ */
+export const FETCHED_KEPT_MAX = 100;
 
 type Session = Pick<SessionState, "server" | "workspace" | "position" | "generation">;
 
@@ -64,6 +76,7 @@ const shownSchema: z.ZodType<KeptShown> = z.strictObject({
       shownAgain: z.int().exactOptional(),
     }),
   ),
+  fetched: z.array(z.string().min(1)).max(FETCHED_KEPT_MAX),
 });
 
 /** The file, beside the state: `<position>.shown.json`. A position id holds no dot, so `findState` passes over it. */
@@ -75,7 +88,7 @@ export function shownFile(home: string, at: Pick<SessionState, "workspace" | "po
 export async function readShown(home: string, session: Session): Promise<Shown> {
   const read = await readKeptJson(shownFile(home, session), shownSchema);
   if (read === undefined || !sameSession(read, session)) return NOTHING_SHOWN;
-  return { notices: read.notices, returns: read.returns };
+  return { notices: read.notices, returns: read.returns, fetched: read.fetched };
 }
 
 /**
@@ -103,6 +116,7 @@ export async function keepShown(given: {
       generation: session.generation,
       notices: shown.notices,
       returns: shown.returns,
+      fetched: shown.fetched,
     };
     if (!shownSchema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
     await keepFile({
@@ -118,20 +132,48 @@ export async function keepShown(given: {
   }
 }
 
-/** Takes a fetched return out of what was shown, so no listener prints it again. */
-export async function forgetShownReturn(given: {
+/**
+ * Reads what was shown, changes it and keeps the change, so each write
+ * changes only what its caller changed and leaves what another command kept
+ * since the caller last read. A change that leaves it as it was keeps
+ * nothing.
+ */
+export async function changeShown(given: {
   readonly home: string;
   readonly session: Session;
-  readonly delivery: string;
+  readonly change: (shown: Shown) => Shown;
 }): Promise<void> {
-  const { home, session, delivery } = given;
+  const { home, session, change } = given;
   const shown = await readShown(home, session);
-  if (!shown.returns.some((each) => each.delivery === delivery)) return;
-  await keepShown({
-    home,
-    session,
-    shown: { notices: shown.notices, returns: shown.returns.filter((each) => each.delivery !== delivery) },
-  });
+  const changed = change(shown);
+  if (changed === shown) return;
+  await keepShown({ home, session, shown: changed });
+}
+
+/**
+ * What `fetch-return` keeps of a return it fetched: taken out of what was
+ * shown, or, where no listener printed it yet, kept as fetched, so none
+ * prints it again.
+ */
+export function fetchedReturn(shown: Shown, delivery: string): Shown {
+  if (shown.returns.some((each) => each.delivery === delivery)) {
+    return { ...shown, returns: shown.returns.filter((each) => each.delivery !== delivery) };
+  }
+  if (shown.fetched.includes(delivery)) return shown;
+  return { ...shown, fetched: [...shown.fetched, delivery].slice(-FETCHED_KEPT_MAX) };
+}
+
+/**
+ * What a listener keeps of a return it printed: kept to print again, unless
+ * it was fetched already, when it is taken out of the fetched, since no
+ * receive brings it again.
+ */
+export function printedReturn(shown: Shown, returned: ShownReturn): Shown {
+  if (shown.fetched.includes(returned.delivery)) {
+    return { ...shown, fetched: shown.fetched.filter((each) => each !== returned.delivery) };
+  }
+  if (shown.returns.some((each) => each.delivery === returned.delivery)) return shown;
+  return { ...shown, returns: [...shown.returns, returned] };
 }
 
 function sameSession(read: KeptShown, session: Session): boolean {

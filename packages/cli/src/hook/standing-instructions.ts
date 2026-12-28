@@ -208,15 +208,17 @@ export function claimedHomeLine(cli: string, named: NamedPosition): string {
 /**
  * The line that tells a session, from its state alone, of the mail report-in
  * handed over: enrol or join listed it. A new session's cursor is kept past
- * it, so the listener and `inbox` never print it; the same session given back
- * keeps its listener's cursor, and they print what that had not passed.
- * `inbox --all` lists it again, among every delivery from the start, handled
- * or not, and shows no state. An ack is no way to find out: a refused
+ * it, so a receive never gives it again, though the listener prints again, as
+ * it starts, each notice no session acked receipt of (#523); the same session
+ * given back keeps its listener's cursor, and they print what that had not
+ * passed. `inbox --unread` lists the notices no session acked receipt of, and
+ * `inbox --all` every delivery from the start, marking those, but neither
+ * shows which the session acked as done. An ack is no way to find out: a refused
  * receipt ack says receipt was acked, not that the session is done with the
  * message, and one that is accepted acks a delivery unread.
  */
 export function reportInMailLine(command: (text: string) => string): string {
-  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints those its cursor had not passed, and when it starts prints again any this session has not acked receipt of, then not again for 10 minutes. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
+  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints those its cursor had not passed, and when it starts prints again any this session has not acked receipt of, then not again for 10 minutes. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, marking only receipt: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
 }
 
 /** The standing instructions, their commands naming `position` when one is given. */

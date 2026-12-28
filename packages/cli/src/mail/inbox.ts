@@ -89,7 +89,10 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
     values.all === true && notices.length > 0 && mailbox.value.caller === "session"
       ? await listUnacked(io, { server, topology, credential, through: next })
       : undefined;
-  if (marks !== undefined && marks.kind === "failed")
+  // A stop or a refusal ends it, as any call of the session's would; a fault or a network failure costs only the
+  // marks, so the mail already received is listed unmarked, as a server that cannot say leaves it.
+  const unlisted = marks?.kind === "failed" ? passing(marks.failure) : undefined;
+  if (marks?.kind === "failed" && unlisted === undefined)
     return failMailCall(io, mailbox.value, { json, failure: marks.failure });
   const unacked = marks?.kind === "listed" ? new Set(marks.notices.map((notice) => notice.delivery)) : undefined;
   // Not printed, the notices are not seen, so no cursor is kept past them.
@@ -123,6 +126,14 @@ export async function inbox(io: PrintingIo, args: readonly string[]): Promise<Ex
     if (marks?.kind === "unknown" && !json) {
       io.stderr(
         "politburo: this server cannot say which deliveries no session acked, so none is marked not-acked: take up only those this session has not yet acked as done.\n",
+      );
+    }
+    if (unlisted !== undefined) {
+      const why = unlisted.kind === "fault" ? `the server failed: ${unlisted.reason}` : unlisted.reason;
+      io.stderr(
+        json
+          ? `${JSON.stringify({ warning: { code: "unacked_not_listed", reason: why } })}\n`
+          : `${visibleLine(`politburo: which deliveries no session acked could not be listed (${why}), so none is marked not-acked: run inbox --all again to see them marked, or inbox --unread.`)}\n`,
       );
     }
     if (notices.length === 0 && returns.length === 0 && !json) {
@@ -223,6 +234,11 @@ function inboxLine(mail: Mail, unacked?: ReadonlySet<string>): string {
   const mark = mail.kind === "returned" ? " returned" : unacked?.has(delivery) === true ? " not-acked" : "";
   // The delivery and message are the server's text, so a control in them is escaped as listen escapes it.
   return `${visibleLine(`${delivery} ${message} ${cursorOf(mail)}${mark}`)}\n`;
+}
+
+/** A failure that may pass, a fault or the network's, which costs `--all` only its marks; any other ends it. */
+function passing(failure: CallFailure): Extract<CallFailure, { kind: "fault" | "network" }> | undefined {
+  return failure.kind === "fault" || failure.kind === "network" ? failure : undefined;
 }
 
 type Unacked =

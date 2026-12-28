@@ -63,6 +63,11 @@ export function cursorOf(mail: Mail): number {
   return mail.kind === "notice" ? mail.notice.cursor : mail.returned.cursor;
 }
 
+/** The delivery a notice or a return is of. */
+export function deliveryOf(mail: Mail): string {
+  return mail.kind === "notice" ? mail.notice.delivery : mail.returned.delivery;
+}
+
 /**
  * The line the listener prints, once a run, when the server told the session
  * its position drains: an apply no longer holds it, so the session is to hand

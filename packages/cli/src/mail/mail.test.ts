@@ -1354,6 +1354,47 @@ describe("inbox", () => {
       );
       expect(Object.keys(JSON.parse(json.stdout))).toEqual(["notices", "returns", "next", "more"]);
     });
+
+    it("lists the mail under --all unmarked when only the marks' call fails, and says why", async () => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      const [one] = await inboxOf(worker, "--all");
+      interceptions.push((seen) =>
+        seen.path.endsWith("/list_unacked")
+          ? { kind: "answer", status: 500, body: JSON.stringify({ error: { code: "internal" } }) }
+          : undefined,
+      );
+
+      const ran = await worker.as(["inbox", "--all"]);
+      const json = await worker.as(["inbox", "--all", "--json"]);
+
+      expect(ran.exit).toBe(EXIT.ok);
+      expect(ran.stdout.trimEnd().split(" ")).toEqual([one, expect.any(String), expect.stringMatching(/^[0-9]+$/)]);
+      expect(ran.stderr).toMatch(
+        /^politburo: which deliveries no session acked could not be listed \(the server failed: .+\), so none is marked not-acked: run inbox --all again to see them marked, or inbox --unread\.\n$/,
+      );
+      expect(json.exit).toBe(EXIT.ok);
+      expect(Object.keys(JSON.parse(json.stdout))).toEqual(["notices", "returns", "next", "more"]);
+      expect(JSON.parse(json.stderr)).toEqual({ warning: { code: "unacked_not_listed", reason: expect.any(String) } });
+    });
+
+    it("ends under --all with the stop code when the marks' call is told to stop, listing nothing", async () => {
+      const { enrol } = await workspace();
+      const lead = await enrol("payments/lead");
+      const worker = await enrol("payments/worker");
+      await sent(lead, ["--to", worker.position, "--body", "One."]);
+      interceptions.push((seen) =>
+        seen.path.endsWith("/list_unacked")
+          ? { kind: "answer", status: 401, body: JSON.stringify({ error: { code: "session_replaced", stop: true } }) }
+          : undefined,
+      );
+
+      const ran = await worker.as(["inbox", "--all"]);
+
+      expect([ran.exit, ran.stdout]).toEqual([EXIT.stop, ""]);
+    });
   });
 });
 

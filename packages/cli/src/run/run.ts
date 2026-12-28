@@ -131,8 +131,9 @@ const SESSION_SECTIONS: readonly Section[] = [
                           however many pages back.
             After the listener's "server failing:" line, run it about
             every 15 minutes until it lists, empty or not, or the
-            listener prints a notice or a "returned:" line, which only a
-            receive brings. None of "server answering:", "draining:"
+            listener prints a notice or a "returned:" line, which only an
+            answer from the server brings: a receive's, or, as the listener
+            starts, the list of what no session acked. None of "server answering:", "draining:"
             and "charter changed:" shows that mail moves, since each can
             come before a receive works; and a listener armed again
             counts afresh, so it may never print "server answering:". A
@@ -213,7 +214,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             that started it ends, or until a line it writes to standard
             error while it goes on listening is lost, when it ends
             with 4.
-              --once          Exit after the first notices or returns.
+              --once          Exit after the first notices or returns, which
+                              may be ones printed again.
               --wait <ms>     How long each receive may be held, from
                               ${LISTEN_WAIT_MIN} to ${LISTEN_WAIT_MAX}. Default: POLITBURO_LISTEN_WAIT,
                               else ${LISTEN_WAIT_DEFAULT}.
@@ -234,6 +236,11 @@ const SESSION_SECTIONS: readonly Section[] = [
             minutes; when the server answers again, prints a line that
             begins "server answering:", or with --json
             {"server":{"answering":true}}. Neither ends --once.
+            As it starts, prints again each notice through the cursor whose
+            receipt no session acked, and each return printed and not yet
+            fetched, but for those it printed again in the last ten
+            minutes, which it prints once that time has passed if it is
+            still running. A run prints no line twice.
             A person is never notified, so --as-person is refused.
 `,
   },

@@ -5,7 +5,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
-import { forgetShownReturn } from "../state/kept-shown.ts";
+import { changeShown, fetchedReturn } from "../state/kept-shown.ts";
 import { escapedBodyNote, visibleBodyCounted, visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
@@ -79,13 +79,14 @@ export async function fetchReturn(io: PrintingIo, args: readonly string[]): Prom
       },
     });
   }
-  // Fetched, so the listener no longer prints it again (#523).
-  if (mailbox.value.caller === "session") {
-    const { home, state } = mailbox.value.session;
-    await forgetShownReturn({ home, session: state, delivery: result.value.delivery });
-  }
   const described = json ? { text: `${visibleJson(result.value)}\n`, escaped: 0 } : describe(result.value);
   const printed = await printAnswer(io, { text: described.text, json });
+  // Fetched and printed, so no listener prints it again (#523); one not printed reached nobody, and stays.
+  if (printed === EXIT.ok && mailbox.value.caller === "session") {
+    const { home, state } = mailbox.value.session;
+    const { delivery: fetched } = result.value;
+    await changeShown({ home, session: state, change: (shown) => fetchedReturn(shown, fetched) });
+  }
   if (printed === EXIT.ok && described.escaped > 0) {
     const apart = described.text.endsWith("\n") ? "" : "\n";
     io.stderr(
