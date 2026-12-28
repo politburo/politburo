@@ -267,6 +267,15 @@ describe("every route in the table", () => {
     );
   });
 
+  it.each(routes)("refuses a standing invite in the session link on %s", async (name, route) => {
+    const headers = { [core.SESSION_LINK_HEADER]: `https://example.org/pbsi_a.${"a".repeat(64)}` };
+    const answer = await storingNothing(() => world.post(name, {}, { ...credential[route.caller], headers }));
+    expect(refusal(answer)).toEqual({
+      status: 400,
+      error: { code: "standing_invite_in_text", field: core.SESSION_LINK_HEADER },
+    });
+  });
+
   it.each(routes)("refuses %s with a body that is not its input, saying where", async (name, route) => {
     const answer = await storingNothing(() => world.post(name, [], credential[route.caller]));
 
