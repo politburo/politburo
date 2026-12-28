@@ -145,8 +145,8 @@ export type StandingInviteIssueError =
   /** The lifetime asked for is outside a minute to 365 days. */
   | { readonly code: "standing_invite_lifetime_out_of_range" }
   /**
-   * The role holds a `direct` grant, and the invite either covers the role,
-   * not one position, or covers a position without the owner's word.
+   * The role holds a `direct` grant and the owner did not give the word for
+   * it, `direct: "allowed"`, on either kind of cover.
    */
   | { readonly code: "standing_invite_direct_not_allowed" };
 
@@ -239,36 +239,55 @@ export type JoinStandingInviteError =
   /** The role may direct now, by a later apply, and the invite was issued without the owner's word for that. */
   | { readonly code: "standing_invite_direct_not_allowed" }
   /**
-   * No seat is left by the rules. `retryAt` is the first whole minute at
-   * which the earliest of this invite's sessions falls silent; absent when no
-   * covered position holds a session of this invite, so none will.
+   * No seat is left by the rules, and the refusal says when or why: the first
+   * whole minute a join could succeed, or the reason none is known.
    */
-  | { readonly code: "standing_invite_no_position"; readonly retryAt?: Instant }
+  | ({ readonly code: "standing_invite_no_position" } & StandingNoPositionWhen)
   /** A retry whose join's seat is no longer that join's: the next join is a new one. */
   | { readonly code: "standing_invite_join_lapsed" };
+
+/**
+ * When a join refused for want of a seat could succeed. `retryAt` is the first
+ * whole minute that a present session of the chain falls silent, or, where a
+ * covered position is free and only the count of seats stops the join, that a
+ * draining seat's drain expires by the limit its apply gave. A drain's end
+ * alone gives no place, since it retires its position, and a drain is over at
+ * its limit though its alarm runs later. With no minute, `reason` says why:
+ * a draining seat of the chain, another credential, or an invite that
+ * expires before the minute.
+ */
+export type StandingNoPositionWhen = { readonly retryAt: Instant } | { readonly reason: StandingNoPositionReason };
+
+/** Why a join refused for want of a seat gives no minute. */
+export type StandingNoPositionReason = "chain_draining" | "held_by_another_credential" | "invite_expires_first";
 
 /** A refusal to join as stored: the error, with the invite's id, which is not secret. */
 export type JoinStandingInviteRefusal = JoinStandingInviteError & { readonly invite: StandingInviteId };
 
-export const joinStandingInviteRefusal: z.ZodType<JoinStandingInviteRefusal> = z.discriminatedUnion("code", [
-  z.strictObject({ code: z.literal("standing_invite_invalid"), invite: refusedInvite }),
-  z.strictObject({ code: z.literal("standing_invite_revoked"), invite: refusedInvite }),
-  z.strictObject({ code: z.literal("standing_invite_expired"), invite: refusedInvite }),
-  z.strictObject({ code: z.literal("standing_invite_issuer_gone"), invite: refusedInvite }),
-  z.strictObject({
-    code: z.literal("standing_invite_already_joined"),
-    invite: refusedInvite,
-    position: storedPositionId,
-    generation: z.int().min(1),
-  }),
-  z.strictObject({ code: z.literal("standing_invite_outdated"), invite: refusedInvite }),
-  z.strictObject({ code: z.literal("standing_invite_direct_not_allowed"), invite: refusedInvite }),
+// A discriminated union takes one option per code, so the two shapes of a
+// refusal for want of a seat sit beside it.
+export const joinStandingInviteRefusal: z.ZodType<JoinStandingInviteRefusal> = z.union([
+  z.strictObject({ code: z.literal("standing_invite_no_position"), invite: refusedInvite, retryAt: storedInstant }),
   z.strictObject({
     code: z.literal("standing_invite_no_position"),
     invite: refusedInvite,
-    retryAt: storedInstant.exactOptional(),
+    reason: z.enum(["chain_draining", "held_by_another_credential", "invite_expires_first"]),
   }),
-  z.strictObject({ code: z.literal("standing_invite_join_lapsed"), invite: refusedInvite }),
+  z.discriminatedUnion("code", [
+    z.strictObject({ code: z.literal("standing_invite_invalid"), invite: refusedInvite }),
+    z.strictObject({ code: z.literal("standing_invite_revoked"), invite: refusedInvite }),
+    z.strictObject({ code: z.literal("standing_invite_expired"), invite: refusedInvite }),
+    z.strictObject({ code: z.literal("standing_invite_issuer_gone"), invite: refusedInvite }),
+    z.strictObject({
+      code: z.literal("standing_invite_already_joined"),
+      invite: refusedInvite,
+      position: storedPositionId,
+      generation: z.int().min(1),
+    }),
+    z.strictObject({ code: z.literal("standing_invite_outdated"), invite: refusedInvite }),
+    z.strictObject({ code: z.literal("standing_invite_direct_not_allowed"), invite: refusedInvite }),
+    z.strictObject({ code: z.literal("standing_invite_join_lapsed"), invite: refusedInvite }),
+  ]),
 ]);
 
 type Decision<E extends DomainError> = Result<readonly StandingInviteEvent[], E>;
@@ -464,15 +483,34 @@ export class StandingInvite {
     }
     const taken = this.#choose(seats, command.harness, seatLimit(state.covers));
     if (taken === undefined) {
-      const ours = seats.flatMap((seat) => (seat.kind === "ours" ? [seat.lastHeardAt] : []));
-      const earliest = ours.reduce<Instant | undefined>(
+      // A present seat comes free when its session falls silent. A drain's
+      // end retires its position, so it frees only a seat in the count, which
+      // a join can use only while a free position waits for it.
+      const freeWaits = seats.some((seat) => seat.kind === "free");
+      const frees = seats.flatMap((seat) => {
+        if (seat.kind === "ours") return [presenceEnds(seat.lastHeardAt)];
+        if (freeWaits && seat.kind === "draining" && seat.drainEndsBy !== undefined) {
+          return [seat.drainEndsBy];
+        }
+        return [];
+      });
+      const earliest = frees.reduce<Instant | undefined>(
         (least, each) => (least === undefined || each < least ? each : least),
         undefined,
       );
+      if (earliest !== undefined) {
+        const retryAt = wholeMinuteFrom(earliest);
+        // A join at or past the expiry is refused as expired, whatever it finds.
+        if (retryAt >= state.expiresAt) {
+          return err({ code: "standing_invite_no_position", invite, reason: "invite_expires_first" });
+        }
+        return err({ code: "standing_invite_no_position", invite, retryAt });
+      }
+      const draining = seats.some((seat) => seat.kind === "draining");
       return err({
         code: "standing_invite_no_position",
         invite,
-        ...(earliest === undefined ? {} : { retryAt: wholeMinuteFrom(presenceEnds(earliest)) }),
+        reason: draining ? "chain_draining" : "held_by_another_credential",
       });
     }
     const payload: StandingInviteRedeemedPayload = {
@@ -544,9 +582,19 @@ export class StandingInvite {
       case "created":
         return { kind: "free", id, position };
       case "draining":
-        // Its session holds the seat until the drain ends, so a session of
-        // this invite there still counts against the invite's seats.
-        return { kind: "held", id, position, chain: this.#joinOf(id, state.session) !== undefined };
+        // A drain is over at its limit, though its alarm may run later: the
+        // position is then as good as retired, and holds no seat.
+        if (state.drainEndsBy !== undefined && now >= state.drainEndsBy) return { kind: "gone", id, position };
+        // Until then its session holds the seat, so a session of this invite
+        // there still counts against the invite's seats.
+        return this.#joinOf(id, state.session) === undefined
+          ? { kind: "held", id, position }
+          : {
+              kind: "draining",
+              id,
+              position,
+              ...(state.drainEndsBy === undefined ? {} : { drainEndsBy: state.drainEndsBy }),
+            };
       case "bound": {
         const { session } = state;
         if (heard !== undefined && heard.position !== id) {
@@ -558,7 +606,7 @@ export class StandingInvite {
           );
         }
         const join = this.#joinOf(id, session);
-        if (join === undefined) return { kind: "held", id, position, chain: false };
+        if (join === undefined) return { kind: "held", id, position };
         const heardAt = heard !== undefined && heard.generation === session.generation ? heard.at : undefined;
         const lastHeardAt = heardAt ?? session.boundAt;
         return {
@@ -583,8 +631,16 @@ export class StandingInvite {
   #joinOf(id: PositionId, session: BoundSession): StandingJoin | undefined {
     if (this.state.status !== "issued") throw new Error("A seat was read for an invite never issued");
     const join = this.state.joins.findLast((each) => each.position === id && each.generation === session.generation);
-    if (join === undefined) return undefined;
-    if (session.boundBy.kind !== "standing_invite" || session.boundBy.id !== this.state.id) {
+    const byThis = session.boundBy.kind === "standing_invite" && session.boundBy.id === this.state.id;
+    if (join === undefined) {
+      if (byThis) {
+        throw new Error(
+          `Position ${id}'s generation ${session.generation} was bound by invite ${this.state.id}, which recorded no join of it`,
+        );
+      }
+      return undefined;
+    }
+    if (!byThis) {
       throw new Error(
         `Position ${id}'s generation ${session.generation} was joined by invite ${this.state.id} but bound by another credential`,
       );
@@ -606,7 +662,7 @@ export class StandingInvite {
         );
       if (own !== undefined) return own;
     }
-    const held = seats.filter((seat) => seat.kind === "ours" || (seat.kind === "held" && seat.chain)).length;
+    const held = seats.filter((seat) => seat.kind === "ours" || seat.kind === "draining").length;
     const free = seats.find((seat): seat is Free => seat.kind === "free");
     if (free !== undefined && held < limit) return free;
     return silent.reduce<Ours | undefined>(
@@ -683,7 +739,16 @@ type Seat =
   | Free
   | Ours
   /** Held by a session no join may take; `chain` when that session is one this invite bound, which counts against its seats. */
-  | { readonly kind: "held"; readonly id: PositionId; readonly position: Position; readonly chain: boolean }
+  /** A position whose session joined by another credential, draining or not. */
+  | { readonly kind: "held"; readonly id: PositionId; readonly position: Position }
+  /** A draining position whose session joined by this invite's chain: it counts against the seats until its drain ends. */
+  | {
+      readonly kind: "draining";
+      readonly id: PositionId;
+      readonly position: Position;
+      /** The last instant its drain may run, when its apply gave a limit. */
+      readonly drainEndsBy?: Instant;
+    }
   | { readonly kind: "gone"; readonly id: PositionId; readonly position: Position };
 type Taken = Free | Ours;
 

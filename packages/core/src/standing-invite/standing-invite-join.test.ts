@@ -23,7 +23,13 @@ import type { Position } from "../position/position.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import { type JoinStandingInvite, StandingInvite, type StandingSeat } from "./standing-invite.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+import {
+  type JoinStandingInvite,
+  joinStandingInviteRefusal,
+  StandingInvite,
+  type StandingSeat,
+} from "./standing-invite.ts";
 import type { StandingInviteCovers, StandingJoinHarness } from "./standing-invite-events.ts";
 
 // Given an invite's events, its seats' histories and their last contacts,
@@ -61,7 +67,7 @@ function workers(seats = 3): StandingInviteCovers {
   };
 }
 
-function covering(covers: StandingInviteCovers = workers()): GivenEvent {
+function covering(covers: StandingInviteCovers = workers(), expiresAt = NOW + HOUR): GivenEvent {
   return {
     type: "StandingInviteIssued",
     v: 1,
@@ -71,7 +77,7 @@ function covering(covers: StandingInviteCovers = workers()): GivenEvent {
     payload: {
       topology: made(topologyName("build")),
       covers,
-      expiresAt: at(NOW + HOUR),
+      expiresAt: at(expiresAt),
       issuedBy: { kind: "person", id: "ada" },
       replaces: [],
     },
@@ -255,7 +261,7 @@ describe("the seat a join takes", () => {
     const byCode = { steps: [{ kind: "bound", generation: 1, by: BY_CODE, at: 1_000 }] } as const;
     expect(
       took(
-        joining(invite(covering()), {
+        joining(invite(covering(), joined("position-4", 1, 1_000)), {
           "position-3": byCode,
           "position-4": {
             steps: [
@@ -268,7 +274,7 @@ describe("the seat a join takes", () => {
       ).position,
     ).toBe("position-5");
     expect(
-      joining(invite(covering()), {
+      joining(invite(covering(), joined("position-5", 1, 1_000)), {
         "position-3": byCode,
         "position-4": { steps: [{ kind: "retired" }] },
         "position-5": {
@@ -278,13 +284,21 @@ describe("the seat a join takes", () => {
           ],
         },
       }),
-    ).toEqual({ ok: false, error: { code: "standing_invite_no_position", invite: "standing-1" } });
+    ).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", reason: "chain_draining" },
+    });
   });
 
   it("throws for a generation this invite joined that another credential bound, which no history gives", () => {
     const model = invite(covering(), joined("position-3", 1, 1_000));
     const byCode = { steps: [{ kind: "bound", generation: 1, by: BY_CODE, at: 1_000 }] } as const;
     expect(() => joining(model, { ...ALL_FREE, "position-3": byCode })).toThrow(/bound by another credential/);
+  });
+
+  it("throws for a session bound by this invite that no join of it recorded, which no history gives", () => {
+    const bound = { steps: [{ kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 }] } as const;
+    expect(() => joining(invite(covering()), { ...ALL_FREE, "position-3": bound })).toThrow(/recorded no join of it/);
   });
 
   it("throws for a contact of another position read for a seat, which the reads never pair", () => {
@@ -309,7 +323,7 @@ describe("the seat a join takes", () => {
       joining(invite(covering()), { "position-3": byOther, "position-4": byOther, "position-5": byOther }),
     ).toEqual({
       ok: false,
-      error: { code: "standing_invite_no_position", invite: "standing-1" },
+      error: { code: "standing_invite_no_position", invite: "standing-1", reason: "held_by_another_credential" },
     });
   });
 
@@ -487,7 +501,7 @@ describe("the invite's seats, a role cover's limit", () => {
     const model = invite(covering(workers(1)), joined("position-3", 1, 1_000));
     expect(joining(model, { ...ALL_FREE, "position-3": draining })).toEqual({
       ok: false,
-      error: { code: "standing_invite_no_position", invite: "standing-1" },
+      error: { code: "standing_invite_no_position", invite: "standing-1", reason: "chain_draining" },
     });
     const byCode = {
       steps: [
@@ -498,6 +512,142 @@ describe("the invite's seats, a role cover's limit", () => {
     expect(took(joining(invite(covering(workers(1))), { ...ALL_FREE, "position-3": byCode })).position).toBe(
       "position-4",
     );
+  });
+
+  it("gives a draining seat's drain expiry as the minute while a free position waits for the seat, and none for a drain with no limit", () => {
+    const endsBy = NOW + 20 * MINUTE + 1;
+    const draining = (limit?: number) =>
+      ({
+        steps: [
+          { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+          { kind: "draining", generation: 1, ...(limit === undefined ? {} : { endsBy: limit }) },
+        ],
+      }) as const;
+    const model = invite(covering(workers(1)), joined("position-3", 1, 1_000));
+
+    expect(joining(model, { ...ALL_FREE, "position-3": draining(endsBy) })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", retryAt: NOW + 21 * MINUTE },
+    });
+    expect(joining(model, { ...ALL_FREE, "position-3": draining() })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", reason: "chain_draining" },
+    });
+  });
+
+  it("gives no drain expiry as the minute where no free position waits, since the drain's end retires its position", () => {
+    const byCode = { steps: [{ kind: "bound", generation: 1, by: BY_CODE, at: 1_000 }] } as const;
+    const draining = {
+      steps: [
+        { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+        { kind: "draining", generation: 1, endsBy: NOW + 20 * MINUTE },
+      ],
+    } as const;
+    const model = invite(covering(workers(1)), joined("position-3", 1, 1_000));
+    expect(joining(model, { "position-3": draining, "position-4": byCode, "position-5": byCode })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", reason: "chain_draining" },
+    });
+    // A present seat still gives its minute, the drain's expiry aside.
+    const heardAt = NOW - 90_500;
+    const two = invite(covering(workers(2)), joined("position-3", 1, 1_000), joined("position-4", 1, 1_000));
+    expect(
+      joining(two, { "position-3": draining, "position-4": ours(1, 1_000, heardAt), "position-5": byCode }),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: "standing_invite_no_position",
+        invite: "standing-1",
+        retryAt: Math.ceil(presenceEnds(at(heardAt)) / MINUTE) * MINUTE,
+      },
+    });
+  });
+
+  it("gives the earlier of a present seat's silence and a draining seat's expiry while a free position waits", () => {
+    const two = invite(covering(workers(2)), joined("position-3", 1, 1_000), joined("position-4", 1, 1_000));
+    const drainingBy = (endsBy: number) =>
+      ({
+        steps: [
+          { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+          { kind: "draining", generation: 1, endsBy },
+        ],
+      }) as const;
+    const heardAt = NOW - 1_000;
+    const silentAt = Math.ceil(presenceEnds(at(heardAt)) / MINUTE) * MINUTE;
+    const seated = (endsBy: number) => ({
+      "position-3": drainingBy(endsBy),
+      "position-4": ours(1, 1_000, heardAt),
+      "position-5": {},
+    });
+    expect(joining(two, seated(NOW + 1))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", retryAt: NOW + MINUTE },
+    });
+    expect(joining(two, seated(silentAt + MINUTE))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", retryAt: silentAt },
+    });
+  });
+
+  it("gives no minute from a draining seat's contact, since a draining seat is never taken", () => {
+    const heardDraining = {
+      steps: [
+        { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+        { kind: "draining", generation: 1 },
+      ],
+      heardAt: NOW - 1_000,
+    } as const;
+    const model = invite(covering(workers(1)), joined("position-3", 1, 1_000));
+    expect(joining(model, { ...ALL_FREE, "position-3": heardDraining })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", reason: "chain_draining" },
+    });
+  });
+
+  it("treats a drain as over at its limit, before its alarm retires the position, and as holding the seat until then", () => {
+    const drainingBy = (endsBy: number) =>
+      ({
+        steps: [
+          { kind: "bound", generation: 1, by: BY_INVITE, at: 1_000 },
+          { kind: "draining", generation: 1, endsBy },
+        ],
+      }) as const;
+    const model = invite(covering(workers(1)), joined("position-3", 1, 1_000));
+    expect(took(joining(model, { ...ALL_FREE, "position-3": drainingBy(NOW) })).position).toBe("position-4");
+    expect(joining(model, { ...ALL_FREE, "position-3": drainingBy(NOW + 1) })).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", retryAt: NOW + MINUTE },
+    });
+    // A position past its drain's limit is as good as retired.
+    const retired = { steps: [{ kind: "retired" }] } as const;
+    expect(
+      joining(model, { "position-3": drainingBy(NOW), "position-4": retired, "position-5": retired }),
+    ).toMatchObject({ error: { code: "standing_invite_outdated" } });
+  });
+
+  it("gives no minute at or past the invite's own expiry, saying it expires first, and the minute just before it", () => {
+    const heardAt = NOW - 90_500;
+    const retryAt = Math.ceil(presenceEnds(at(heardAt)) / MINUTE) * MINUTE;
+    const expiringAt = (expiresAt: number) => invite(covering(workers(1), expiresAt), joined("position-3", 1, 1_000));
+    const seated = { ...ALL_FREE, "position-3": ours(1, 1_000, heardAt) };
+    expect(joining(expiringAt(retryAt), seated)).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", reason: "invite_expires_first" },
+    });
+    expect(joining(expiringAt(retryAt + 1), seated)).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", invite: "standing-1", retryAt },
+    });
+  });
+
+  it("stores a refusal for want of a seat with its minute or its reason, and reopens neither without one", () => {
+    const stored = (error: object) => joinStandingInviteRefusal.safeParse(JSON.parse(JSON.stringify(error)));
+    const byMinute = { code: "standing_invite_no_position", invite: "standing-1", retryAt: NOW + MINUTE };
+    const byReason = { code: "standing_invite_no_position", invite: "standing-1", reason: "chain_draining" };
+    expect(stored(byMinute)).toEqual({ success: true, data: byMinute });
+    expect(stored(byReason)).toEqual({ success: true, data: byReason });
+    expect(stored({ code: "standing_invite_no_position", invite: "standing-1" }).success).toBe(false);
+    expect(stored({ ...byReason, reason: "silent" }).success).toBe(false);
   });
 
   it("holds an invite to one position to that one seat", () => {
@@ -728,7 +878,7 @@ function built({ kinds, harnesses, silences, seats }: World): {
       case undefined:
         throw new Error("Three kinds for three seats");
       default:
-        throw new Error(`Unknown kind ${JSON.stringify(kind satisfies never)}`);
+        return unreachable(kind);
     }
   });
   if (third === undefined || fourth === undefined || fifth === undefined) throw new Error("Three seats");
@@ -814,7 +964,12 @@ describe("the join's rules, over every mix of seats", () => {
         if (result.ok || result.error.code !== "standing_invite_no_position") return;
         const present = [0, 1, 2].filter((index) => w.kinds[index] === "oursPresent");
         if (present.length === 0) {
-          expect(result.error).not.toHaveProperty("retryAt");
+          const draining = w.kinds.includes("draining");
+          expect(result.error).toEqual({
+            code: "standing_invite_no_position",
+            invite: "standing-1",
+            reason: draining ? "chain_draining" : "held_by_another_credential",
+          });
           return;
         }
         const earliest = Math.min(...present.map((index) => heardAt[index] ?? Number.POSITIVE_INFINITY));

@@ -15,6 +15,7 @@ import type {
 import { type StandingInviteId, standingInviteId } from "../../src/standing-invite-id/standing-invite-id.ts";
 import { type Instant, instant } from "../../src/time/time.ts";
 import { Topology, type TopologyEvent } from "../../src/topology/topology.ts";
+import { unreachable } from "../../src/unreachable/unreachable.ts";
 import { roleInviteWorld } from "../role-invite/role-invite-world.ts";
 import { command, made } from "../topology/topology-world.ts";
 
@@ -71,7 +72,7 @@ export function context(milliseconds: number): CallContext {
 /** One step of a position's history after its creation. */
 export type PositionStep =
   | { readonly kind: "bound"; readonly generation: number; readonly by: SessionSource; readonly at: number }
-  | { readonly kind: "draining"; readonly generation: number }
+  | { readonly kind: "draining"; readonly generation: number; readonly endsBy?: number }
   | { readonly kind: "retired" };
 
 /** A position as its creation and `steps` leave it. */
@@ -107,7 +108,11 @@ export function position(given: Applied, positionIdText: string, ...steps: reado
           assertedBy: { kind: "control_plane" },
           occurredAt: at(900),
           recordedAt: at(900),
-          payload: { topologyVersion: 2, generation: step.generation },
+          payload: {
+            topologyVersion: 2,
+            generation: step.generation,
+            ...(step.endsBy === undefined ? {} : { drainEndsBy: at(step.endsBy) }),
+          },
         });
         break;
       case "retired":
@@ -122,7 +127,7 @@ export function position(given: Applied, positionIdText: string, ...steps: reado
         });
         break;
       default:
-        throw new Error(`Unknown step ${JSON.stringify(step satisfies never)}`);
+        return unreachable(step);
     }
   }
   return Position.fromEvents(events);
