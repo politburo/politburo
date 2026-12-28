@@ -359,13 +359,6 @@ const storedRoleInviteId = z.string().transform((input, context) => {
   return z.NEVER;
 });
 
-const storedStandingInviteId = z.string().transform((input, context) => {
-  const made = standingInviteId(input);
-  if (made.ok) return made.value;
-  context.issues.push({ code: "custom", input, message: made.error.code });
-  return z.NEVER;
-});
-
 // An id or link a wake event records, read back through the constructor that checked it.
 function storedThrough<T>(make: (input: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
   return z.string().transform((input, context) => {
@@ -381,6 +374,7 @@ const storedWakeMethod = storedThrough(wakeMethod);
 const storedProviderSessionId = storedThrough(providerSessionId);
 const storedProviderCode = storedThrough(providerCode);
 const storedSessionLink = storedThrough(sessionLink);
+const storedStandingInviteId = storedThrough(standingInviteId);
 
 // What version 3 could record: no standing invite yet.
 const storedSessionSourceV3 = z.discriminatedUnion("kind", [
