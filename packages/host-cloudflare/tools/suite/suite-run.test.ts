@@ -435,6 +435,29 @@ describe("the release suite", () => {
     expect(out).toMatch(/\| The owner removes the person the failed check added \| pass \|/);
   }, 60_000);
 
+  it("removes the person an add made when the add's answer is lost (#514)", async () => {
+    let adds = 0;
+    const removals: string[] = [];
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, request, answer) => {
+        if (operation === "remove_person") {
+          const body: unknown = await request.clone().json();
+          if (isRecord(body) && typeof body.person === "string") removals.push(body.person);
+        }
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        // The person is added, and the answer that names them never arrives.
+        return adds === 1 ? new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 }) : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
+    expect(adds).toBe(2);
+    expect(removals.length).toBeGreaterThan(0);
+  }, 60_000);
+
   it("passes the people check when only another run's workspace did not answer the removal", async () => {
     const { outcome, out } = await suite({
       checks: ["people"],

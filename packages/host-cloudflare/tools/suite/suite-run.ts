@@ -1092,16 +1092,22 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
 
   people: async (t, as) => {
     const second = `${t.workspace}-2`;
-    const added = await t.step("The owner adds a person, allowed no workspace", async () =>
-      resultOf(
-        await t.post(as, {
-          at: "deployment",
-          operation: "add_person",
-          body: { commandId: t.id("add"), name: `Release suite ${t.topology}` },
-        }),
-        addedPersonAnswer,
-      ),
-    );
+    const add = { commandId: t.id("add"), name: `Release suite ${t.topology}` };
+    const adding = async () =>
+      resultOf(await t.post(as, { at: "deployment", operation: "add_person", body: add }), addedPersonAnswer);
+    let added: Awaited<ReturnType<typeof adding>>;
+    try {
+      added = await t.step("The owner adds a person, allowed no workspace", adding);
+    } catch (error) {
+      // An add whose answer was lost made the person all the same. The same add again, under its command id,
+      // names the person it made rather than adding another, so the run leaves no person active (#514).
+      await t.step("The owner removes the person an unanswered add may have made", async () => {
+        const again = await adding();
+        const answer = await removeEveryPage(t, as, again.person);
+        check(answer.person === again.person, "the removal named another person");
+      });
+      throw error;
+    }
     // Removed even where a step fails, so the run leaves no person active on the deployment.
     let removed = false;
     try {
