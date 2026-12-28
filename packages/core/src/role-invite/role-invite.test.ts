@@ -66,7 +66,7 @@ function redeem(commandId: CommandId, at = 6_000): ReturnType<RoleInviteWorld["r
 function boundByCode(position: string) {
   return {
     type: "SessionBound",
-    v: 3,
+    v: 4,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(900)),
@@ -369,7 +369,7 @@ describe("redeeming an invite", () => {
       },
       {
         type: "SessionBound",
-        v: 3,
+        v: 4,
         stream: { kind: "position", id: WORKERS[0] },
         streamVersion: 2,
         sequence: before + 2,

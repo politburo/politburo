@@ -7,7 +7,9 @@ import { instant } from "../../src/time/time.ts";
 
 // One stored event per released version of each event type, in
 // `events/<Type>-v<N>.json`, written by the code that version belongs to and
-// never edited afterwards. A test reopens each one: it appends the fixture to
+// never edited afterwards. A version whose payload takes more than one shape
+// may keep a fixture of another shape beside it, named by a variant, in
+// `events/<Type>-v<N>-<variant>.json`. A test reopens each one: it appends the fixture to
 // a fresh store and loads its model, so a change that would make an event
 // already in a log unreadable fails here first.
 //
@@ -18,8 +20,13 @@ import { instant } from "../../src/time/time.ts";
 
 const DIRECTORY = new URL("./events/", import.meta.url);
 
-function fixtureFile(type: string, v: number): URL {
-  return new URL(`${type}-v${v}.json`, DIRECTORY);
+// Lowercase letters, digits and inner hyphens, so a variant's file is named as plainly as the rest.
+const VARIANT = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function fixtureFile(type: string, v: number, variant?: string): URL {
+  if (variant === undefined) return new URL(`${type}-v${v}.json`, DIRECTORY);
+  if (!VARIANT.test(variant)) throw new Error(`Fixture variant ${JSON.stringify(variant)} is not a plain name`);
+  return new URL(`${type}-v${v}-${variant}.json`, DIRECTORY);
 }
 
 function branded<I, T>(base: z.ZodType<I>, make: (value: I) => Result<T, { readonly code: string }>): z.ZodType<T> {
@@ -51,9 +58,9 @@ const storedEvent: z.ZodType<StoredEvent> = z.strictObject({
   payload: branded(z.unknown(), parsePlainJsonObject),
 });
 
-/** The stored fixture of one version of one event type. Throws when it is missing or does not parse as a stored event. */
-export function readEventFixture(type: string, v: number): StoredEvent {
-  return storedEvent.parse(JSON.parse(readFileSync(fixtureFile(type, v), "utf8")));
+/** The stored fixture of one version of one event type, or of its variant. Throws when it is missing or does not parse as a stored event. */
+export function readEventFixture(type: string, v: number, variant?: string): StoredEvent {
+  return storedEvent.parse(JSON.parse(readFileSync(fixtureFile(type, v, variant), "utf8")));
 }
 
 /**
@@ -62,13 +69,14 @@ export function readEventFixture(type: string, v: number): StoredEvent {
  * event type is never edited, so a fixture that differs from what the code
  * writes is the code's fault, not the fixture's.
  */
-export function eventFixture(written: StoredEvent): StoredEvent {
-  const file = fixtureFile(written.type, written.v);
+export function eventFixture(written: StoredEvent, variant?: string): StoredEvent {
+  const file = fixtureFile(written.type, written.v, variant);
   if (!existsSync(file)) {
     if (process.env.WRITE_EVENT_FIXTURES !== "1") {
-      throw new Error(`No fixture for ${written.type} v${written.v}. Write it with WRITE_EVENT_FIXTURES=1.`);
+      const named = variant === undefined ? "" : ` (${variant})`;
+      throw new Error(`No fixture for ${written.type} v${written.v}${named}. Write it with WRITE_EVENT_FIXTURES=1.`);
     }
     writeFileSync(file, `${JSON.stringify(written, null, 2)}\n`, { flag: "wx" });
   }
-  return readEventFixture(written.type, written.v);
+  return readEventFixture(written.type, written.v, variant);
 }

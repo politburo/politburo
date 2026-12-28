@@ -54,7 +54,7 @@ function created(): PositionEvent {
 function bound(generation: number, boundAt = 600): PositionEvent {
   return {
     type: "SessionBound",
-    v: 3,
+    v: 4,
     stream: Position.stream(POSITION),
     assertedBy: { kind: "control_plane" },
     occurredAt: instant_(boundAt),

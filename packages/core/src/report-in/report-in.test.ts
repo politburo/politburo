@@ -92,7 +92,7 @@ describe("reporting in with an issued code", () => {
 
     const bound = {
       type: "SessionBound",
-      v: 3,
+      v: 4,
       stream: { kind: "position", id: "position-1" },
       streamVersion: 2,
       sequence: 6,

@@ -575,7 +575,7 @@ function drainingEvents() {
     { ...positionCreated("position-1"), ...stored(1) },
     {
       type: "SessionBound",
-      v: 3,
+      v: 4,
       stream,
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(600)),

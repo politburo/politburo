@@ -24,6 +24,7 @@ import {
 import { err, ok, type Result } from "../result/result.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { type SessionLink, sessionLink } from "../session-link/session-link.ts";
+import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { addDuration, type Duration, duration, type Instant, storedDuration, storedInstant } from "../time/time.ts";
 import {
   storedPositionKey,
@@ -34,7 +35,12 @@ import {
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { attendanceOf, lapseStands, TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { upcastPositionDrainAppliedV1, upcastSessionBoundV1, upcastSessionBoundV2 } from "./position-upcasters.ts";
+import {
+  upcastPositionDrainAppliedV1,
+  upcastSessionBoundV1,
+  upcastSessionBoundV2,
+  upcastSessionBoundV3,
+} from "./position-upcasters.ts";
 
 // A seat in a topology, in a stream of its own whose id is the position's id.
 // The apply that first names its key opens the stream, through a policy, and
@@ -58,19 +64,24 @@ export type PositionCreatedPayload = {
 /** Asserted by the control plane: creating a position is its own decision about its own records. */
 export type PositionCreated = NewEvent<"PositionCreated", 1, PositionCreatedPayload>;
 
-/** What a session was bound by: the enrolment code or the role invite whose redemption bound it. */
+/** What a session was bound by: the enrolment code, the role invite or the standing invite whose redemption bound it. */
 export type SessionSource =
   | { readonly kind: "enrolment_code"; readonly id: EnrolmentCodeId }
-  | { readonly kind: "role_invite"; readonly id: RoleInviteId };
+  | { readonly kind: "role_invite"; readonly id: RoleInviteId }
+  | { readonly kind: "standing_invite"; readonly id: StandingInviteId };
 
 export type SessionBoundPayload = {
   /** 1 for the position's first session, then one more for each binding: it tells a current session token from an earlier one. */
   readonly generation: number;
-  /** The redemption that bound the session. Every binding recorded before version 3 was an enrolment code's. */
+  /**
+   * The redemption that bound the session. Every binding recorded before
+   * version 3 was an enrolment code's, and none before version 4 was a
+   * standing invite's.
+   */
   readonly boundBy: SessionSource;
   /**
    * The version of the charter report-in gave the session: the version of the
-   * topology it was built from. Every binding version 2 or 3 records has it;
+   * topology it was built from. Every binding version 2, 3 or 4 records has it;
    * it is absent only from a binding recorded as version 1, which was given
    * no charter.
    */
@@ -82,7 +93,7 @@ export type SessionBoundPayload = {
  * its own records. It claims nothing about whether the session it replaces
  * has stopped.
  */
-export type SessionBound = NewEvent<"SessionBound", 3, SessionBoundPayload>;
+export type SessionBound = NewEvent<"SessionBound", 4, SessionBoundPayload>;
 
 export type PositionVersionAppliedPayload = {
   /** The version of the position's topology that the apply made, later than the one the position was at. */
@@ -363,10 +374,18 @@ const storedWakeMethod = storedThrough(wakeMethod);
 const storedProviderSessionId = storedThrough(providerSessionId);
 const storedProviderCode = storedThrough(providerCode);
 const storedSessionLink = storedThrough(sessionLink);
+const storedStandingInviteId = storedThrough(standingInviteId);
+
+// What version 3 could record: no standing invite yet.
+const storedSessionSourceV3 = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("enrolment_code"), id: storedEnrolmentCodeId }),
+  z.strictObject({ kind: z.literal("role_invite"), id: storedRoleInviteId }),
+]);
 
 const storedSessionSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("enrolment_code"), id: storedEnrolmentCodeId }),
   z.strictObject({ kind: z.literal("role_invite"), id: storedRoleInviteId }),
+  z.strictObject({ kind: z.literal("standing_invite"), id: storedStandingInviteId }),
 ]);
 
 const positionEvents = z.discriminatedUnion("type", [
@@ -392,8 +411,8 @@ const positionEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 3 as const,
-        payload: upcastSessionBoundV2(upcastSessionBoundV1(body.payload)),
+        v: 4 as const,
+        payload: upcastSessionBoundV3(upcastSessionBoundV2(upcastSessionBoundV1(body.payload))),
       })),
     z
       .strictObject({
@@ -405,10 +424,25 @@ const positionEvents = z.discriminatedUnion("type", [
           charterVersion: z.int().min(1),
         }),
       })
-      .transform((body) => ({ type: body.type, v: 3 as const, payload: upcastSessionBoundV2(body.payload) })),
+      .transform((body) => ({
+        type: body.type,
+        v: 4 as const,
+        payload: upcastSessionBoundV3(upcastSessionBoundV2(body.payload)),
+      })),
+    z
+      .strictObject({
+        type: z.literal("SessionBound"),
+        v: z.literal(3),
+        payload: z.strictObject({
+          generation: z.int().min(1),
+          boundBy: storedSessionSourceV3,
+          charterVersion: z.int().min(1),
+        }),
+      })
+      .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastSessionBoundV3(body.payload) })),
     z.strictObject({
       type: z.literal("SessionBound"),
-      v: z.literal(3),
+      v: z.literal(4),
       payload: z.strictObject({
         generation: z.int().min(1),
         boundBy: storedSessionSource,
@@ -947,22 +981,19 @@ export class Position {
       // Copied field by field, as the creation's payload is: the event's
       // schema is strict, and a key the command happened to carry would make
       // the stream unloadable.
-      boundBy:
-        command.boundBy.kind === "enrolment_code"
-          ? { kind: "enrolment_code", id: command.boundBy.id }
-          : { kind: "role_invite", id: command.boundBy.id },
+      boundBy: sourceOf(command.boundBy),
       charterVersion: this.state.topologyVersion,
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Position.events.safeParse({ type: "SessionBound", v: 3, payload });
+    const readBack = Position.events.safeParse({ type: "SessionBound", v: 4, payload });
     if (!readBack.success) {
       throw new Error(`BindSession decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "SessionBound",
-        v: 3,
+        v: 4,
         stream: Position.stream(command.position),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -1938,6 +1969,21 @@ const RETURN_REASONS: { readonly [Ended in DrainEndedBy]: ReturnReason } = {
   owner: "owner_ended",
   expired: "drain_expired",
 };
+
+// Copied field by field, so a key the command happened to carry never reaches
+// the strict schema.
+function sourceOf(source: SessionSource): SessionSource {
+  switch (source.kind) {
+    case "enrolment_code":
+      return { kind: "enrolment_code", id: source.id };
+    case "role_invite":
+      return { kind: "role_invite", id: source.id };
+    case "standing_invite":
+      return { kind: "standing_invite", id: source.id };
+    default:
+      return unreachable(source);
+  }
+}
 
 /** The generation the next binding takes: 1 for a position never bound, else one past the bound session's. */
 function nextGeneration(state: Exclude<PositionState, { readonly status: "absent" | "draining" | "retired" }>): number {

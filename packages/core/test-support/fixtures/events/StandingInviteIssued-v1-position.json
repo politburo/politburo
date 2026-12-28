@@ -1,0 +1,31 @@
+{
+  "type": "StandingInviteIssued",
+  "v": 1,
+  "stream": {
+    "kind": "standing-invite",
+    "id": "standing-9"
+  },
+  "streamVersion": 1,
+  "sequence": 1,
+  "assertedBy": {
+    "kind": "person",
+    "id": "ada"
+  },
+  "occurredAt": 1797379200000,
+  "recordedAt": 1797379200000,
+  "commandId": "issue-position",
+  "payload": {
+    "topology": "build",
+    "covers": {
+      "kind": "position",
+      "position": "position-9",
+      "direct": "allowed"
+    },
+    "expiresAt": 1805155200000,
+    "issuedBy": {
+      "kind": "person",
+      "id": "ada"
+    },
+    "replaces": []
+  }
+}

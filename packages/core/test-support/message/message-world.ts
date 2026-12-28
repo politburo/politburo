@@ -347,7 +347,7 @@ export function retired(position: string, topologyVersion = 2): PositionRetired 
 export function bound(position: string, generation: number): SessionBound {
   return {
     type: "SessionBound",
-    v: 3,
+    v: 4,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(600 + generation)),

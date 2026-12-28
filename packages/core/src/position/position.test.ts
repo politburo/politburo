@@ -14,6 +14,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
+import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { duration, instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
@@ -253,7 +254,7 @@ function stored(events: readonly PositionEvent[]): readonly StoredEvent<Position
 function bound(position: string, generation: number, code = `code-${generation}`): SessionBound {
   return {
     type: "SessionBound",
-    v: 3,
+    v: 4,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(600)),
@@ -279,7 +280,7 @@ describe("deciding a binding", () => {
       value: [
         {
           type: "SessionBound",
-          v: 3,
+          v: 4,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 6_000,
@@ -301,6 +302,17 @@ describe("deciding a binding", () => {
 
     expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
       { generation: 1, boundBy: { kind: "role_invite", id: "invite-1" }, charterVersion: 1 },
+    ]);
+  });
+
+  it("records a standing invite's join as what bound the session, and nothing else its source carries", () => {
+    const position = Position.fromEvents(stored([created("position-1")]));
+    const boundBy = { kind: "standing_invite" as const, id: made(standingInviteId("standing-1")), note: "dropped" };
+
+    const decided = position.bind({ ...bind("unused"), boundBy }, at(6_000));
+
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
+      { generation: 1, boundBy: { kind: "standing_invite", id: "standing-1" }, charterVersion: 1 },
     ]);
   });
 
@@ -739,35 +751,39 @@ describe("replaying a position's stream", () => {
     const event = bound("position-1", 1);
     const v2Payload = { generation: 1, enrolmentCode: "code-1", charterVersion: 1 };
     const { charterVersion: _charterVersion, ...v1Payload } = v2Payload;
-    const { charterVersion: _v3Charter, ...v3NoCharter } = event.payload;
+    const { charterVersion: _v4Charter, ...v4NoCharter } = event.payload;
     const refused = [
       { ...event, payload: { ...event.payload, generation: 0 } },
       { ...event, payload: { ...event.payload, generation: 1.5 } },
       { ...event, payload: { ...event.payload, session: "s-1" } },
       { ...event, payload: { ...event.payload, boundBy: { kind: "enrolment_code", id: "code 1" } } },
       { ...event, payload: { ...event.payload, boundBy: { kind: "role_invite", id: "invite 1" } } },
+      { ...event, payload: { ...event.payload, boundBy: { kind: "standing_invite", id: "standing 1" } } },
       { ...event, payload: { ...event.payload, boundBy: { kind: "password", id: "code-1" } } },
       { ...event, payload: { ...event.payload, boundBy: { kind: "enrolment_code", id: "code-1", by: "ada" } } },
       { ...event, payload: { ...event.payload, boundBy: "code-1" } },
       { ...event, payload: { ...event.payload, charterVersion: 0 } },
-      // Version 3 always records the charter version; only version 1 lacks it.
-      { ...event, payload: v3NoCharter },
-      // Version 3 names its source; a version 3 with version 2's field is not one the code wrote.
+      // Version 4 always records the charter version; only version 1 lacks it.
+      { ...event, payload: v4NoCharter },
+      { ...event, v: 3, payload: v4NoCharter },
+      // Version 4 names its source; a version 4 with version 2's field is not one the code wrote.
       { ...event, payload: v2Payload },
+      // Version 3 could name no standing invite, so a version 3 that does is not one the code wrote.
+      { ...event, v: 3, payload: { ...event.payload, boundBy: { kind: "standing_invite", id: "standing-1" } } },
       { ...event, v: 2 },
       { ...event, v: 2, payload: { ...v2Payload, enrolmentCode: "code 1" } },
       { ...event, v: 2, payload: v1Payload },
       // Version 1 never recorded a charter version, so a version 1 that carries it is not one the code wrote.
       { ...event, v: 1, payload: v2Payload },
       { ...event, v: 1, payload: { ...v1Payload, generation: 0 } },
-      { ...event, v: 4 },
+      { ...event, v: 5 },
     ];
     for (const raw of refused) {
       const each = topologyWorld();
       try {
         await each.given(created("position-1"), raw);
         await expect(each.loadPosition(id("position-1"))).rejects.toThrow(
-          /Event SessionBound v[1234] in position\/position-1 at stream version 2 does not parse/,
+          /Event SessionBound v[12345] in position\/position-1 at stream version 2 does not parse/,
         );
       } finally {
         each.dispose();
@@ -796,7 +812,7 @@ describe("replaying a position's stream", () => {
     });
   });
 
-  it("reads a SessionBound version 1 as version 3 bound by its code, with no charter version, since that binding was given no charter", async () => {
+  it("reads a SessionBound version 1 as version 4 bound by its code, with no charter version, since that binding was given no charter", async () => {
     const payload: SessionBoundV1Payload = { generation: 1, enrolmentCode: made(enrolmentCodeId("code-1")) };
     const v1: SessionBoundV1 = { ...bound("position-1", 1), v: 1, payload };
     await world.given(created("position-1"), v1);
@@ -811,12 +827,12 @@ describe("replaying a position's stream", () => {
     expect(state.status === "bound" && Object.hasOwn(state.session, "charterVersion")).toBe(false);
     expect(Position.events.parse({ type: v1.type, v: v1.v, payload: v1.payload })).toEqual({
       type: "SessionBound",
-      v: 3,
+      v: 4,
       payload: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" } },
     });
   });
 
-  it("reads a SessionBound version 2 as version 3 bound by its code, keeping its charter version", async () => {
+  it("reads a SessionBound version 2 as version 4 bound by its code, keeping its charter version", async () => {
     const payload: SessionBoundV2Payload = {
       generation: 1,
       enrolmentCode: made(enrolmentCodeId("code-1")),
@@ -835,7 +851,7 @@ describe("replaying a position's stream", () => {
     });
     expect(Position.events.parse({ type: v2.type, v: v2.v, payload: v2.payload })).toEqual({
       type: "SessionBound",
-      v: 3,
+      v: 4,
       payload: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, charterVersion: 4 },
     });
   });
