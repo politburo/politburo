@@ -131,6 +131,24 @@ describe("the release suite's older-sessions check", () => {
     expect(failedAt(out)).toContain("the listener's line does not name the delivery sent");
   }, 60_000);
 
+  it("blames the server, not the CLI, when a listener the send did not wake ends late with nothing to name", async () => {
+    // As a listener does whose hold ends unwoken: late, and naming nothing.
+    const { outcome, out } = await older(
+      sourceClis((version, args, run) =>
+        version === "0.4.1" && args[0] === "listen"
+          ? async (given, options) => {
+              await run(given, options);
+              await new Promise((resolve) => setTimeout(resolve, 1_500));
+              return { code: 0, out: "" };
+            }
+          : undefined,
+      ),
+    );
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("CLI 0.4.1's listener is woken by the send and names the delivery");
+    expect(failedAt(out)).toContain("the send did not wake it");
+  }, 60_000);
+
   it("prints a failed join's output with its code and invite redacted", async () => {
     const { outcome, out } = await older(
       sourceClis((_version, args) =>

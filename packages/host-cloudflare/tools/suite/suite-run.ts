@@ -305,6 +305,8 @@ async function runCheck({
   }
 
   const answers: string[] = [];
+  // Held to the check's end, so a step a failed check still runs, such as its clean-up, keeps its row in the table.
+  const failures: string[] = [];
   let count = 0;
   const post = async (authorization: string | undefined, sent: Sent): Promise<Answer> => {
     const path =
@@ -345,8 +347,7 @@ async function runCheck({
       return value;
     } catch (error) {
       lines.push(row("FAIL"));
-      lines.push("");
-      lines.push(`Failed at step ${count}, "${stepName}": ${withoutHost(reasonOf(error), base)}.`);
+      failures.push(`Failed at step ${count}, "${stepName}": ${withoutHost(reasonOf(error), base)}.`);
       throw new CheckStopped();
     }
   };
@@ -373,6 +374,7 @@ async function runCheck({
     await WORK[name](steps, owner(settings.ownerToken));
   } catch (error) {
     if (!(error instanceof CheckStopped)) throw error;
+    lines.push("", ...failures);
     return { name, lines, passed: false, took: performance.now() - started };
   }
   lines.push("");
@@ -1029,11 +1031,13 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         check(answer.status === 200, `expected 200, got ${describe(answer)}`);
       });
       await t.step("The owner removes the person, and the removal closes both its workspaces", async () => {
-        removed = true;
         const answer = await removeEveryPage(t, as, added.person);
+        // Set only once the removal was answered, so one whose request failed is asked again below.
+        removed = true;
         check(answer.person === added.person, "the removal named another person");
-        check(answer.unanswered.length === 0, `${answer.unanswered.length} workspaces did not answer the removal`);
+        // This run's two alone: another run's workspace slow to answer is no fault of this removal's.
         for (const workspace of [t.workspace, second]) {
+          check(!answer.unanswered.includes(workspace), `${workspace} did not answer the removal`);
           check(
             answer.workspaces.some((each) => each.workspace === workspace && each.closes !== undefined),
             `the removal does not close ${workspace}, which only the person owned`,
@@ -1045,7 +1049,7 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
       if (!removed) {
         await t.step("The owner removes the person the failed check added", async () => {
           const answer = await removeEveryPage(t, as, added.person);
-          check(answer.unanswered.length === 0, `${answer.unanswered.length} workspaces did not answer the removal`);
+          check(!answer.unanswered.includes(t.workspace), `${t.workspace} did not answer the removal`);
         });
       }
     }
@@ -1124,12 +1128,14 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         );
         await t.step(`CLI ${version}'s listener is woken by the send and names the delivery`, async () => {
           const { code: exit, out, at } = await waiting;
-          check(exit === 0, `expected listen --once to exit 0, got ${exit}: ${redacted(out, [code])}`);
-          check(out.split(/\s+/).includes(delivery), "the listener's line does not name the delivery sent");
+          // The time first: a listener the send did not wake ends at the hold's end or the abort's, and names
+          // nothing, which would blame the CLI for what the server did.
           check(
             at - sentAt <= WAKE_BOUND_MS,
             `the listener ended ${Math.round(at - sentAt)} ms after the send, more than ${WAKE_BOUND_MS} ms: the send did not wake it`,
           );
+          check(exit === 0, `expected listen --once to exit 0, got ${exit}: ${redacted(out, [code])}`);
+          check(out.split(/\s+/).includes(delivery), "the listener's line does not name the delivery sent");
         });
         await t.step(`CLI ${version} reads the message`, async () => {
           const out = await cli("read", ["read", delivery]);

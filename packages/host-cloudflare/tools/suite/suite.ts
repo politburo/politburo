@@ -17,8 +17,9 @@
 // staging deployment, or one run on this machine. It closes one of its own
 // workspaces and opens it again, and the people check's removal closes for
 // good the two the person it added made, and asks every workspace the
-// deployment noted to apply the removal, which changes nothing in one the
-// person had no part in.
+// deployment noted to apply the removal, which in each makes the
+// deployment's owner an owner of any topology whose owners can no longer
+// sign in, such as the people an earlier run removed.
 //
 // It prints a record to paste into a pull request or a release's notes:
 // each check's steps, their results and answers, then a summary. It never

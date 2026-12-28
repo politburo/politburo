@@ -18,11 +18,22 @@ async function suite(
   child.stdout.setEncoding("utf8").on("data", (text: string) => {
     out += text;
   });
+  let err = "";
   child.stderr.setEncoding("utf8").on("data", (text: string) => {
-    out += text;
+    err += text;
   });
   const [code] = await once(child, "close");
-  return { code: typeof code === "number" ? code : null, out };
+  return { code: typeof code === "number" ? code : null, out: out + withoutNodeWarnings(err) };
+}
+
+// Node writes its own warnings on some admitted versions: 24.0 to 24.2, for
+// one, warn that type stripping is experimental. They are Node's, not the
+// script's, as the CLI's own test of its entry point passes over them.
+function withoutNodeWarnings(stderr: string): string {
+  return stderr
+    .split(/(?<=\n)/)
+    .filter((line) => !/^\(node:\d+\) \w*Warning: /.test(line) && !line.startsWith("(Use `node --trace-warnings"))
+    .join("");
 }
 
 describe("the release suite's script", () => {

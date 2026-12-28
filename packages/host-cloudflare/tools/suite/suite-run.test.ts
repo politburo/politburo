@@ -416,6 +416,37 @@ describe("the release suite", () => {
       'Failed at step 4, "A second workspace is refused, past the person\'s allowance": expected 403 workspace_allowance_reached, got 200',
     );
     expect(out).toMatch(/\| 5 \| The owner removes the person the failed check added \| pass \|/);
+    // The clean-up's row stays in the table, above the line that says where the check failed.
+    expect(out.indexOf("| 5 | The owner removes")).toBeLessThan(out.indexOf("Failed at step 4"));
+  }, 60_000);
+
+  it("asks for the removal again when the first one's request fails", async () => {
+    let removals = 0;
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) => {
+        if (operation !== "remove_person") return answer;
+        removals += 1;
+        return removals === 1 ? new Response(JSON.stringify({ error: { code: "fault" } }), { status: 500 }) : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("The owner removes the person, and the removal closes both its workspaces");
+    expect(out).toMatch(/\| The owner removes the person the failed check added \| pass \|/);
+  }, 60_000);
+
+  it("passes the people check when only another run's workspace did not answer the removal", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) =>
+        operation === "remove_person" && answer.status === 200
+          ? await rewritten(answer, (body) => {
+              if (!isRecord(body.result)) return;
+              body.result = { ...body.result, unanswered: ["suite-another-run-people"] };
+            })
+          : answer,
+    });
+    expect(outcome, out).toBe("passed");
   }, 60_000);
 
   it("fails the people check when the removal closes neither of the person's workspaces", async () => {

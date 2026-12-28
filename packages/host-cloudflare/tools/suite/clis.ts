@@ -12,8 +12,12 @@ const REGISTRY = "https://registry.npmjs.org/";
 
 const SUITE_SETTINGS: ReadonlySet<string> = new Set(["POLITBURO_BASE_URL", "POLITBURO_OWNER_TOKEN"]);
 
-/** npm's own settings for each call: the public registry, no user configuration, no install scripts. */
-const NPM = [`--registry=${REGISTRY}`, "--userconfig=/dev/null", "--no-audit", "--no-fund"] as const;
+/**
+ * npm's own settings for each call: the public registry, no user
+ * configuration and never the global prefix, which an inherited
+ * `npm_config_global` would otherwise install into, over an operator's own CLI.
+ */
+const NPM = [`--registry=${REGISTRY}`, "--userconfig=/dev/null", "--global=false", "--no-audit", "--no-fund"] as const;
 
 /** Runs a program, ended by the signal if one is given: `out` holds its standard output and error together, `stdout` the output alone. */
 export async function runProgram({
@@ -115,7 +119,9 @@ export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
 /**
  * Why npm failed, from its `npm error` lines: its code first, then what it
  * said, and never the line naming its log, whose path may hold the home of
- * whoever ran the suite, in a record made to be pasted.
+ * whoever ran the suite, in a record made to be pasted. Its `syscall`,
+ * `errno` and `path` lines repeat the code or name a file, so the line after
+ * them, which says which address failed, is the one kept.
  */
 export function npmCause(out: string): string {
   const said = out
@@ -124,7 +130,7 @@ export function npmCause(out: string): string {
     .filter((line) => /^npm (error|ERR!) /.test(line) && !/complete log|_logs|debug-\d+\.log/.test(line))
     .map((line) => line.replace(/^npm (error|ERR!) /, ""));
   const code = said.filter((line) => line.startsWith("code "));
-  const rest = said.filter((line) => !line.startsWith("code ") && line !== "");
+  const rest = said.filter((line) => !/^(code|syscall|errno|path) /.test(line) && line !== "");
   const cause = [...code, ...rest.slice(0, 1)].join("; ");
   return cause === "" ? "npm gave no cause" : cause;
 }

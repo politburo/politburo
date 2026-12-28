@@ -76,6 +76,43 @@ describe("npmClis", () => {
     }
   });
 
+  it("keeps the line naming the address when npm cannot reach the registry", async () => {
+    // What npm 10 prints when the registry refuses the connection.
+    const refused = [
+      "npm error code ECONNREFUSED",
+      "npm error syscall connect",
+      "npm error errno ECONNREFUSED",
+      "npm error FetchError: request to https://registry.npmjs.org/@politburo%2fcli failed, reason: connect ECONNREFUSED 127.0.0.1:443",
+      "npm error A complete log of this run can be found in: /home/someone/.npm/_logs/2026-12-28T00_00_00_000Z-debug-0.log",
+      "",
+    ].join("\n");
+    const clis = npmClis(npmThatPrints({ stdout: "", stderr: refused, exit: 1 }));
+    try {
+      await expect(clis.newest()).rejects.toThrow(
+        "npm could not name the newest CLI, exit 1: code ECONNREFUSED; FetchError: request to https://registry.npmjs.org/@politburo%2fcli failed",
+      );
+    } finally {
+      clis.dispose();
+    }
+  });
+
+  it("tells npm never to use the global prefix, whatever the environment says", async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "politburo-suite-npm-"));
+    folders.push(folder);
+    const program = path.join(folder, "npm");
+    writeFileSync(
+      program,
+      `#!${process.execPath}\nprocess.stdout.write(process.argv.includes("--global=false") ? "1.0.0\\n" : "0.0.0\\n");\n`,
+    );
+    chmodSync(program, 0o755);
+    const clis = npmClis(program);
+    try {
+      expect(await clis.newest()).toBe("1.0.0");
+    } finally {
+      clis.dispose();
+    }
+  });
+
   it("gives npm neither the owner token nor the deployment's address", async () => {
     const saved = { url: process.env.POLITBURO_BASE_URL, token: process.env.POLITBURO_OWNER_TOKEN };
     process.env.POLITBURO_BASE_URL = "https://deployment.example";
@@ -106,7 +143,13 @@ describe("npmClis", () => {
 
 describe("runProgram", () => {
   it("answers with the exit of a program that ends before reading its input, and does not end the suite", async () => {
-    const ran = await runProgram({ command: "/bin/true", args: [], env: {}, input: "x".repeat(200_000) });
+    // Node, not `/bin/true`, which macOS keeps at `/usr/bin/true`.
+    const ran = await runProgram({
+      command: process.execPath,
+      args: ["-e", "process.exit(0)"],
+      env: {},
+      input: "x".repeat(200_000),
+    });
 
     expect(ran.code).toBe(0);
   });
