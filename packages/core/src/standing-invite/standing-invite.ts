@@ -186,7 +186,9 @@ export type StandingInviteIssueError =
   /**
    * The chain holds more seats than the invite asked for allows (the owners'
    * ruling, 28 Dec 2026): `positions` are the keys of the positions its
-   * sessions hold, draining ones included. No session is ended to make room.
+   * sessions hold, present or silent. A draining one is never among them,
+   * since a replacement that leaves it out is refused first. No session is
+   * ended to make room.
    */
   | { readonly code: "standing_invite_seats_held"; readonly positions: readonly PositionKey[] }
   /** The topology was never applied, or holds no position of the role in the team. */
