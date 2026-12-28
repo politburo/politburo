@@ -1,10 +1,20 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { BUILT_COMMAND, BUILT_NOTICES, buildHostPackage, COMMAND_NAME } from "../build/build.ts";
+import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, buildHostPackage, COMMAND_NAME } from "../build/build.ts";
 import {
   filesUnder,
   type Install,
@@ -122,6 +132,97 @@ describe("the files a tarball holds", () => {
       "The installed package is not the one the build packs: it holds dist/extra.js, which no build writes.",
     );
   });
+});
+
+/** The offline install, then one change to what it installed, as a package that drifted would hold. */
+function changed(change: (given: { readonly installed: string; readonly folder: string }) => void): Install {
+  return async (given) => {
+    await offline(given);
+    change({ installed: join(given.folder, "node_modules", "@politburo", "host-cloudflare"), folder: given.folder });
+  };
+}
+
+async function packedWith(install: Install): Promise<{ readonly outcome: string; readonly lines: readonly string[] }> {
+  const lines: string[] = [];
+  const outcome = await runPacked({
+    tarball: whole,
+    install,
+    npx: join(NPM_BIN, "npx-cli.js"),
+    print: (line) => lines.push(line),
+    checks: ["session"],
+  });
+  return { outcome, lines };
+}
+
+describe("a package that drifted", () => {
+  test("fails when its command's dry run prints other than the guide shows", async () => {
+    const { outcome, lines } = await packedWith(
+      changed(({ installed }) =>
+        writeFileSync(join(installed, BUILT_COMMAND), '#!/usr/bin/env node\nconsole.log("Another deploy.");\n'),
+      ),
+    );
+    expect(outcome).toBe("failed");
+    expect(lines.at(-1)).toMatch(
+      /^Not run further: its command's dry run, `deploy .*`, did not print what docs\/your-own\.md shows, but: Another deploy\.$/,
+    );
+  }, 120_000);
+
+  test("fails, with what it said, when its command's dry run exits with an error", async () => {
+    const { outcome, lines } = await packedWith(
+      changed(({ installed }) =>
+        writeFileSync(
+          join(installed, BUILT_COMMAND),
+          '#!/usr/bin/env node\nprocess.stderr.write("No deploy today.\\n");\nprocess.exit(3);\n',
+        ),
+      ),
+    );
+    expect(outcome).toBe("failed");
+    expect(lines.at(-1)).toMatch(
+      /^Not run further: its command's dry run, `deploy .*`, failed: it exited 3, saying: No deploy today\.$/,
+    );
+  }, 120_000);
+
+  test("fails, with what Wrangler printed, when the local runtime never serves its Worker", async () => {
+    const { outcome, lines } = await packedWith(
+      changed(({ folder }) => {
+        // A Wrangler that deploys as the real one does, for the dry run, but serves nothing.
+        const wrangler = join(folder, "node_modules", "wrangler");
+        const real = realpathSync(wrangler);
+        unlinkSync(wrangler);
+        mkdirSync(join(wrangler, "bin"), { recursive: true });
+        writeFileSync(join(wrangler, "package.json"), readFileSync(join(real, "package.json")));
+        writeFileSync(
+          join(wrangler, "bin", "wrangler.js"),
+          `if (process.argv[2] === "dev") {\n  console.log("No runtime here.");\n  process.exit(1);\n}\nrequire(${JSON.stringify(join(real, "bin", "wrangler.js"))});\n`,
+        );
+      }),
+    );
+    expect(outcome).toBe("failed");
+    expect(lines.at(-1)).toBe(
+      "Not run further: the local runtime did not serve the installed Worker. Wrangler printed:\nNo runtime here.",
+    );
+  }, 120_000);
+
+  test("fails when its Worker tells its owner of a fault, as one with no directory does", async () => {
+    const { outcome, lines } = await packedWith(
+      changed(({ installed }) => {
+        const file = join(installed, BUILT_SETTINGS);
+        const settings: unknown = JSON.parse(readFileSync(file, "utf8"));
+        const objects = Object(Reflect.get(Object(settings), "durable_objects"));
+        const bindings: unknown = Reflect.get(objects, "bindings");
+        const kept = Array.isArray(bindings)
+          ? bindings.filter((binding) => Reflect.get(Object(binding), "name") !== "DIRECTORY")
+          : [];
+        writeFileSync(file, JSON.stringify({ ...Object(settings), durable_objects: { ...objects, bindings: kept } }));
+      }),
+    );
+    expect(outcome).toBe("failed");
+    expect(
+      lines.some((line) => line.startsWith("The Worker told its owner, which no package that passes does: ")),
+    ).toBe(true);
+    expect(lines).toContain("### What the local server printed");
+    expect(lines.at(-1)).toBe("The packed package failed.");
+  }, 180_000);
 });
 
 describe("the smoke run on the local runtime", () => {

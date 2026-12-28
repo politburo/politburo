@@ -9,7 +9,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
 import { runSmoke } from "../smoke/smoke-run.ts";
-import { CHECKS, runSuite } from "../suite/suite-run.ts";
+import { CHECKS, type Clis, runSuite } from "../suite/suite-run.ts";
 import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
 
 // The release suite against the package to be published (#500, a part of
@@ -67,6 +67,8 @@ export type PackedSettings = {
   readonly print: (line: string) => void;
   /** The suite's checks to run beside the smoke run; every one when absent. A test runs fewer. */
   readonly checks?: readonly (typeof CHECKS)[number][];
+  /** The CLIs the older sessions' check runs: from npm in CI, as the suite's own script gives them. */
+  readonly clis?: Clis;
 };
 
 export type PackedOutcome = "passed" | "failed";
@@ -121,7 +123,10 @@ async function end(child: ChildProcess): Promise<void> {
   };
   const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, "exit");
   signal("SIGTERM");
-  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 10_000)))]);
+  // Cleared, or the run would wait out the ten seconds after it has finished.
+  clearTimeout(timer);
   // Wrangler's exit does not end the runtime it started, which may hold the pipes open, so the group is ended whole.
   signal("SIGKILL");
   child.stdout?.destroy();
@@ -142,6 +147,7 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
   mkdirSync(home);
   mkdirSync(project);
   let server: ChildProcess | undefined;
+  let onInterrupt: ((signal: NodeJS.Signals) => void) | undefined;
   const fail = (reason: string): PackedOutcome => {
     print("");
     print(`Not run further: ${reason}`);
@@ -243,7 +249,22 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
       { cwd: folder, env: environment, detached: true, stdio: ["ignore", "pipe", "pipe"] },
     );
     server = child;
+    // Ended at once by an interrupt, which reaches this process alone, as the server has a group of its own.
+    onInterrupt = (signal: NodeJS.Signals): void => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (Reflect.get(Object(error), "code") !== "ESRCH") throw error;
+      }
+      rmSync(folder, { recursive: true, force: true });
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    };
+    process.once("SIGINT", onInterrupt);
+    process.once("SIGTERM", onInterrupt);
     let printed = "";
+    // What Wrangler printed may name the bindings' values, the two the run made among them.
+    const redacted = (): string =>
+      printed.split(ownerToken).join("<owner token>").split(deploymentSecret).join("<deployment secret>").trim();
     const ready = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => resolve(false), READY_MS);
       for (const stream of [child.stdout, child.stderr]) {
@@ -260,18 +281,19 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
         resolve(false);
       });
     });
-    if (!(await ready)) {
-      // What Wrangler printed may name the bindings' values, the two the run made among them.
-      const said = printed.split(ownerToken).join("<owner token>").split(deploymentSecret).join("<deployment secret>");
-      return fail(`the local runtime did not serve the installed Worker. Wrangler printed:\n${said.trim()}`);
-    }
+    if (!(await ready))
+      return fail(`the local runtime did not serve the installed Worker. Wrangler printed:\n${redacted()}`);
     print(`Its Worker is served on the local runtime by the Wrangler it installed.`);
 
     const checks = (settings.checks ?? CHECKS).filter((name) => name !== "smoke");
     if (checks.length === 0) return fail("no check of the suite's was given beside the smoke run.");
     const baseUrl = `http://127.0.0.1:${port}/`;
-    // What the Worker tells its owner alone, such as a missing directory, is not for the record, and the server is the run's own.
-    const tellOwner = (): void => {};
+    // On a deployment, what the Worker tells its owner alone is a private word; here the settings are the tarball's,
+    // so a word such as a missing directory is a fault of the package, and fails the run.
+    const told: string[] = [];
+    const tellOwner = (said: string): void => {
+      told.push(said);
+    };
     const smokeLines: string[] = [];
     const suiteLines: string[] = [];
     const [smoke, suite] = await Promise.all([
@@ -290,6 +312,7 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
         print: (said) => suiteLines.push(said),
         tellOwner,
         checks,
+        ...(settings.clis === undefined ? {} : { clis: settings.clis }),
       }),
     ]);
     const smokeJudged = judgeLocalSmoke(smoke, smokeLines);
@@ -301,11 +324,26 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
     print(smokeJudged.said);
     print("");
     for (const said of suiteLines) print(said);
-    const passed = smokeJudged.passed && suite === "passed";
+    for (const said of told) {
+      print("");
+      print(`The Worker told its owner, which no package that passes does: ${said}`);
+    }
+    const passed = smokeJudged.passed && suite === "passed" && told.length === 0;
+    if (!passed) {
+      // What the server said is lost with its folder, and a Worker that failed on one Node line alone shows it only here.
+      print("");
+      print("### What the local server printed");
+      print("");
+      print(redacted());
+    }
     print("");
     print(passed ? "The packed package passed." : "The packed package failed.");
     return passed ? "passed" : "failed";
   } finally {
+    if (onInterrupt !== undefined) {
+      process.off("SIGINT", onInterrupt);
+      process.off("SIGTERM", onInterrupt);
+    }
     if (server !== undefined) await end(server);
     rmSync(folder, { recursive: true, force: true });
   }
