@@ -35,8 +35,8 @@ const AS_OWNER = `Owner ${setting(env.OWNER_TOKEN, "OWNER_TOKEN")}`;
 
 type Cursor = SqlStorageCursor<Record<string, SqlStorageValue>>;
 
-/** The rows the object's SQL has written since the count began. */
-type RowCount = { readonly written: () => number };
+/** The rows the object's SQL has written, and read, since the count began. */
+type RowCount = { readonly written: () => number; readonly read: () => number };
 
 /**
  * Puts a wrapper over the object's `sql.exec` that keeps every cursor it
@@ -59,7 +59,10 @@ async function countRows(workspace: string): Promise<RowCount> {
       },
     });
   });
-  return { written: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0) };
+  return {
+    written: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0),
+    read: () => cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0),
+  };
 }
 
 /** The rows the object's SQL wrote on `due`, and the writes wake made to the object's key-value storage and alarm. */
@@ -293,14 +296,14 @@ describe("the rows a call writes", () => {
       // its primary key's index and `due_by_time`, as a drain's end's mark counts. Two more are the counts the
       // limits on sending read (#381, part 2): the minute's row of `send_counts` and the delivery's place in
       // `send_not_taken`, each a table without a rowid, so one row each with no index beside it.
-      "a send to one position": 18,
-      "a receive that hands over a notice": 6,
+      "a send to one position": 19,
+      "a receive that hands over a notice": 7,
       // The receive gave the session the delivery, so neither the fetch nor the receive again adds a fact,
       // and neither records a handover (#417); before, each wrote the handover's four rows.
       "a fetch": 0,
       "a receive again from the cursor before the notice": 0,
       // One of them takes the delivery's place out of `send_not_taken` (#381, part 2).
-      "an ack of receipt": 7,
+      "an ack of receipt": 8,
       "an ack of processing": 5,
       "a person's list of positions": 0,
       "a heartbeat a minute after the time kept": 1,
@@ -409,6 +412,96 @@ describe("the rows a call writes", () => {
       "the alarm it asked for, a minute on": { due: 0, wake: 7 },
       // Only the test pool's own delete of the alarm: the handler finds no time waiting and writes nothing.
       "an alarm with nothing waiting": { due: 0, wake: 1 },
+    });
+  });
+});
+
+describe("the rows a page of a session's unacked notices reads (#523)", () => {
+  // The owners' rule: a page must not grow with mail the bound session acked
+  // but is not done with, and the lead's: say what a long run of receipts an
+  // earlier session of the position left open makes one page read.
+  const RUN = 60;
+
+  it("is the same before and after a long run of mail acked and not done, and a page or less per earlier session", async () => {
+    const workspace = "rows-unacked";
+    const post = poster(workspace);
+    const applied = appliedTopologyAnswer.parse(
+      resultOf(
+        await post(AS_OWNER, "apply_topology", {
+          commandId: "apply",
+          topology: "build",
+          baseVersion: 0,
+          document: TEAM,
+        }),
+      ),
+    );
+    const worker = applied.positions.find((position) => position.key === "payments/worker")?.id;
+    if (worker === undefined) throw new Error("No worker");
+    const reportIn = async (name: string) => {
+      const issued = issuedEnrolmentCodeAnswer.parse(
+        resultOf(
+          await post(AS_OWNER, "issue_enrolment_code", {
+            commandId: `issue-${name}`,
+            topology: "build",
+            position: worker,
+          }),
+        ),
+      );
+      return reportedInAnswer.parse(
+        resultOf(await post(undefined, "report_in", { commandId: `report-${name}`, code: issued.code })),
+      );
+    };
+    const send = async (id: string): Promise<string> => {
+      const sent = sentAnswer.parse(
+        resultOf(
+          await post(AS_OWNER, "send", {
+            commandId: id,
+            topology: "build",
+            to: { kind: "position", position: worker },
+            kind: "inform",
+            body: id,
+          }),
+        ),
+      );
+      const [delivery] = sent.deliveries;
+      if (delivery === undefined) throw new Error("The send made no delivery");
+      return delivery;
+    };
+    const first = await reportIn("first");
+    const asFirst = `Bearer ${first.token}`;
+    const all = { topology: "build", after: 0, through: Number.MAX_SAFE_INTEGER };
+    const count = await countRows(workspace);
+    const readBy = async (token: string): Promise<{ readonly rows: number; readonly listed: number }> => {
+      const before = count.read();
+      const answer = resultOf(await post(token, "list_unacked", all));
+      const rows = count.read() - before;
+      if (typeof answer !== "object" || answer === null || !("notices" in answer) || !Array.isArray(answer.notices)) {
+        throw new Error("Expected notices");
+      }
+      return { rows, listed: answer.notices.length };
+    };
+
+    await send("open-before");
+    const before = await readBy(asFirst);
+    for (let index = 0; index < RUN; index += 1) {
+      const delivery = await send(`acked-${index}`);
+      expect(await post(asFirst, "fetch", { topology: "build", delivery })).toMatchObject({ status: 200 });
+      expect(
+        await post(asFirst, "ack_receipt", { commandId: `receipt-${index}`, topology: "build", delivery }),
+      ).toMatchObject({ status: 200 });
+    }
+    const after = await readBy(asFirst);
+    const second = await readBy(`Bearer ${(await reportIn("second")).token}`);
+
+    expect({ before, after, second }).toEqual({
+      // Most of a call's reads are its caller's: the session, its binding and the topology.
+      before: { rows: 94, listed: 1 },
+      // Four more, the seeks that find the receipts' generation and step past it, whatever the
+      // run's length: a run of 20 reads the same 98.
+      after: { rows: 98, listed: 1 },
+      // The first session's receipts are listed to the second as not acked by it: a row read for
+      // each, at most a page of them for each earlier session that left receipts open.
+      second: { rows: 161, listed: RUN + 1 },
     });
   });
 });
