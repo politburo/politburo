@@ -1,10 +1,13 @@
 import {
+  type TakeOverAnswer,
+  takeOverAnswer,
   type WorkspacePositionAnswer,
   type WorkspacePositionsAnswer,
   workspaceClosedAnswer,
   workspaceOpenedAnswer,
   workspacePositionsAnswer,
 } from "@politburo/core";
+import { z } from "zod";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { type CallResult, callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -19,7 +22,9 @@ import { type Owner, openOwner } from "./owner.ts";
 // `politburo workspace close` and `politburo workspace open`: the deployment's
 // owner stops every session in the workspace and lets them come back (#455).
 // Closing takes nothing away, no binding, code or mail, so opening needs no
-// apply and changes no role. The server takes both from the deployment
+// apply; it changes a role only where a topology has no owner who can sign
+// in, such as after a removal closed the workspace, and then makes the
+// deployment's owner one (#470 part 3). The server takes both from the deployment
 // owner's token alone, and refuses every session while the workspace is
 // closed.
 //
@@ -131,18 +136,60 @@ async function open(io: PrintingIo, args: readonly string[]): Promise<ExitCode> 
     },
     io.sleep,
   );
-  if (result.kind !== "ok")
-    return failCall(io, { json, failure: result, caller: "person", sentences: WORKSPACE_SENTENCES });
-  const { openedAt } = result.value;
+  if (result.kind !== "ok") {
+    const exit = failCall(io, { json, failure: result, caller: "person", sentences: WORKSPACE_SENTENCES });
+    // A refusal as open already still made the takeovers missing there, and
+    // names them (the owners' ruling on PR #478); the JSON error has them
+    // among its fields already. A server from before the ruling names none,
+    // and is not taken to have made none.
+    if (!json && result.kind === "refused" && result.code === "workspace_already_open") {
+      if (result.fields.takeOvers === undefined) io.stderr(UNTOLD_ROLES);
+      else {
+        const named = z.array(takeOverAnswer).safeParse(result.fields.takeOvers);
+        if (named.success) io.stderr(takenOverText(named.data));
+      }
+    }
+    return exit;
+  }
+  const { openedAt, takeOvers } = result.value;
   const workspaceName = visibleLine(owner.value.server.workspace);
+  const given = takeOvers === undefined ? {} : { takeOvers };
   return printAnswer(io, {
-    text: json ? `${visibleJson({ openedAt })}\n` : openedText({ cli: io.cli, workspace: workspaceName, openedAt }),
+    text: json
+      ? `${visibleJson({ openedAt, ...given })}\n`
+      : openedText({ cli: io.cli, workspace: workspaceName, openedAt, ...given }),
     json,
     taken: {
-      said: `workspace ${workspaceName} was opened at ${when(openedAt)}. Running workspace open again is refused, since it is open already.`,
-      fields: { openedAt },
+      said: `workspace ${workspaceName} was opened at ${when(openedAt)}${
+        takeOvers === undefined || takeOvers.length === 0
+          ? ""
+          : `, and made the deployment's owner an owner of ${takeOvers.map(({ topology }) => `topology ${visibleLine(topology)}`).join(", ")}`
+      }. Running workspace open again is refused, since it is open already.`,
+      fields: { openedAt, ...given },
     },
   });
+}
+
+/** What the owner is told where a server from before the owners' ruling on PR #478 names no takeovers. */
+const UNTOLD_ROLES = "This server does not say whether the opening changed a role.\n";
+
+/**
+ * What the owner is told of the topologies an opening gave to the
+ * deployment's owner, each one no owner of which could sign in. The server
+ * names every one given under the opening's id, so a retry after a lost
+ * answer names what the first try gave too.
+ */
+function takenOverText(takeOvers: readonly TakeOverAnswer[]): string {
+  if (takeOvers.length === 0) return "Every topology there has an owner who can sign in.\n";
+  return [
+    "It made the deployment's owner an owner of these topologies, as no owner of theirs could sign in:",
+    ...takeOvers.map(
+      ({ topology, from, reason }) =>
+        `  topology ${visibleLine(topology)}: from ${visibleLine(from)}, ${reason === "removed" ? "who is removed" : "whom the directory never gave"}`,
+    ),
+  ]
+    .map((line) => `${line}\n`)
+    .join("");
 }
 
 /**
@@ -157,15 +204,17 @@ export function openedText(given: {
   readonly cli: string;
   readonly workspace: string;
   readonly openedAt: number;
+  /** Absent from a server from before the owners' ruling on PR #478, which does not say. */
+  readonly takeOvers?: readonly TakeOverAnswer[];
 }): string {
-  const { cli, workspace: name, openedAt } = given;
+  const { cli, workspace: name, openedAt, takeOvers } = given;
+  const roles = takeOvers === undefined ? UNTOLD_ROLES : takenOverText(takeOvers);
   return [
-    `Opened workspace ${name} at ${when(openedAt)}. The opening wakes nobody and changes no role: run ${cli} positions --as-person --waiting for each topology to see whose mail waits with no session listening.`,
-    "A session on a CLI later than 0.21.0 comes back as itself, with its mail, when it runs join --again.",
-    "A session on 0.21.0 or earlier keeps its stop, so it needs a new code from issue-code for its position, not a role's invite, which finds the position still bound, or binds a free one and leaves the old mail unread.",
-  ]
-    .map((sentence) => `${sentence}\n`)
-    .join("");
+    `Opened workspace ${name} at ${when(openedAt)}. The opening wakes nobody: run ${cli} positions --as-person --waiting for each topology to see whose mail waits with no session listening.\n`,
+    roles,
+    "A session on a CLI later than 0.21.0 comes back as itself, with its mail, when it runs join --again.\n",
+    "A session on 0.21.0 or earlier keeps its stop, so it needs a new code from issue-code for its position, not a role's invite, which finds the position still bound, or binds a free one and leaves the old mail unread.\n",
+  ].join("");
 }
 
 type Stopped =

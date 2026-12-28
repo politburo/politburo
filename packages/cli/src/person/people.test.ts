@@ -727,6 +727,54 @@ describe("person remove", () => {
     expect(world.removed()).toBe(true);
   });
 
+  it("names each workspace the person made that the removal would close and closed, with its positions heard from, beside the takeovers (#470 part 3)", async () => {
+    removals({
+      moves: {
+        ...MOVES,
+        workspaces: [
+          { workspace: "\u001b[2Jmade", takeOvers: [], closes: { positionsHeard: 2 } },
+          { workspace: "quiet", takeOvers: [], closes: { positionsHeard: 0 } },
+          { workspace: "acme", takeOvers: [{ topology: "build", from: RAE, reason: "removed" }] },
+        ],
+      },
+    });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes\n" });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toBe(
+      [
+        `Removing Rae (${RAE}) stops their token at once.`,
+        "These workspaces they made would close, as no topology there would keep an owner who can sign in; `workspace open` opens one again:",
+        "  workspace \\x1b[2Jmade: 2 positions with a session heard from in the last day",
+        "  workspace quiet: no position has a session heard from in the last day",
+        "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:",
+        `  workspace acme, topology build: from ${RAE}, who is removed`,
+        `Removed Rae (${RAE}): their token no longer works.`,
+        "These workspaces they made are closed, as no topology there kept an owner who can sign in; `workspace open` opens one again:",
+        "  workspace \\x1b[2Jmade: 2 positions with a session heard from in the last day",
+        "  workspace quiet: no position has a session heard from in the last day",
+        "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:",
+        `  workspace acme, topology build: from ${RAE}, who is removed`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says no other topology moves where the removal only closes, and counts one position heard as one", async () => {
+    removals({
+      moves: { ...MOVES, workspaces: [{ workspace: "made", takeOvers: [], closes: { positionsHeard: 1 } }] },
+    });
+
+    const ran = await cli(["person", "remove", RAE], { stdin: "yes\n" });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain("  workspace made: 1 position with a session heard from in the last day\n");
+    expect(ran.stdout).toContain("No other topology moves.\n");
+    expect(ran.stdout).toContain("No other topology moved.\n");
+    expect(ran.stdout).not.toContain("each one they own has another owner");
+  });
+
   it("says no topology moves where each has another owner, and names workspaces that did not answer, to run again for", async () => {
     removals({
       moves: { ...MOVES, workspaces: [{ workspace: "acme", takeOvers: [] }], unanswered: ["bolt", "\u001b[2Jcrane"] },

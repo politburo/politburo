@@ -1,4 +1,5 @@
 import { type CommandId, commandId } from "../event/event.ts";
+import { readStream } from "../event-store/event-store.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
@@ -38,6 +39,32 @@ export async function takeOversNeeded(
   host: Pick<Host, "storage" | "identity">,
   given: { readonly to: string; readonly removing?: string },
 ): Promise<readonly TakeOver[]> {
+  return (await ownersJudged(host, given)).needed;
+}
+
+/**
+ * The takeovers this workspace needs, as {@link takeOversNeeded} judges
+ * them, and how many of its topologies keep an owner who can sign in, the
+ * deployment's owner included: none, with a topology needing a takeover, is
+ * a workspace in which no owner can manage anything, which a removal of its
+ * maker closes (#470 part 3).
+ */
+export async function ownersJudged(
+  host: Pick<Host, "storage" | "identity">,
+  given: { readonly to: string; readonly removing?: string },
+): Promise<{ readonly needed: readonly TakeOver[]; readonly kept: number }> {
+  const { needed, kept } = await judged(host, given);
+  return { needed: needed.map(({ topology, from, reason }) => ({ topology, from, reason })), kept };
+}
+
+// A takeover as judged, with the owners it was judged on, which its command
+// carries so a binding made while the host was asked refuses it.
+type Judged = TakeOver & { readonly owners: readonly string[] };
+
+async function judged(
+  host: Pick<Host, "storage" | "identity">,
+  given: { readonly to: string; readonly removing?: string },
+): Promise<{ readonly needed: readonly Judged[]; readonly kept: number }> {
   const { to, removing } = given;
   const owned = await host.storage.transaction(async (tx) => {
     const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
@@ -63,13 +90,13 @@ export async function takeOversNeeded(
     asked.set(person, answer);
     return answer;
   };
-  const needed: TakeOver[] = [];
+  const needed: Judged[] = [];
   for (const { topology, owners } of owned) {
     if (owners.includes(to)) continue;
     const lost = await firstLost(owners, signIn);
-    if (lost !== undefined) needed.push({ topology, ...lost });
+    if (lost !== undefined) needed.push({ topology, ...lost, owners });
   }
-  return needed;
+  return { needed, kept: owned.length - needed.length };
 }
 
 // The first owner who cannot sign in, once every owner was asked and none
@@ -90,33 +117,81 @@ async function firstLost(
 /**
  * Makes the deployment's owner, `to`, an owner of each topology of this
  * workspace in which no owner can still sign in, with one RoleReassigned
- * each, and answers the takeovers made. Each command's id is made from the
- * run's own command id, `run`, the removal's, the topology and the owner
- * whose binding ends, so a run cut
- * off and sent again under the same id makes the same commands: one already
- * made returns its stored outcome, and a topology `to` came to own needs
- * none. A new run has a new id, so it judges each topology again and makes
- * its own commands: a takeover the bindings refused, since they changed
- * between the judging and the command, is left out of the answer and tried
- * afresh by the next run, and a topology that needs a takeover again, from
- * the same owner, gets a second one.
+ * each, and answers every takeover made under the run's id. Each command's
+ * id is made from the run's own command id, `run`, the removal's or the
+ * opening's, the topology and the owner whose binding ends, so a run cut off
+ * and sent again under the same id makes the same commands: one already made
+ * returns its stored outcome, and a topology `to` came to own needs none.
+ * The answer is read back from the RoleReassigned events whose command id is
+ * one of this run's, so a run sent again after its answer was lost, or after
+ * a fault partway, names what its first try gave as well as what it gives
+ * now (the owners' ruling on PR #478). Each command carries the owners it
+ * was judged on, and is refused where others are bound, so an owner bound
+ * while the host was asked, who was never asked, keeps the topology from
+ * being taken over. A new run has a new id, so it judges
+ * each topology again and makes its own commands: a takeover the bindings
+ * refused, since they changed between the judging and the command, appends
+ * nothing, so it is left out of the answer and tried afresh by the next run,
+ * and a topology that needs a takeover again, from the same owner, gets a
+ * second one.
  */
 export async function takeOver(
   host: Pick<Host, "storage" | "identity">,
   given: { readonly to: string; readonly run: CommandId; readonly context: CallContext },
 ): Promise<readonly TakeOver[]> {
   const { to, run, context } = given;
-  const made: TakeOver[] = [];
-  for (const needed of await takeOversNeeded(host, { to })) {
-    const { topology, from, reason } = needed;
-    const id = commandId(await sha256Hex(`ReassignRole:${run}:${topology}:${from}`));
-    if (!id.ok) throw new Error(`A SHA-256 digest in hex did not parse as a command id: ${id.error.code}`);
-    const result = await handle(host.storage, {
+  for (const { topology, from, reason, owners } of (await judged(host, { to })).needed) {
+    await handle(host.storage, {
       handler: reassignRole,
-      command: { commandId: id.value, topology, role: "owner", from, to, reason },
+      command: {
+        commandId: await reassignId({ run, topology, from }),
+        topology,
+        role: "owner",
+        from,
+        to,
+        reason,
+        judged: owners,
+      },
       context,
     });
-    if (result.ok) made.push(needed);
   }
-  return made;
+  return takenOverIn(host, { to, run });
+}
+
+// The id of the takeover a run makes of one topology, from one owner.
+async function reassignId(given: {
+  readonly run: CommandId;
+  readonly topology: TopologyName;
+  readonly from: string;
+}): Promise<CommandId> {
+  const id = commandId(await sha256Hex(`ReassignRole:${given.run}:${given.topology}:${given.from}`));
+  if (!id.ok) throw new Error(`A SHA-256 digest in hex did not parse as a command id: ${id.error.code}`);
+  return id.value;
+}
+
+// Every takeover to `to` that a command of the run `run` appended, in the
+// order of the topologies' names, as takeOversNeeded judges them.
+async function takenOverIn(
+  host: Pick<Host, "storage">,
+  given: { readonly to: string; readonly run: CommandId },
+): Promise<readonly TakeOver[]> {
+  const { to, run } = given;
+  return host.storage.transaction(async (tx) => {
+    const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
+      RoleBindings.streamKind,
+    ]);
+    const made: TakeOver[] = [];
+    for (const row of rows) {
+      const named = topologyName(String(row.stream_id));
+      if (!named.ok) throw new Error("A role bindings stream has an id that is not a topology's name");
+      const topology = named.value;
+      for (const stored of await readStream(tx, RoleBindings.stream(topology))) {
+        const event = RoleBindings.events.parse({ type: stored.type, v: stored.v, payload: stored.payload });
+        if (event.type !== "RoleReassigned" || event.payload.to !== to) continue;
+        const { from, reason } = event.payload;
+        if (stored.commandId === (await reassignId({ run, topology, from }))) made.push({ topology, from, reason });
+      }
+    }
+    return made;
+  });
 }

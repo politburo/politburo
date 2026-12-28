@@ -9,6 +9,8 @@ import {
   instant,
   noProviders,
   openWorkspace,
+  previewWorkspaceRemoval,
+  removeFromWorkspace,
   runDue,
   Secret,
   type Served,
@@ -16,12 +18,11 @@ import {
   type Storage,
   type StorageTransaction,
   serveHttp,
-  type TakeOver,
   type TellPeople,
-  takeOver,
-  takeOversNeeded,
   topologyApplied,
   unavailableRunner,
+  type WorkspaceMaker,
+  type WorkspaceRemoval,
 } from "@politburo/core";
 import {
   askDirectory,
@@ -41,6 +42,9 @@ import { waitSpent } from "../wait-spent/wait-spent.ts";
 import { tellPeopleFor } from "../webhook-tell-people/webhook-tell-people.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 import { WorkspaceSecrets } from "../workspace-secrets/workspace-secrets.ts";
+
+// A workspace where no topology was applied: a removal neither closes it nor takes anything over there.
+const NOTHING_MOVES: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
 
 /**
  * One workspace: one Durable Object, named by the workspace, holding its
@@ -186,37 +190,50 @@ export class WorkspaceObject extends DurableObject {
   }
 
   /**
-   * The topologies of this workspace in which no owner could still sign in
-   * once `removing` is removed, whose bindings the removal would give the
-   * deployment's owner (#462 part 4), judged and not taken. A workspace
-   * where no topology was applied has none, and is asked nothing. It writes
-   * nothing. Throws {@link DirectoryUnavailable} while the directory cannot
-   * answer.
+   * What removing `removing` would do in this workspace (#470 part 3), judged
+   * and not done: closing it, where they made it, as `maker` says, and no
+   * topology here would keep an owner who can sign in, with how many
+   * positions have a session heard from in the last day; or else the
+   * topologies whose bindings the removal would give the deployment's owner
+   * (#462 part 4). A workspace where no topology was applied is neither
+   * closed nor taken over, and is asked nothing. It writes nothing. Throws
+   * {@link DirectoryUnavailable} while the directory cannot answer.
    */
-  async previewTakeOver(removing: string): Promise<readonly TakeOver[]> {
-    if (!(await topologyApplied(this.storage))) return [];
-    return takeOversNeeded(this.#hostFor(this.#workspace(), "applied"), { to: this.#deploymentOwner(), removing });
+  async previewRemoval(given: {
+    readonly removing: string;
+    readonly maker: WorkspaceMaker;
+  }): Promise<WorkspaceRemoval> {
+    if (!(await topologyApplied(this.storage))) return NOTHING_MOVES;
+    return previewWorkspaceRemoval(this.#hostFor(this.#workspace(), "applied"), {
+      to: this.#deploymentOwner(),
+      ...given,
+      context: callContext(),
+    });
   }
 
   /**
-   * Makes the deployment's owner an owner of each topology of this workspace
-   * in which no owner can still sign in, and answers the takeovers made (#462
-   * part 4). A removal calls it in each workspace the directory noted, once
-   * the person is marked removed, so they no longer count, with its own
-   * command id as `run`: sent again under that id, it makes none it made
-   * before, and a new removal judges each topology afresh. Throws
+   * Removes a person, already marked removed, from this workspace, and
+   * answers what it did: closes it, as the control plane, where they made it
+   * and no topology keeps an owner who can sign in, or else makes the
+   * deployment's owner an owner of each topology in which no owner can still
+   * sign in. A removal calls it in each workspace the directory noted, with
+   * its own command id as `run`: sent again under that id, it changes
+   * nothing, and a new removal judges afresh. Throws
    * {@link DirectoryUnavailable} while the directory cannot answer, having
    * made only the takeovers judged before.
    */
-  async takeOver(run: string): Promise<readonly TakeOver[]> {
-    const id = commandId(run);
+  async remove(given: { readonly run: string; readonly maker: WorkspaceMaker }): Promise<WorkspaceRemoval> {
+    const id = commandId(given.run);
     if (!id.ok) throw new Error(`A removal's command id did not parse: ${id.error.code}`);
-    if (!(await topologyApplied(this.storage))) return [];
+    if (!(await topologyApplied(this.storage))) return NOTHING_MOVES;
     const context = callContext();
+    const workspace = this.#workspace();
     await openWorkspace(this.storage, { at: context.now });
-    return takeOver(this.#hostFor(this.#workspace(), "applied"), {
+    return removeFromWorkspace(this.#hostFor(workspace, "applied"), {
       to: this.#deploymentOwner(),
       run: id.value,
+      workspace,
+      maker: given.maker,
       context,
     });
   }

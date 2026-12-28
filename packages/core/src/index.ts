@@ -82,6 +82,7 @@ export {
   type SetAllowanceRequest,
   setAllowanceRequest,
   type TakeOverAnswer,
+  takeOverAnswer,
   type WorkspaceTakeOversAnswer,
   type WorkspaceUsageAnswer,
 } from "./deployment-people/deployment-people.ts";
@@ -649,9 +650,17 @@ export {
   openTheWorkspace,
   type WorkspaceClosedAt,
   type WorkspaceOpenedAt,
+  type WorkspaceOpeningRefusal,
 } from "./workspace-closing/workspace-closing-operations.ts";
 export {
   listWorkspacePositions,
   type WorkspacePosition,
   type WorkspacePositions,
 } from "./workspace-positions/workspace-positions.ts";
+export {
+  CLOSING_HEARD_WITHIN,
+  previewWorkspaceRemoval,
+  removeFromWorkspace,
+  type WorkspaceMaker,
+  type WorkspaceRemoval,
+} from "./workspace-removal/workspace-removal.ts";

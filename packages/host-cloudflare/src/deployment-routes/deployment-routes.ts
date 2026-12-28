@@ -13,7 +13,9 @@ import {
   renewPersonRequest,
   Secret,
   setAllowanceRequest,
-  type TakeOver,
+  unreachable,
+  type WorkspaceMaker,
+  type WorkspaceRemoval,
   type WorkspaceTakeOversAnswer,
 } from "@politburo/core";
 import { askDirectory } from "../deployment-identity/deployment-identity.ts";
@@ -212,12 +214,13 @@ export async function serveDeployment(given: {
       const held = (await ask((directory) => directory.people())).find((each) => each.id === person);
       if (held === undefined) return refusal(404, "person_unknown");
       const workspaces = await ask((directory) => directory.notedWorkspaces());
+      const made = await madeBy(person, ask);
       return answered(
         await removalOf({
           person: held,
           workspaces,
           ...(after === undefined ? {} : { after }),
-          ask: (name) => env.WORKSPACE.getByName(name).previewTakeOver(person),
+          ask: (name) => env.WORKSPACE.getByName(name).previewRemoval({ removing: person, maker: made(name) }),
         }),
       );
     }
@@ -228,13 +231,14 @@ export async function serveDeployment(given: {
       const removed = await ask((directory) => directory.removePerson(read.data.person));
       if (removed === undefined) return refusal(404, "person_unknown");
       const workspaces = await ask((directory) => directory.notedWorkspaces());
-      const { after } = read.data;
+      const made = await madeBy(read.data.person, ask);
+      const { after, commandId: run } = read.data;
       return answered(
         await removalOf({
           person: removed,
           workspaces,
           ...(after === undefined ? {} : { after }),
-          ask: (name) => env.WORKSPACE.getByName(name).takeOver(read.data.commandId),
+          ask: (name) => env.WORKSPACE.getByName(name).remove({ run, maker: made(name) }),
         }),
       );
     }
@@ -260,7 +264,7 @@ export async function removalOf(given: {
   readonly person: Pick<ListedPerson, "id" | "name">;
   readonly workspaces: readonly string[];
   readonly after?: string;
-  readonly ask: (workspace: string) => Promise<readonly TakeOver[]>;
+  readonly ask: (workspace: string) => Promise<WorkspaceRemoval>;
 }): Promise<RemovalAnswer> {
   const { person, after, ask } = given;
   const workspaces = [...given.workspaces]
@@ -276,13 +280,9 @@ export async function removalOf(given: {
   const answeredIn: WorkspaceTakeOversAnswer[] = [];
   const unanswered: string[] = [];
   for (const [index, workspace] of asked.entries()) {
-    const takeOvers = answers[index];
-    if (takeOvers === undefined) unanswered.push(workspace);
-    else
-      answeredIn.push({
-        workspace,
-        takeOvers: takeOvers.map(({ topology, from, reason }) => ({ topology, from, reason })),
-      });
+    const removal = answers[index];
+    if (removal === undefined) unanswered.push(workspace);
+    else answeredIn.push(removalAnswered(workspace, removal));
   }
   return {
     person: person.id,
@@ -291,6 +291,40 @@ export async function removalOf(given: {
     unanswered,
     ...(next === undefined ? {} : { next }),
   };
+}
+
+// One workspace's part of the answer: its takeovers, or its closing with none.
+function removalAnswered(workspace: string, removal: WorkspaceRemoval): WorkspaceTakeOversAnswer {
+  switch (removal.kind) {
+    case "takes_over":
+      return {
+        workspace,
+        takeOvers: removal.takeOvers.map(({ topology, from, reason }) => ({ topology, from, reason })),
+      };
+    case "closes":
+      return { workspace, takeOvers: [], closes: { positionsHeard: removal.positionsHeard } };
+    default:
+      return unreachable(removal);
+  }
+}
+
+/**
+ * Who made each workspace, as the directory's rows say, for a removal of
+ * `person`: the workspaces whose maker is them, which a removal may close
+ * (#470 part 3), read once for the whole page. A workspace with no maker
+ * recorded is the deployment owner's, and one noted after this read is
+ * judged as someone else's, so at worst it is taken over, never closed.
+ */
+async function madeBy(
+  person: string,
+  ask: <T>(call: (directory: DurableObjectStub<DirectoryObject>) => Promise<T>) => Promise<T>,
+): Promise<(workspace: string) => WorkspaceMaker> {
+  const theirs = new Set(
+    (await ask((directory) => directory.othersWorkspaces()))
+      .filter((workspace) => workspace.maker === person)
+      .map((workspace) => workspace.name),
+  );
+  return (workspace) => (theirs.has(workspace) ? "removed_person" : "someone_else");
 }
 
 /**

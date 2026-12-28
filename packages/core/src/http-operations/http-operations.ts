@@ -9,6 +9,7 @@ import {
   type ReceiptAckError,
 } from "../delivery/delivery.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
+import { type TakeOverAnswer, takeOverAnswer } from "../deployment-people/deployment-people.ts";
 import {
   type DrainEnded,
   type EndDrainRefusal,
@@ -134,6 +135,7 @@ import {
   openTheWorkspace,
   type WorkspaceClosedAt,
   type WorkspaceOpenedAt,
+  type WorkspaceOpeningRefusal,
 } from "../workspace-closing/workspace-closing-operations.ts";
 import { listWorkspacePositions, type WorkspacePositions } from "../workspace-positions/workspace-positions.ts";
 
@@ -2003,18 +2005,23 @@ export type WorkspaceClosedAnswer = { readonly closedAt: number };
 export const workspaceClosedAnswer: z.ZodType<WorkspaceClosedAnswer> = answerObject({ closedAt: z.int() });
 
 /**
- * When the workspace was opened again, and no more: nothing on the server
+ * When the workspace was opened again, and each topology the opening gave to
+ * the deployment's owner under its id, a retry's included, as the owners ruled on PR #478 (27
+ * Dec 2026), in place of PR #464's `openedAt` alone. Nothing on the server
  * asks a session the closing stopped for a new code, since the opening
- * unbinds nothing and every token still checks. Only the stop a released CLI
- * keeps stands in its way, which part 3's `workspace open` will tell the owner (the owners on PR
- * #464, 27 Dec 2026).
+ * unbinds nothing and every token still checks; only the stop a released
+ * CLI keeps stands in its way, which `workspace open` tells the owner. A
+ * server from before the ruling sends no `takeOvers`. A refusal as open
+ * already names the takeovers that call made, in its own `takeOvers`.
  */
 export type WorkspaceOpenedAnswer = {
   readonly openedAt: number;
+  readonly takeOvers?: readonly TakeOverAnswer[];
 };
 
 export const workspaceOpenedAnswer: z.ZodType<WorkspaceOpenedAnswer> = answerObject({
   openedAt: z.int(),
+  takeOvers: z.array(takeOverAnswer).exactOptional(),
 });
 
 // The workspace is the only thing either is about, and the owner is its caller.
@@ -2037,7 +2044,7 @@ const closeWorkspaceRoute: Route<CallerRefusal | WorkspaceClosingError> = route(
   answer: (closed: WorkspaceClosedAt) => ({ closedAt: closed.closedAt }),
 });
 
-const openWorkspaceRoute: Route<CallerRefusal | WorkspaceClosingError> = route({
+const openWorkspaceRoute: Route<CallerRefusal | WorkspaceOpeningRefusal> = route({
   caller: DEPLOYMENT_OWNER,
   input: workspaceClosingRequest,
   command: workspaceClosingCommand,
@@ -2046,7 +2053,7 @@ const openWorkspaceRoute: Route<CallerRefusal | WorkspaceClosingError> = route({
       command: { commandId: await workspaceClosingCommand(call), openedBy: recordedPerson(call.caller) },
       context: call.context,
     }),
-  answer: (opened: WorkspaceOpenedAt) => ({ openedAt: opened.openedAt }),
+  answer: (opened: WorkspaceOpenedAt) => ({ openedAt: opened.openedAt, takeOvers: opened.takeOvers }),
 });
 
 /**
@@ -2148,7 +2155,7 @@ export type Operations = {
   readonly hand_over: Route<CallerRefusal | HandOverRefusal>;
   readonly end_drain: Route<CallerRefusal | EndDrainRefusal>;
   readonly close_workspace: Route<CallerRefusal | WorkspaceClosingError>;
-  readonly open_workspace: Route<CallerRefusal | WorkspaceClosingError>;
+  readonly open_workspace: Route<CallerRefusal | WorkspaceOpeningRefusal>;
   readonly workspace_positions: Route<CallerRefusal>;
 };
 
