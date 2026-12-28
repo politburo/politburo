@@ -11,10 +11,10 @@ import {
   workspaceFolder,
 } from "./state.ts";
 
-// What `listen` keeps beside a session's state so a notice it printed that no
-// session acked is printed again by the next run (#523). A notice printed as
-// its run stopped, or lost behind a filter piped after the listener, reached
-// nobody, and the cursor kept past it meant no later receive gave it again.
+// What `listen` keeps beside a session's state so a notice it printed that
+// this session has not acked is printed again by the next run (#523). A notice
+// printed as its run stopped, or lost behind a filter piped after the
+// listener, reached nobody, and the cursor kept past it meant no later receive gave it again.
 // The next run lists what is not acked through the cursor and prints it
 // again, unless it was printed again within `LISTENER_REARM_MS`: an agent
 // that re-arms its listener after each `--once` would otherwise be shown the
@@ -114,7 +114,9 @@ export async function keepShown(given: {
   const { home, session, shown } = given;
   try {
     const current = await readStateAt(home, session);
-    if (!current.ok || current.value.server !== session.server || current.value.generation !== session.generation) {
+    // A state that cannot be read is no later session's: only one read as another server or generation is.
+    if (!current.ok) return { kind: "not_kept", reason: current.error.code };
+    if (current.value.server !== session.server || current.value.generation !== session.generation) {
       return { kind: "replaced" };
     }
     const value: KeptShown = {

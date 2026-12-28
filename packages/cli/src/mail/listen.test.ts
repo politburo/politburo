@@ -3457,6 +3457,51 @@ describe("printing again what this session has not acked (#523)", () => {
     expect(stateIn(worker.file).cursor).toBe(0);
   });
 
+  it("ends with a fault, not a stop, when the session's state cannot be read as a return it printed is kept", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      // Damaged while the return was on its way: no later session replaced this one.
+      writeFileSync(worker.file, "not a state\n");
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+      };
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect(heard.stderr).toMatch(
+      /^politburo: a return printed could not be kept in the session's state \(state_unreadable\)\. Run listen again, or /,
+    );
+    expect(readFileSync(worker.file, "utf8")).toBe("not a state\n");
+  });
+
+  it("stops when a later session replaced this one as a return it printed is kept", async () => {
+    const { worker } = await team();
+    const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/receive")) return undefined;
+      writeFileSync(worker.file, readFileSync(worker.file, "utf8").replace('"generation": 1', '"generation": 2'));
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { notices: [], returns: [returned], next: 1 } }),
+      };
+    });
+
+    const heard = await worker.as(["listen", "--once"]);
+
+    expect(heard.exit).toBe(EXIT.stop);
+    expect(heard.stdout).toMatch(/^returned: delivery-r message-r 1: /);
+    expect(heard.stderr).toMatch(/this session must stop \(session_replaced\)/);
+    expect(stateIn(worker.file).cursor).toBe(0);
+  });
+
   it("receives a return this run printed at its catch-up, past the cursor kept, without printing it again", async () => {
     const { worker } = await team();
     const returned = { delivery: "delivery-r", message: "message-r", cursor: 1 };
