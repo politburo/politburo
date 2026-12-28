@@ -30,7 +30,7 @@ export const bindStandingSession: Policy<EventBody<StandingInviteEvent>> = {
       }
       case "StandingInviteIssued":
       case "StandingInviteRevoked":
-        // Neither leads to anything; only the handler that joins names this policy.
+        // Neither leads to anything here; only the handler that joins names this policy.
         return { reads: [], writes: [] } satisfies DeclaredStreams;
       default:
         return unreachable(event);
@@ -61,6 +61,61 @@ export const bindStandingSession: Policy<EventBody<StandingInviteEvent>> = {
         return bound;
       }
       case "StandingInviteIssued":
+      case "StandingInviteRevoked":
+        return ok([]);
+      default:
+        return unreachable(event);
+    }
+  },
+};
+
+/**
+ * Revokes the invite a replacement replaces, recording the replacement, with
+ * the StandingInviteRevoked that invite decides for itself (#493). It runs in
+ * the issue's own transaction, so a second replacement of one invite meets it
+ * replaced already and is refused, and no join finds the old invite and the new both
+ * open. The issue judged the invite it replaces in that transaction, so a
+ * refusal here is a bug, which `handle` throws for rather than store.
+ */
+export const revokeReplacedInvite: Policy<EventBody<StandingInviteEvent>> = {
+  name: "RevokeReplacedInvite",
+  source: StandingInvite,
+  streams(event) {
+    switch (event.type) {
+      case "StandingInviteIssued": {
+        const [replaced] = event.payload.replaces;
+        const streams = replaced === undefined ? [] : [StandingInvite.stream(replaced)];
+        return { reads: streams, writes: streams } satisfies DeclaredStreams;
+      }
+      case "StandingInviteRedeemed":
+      case "StandingInviteRevoked":
+        // Neither leads to anything here; only the handler that issues names this policy.
+        return { reads: [], writes: [] } satisfies DeclaredStreams;
+      default:
+        return unreachable(event);
+    }
+  },
+  async decide(models, event, context) {
+    switch (event.type) {
+      case "StandingInviteIssued": {
+        const [replaced] = event.payload.replaces;
+        if (replaced === undefined) return ok([]);
+        const invite = standingInviteId(event.stream.id);
+        if (!invite.ok) {
+          throw new Error(`StandingInviteIssued is in a stream whose id does not parse: ${invite.error.code}`);
+        }
+        const { model } = await models.load(StandingInvite, replaced);
+        return model.replace(
+          {
+            commandId: event.commandId,
+            topology: event.payload.topology,
+            replacedBy: invite.value,
+            revokedBy: event.payload.issuedBy,
+          },
+          context,
+        );
+      }
+      case "StandingInviteRedeemed":
       case "StandingInviteRevoked":
         return ok([]);
       default:

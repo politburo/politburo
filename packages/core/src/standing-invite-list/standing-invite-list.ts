@@ -116,7 +116,9 @@ export const standingInviteListProjector: Projector<EventBody<StandingInviteEven
         return;
       case "StandingInviteRevoked":
         storedInstant.parse(event.recordedAt);
-        await tx.exec("UPDATE standing_invites SET revoked_at = ? WHERE invite = ?", [
+        // A replacement that follows an owner's revoke leaves the owner's time as it was;
+        // the list tells replaced from revoked in #493's second change.
+        await tx.exec("UPDATE standing_invites SET revoked_at = ? WHERE invite = ? AND revoked_at IS NULL", [
           event.recordedAt,
           event.stream.id,
         ]);

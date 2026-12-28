@@ -139,10 +139,11 @@ function joining(
       topology,
       invite: INVITE,
       positions,
+      chain: [],
       ...(harness === undefined ? {} : { harness }),
       ...(kept === undefined ? {} : { kept }),
     },
-    { seats: seats(seated), bindings, issuer, topology: given.topology },
+    { seats: seats(seated), chain: [], bindings, issuer, topology: given.topology },
     context(now),
   );
 }
@@ -172,8 +173,8 @@ describe("a join refused before any seat is read", () => {
     });
     expect(() =>
       never.join(
-        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-3")] },
-        { seats: [], bindings: given.bindings, issuer: "signs_in", topology: given.topology },
+        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-3")], chain: [] },
+        { seats: [], chain: [], bindings: given.bindings, issuer: "signs_in", topology: given.topology },
         context(NOW),
       ),
     ).toThrow(/never issued/);
@@ -188,8 +189,9 @@ describe("a join refused before any seat is read", () => {
           topology: BUILD,
           invite: INVITE,
           positions: [id("position-3"), id("position-5"), id("position-4")],
+          chain: [],
         },
-        { seats: seats(ALL_FREE), bindings: given.bindings, issuer: "signs_in", topology: given.topology },
+        { seats: seats(ALL_FREE), chain: [], bindings: given.bindings, issuer: "signs_in", topology: given.topology },
         context(NOW),
       ),
     ).toThrow(/other positions/);
@@ -314,8 +316,8 @@ describe("the seat a join takes", () => {
     const crossed = [{ ...third, heard: heard("position-4", 1, NOW - 1_000) }, ...rest];
     expect(() =>
       model.join(
-        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: SEATS.map(id) },
-        { seats: crossed, bindings: given.bindings, issuer: "signs_in", topology: given.topology },
+        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: SEATS.map(id), chain: [] },
+        { seats: crossed, chain: [], bindings: given.bindings, issuer: "signs_in", topology: given.topology },
         context(NOW),
       ),
     ).toThrow(/A contact of position position-4 was read for the seat of position position-3/);
@@ -671,9 +673,11 @@ describe("the invite's seats, a role cover's limit", () => {
           topology: BUILD,
           invite: INVITE,
           positions: [id("position-3"), id("position-4"), id("position-5")],
+          chain: [],
         },
         {
           seats: seats(ALL_FREE).concat(seats(ALL_FREE)).slice(0, count),
+          chain: [],
           bindings: given.bindings,
           issuer: "signs_in",
           topology: given.topology,
@@ -689,9 +693,10 @@ describe("the invite's seats, a role cover's limit", () => {
     const model = invite(covering({ kind: "position", position: id("position-3"), direct: "not_allowed" }));
     const one = (seated: Seats[(typeof SEATS)[number]]) =>
       model.join(
-        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-3")] },
+        { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-3")], chain: [] },
         {
           seats: seats({ ...ALL_FREE, "position-3": seated }).slice(0, 1),
+          chain: [],
           bindings: given.bindings,
           issuer: "signs_in",
           topology: given.topology,
@@ -799,9 +804,10 @@ describe("a join for a position whose role may direct", () => {
 
   function joiningLead(model: StandingInvite) {
     return model.join(
-      { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-1")] },
+      { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [id("position-1")], chain: [] },
       {
         seats: [{ position: position(given, "position-1"), heard: undefined }],
+        chain: [],
         bindings: given.bindings,
         issuer: "signs_in",
         topology: given.topology,
@@ -960,9 +966,10 @@ describe("a join for a role that directs only in another team", () => {
     if (created === undefined) throw new Error(`No chief in ${team}`);
     const chief = id(created.stream.id);
     return invite(covering({ kind: "position", position: chief, direct: "not_allowed" })).join(
-      { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [chief] },
+      { commandId: command("join"), topology: BUILD, invite: INVITE, positions: [chief], chain: [] },
       {
         seats: [{ position: position(chiefs, created.stream.id), heard: undefined }],
+        chain: [],
         bindings: chiefs.bindings,
         issuer: "signs_in",
         topology: chiefs.topology,

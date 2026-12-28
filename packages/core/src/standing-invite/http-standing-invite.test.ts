@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Answer, DOCUMENT, type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { commandId } from "../event/event.ts";
+import { storedCommandId } from "../http-caller/http-caller.ts";
 import {
   issuedStandingInviteAnswer,
   listedPositionsAnswer,
@@ -37,6 +39,12 @@ async function applyOther(): Promise<void> {
 }
 
 const ADA = { person: "ada-credential" } as const;
+
+function given(id: string) {
+  const made = commandId(id);
+  if (!made.ok) throw new Error(made.error.code);
+  return made.value;
+}
 const BEA = { person: "bea-credential" } as const;
 
 /** The header a client sends that reads keys the released CLIs up to 0.5.0 did not. */
@@ -129,6 +137,154 @@ describe("issue_standing_invite", () => {
         error: { code: "request_invalid", path },
       });
     }
+  });
+});
+
+describe("issue_standing_invite replacing another", () => {
+  it("answers the new invite, after which the one it replaces is refused as revoked", async () => {
+    const first = await issued();
+    const second = issuedStandingInviteAnswer.parse(resultOf(await issue({ commandId: "renew", replaces: first.id })));
+
+    expect(second.id).not.toBe(first.id);
+    expect(refusal(await reportIn(first.code))).toEqual({ status: 401, error: { code: "standing_invite_revoked" } });
+    expect(resultOf(await reportIn(second.code))).toMatchObject({ position: LEAD });
+  });
+
+  it("takes one command id sent again naming an invite to replace as another issue, not a retry of the first", async () => {
+    const first = await issued();
+    const second = issuedStandingInviteAnswer.parse(resultOf(await issue({ replaces: first.id })));
+
+    expect(second.id).not.toBe(first.id);
+    expect(resultOf(await issue({ replaces: first.id }))).toEqual(second);
+    expect(resultOf(await issue())).toEqual(first);
+  });
+
+  it("stores a replacement under an operation word of its own, and a plain issue under the id it had before", async () => {
+    const first = await issued();
+    expect(resultOf(await issue({ commandId: "renew", replaces: first.id }))).toBeDefined();
+    const ada = { kind: "person", id: "ada" } as const;
+
+    expect(await world.outcomeIds()).toEqual(
+      expect.arrayContaining([
+        await storedCommandId({ operation: "issue_standing_invite", owner: ada, given: given("standing") }),
+        await storedCommandId({
+          operation: "issue_standing_invite_replacing",
+          owner: ada,
+          given: given("renew"),
+          about: [first.id],
+        }),
+      ]),
+    );
+  });
+
+  // Under one word, `ada` replacing `inv-1` and a person `inv-1:ada` replacing
+  // nothing hash the same text, since an owner's id may hold a colon.
+  it("keeps a replacement's stored id apart from a plain issue's by an owner whose id holds a colon", async () => {
+    const replacing = await storedCommandId({
+      operation: "issue_standing_invite_replacing",
+      owner: { kind: "person", id: "ada" },
+      given: given("c1"),
+      about: ["inv-1"],
+    });
+    expect(
+      await storedCommandId({
+        operation: "issue_standing_invite",
+        owner: { kind: "person", id: "inv-1:ada" },
+        given: given("c1"),
+      }),
+    ).not.toBe(replacing);
+  });
+
+  it("answers a standing_invite_already_revoked refusal stored by earlier code to its id sent again", async () => {
+    const first = await issued();
+    const stored = await storedCommandId({
+      operation: "issue_standing_invite_replacing",
+      owner: { kind: "person", id: "ada" },
+      given: given("old"),
+      about: [first.id],
+    });
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
+          stored,
+          "IssueStandingInvite",
+          JSON.stringify({ kind: "error", error: { code: "standing_invite_already_revoked", issuer: "ada" } }),
+          10_000,
+        ]),
+      ),
+    );
+
+    expect(refusal(await issue({ commandId: "old", replaces: first.id }))).toEqual({
+      status: 409,
+      error: { code: "standing_invite_already_revoked" },
+    });
+  });
+
+  it("answers a standing_invite_replacement_not_built refusal stored before #493 to its id sent again without replaces", async () => {
+    const stored = await storedCommandId({
+      operation: "issue_standing_invite",
+      owner: { kind: "person", id: "ada" },
+      given: given("old"),
+    });
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
+          stored,
+          "IssueStandingInvite",
+          JSON.stringify({ kind: "error", error: { code: "standing_invite_replacement_not_built", issuer: "ada" } }),
+          10_000,
+        ]),
+      ),
+    );
+
+    expect(refusal(await issue({ commandId: "old" }))).toEqual({
+      status: 422,
+      error: { code: "standing_invite_replacement_not_built" },
+    });
+  });
+
+  it("answers each refusal of the invite named with its status", async () => {
+    const first = await issued();
+    expect(resultOf(await issue({ commandId: "renew", replaces: first.id }))).toBeDefined();
+
+    expect(refusal(await issue({ commandId: "again", replaces: first.id }))).toEqual({
+      status: 409,
+      error: { code: "standing_invite_already_replaced" },
+    });
+    expect(refusal(await issue({ commandId: "unknown", replaces: "never-issued" }))).toEqual({
+      status: 404,
+      error: { code: "standing_invite_unknown" },
+    });
+    const lead = issuedStandingInviteAnswer.parse(resultOf(await issue({ commandId: "lead-2" })));
+    const leads = { kind: "role", team: "payments", role: "lead", seats: 1, direct: "allowed" } as const;
+    expect(refusal(await issue({ commandId: "elsewhere", covers: leads, replaces: lead.id }))).toEqual({
+      status: 422,
+      error: { code: "standing_invite_replacement_elsewhere" },
+    });
+  });
+
+  it("refuses fewer seats than the chain holds, naming each position held by its key", async () => {
+    const document = {
+      ...DOCUMENT,
+      teams: { payments: { ...DOCUMENT.teams.payments, worker: { role: "worker", count: 2 } } },
+    };
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: "apply-workers", topology: "build", baseVersion: 1, document },
+      ADA,
+    );
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    const workers = { kind: "role", team: "payments", role: "worker", seats: 2 } as const;
+    const invite = issuedStandingInviteAnswer.parse(resultOf(await issue({ commandId: "workers", covers: workers })));
+    await reportIn(invite.code, { commandId: "report-a" });
+    await reportIn(invite.code, { commandId: "report-b" });
+
+    const fewer = await issue({ commandId: "fewer", covers: { ...workers, seats: 1 }, replaces: invite.id });
+
+    expect(refusal(fewer)).toEqual({
+      status: 409,
+      error: { code: "standing_invite_seats_held", positions: ["payments/worker-1", "payments/worker-2"] },
+    });
   });
 });
 

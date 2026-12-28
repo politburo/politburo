@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { KEY } from "../../test-support/enrolment-code/enrolment-code-world.ts";
 import { FakeSecrets } from "../../test-support/fake-secrets.ts";
 import { TEAM } from "../../test-support/role-invite/role-invite-world.ts";
@@ -9,12 +10,15 @@ import {
 } from "../../test-support/standing-invite/standing-invite-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { CredentialKey } from "../credential/credential.ts";
+import { type Command, type Handler, handle } from "../handler/handler.ts";
 import { PRESENCE_WINDOW, presenceEnds } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
-import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import { ok } from "../result/result.ts";
+import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import { type IssueStandingInvite, readStandingInviteText } from "./standing-invite.ts";
+import { type IssueStandingInvite, readStandingInviteText, StandingInvite } from "./standing-invite.ts";
+import { revokeReplacedInvite } from "./standing-invite-policies.ts";
 
 // Given an applied topology, when a standing invite is issued, revoked or
 // joined through its handlers, then what each call returns and what the log
@@ -99,6 +103,219 @@ describe("issuing a standing invite", () => {
     expect(refused).toEqual({ ok: false, error: { code: "standing_invite_not_owner" } });
     const issues = (await world.log()).filter((event) => event.type === "StandingInviteIssued");
     expect(issues).toHaveLength(1);
+  });
+});
+
+describe("issuing a standing invite that replaces another", () => {
+  const harness = { variable: "CLAUDE_CODE_SESSION_ID", id: "conversation-a" } as const;
+
+  async function replacing(replaces: StandingInviteId, id: string, ms: number, seats = 2) {
+    const result = await world.issue(
+      { ...issueCommand(id), covers: { ...WORKERS, seats }, replaces },
+      counting(ms, id),
+    );
+    if (!result.ok) throw new Error(`The replacement was not issued: ${result.error.code}`);
+    return result.value;
+  }
+
+  it("stores the revoke of the one it replaces beside its issue, asserted by its issuer, and records the chain", async () => {
+    const first = await issued();
+    const second = await replacing(first.id, "second", 2_000);
+    const third = await replacing(second.id, "third", 3_000);
+    const log = await world.log();
+    const issues = log.filter((event) => event.type === "StandingInviteIssued");
+    expect(issues.map((event) => [event.stream.id, event.payload.replaces])).toEqual([
+      ["invite-1", []],
+      ["second-1", ["invite-1"]],
+      ["third-1", ["second-1", "invite-1"]],
+    ]);
+    const revokes = log.filter((event) => event.type === "StandingInviteRevoked");
+    expect(revokes.map((event) => [event.stream.id, event.assertedBy, event.payload, event.commandId])).toEqual([
+      [
+        "invite-1",
+        { kind: "person", id: "ada" },
+        { revokedBy: { kind: "person", id: "ada" }, replacedBy: second.id },
+        "second",
+      ],
+      [
+        "second-1",
+        { kind: "person", id: "ada" },
+        { revokedBy: { kind: "person", id: "ada" }, replacedBy: third.id },
+        "third",
+      ],
+    ]);
+    const joined = await world.join({ commandId: command("join"), invite: first.id }, at(4_000));
+    expect(joined).toEqual({ ok: false, error: { code: "standing_invite_revoked" } });
+  });
+
+  it("returns the same invite to a retry, and stores neither its issue nor its revoke again", async () => {
+    const first = await issued();
+    const second = await replacing(first.id, "second", 2_000);
+    const retried = await world.issue({ ...issueCommand("second"), replaces: first.id }, counting(3_000, "other"));
+    if (!retried.ok) throw new Error(`The retry was refused: ${retried.error.code}`);
+    expect(retried.value.id).toBe(second.id);
+    expect(retried.value.text.reveal()).toBe(second.text.reveal());
+    const log = await world.log();
+    expect(log.filter((event) => event.type === "StandingInviteIssued")).toHaveLength(2);
+    expect(log.filter((event) => event.type === "StandingInviteRevoked")).toHaveLength(1);
+  });
+
+  it("gives a session that joined by the first its seat back by the third, after two renewals", async () => {
+    const first = await issued();
+    await world.join({ commandId: command("join-a"), invite: first.id, harness }, at(2_000));
+    await world.join({ commandId: command("join-b"), invite: first.id }, at(2_500));
+    const second = await replacing(first.id, "second", 3_000);
+    const third = await replacing(second.id, "third", 4_000);
+    // Silent past the presence window, so the same harness id takes its own seat back rather than a free one.
+    const later = 2_000 + PRESENCE_WINDOW + 2 * MINUTE;
+    const again = await world.join({ commandId: command("join-c"), invite: third.id, harness }, at(later));
+    expect(again).toEqual({ ok: true, value: { position: "position-3", generation: 2, charterVersion: 1 } });
+    const { model } = await world.loadPosition(made(positionId("position-3")));
+    expect(model.state.status === "bound" && model.state.session.boundBy).toEqual({
+      kind: "standing_invite",
+      id: third.id,
+    });
+  });
+
+  it("takes as many seats as the chain holds, and refuses one past them, naming each position held", async () => {
+    const first = await issued();
+    await world.join({ commandId: command("join-a"), invite: first.id }, at(2_000));
+    await world.join({ commandId: command("join-b"), invite: first.id }, at(2_500));
+    const refused = await world.issue(
+      { ...issueCommand("fewer"), covers: { ...WORKERS, seats: 1 }, replaces: first.id },
+      counting(3_000, "fewer"),
+    );
+    expect(refused).toEqual({
+      ok: false,
+      error: { code: "standing_invite_seats_held", positions: ["payments/worker-1", "payments/worker-2"] },
+    });
+    expect((await world.log()).filter((event) => event.type === "StandingInviteRevoked")).toEqual([]);
+    expect((await replacing(first.id, "same", 4_000, 2)).id).toBe("same-1");
+  });
+
+  it("refuses to name again an invite already replaced, and an invite never issued", async () => {
+    const first = await issued();
+    await replacing(first.id, "second", 2_000);
+    expect(await world.issue({ ...issueCommand("again"), replaces: first.id }, counting(3_000, "again"))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_replaced" },
+    });
+    expect(
+      await world.issue(
+        { ...issueCommand("unknown"), replaces: made(standingInviteId("never-issued")) },
+        counting(3_000, "unknown"),
+      ),
+    ).toEqual({ ok: false, error: { code: "standing_invite_unknown" } });
+  });
+
+  it("issues only one of two replacements of one invite, and revokes that invite once, for the first", async () => {
+    const first = await issued();
+    const second = await replacing(first.id, "second", 2_000);
+    expect(await world.issue({ ...issueCommand("rival"), replaces: first.id }, counting(3_000, "rival"))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_replaced" },
+    });
+    const log = await world.log();
+    expect(log.filter((event) => event.type === "StandingInviteIssued").map((event) => event.stream.id)).toEqual([
+      "invite-1",
+      "second-1",
+    ]);
+    expect(
+      log
+        .filter((event) => event.type === "StandingInviteRevoked")
+        .map((event) => [event.stream.id, event.payload.replacedBy]),
+    ).toEqual([["invite-1", second.id]]);
+  });
+
+  it("throws, storing nothing, when the invite named refuses the revoke the policy asks of it", async () => {
+    const first = await issued();
+    await replacing(first.id, "second", 2_000);
+    const log = await world.log();
+    const UNJUDGED = StandingInvite.stream(made(standingInviteId("unjudged-1")));
+    // Unlike the issue, this decision judges nothing of the invite it names, so the policy alone meets it replaced.
+    const unjudged: Handler<Command, { readonly code: "never" }> = {
+      name: "UnjudgedReplacement",
+      error: z.strictObject({ code: z.literal("never") }),
+      streams: () => ({ reads: [UNJUDGED], writes: [UNJUDGED] }),
+      decide: async (models, command, context) => {
+        await models.load(StandingInvite, UNJUDGED.id);
+        return ok([
+          {
+            type: "StandingInviteIssued",
+            v: 1,
+            stream: UNJUDGED,
+            assertedBy: { kind: "person", id: "ada" },
+            occurredAt: context.now,
+            commandId: command.commandId,
+            payload: {
+              topology: BUILD,
+              covers: first.covers,
+              expiresAt: made(instant(9_000_000)),
+              issuedBy: { kind: "person", id: "ada" },
+              replaces: [first.id],
+            },
+          },
+        ]);
+      },
+      policies: [revokeReplacedInvite],
+    };
+    await expect(
+      world.within((host) =>
+        handle(host.storage, { handler: unjudged, command: { commandId: command("unjudged") }, context: at(3_000) }),
+      ),
+    ).rejects.toThrow("Policy RevokeReplacedInvite was refused standing_invite_already_replaced");
+    expect(await world.log()).toEqual(log);
+    expect(await world.everyValue()).not.toContain("UnjudgedReplacement");
+  });
+
+  // The owners' ruling on PR #513: the likeliest reason to revoke is a leaked
+  // text, and an owner who revokes first and issues second must still find
+  // the seats its sessions hold.
+  it("replaces an invite its owner revoked, and gives the seat's session its seat back by the new invite", async () => {
+    const first = await issued();
+    await world.join({ commandId: command("join-a"), invite: first.id, harness }, at(2_000));
+    const revoke = {
+      commandId: command("revoke"),
+      topology: BUILD,
+      invite: first.id,
+      revokedBy: { kind: "person", id: "ada" },
+    } as const;
+    expect((await world.revoke(revoke, at(3_000))).ok).toBe(true);
+    const second = await replacing(first.id, "second", 4_000);
+    expect(
+      (await world.log())
+        .filter((event) => event.type === "StandingInviteRevoked")
+        .map((event) => [event.stream.id, event.payload]),
+    ).toEqual([
+      ["invite-1", { revokedBy: { kind: "person", id: "ada" } }],
+      ["invite-1", { revokedBy: { kind: "person", id: "ada" }, replacedBy: second.id }],
+    ]);
+    expect((await world.load(first.id)).model.state).toMatchObject({
+      revoked: { kind: "replaced", at: 4_000, replacedBy: second.id, revoked: { by: "ada", at: 3_000 } },
+    });
+    // The owner's list keeps the owner's own revoke time; the replaced time is #493's second change.
+    const listed = (await world.invites(BUILD)).entries.find((each) => each.invite === first.id);
+    expect(listed?.revokedAt).toBe(3_000);
+
+    // The session's machine was wiped: it holds no kept session, and its harness id is all it brings.
+    const later = 2_000 + PRESENCE_WINDOW + 2 * MINUTE;
+    const again = await world.join({ commandId: command("join-b"), invite: second.id, harness }, at(later));
+    expect(again).toEqual({ ok: true, value: { position: "position-3", generation: 2, charterVersion: 1 } });
+    const { model } = await world.loadPosition(made(positionId("position-3")));
+    expect(model.state.status === "bound" && model.state.session.boundBy).toEqual({
+      kind: "standing_invite",
+      id: second.id,
+    });
+
+    // The leaked text is still refused, and the revoked invite cannot be replaced a second time.
+    expect(await world.join({ commandId: command("join-c"), invite: first.id }, at(later + 1))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_revoked" },
+    });
+    expect(await world.issue({ ...issueCommand("again"), replaces: first.id }, counting(later + 2, "again"))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_replaced" },
+    });
   });
 });
 

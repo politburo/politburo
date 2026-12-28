@@ -291,22 +291,14 @@ describe("issuing a standing invite", () => {
     });
   });
 
-  it("refuses anyone not an owner first, before the cover, the lifetime or a replacement", () => {
+  it("refuses anyone not an owner first, before the cover or the lifetime", () => {
     expect(
       issuing({
         issuedBy: { kind: "person", id: "mallory" },
         covers: workers(9),
         lifetime: lifetime(1),
-        replaces: made(standingInviteId("older")),
       }),
     ).toEqual({ ok: false, error: { code: "standing_invite_not_owner", issuer: "mallory" } });
-  });
-
-  it("refuses a replacement as not built, before the cover and the lifetime", () => {
-    expect(issuing({ replaces: made(standingInviteId("older")), covers: workers(9), lifetime: lifetime(1) })).toEqual({
-      ok: false,
-      error: { code: "standing_invite_replacement_not_built", issuer: "ada" },
-    });
   });
 
   it("judges the cover before the lifetime, and the lifetime before whether the role directs", () => {
@@ -384,6 +376,25 @@ describe("revoking a standing invite", () => {
     const revoked = foldedWith(model, event);
     expect(revoking(revoked, "mallory")).toMatchObject({ error: { code: "standing_invite_not_owner" } });
     expect(revoking(revoked)).toEqual({
+      ok: false,
+      error: { code: "standing_invite_revoked", invite: "standing-1", issuer: "ada" },
+    });
+  });
+
+  // A revoke stored after a replacement would make the fold throw at every
+  // load of the invite, so each join and issue of its chain would fail.
+  it("refuses one replaced already as revoked", () => {
+    const model = issued();
+    const result = revoking(model);
+    if (!result.ok) throw new Error(result.error.code);
+    const [event] = result.value;
+    if (event === undefined || event.type !== "StandingInviteRevoked") throw new Error("Expected a revocation");
+    const replaced = foldedWith(model, {
+      ...event,
+      payload: { ...event.payload, replacedBy: made(standingInviteId("standing-2")) },
+    });
+    expect(replaced.state).toMatchObject({ revoked: { kind: "replaced" } });
+    expect(revoking(replaced)).toEqual({
       ok: false,
       error: { code: "standing_invite_revoked", invite: "standing-1", issuer: "ada" },
     });
