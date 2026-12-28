@@ -44,8 +44,9 @@ export function standingInviteFrom(env: Env): Secret<string> | undefined {
 
 /**
  * The harness's id, from the first of {@link HARNESS_ID_VARIABLES} that is
- * set and not empty, or nothing. The server parses it and refuses one it
- * cannot keep; the CLI sends it as it is.
+ * set and not empty, or nothing. It is not checked here: `join --standing`
+ * refuses an id that fails the core's `isHarnessId`, naming its variable,
+ * before any call, since the server would refuse it on every run.
  */
 export function harnessFrom(env: Env): Harness | undefined {
   for (const variable of HARNESS_ID_VARIABLES) {
