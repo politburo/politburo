@@ -73,7 +73,7 @@ export const bindStandingSession: Policy<EventBody<StandingInviteEvent>> = {
  * Revokes the invite a replacement replaces, recording the replacement, with
  * the StandingInviteRevoked that invite decides for itself (#493). It runs in
  * the issue's own transaction, so a second replacement of one invite meets it
- * revoked and is refused, and no join finds the old invite and the new both
+ * replaced already and is refused, and no join finds the old invite and the new both
  * open. The issue judged the invite it replaces in that transaction, so a
  * refusal here is a bug, which `handle` throws for rather than store.
  */

@@ -195,6 +195,31 @@ describe("issue_standing_invite replacing another", () => {
     ).not.toBe(replacing);
   });
 
+  it("answers a standing_invite_already_revoked refusal stored by earlier code to its id sent again", async () => {
+    const first = await issued();
+    const stored = await storedCommandId({
+      operation: "issue_standing_invite_replacing",
+      owner: { kind: "person", id: "ada" },
+      given: given("old"),
+      about: [first.id],
+    });
+    await world.core((_core, host) =>
+      host.storage.transaction((tx) =>
+        tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
+          stored,
+          "IssueStandingInvite",
+          JSON.stringify({ kind: "error", error: { code: "standing_invite_already_revoked", issuer: "ada" } }),
+          10_000,
+        ]),
+      ),
+    );
+
+    expect(refusal(await issue({ commandId: "old", replaces: first.id }))).toEqual({
+      status: 409,
+      error: { code: "standing_invite_already_revoked" },
+    });
+  });
+
   it("answers a standing_invite_replacement_not_built refusal stored before #493 to its id sent again without replaces", async () => {
     const stored = await storedCommandId({
       operation: "issue_standing_invite",

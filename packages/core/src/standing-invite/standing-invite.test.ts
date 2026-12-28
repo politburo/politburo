@@ -14,6 +14,7 @@ import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts"
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { Secret } from "../secret/secret.ts";
+import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { holdsStandingInvite, STANDING_INVITE_MARK } from "../standing-invite-text/standing-invite-text.ts";
 import { type Duration, duration, instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
@@ -375,6 +376,25 @@ describe("revoking a standing invite", () => {
     const revoked = foldedWith(model, event);
     expect(revoking(revoked, "mallory")).toMatchObject({ error: { code: "standing_invite_not_owner" } });
     expect(revoking(revoked)).toEqual({
+      ok: false,
+      error: { code: "standing_invite_revoked", invite: "standing-1", issuer: "ada" },
+    });
+  });
+
+  // A revoke stored after a replacement would make the fold throw at every
+  // load of the invite, so each join and issue of its chain would fail.
+  it("refuses one replaced already as revoked", () => {
+    const model = issued();
+    const result = revoking(model);
+    if (!result.ok) throw new Error(result.error.code);
+    const [event] = result.value;
+    if (event === undefined || event.type !== "StandingInviteRevoked") throw new Error("Expected a revocation");
+    const replaced = foldedWith(model, {
+      ...event,
+      payload: { ...event.payload, replacedBy: made(standingInviteId("standing-2")) },
+    });
+    expect(replaced.state).toMatchObject({ revoked: { kind: "replaced" } });
+    expect(revoking(replaced)).toEqual({
       ok: false,
       error: { code: "standing_invite_revoked", invite: "standing-1", issuer: "ada" },
     });

@@ -208,6 +208,12 @@ export type StandingInviteIssueError =
    * still reads back, since stored outcomes are kept for good.
    */
   | { readonly code: "standing_invite_replacement_not_built" }
+  /**
+   * No longer decided: an invite its owner revoked may be replaced since the
+   * owners' ruling on PR #513. Kept so an outcome stored under that refusal
+   * by any earlier code still reads back.
+   */
+  | { readonly code: "standing_invite_already_revoked" }
   /** The topology was never applied, or holds no position of the role in the team. */
   | { readonly code: "role_unknown" }
   /** The topology was never applied, or holds no position by the key asked for. */
@@ -251,6 +257,7 @@ export const issueStandingInviteRefusal: z.ZodType<IssueStandingInviteRefusal> =
   }),
   // No longer decided (#493), and still read back from an outcome stored before.
   z.strictObject({ code: z.literal("standing_invite_replacement_not_built"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("standing_invite_already_revoked"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("role_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_seats_out_of_range"), issuer: refusedIssuer }),
