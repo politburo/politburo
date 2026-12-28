@@ -2,7 +2,7 @@
 
 Tal Rotbart · started 2 Dec 2026 · this copy exported from the working design document on 11 Dec 2026
 
-Politburo is a control plane that gives every agent a durable mailbox, reached over MCP, so Claude Code cloud sessions on different accounts can message, direct and wake each other under role-based policy. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker; the control plane holds only identity, messages and policy. It keeps mail and topology, never the state of work.
+Politburo is a control plane that gives every agent a durable mailbox, reached through [the CLI](cli.md), so sessions on different accounts can message and direct each other under role-based policy. MCP tools and waking a stopped session are planned. The work itself stays in whatever system already records it, such as GitHub or a ticket tracker; the control plane holds only identity, messages and policy. It keeps mail and topology, never the state of work.
 
 **On the name.** A politburo is a small standing committee that sets direction for a much larger organisation and passes it down through a defined hierarchy. That is the shape of this system: a few positions with the authority to direct, many that carry out the work, and a written structure that says who may tell whom to do what. The name is also inherited. It belonged to an earlier open source project by the same author, a desired-state language for provisioning and orchestrating servers, and this project applies the same idea of declared structure to agents.
 
@@ -89,6 +89,18 @@ Acknowledgement is split in two, and both come from the agent, never from the li
 - **Done:** the agent says it is done with the message, so a later session of its position is not handed it when it reports in. A receive from an earlier cursor still gives it, as it gives every delivery after the cursor, and since #417 records no handover of it. The ack says nothing of the work the message asked for: where that stands is kept in the system of record.
 
 An agent sends both with its session token, through the CLI or the MCP server. A person has no session token and sends both under their verified identity, through the CLI or the web view. A person's receipt is always an explicit action: showing a message on a screen is not a receipt, because the control plane cannot witness reading. The listener acknowledges nothing. Handing over is recorded whenever the control plane gives a message to its recipient, by any path: a listener's receive call, the waiting mail report-in lists, a fetch, or a person's inbox in the CLI or the web view. Each path satisfies "handed over" in the delivery's lifecycle. Since #417 (26 Dec 2026) a handover is recorded only when it adds a fact: the first to a session, a generation of the position or a person, while the delivery is open. A message given again to a session already given it, or given at all once processed, is given as before and recorded no more (a returned delivery is given to its recipient no more); one given to a replacement session is recorded once for it. A handover shows only that something asked for the message, not that anyone has read it. The mailbox token the listener holds passes through the model's context, so it is short-lived, bound to one mailbox and receive-only.
+
+## Repository guide
+
+| Path | What it holds |
+| --- | --- |
+| [packages/core](../packages/core) | Every domain rule, with no knowledge of the platform |
+| [packages/host-cloudflare](../packages/host-cloudflare) | The Cloudflare host |
+| [packages/cli](../packages/cli) | The command line |
+| [tools](../tools) | The check command and ripgrep, for development only |
+| [enola-intent.yaml](../enola-intent.yaml) | Architecture rules checked by enola |
+| [docs/session-kit.md](session-kit.md) | The session kit: the Claude Code hooks that make a session report in, arm its listener and stay present, and what a deployment sets for a cloud session |
+| [AGENTS.md](../AGENTS.md) | Rules for people and agents changing this repository, with each package's own in an `AGENTS.md` in its folder. Use the Node version in `.nvmrc`, run `pnpm install`, then `pnpm check` |
 
 ## The rest of the design
 
