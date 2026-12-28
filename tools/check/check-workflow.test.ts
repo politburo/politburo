@@ -1,0 +1,65 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+// The check workflow's parts (#530), read as GitHub parses them. Other tools
+// wait for the job named `check` alone, so a part that failed or was cancelled
+// must fail it: a `check` job skipped, or one that did not wait for a part,
+// would read as passed.
+
+const ROOT = join(import.meta.dirname, "..", "..");
+const WORKFLOW: unknown = parse(readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8"));
+
+function at(value: unknown, ...path: readonly (string | number)[]): unknown {
+  let current = value;
+  for (const key of path)
+    current = typeof current === "object" && current !== null ? Reflect.get(current, key) : undefined;
+  return current;
+}
+
+const jobs = (): readonly string[] => {
+  const all = at(WORKFLOW, "jobs");
+  return typeof all === "object" && all !== null ? Object.keys(all) : [];
+};
+const steps = (job: string): readonly unknown[] => {
+  const listed = at(WORKFLOW, "jobs", job, "steps");
+  return Array.isArray(listed) ? listed : [];
+};
+const run = (step: unknown): string => {
+  const command = at(step, "run");
+  return typeof command === "string" ? command : "";
+};
+const stepRunning = (job: string, script: string): unknown => steps(job).find((step) => run(step).includes(script));
+
+describe("the check workflow's parts", () => {
+  it("are every job that runs check.ts, and the check job waits for each", () => {
+    const parts = jobs().filter((job) => steps(job).some((step) => run(step).includes("tools/check/check.ts")));
+    expect(parts).toEqual(["static", "tests"]);
+    expect(at(WORKFLOW, "jobs", "check", "needs")).toEqual(parts);
+  });
+
+  it("run the check job whatever the parts did, so a failed or cancelled part fails it", () => {
+    expect(at(WORKFLOW, "jobs", "check", "if")).toBe("always()");
+    const first = steps("check")[0];
+    expect(at(first, "env", "RESULTS")).toBe(`$\{{ toJSON(needs.*.result) }}`);
+    expect(run(first)).toContain('all(. == "success")');
+  });
+
+  it("have the check job see that the parts ran every test file", () => {
+    const coverage = stepRunning("check", "tools/check/parts.ts");
+    expect(coverage).toBeDefined();
+    expect(at(coverage, "if")).toBeUndefined();
+  });
+
+  it("say how long the check took with its attempt, whatever else the check job found", () => {
+    const time = stepRunning("check", "tools/check/took.ts");
+    expect(run(time)).toBe('node tools/check/took.ts "$STARTED" "$ATTEMPT"');
+    expect(at(time, "env", "ATTEMPT")).toBe(`$\{{ github.run_attempt }}`);
+    expect(at(time, "if")).toBe("always() && needs.static.outputs.started != ''");
+  });
+
+  it("run the static steps when the list of test files failed, and not when the run is cancelled", () => {
+    expect(at(stepRunning("static", "tools/check/check.ts --part static"), "if")).toBe("success() || failure()");
+  });
+});

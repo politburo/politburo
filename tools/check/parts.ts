@@ -2,7 +2,7 @@
 // CI runs the tests in parts side by side, each a Vitest shard (#530). This
 // compares the test files Vitest lists for the whole run with the files the
 // parts' JSON reports say they ran, so a file no part ran fails the check, as
-// does one a part ran that the list lacks or one two parts both ran.
+// does one a part ran that the list lacks or one run more often than listed.
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 
@@ -40,25 +40,35 @@ export function ranFiles(reportJson: string, root: string): Paths {
   });
 }
 
-/** What is wrong with how the parts cover the list, one line each; none when each listed file ran in exactly one part. */
+/**
+ * What is wrong with how the parts cover the list, one line each; none when each listed file ran once for each time
+ * the list names it. A part's report names a file but not its Vitest project, so a file two projects include is
+ * listed twice and must run twice, in one part or two.
+ */
 export function coverageProblems(asked: {
   readonly listed: Paths;
   readonly parts: readonly Paths[];
 }): readonly string[] {
-  const listed = new Set(asked.listed);
-  const runs = new Map<string, number>();
-  for (const part of asked.parts) for (const file of new Set(part)) runs.set(file, (runs.get(file) ?? 0) + 1);
+  const count = (paths: readonly Paths[]): ReadonlyMap<string, number> => {
+    const counted = new Map<string, number>();
+    for (const part of paths) for (const file of part) counted.set(file, (counted.get(file) ?? 0) + 1);
+    return counted;
+  };
+  const listed = count([asked.listed]);
+  const runs = count(asked.parts);
   const problems: string[] = [];
-  for (const file of [...listed].sort()) {
-    const count = runs.get(file) ?? 0;
-    if (count === 0) problems.push(`${file}: listed, and no part ran it`);
-    if (count > 1) problems.push(`${file}: ran in ${count} parts`);
+  for (const [file, times] of [...listed].sort(([a], [b]) => a.localeCompare(b))) {
+    const ran = runs.get(file) ?? 0;
+    if (ran === 0) problems.push(`${file}: listed, and no part ran it`);
+    else if (ran !== times) problems.push(`${file}: ran ${often(ran)}, and the list names it ${often(times)}`);
   }
   for (const file of [...runs.keys()].sort()) {
     if (!listed.has(file)) problems.push(`${file}: a part ran it, and the list does not name it`);
   }
   return problems;
 }
+
+const often = (times: number): string => (times === 1 ? "once" : `${times} times`);
 
 // node tools/check/parts.ts <root> <list.json> <report.json>...
 if (process.argv[1] === import.meta.filename) {
@@ -74,7 +84,7 @@ if (process.argv[1] === import.meta.filename) {
   for (const problem of problems) process.stdout.write(`${problem}\n`);
   process.stdout.write(
     problems.length === 0
-      ? `ok: ${reports.length} parts ran every listed test file once\n`
+      ? `ok: ${reports.length} parts ran every listed test file as often as listed\n`
       : "The parts do not run every test file once.\n",
   );
   process.exitCode = problems.length === 0 ? 0 : 1;

@@ -37,7 +37,9 @@ jobs:
           path: ${{ runner.temp }}/listed
           if-no-files-found: error
           retention-days: 7
-      - run: node tools/check/check.ts --part static
+      # Run when the list above failed too, so this commit's other failures are reported; a cancel still stops it.
+      - if: success() || failure()
+        run: node tools/check/check.ts --part static
 
   # The tests in parts side by side, each a Vitest shard of every test file.
   # The number of parts is the matrix's length alone.
@@ -114,14 +116,8 @@ jobs:
         if: always() && needs.static.outputs.started != ''
         env:
           STARTED: ${{ needs.static.outputs.started }}
-        run: |
-          took=$(( $(date +%s) - STARTED ))
-          line="The check took $((took / 60))m$((took % 60))s from its first step."
-          echo "$line"
-          echo "$line" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$took" -gt 360 ]; then
-            echo "::warning title=check took over 6 minutes::$line The aim is 6 minutes (#530)."
-          fi
+          ATTEMPT: ${{ github.run_attempt }}
+        run: node tools/check/took.ts "$STARTED" "$ATTEMPT"
 
   # The host as the publish workflow builds and packs it, under a version no
   # release uses, so the suite runs against the tarball a release would
