@@ -503,7 +503,8 @@ export type CommandOwner =
   | { readonly kind: "position"; readonly id: string }
   | { readonly kind: "session"; readonly id: string }
   | { readonly kind: "enrolment_code"; readonly id: string }
-  | { readonly kind: "role_invite"; readonly id: string };
+  | { readonly kind: "role_invite"; readonly id: string }
+  | { readonly kind: "standing_invite"; readonly id: string };
 
 /** The owner of a command a person or a session sends: the person, or the position without its generation. */
 export function ownerOf(caller: PersonCaller | SessionCaller): CommandOwner {

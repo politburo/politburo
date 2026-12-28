@@ -865,7 +865,7 @@ function appliedPositions(topology: Topology): readonly {
 }
 
 /** The positions an invite covers, in the order its issue recorded. */
-function coveredPositions(covers: StandingInviteCovers): readonly PositionId[] {
+export function coveredPositions(covers: StandingInviteCovers): readonly PositionId[] {
   return covers.kind === "position" ? [covers.position] : covers.positions;
 }
 
@@ -895,7 +895,7 @@ function seatLimit(covers: StandingInviteCovers): number {
 }
 
 /** Whether `role` in `team` holds a `direct` grant in the topology as applied. */
-function mayDirect(
+export function mayDirect(
   topology: Topology,
   held: { readonly team: TeamPath; readonly role: RoleName } | undefined,
 ): boolean {

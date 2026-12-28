@@ -21,6 +21,7 @@ import {
 import type { EnrolmentCodeError, IssuedEnrolmentCode } from "../enrolment-code/enrolment-code.ts";
 import { issueEnrolmentCode } from "../enrolment-code/enrolment-code-handlers.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
 import { handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import {
@@ -78,11 +79,13 @@ import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import {
+  type PresentedCredential,
   presentedCredential,
   type ReportedIn,
   type ReportInError,
   reportIn,
   reportInWithRoleInvite,
+  reportInWithStandingInvite,
 } from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { countingOwners } from "../role-bindings/counting-owners.ts";
@@ -96,6 +99,24 @@ import { bindRole, unbindRole } from "../role-bindings/role-bindings-handlers.ts
 import type { RoleInviteIssueError } from "../role-invite/role-invite.ts";
 import { type IssuedRoleInvite, issueRoleInvite } from "../role-invite/role-invite-handlers.ts";
 import { Secret } from "../secret/secret.ts";
+import type {
+  RevokeStandingInviteError,
+  StandingInviteAsked,
+  StandingInviteIssueError,
+} from "../standing-invite/standing-invite.ts";
+import { type StandingJoinHarness, storedStandingJoinHarness } from "../standing-invite/standing-invite-events.ts";
+import {
+  type IssuedStandingInvite,
+  issueStandingInvite,
+  revokeStandingInvite,
+} from "../standing-invite/standing-invite-handlers.ts";
+import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import {
+  listStandingInvites,
+  type StandingInviteListError,
+  type StandingInviteListPage,
+} from "../standing-invite-list/standing-invite-list.ts";
+import { STANDING_INVITE_MARK } from "../standing-invite-text/standing-invite-text.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
 import type { ApplyRefusal } from "../topology/apply-refusal.ts";
 import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
@@ -108,6 +129,7 @@ import {
   storedPositionKey,
 } from "../topology-document/topology-document.ts";
 import {
+  parsePositionKey,
   parseTeamPath,
   type RoleName,
   roleName,
@@ -463,16 +485,260 @@ const issueRoleInviteRoute: Route<CallerRefusal | RoleInviteIssueError> = route(
   }),
 });
 
+// --- issue_standing_invite, list_standing_invites and revoke_standing_invite --
+
+/** A text read by a parser that returns a `Result`, its error's code the issue's message. */
+function parsedBy<T>(parse: (input: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
+  return z.string().transform((input, context) => {
+    const made = parse(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  });
+}
+
+/**
+ * Issue a standing invite in a topology (#490): to one position by its key,
+ * or to a role in a team for some seats, 1 when absent, lasting `lifetime`
+ * milliseconds, 90 days when absent. `direct` is the owner's word that the
+ * role may direct. The caller is an owner of the topology.
+ */
+export type IssueStandingInviteRequest = {
+  readonly commandId: CommandId;
+  readonly topology: TopologyName;
+  readonly covers: StandingInviteAsked;
+  readonly lifetime?: Duration;
+  readonly replaces?: StandingInviteId;
+};
+
+const ownersWord = z.literal("allowed").exactOptional();
+
+export const issueStandingInviteRequest: z.ZodType<IssueStandingInviteRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  covers: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("position"), position: parsedBy(parsePositionKey), direct: ownersWord }),
+    z.strictObject({
+      kind: z.literal("role"),
+      team: parsedBy(parseTeamPath),
+      role: idOf(roleName),
+      // Any integer: whether it is in range is the invite's to judge, as `standing_invite_seats_out_of_range`.
+      seats: z.int().exactOptional(),
+      direct: ownersWord,
+    }),
+  ]),
+  lifetime: z
+    .int()
+    .min(0)
+    .transform((input, context) => {
+      const made = duration(input);
+      if (made.ok) return made.value;
+      context.issues.push({ code: "custom", input, message: made.error.code });
+      return z.NEVER;
+    })
+    .exactOptional(),
+  replaces: idOf(standingInviteId).exactOptional(),
+});
+
+/** What a standing invite covers, as an answer gives it: the positions it records by id. */
+export type StandingInviteCoversAnswer =
+  | { readonly kind: "position"; readonly position: string; readonly direct: "allowed" | "not_allowed" }
+  | {
+      readonly kind: "role";
+      readonly team: string;
+      readonly role: string;
+      readonly positions: readonly string[];
+      readonly seats: number;
+      readonly direct: "allowed" | "not_allowed";
+    };
+
+const standingInviteCoversAnswer: z.ZodType<StandingInviteCoversAnswer> = z.discriminatedUnion("kind", [
+  answerObject({ kind: z.literal("position"), position: z.string(), direct: z.enum(["allowed", "not_allowed"]) }),
+  answerObject({
+    kind: z.literal("role"),
+    team: z.string(),
+    role: z.string(),
+    positions: z.array(z.string()),
+    seats: z.int(),
+    direct: z.enum(["allowed", "not_allowed"]),
+  }),
+]);
+
+/** An issued standing invite, with its text in `code`: put it in an environment's settings, and nowhere else. */
+export type IssuedStandingInviteAnswer = {
+  readonly id: string;
+  readonly topology: string;
+  readonly covers: StandingInviteCoversAnswer;
+  readonly expiresAt: number;
+  readonly code: string;
+};
+
+export const issuedStandingInviteAnswer: z.ZodType<IssuedStandingInviteAnswer> = answerObject({
+  id: z.string(),
+  topology: z.string(),
+  covers: standingInviteCoversAnswer,
+  expiresAt: z.int(),
+  code: z.string(),
+});
+
+const issueStandingInviteRoute: Route<CallerRefusal | StandingInviteIssueError> = route({
+  caller: PERSON,
+  input: issueStandingInviteRequest,
+  command: byOwner,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const { commandId: _given, lifetime, replaces, ...named } = input;
+    const stored = await byOwner(call);
+    return issueStandingInvite(host, {
+      command: {
+        commandId: stored,
+        ...named,
+        issuedBy: caller,
+        ...(lifetime === undefined ? {} : { lifetime }),
+        ...(replaces === undefined ? {} : { replaces }),
+      },
+      context,
+    });
+  },
+  answer: (issued: IssuedStandingInvite) => ({
+    id: issued.id,
+    topology: issued.topology,
+    covers: issued.covers,
+    expiresAt: issued.expiresAt,
+    code: issued.text.reveal(),
+  }),
+});
+
+/**
+ * List a topology's standing invites from the cursor `after`: 0 the first
+ * time, then the `next` the last page returned, while `more` is true. The
+ * caller is an owner of the topology. A read: no command id, and no
+ * invite's text, which no table keeps.
+ */
+export type ListStandingInvitesRequest = { readonly topology: TopologyName; readonly after: number };
+
+export const listStandingInvitesRequest: z.ZodType<ListStandingInvitesRequest> = z.strictObject({
+  topology: idOf(topologyName),
+  after: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+
+/** One standing invite as {@link ListedStandingInvitesAnswer} carries it, times in milliseconds since the epoch. */
+export type ListedStandingInviteAnswer = {
+  readonly id: string;
+  readonly topology: string;
+  readonly covers: StandingInviteCoversAnswer;
+  readonly issuedAt: number;
+  readonly issuedBy: string;
+  readonly expiresAt: number;
+  /** How many sessions it bound. */
+  readonly joins: number;
+  /** When it last bound a session; absent while it has bound none. */
+  readonly lastJoinedAt?: number;
+  /** When it was revoked; absent while it is not. */
+  readonly revokedAt?: number;
+  /** Present when a `direct` grant of the role it covers refuses every join, since it was issued without the owner's word. */
+  readonly refused?: "direct_not_allowed";
+};
+
+/** A page of a topology's standing invites, at most 100, the cursor to list from next, and whether more follow it. */
+export type ListedStandingInvitesAnswer = {
+  readonly invites: readonly ListedStandingInviteAnswer[];
+  readonly next: number;
+  readonly more: boolean;
+};
+
+export const listedStandingInvitesAnswer: z.ZodType<ListedStandingInvitesAnswer> = answerObject({
+  invites: z.array(
+    answerObject({
+      id: z.string(),
+      topology: z.string(),
+      covers: standingInviteCoversAnswer,
+      issuedAt: z.int(),
+      issuedBy: z.string(),
+      expiresAt: z.int(),
+      joins: z.int().min(0),
+      lastJoinedAt: z.int().exactOptional(),
+      revokedAt: z.int().exactOptional(),
+      refused: z.literal("direct_not_allowed").exactOptional(),
+    }),
+  ),
+  next: z.int(),
+  more: z.boolean(),
+});
+
+const listStandingInvitesRoute: Route<CallerRefusal | StandingInviteListError> = route({
+  caller: PERSON,
+  input: listStandingInvitesRequest,
+  run: (host, { caller, input }) => listStandingInvites(host, { topology: input.topology, caller, after: input.after }),
+  answer: (page: StandingInviteListPage): ListedStandingInvitesAnswer => ({
+    invites: page.entries.map(({ cursor: _cursor, invite, ...entry }) => ({ id: invite, ...entry })),
+    next: page.next,
+    more: page.more,
+  }),
+});
+
+/**
+ * Revoke a standing invite of `topology` for new joins; the sessions that
+ * joined by it stay. The caller is an owner of that topology, and an invite
+ * of another is refused as `standing_invite_invalid`, as one never issued is.
+ */
+export type RevokeStandingInviteRequest = {
+  readonly commandId: CommandId;
+  readonly topology: TopologyName;
+  readonly invite: StandingInviteId;
+};
+
+export const revokeStandingInviteRequest: z.ZodType<RevokeStandingInviteRequest> = z.strictObject({
+  commandId: givenCommandId,
+  topology: idOf(topologyName),
+  invite: idOf(standingInviteId),
+});
+
+/** What a revoke answers: the invite it revoked. */
+export type RevokedStandingInviteAnswer = { readonly invite: string };
+
+export const revokedStandingInviteAnswer: z.ZodType<RevokedStandingInviteAnswer> = answerObject({
+  invite: z.string(),
+});
+
+const revokeStandingInviteRoute: Route<CallerRefusal | RevokeStandingInviteError> = route({
+  caller: PERSON,
+  input: revokeStandingInviteRequest,
+  command: byOwner,
+  run: async (host, call) => {
+    const { caller, input, context } = call;
+    const stored = await byOwner(call);
+    const revoked = await revokeStandingInvite(host, {
+      command: { commandId: stored, topology: input.topology, invite: input.invite, revokedBy: caller },
+      context,
+    });
+    return revoked.ok ? ok({ invite: input.invite }) : revoked;
+  },
+  answer: (revoked: { readonly invite: StandingInviteId }): RevokedStandingInviteAnswer => revoked,
+});
+
 // --- report_in --------------------------------------------------------------
 
 /**
- * The longest text an enrolment code can have: an id, a dot and 64 hex
- * digits. A longer one cannot be a code, and is refused before it is checked.
+ * The longest text a credential `report_in` takes can have: a standing
+ * invite's, its mark, an id, a dot and 64 hex digits (#490). An enrolment
+ * code or a role invite is the same without the mark. A longer one cannot be
+ * a credential, and is refused before it is checked.
  */
-export const ENROLMENT_CODE_TEXT_MAX: number = ID_MAX_LENGTH + 1 + 64;
+export const ENROLMENT_CODE_TEXT_MAX: number = STANDING_INVITE_MARK.length + ID_MAX_LENGTH + 1 + 64;
 
-/** Report in with an enrolment code's text. There is no caller: the code is the call's credential. */
-export type ReportInRequest = { readonly commandId: CommandId; readonly code: Secret<string> };
+/**
+ * Report in with an enrolment code's, a role invite's or a standing invite's
+ * text. There is no caller: the credential is the call's. A standing join
+ * may also give the harness id it read and the session the CLI keeps for it
+ * under that id, which only a standing invite reads.
+ */
+export type ReportInRequest = {
+  readonly commandId: CommandId;
+  readonly code: Secret<string>;
+  readonly harness?: StandingJoinHarness;
+  readonly session?: { readonly position: PositionId; readonly generation: number };
+};
 
 export const reportInRequest: z.ZodType<ReportInRequest> = z.strictObject({
   commandId: givenCommandId,
@@ -480,6 +746,8 @@ export const reportInRequest: z.ZodType<ReportInRequest> = z.strictObject({
     .string()
     .max(ENROLMENT_CODE_TEXT_MAX)
     .transform((text) => new Secret(text)),
+  harness: storedStandingJoinHarness.exactOptional(),
+  session: z.strictObject({ position: idOf(positionId), generation: z.int().min(1) }).exactOptional(),
 });
 
 const roleInTeam = answerObject({ role: z.string(), team: z.string() });
@@ -588,11 +856,12 @@ const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
     host,
     { operation, input, context, readsReturns, sessionLink },
   ): Promise<Result<ReportedIn, ReportInError | WorkspaceClosedRefusal>> => {
-    // The text is an enrolment code or a role invite, told by which kind it
-    // checks as. A text that checks as neither stores nothing, and is
-    // refused as a code, as it was before invites came.
+    // The text is an enrolment code, a role invite or a standing invite, told
+    // by which kind it checks as. A text that checks as none stores nothing,
+    // and is refused as a code, as it was before invites came.
     const presented = await presentedCredential(host, input.code);
     if (presented === undefined) return err({ code: "enrolment_code_invalid" });
+
     // A closed workspace binds no session (#455, part 2): refused before the
     // command is handled, so it stores nothing, a code stays unredeemed and
     // an invite keeps its uses, and a retry is answered alike while closed.
@@ -605,10 +874,7 @@ const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
     const stored = await storedCommandId({ operation, owner, given: input.commandId });
     // A client that reads returns is given them beside its mail, a released one none.
     const returns = readsReturns ? "given" : "passed_over";
-    const reported =
-      presented.kind === "enrolment_code"
-        ? await reportIn(host, { command: { commandId: stored, code: input.code }, context, returns })
-        : await reportInWithRoleInvite(host, { command: { commandId: stored, invite: input.code }, context, returns });
+    const reported = await reportedBy(host, { presented, input, commandId: stored, context, returns });
     // A contact of the session it bound, the first of its generation, which
     // starts that generation's record. A retry records it again, at its own
     // time; for a binding a later one replaced, it writes nothing.
@@ -643,6 +909,49 @@ const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
     mail: reported.mail,
   }),
 });
+
+/**
+ * The report-in the presented credential's kind calls for. Only a standing
+ * join reads the harness and the kept session: a code or a role invite
+ * binds as it always has, whatever they say, since a person may put either
+ * where a standing invite was meant to go and the CLI cannot tell.
+ */
+function reportedBy(
+  host: Host,
+  {
+    presented,
+    input,
+    commandId,
+    context,
+    returns,
+  }: {
+    readonly presented: PresentedCredential;
+    readonly input: ReportInRequest;
+    readonly commandId: CommandId;
+    readonly context: CallContext;
+    readonly returns: ReturnsRead;
+  },
+): Promise<Result<ReportedIn, ReportInError>> {
+  switch (presented.kind) {
+    case "enrolment_code":
+      return reportIn(host, { command: { commandId, code: input.code }, context, returns });
+    case "role_invite":
+      return reportInWithRoleInvite(host, { command: { commandId, invite: input.code }, context, returns });
+    case "standing_invite":
+      return reportInWithStandingInvite(host, {
+        command: {
+          commandId,
+          invite: input.code,
+          ...(input.harness === undefined ? {} : { harness: input.harness }),
+          ...(input.session === undefined ? {} : { kept: input.session }),
+        },
+        context,
+        returns,
+      });
+    default:
+      return unreachable(presented);
+  }
+}
 
 // --- bind_role and unbind_role -----------------------------------------------
 
@@ -1806,6 +2115,8 @@ export type ListedPositionAnswer = {
    * counts them; absent for a session (#381, step 4).
    */
   readonly sentInDay?: number;
+  /** For an owner, the standing invite the current binding's session joined by; absent for a session, and for any other credential (#490). */
+  readonly joinedBy?: string;
 };
 
 /** What an owner is shown of a position's mail, times in milliseconds since the epoch. */
@@ -1849,6 +2160,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       lastHeardAt: z.int().exactOptional(),
       link: z.string().exactOptional(),
       sentInDay: z.int().min(0).exactOptional(),
+      joinedBy: z.string().exactOptional(),
       present: z.boolean(),
       addressing: z.enum(ADDRESSINGS).exactOptional(),
       mail: answerObject({
@@ -1878,7 +2190,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
       request: { topology: input.topology, caller, after: input.after },
       context,
     });
-    // `mail`, `drainingSince`, `drainEndsBy`, `retiredIn`, `link` and `sentInDay` came after the released CLIs
+    // `mail`, `drainingSince`, `drainEndsBy`, `retiredIn`, `link`, `sentInDay` and `joinedBy` came after the released CLIs
     // up to 0.5.0, which read this answer with a strict schema and would refuse
     // any of them: they go only to a client whose request says it reads the
     // charter header, as every CLI from #205 does, and which passes over a
@@ -1890,7 +2202,7 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
 
-/** A listed position with only the keys the released CLIs up to 0.5.0 read: without its mail, its drain, its retirement, its session's link or its day's count. */
+/** A listed position with only the keys the released CLIs up to 0.5.0 read: without its mail, its drain, its retirement, its session's link, its day's count or its standing invite. */
 function asReleased(position: PositionList["positions"][number]): PositionList["positions"][number] {
   const {
     mail: _mail,
@@ -1899,6 +2211,7 @@ function asReleased(position: PositionList["positions"][number]): PositionList["
     retiredIn: _retiredIn,
     link: _link,
     sentInDay: _sentInDay,
+    joinedBy: _joinedBy,
     ...rest
   } = position;
   return rest;
@@ -2137,6 +2450,9 @@ export type Operations = {
   readonly plan_topology: Route<CallerRefusal | TopologyPlanError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly issue_role_invite: Route<CallerRefusal | RoleInviteIssueError>;
+  readonly issue_standing_invite: Route<CallerRefusal | StandingInviteIssueError>;
+  readonly list_standing_invites: Route<CallerRefusal | StandingInviteListError>;
+  readonly revoke_standing_invite: Route<CallerRefusal | RevokeStandingInviteError>;
   readonly report_in: Route<ReportInError | WorkspaceClosedRefusal>;
   readonly bind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly unbind_role: Route<CallerRefusal | RoleBindingsError>;
@@ -2166,6 +2482,9 @@ export const OPERATIONS: Operations = {
   plan_topology: planTopologyRoute,
   issue_enrolment_code: issueEnrolmentCodeRoute,
   issue_role_invite: issueRoleInviteRoute,
+  issue_standing_invite: issueStandingInviteRoute,
+  list_standing_invites: listStandingInvitesRoute,
+  revoke_standing_invite: revokeStandingInviteRoute,
   report_in: reportInRoute,
   bind_role: bindRoleRoute,
   unbind_role: unbindRoleRoute,
@@ -2209,6 +2528,9 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   plan_topology: "refused",
   issue_enrolment_code: "refused",
   issue_role_invite: "refused",
+  issue_standing_invite: "refused",
+  list_standing_invites: "refused",
+  revoke_standing_invite: "refused",
   report_in: "reads_no_token",
   bind_role: "refused",
   unbind_role: "refused",

@@ -1,0 +1,419 @@
+import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
+import { CredentialKey } from "../credential/credential.ts";
+import { markReplacedSessionMail } from "../delivery-return/delivery-return.ts";
+import type { StoredEvent } from "../event/event.ts";
+import type { CallContext } from "../handler/call-context.ts";
+import { type Handler, handle } from "../handler/handler.ts";
+import type { Host } from "../host/host.ts";
+import type { PersonSignIn } from "../identity/identity.ts";
+import { lastHeardFrom } from "../last-heard/last-heard.ts";
+import { load, parseEvent } from "../model/model.ts";
+import { Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import { err, ok, type Result } from "../result/result.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import type { Secret } from "../secret/secret.ts";
+import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import type { Instant } from "../time/time.ts";
+import { Topology } from "../topology/topology.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+import {
+  coveredPositions,
+  type IssueStandingInvite,
+  type IssueStandingInviteAs,
+  type IssueStandingInviteRefusal,
+  issueStandingInviteRefusal,
+  type JoinStandingInvite,
+  type JoinStandingInviteError,
+  type JoinStandingInviteRefusal,
+  joinStandingInviteRefusal,
+  type RevokeStandingInvite,
+  type RevokeStandingInviteError,
+  type RevokeStandingInviteRefusal,
+  revokeStandingInviteRefusal,
+  StandingInvite,
+  type StandingInviteIssueError,
+  type StandingSeat,
+  standingInviteText,
+} from "./standing-invite.ts";
+import type { StandingInviteCovers, StandingInviteRedeemedPayload } from "./standing-invite-events.ts";
+import { bindStandingSession } from "./standing-invite-policies.ts";
+
+// Issuing, revoking and joining are commands through `handle`. Issuing then
+// computes the invite's text from what the command stored, under the host's
+// credential key, as a role invite's is: the text is never part of the
+// stored outcome, so a retry computes it again. Joining is given an invite
+// whose text was checked already, by report-in, and the issuer's sign-in as
+// the host's identity answered it, which is no storage and so is read before
+// the command.
+
+/** What issuing a standing invite needs of the host: its storage, and the secrets that hold the credential key. */
+export type StandingInviteHost = Pick<Host, "storage" | "secrets">;
+
+/** What revoking one needs of the host. */
+export type StandingInviteRevokeHost = Pick<Host, "storage">;
+
+/** What joining by one needs of the host: its storage, and its identity, which says whether the issuer still signs in. */
+export type StandingInviteJoinHost = Pick<Host, "storage" | "identity">;
+
+/** A standing invite as issued: its id, which names its stream, what it covers, its expiry, and its text. */
+export type IssuedStandingInvite = {
+  readonly id: StandingInviteId;
+  readonly topology: TopologyName;
+  readonly covers: StandingInviteCovers;
+  readonly expiresAt: Instant;
+  /** The invite's text: put it in an environment's settings, and nowhere else. */
+  readonly text: Secret<string>;
+};
+
+/**
+ * Thin: the role bindings and the applied topology of the topology the
+ * command names are read for reference, and the invite decides. Both streams
+ * are keyed by the topology's name, which the command carries.
+ */
+const issueStandingInviteHandler: Handler<IssueStandingInviteAs, IssueStandingInviteRefusal> = {
+  name: "IssueStandingInvite",
+  error: issueStandingInviteRefusal,
+  streams: (command) => ({
+    reads: [
+      RoleBindings.stream(command.topology),
+      Topology.stream(command.topology),
+      StandingInvite.stream(command.invite),
+    ],
+    writes: [StandingInvite.stream(command.invite)],
+  }),
+  async decide(models, command, context) {
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    const { model: topology } = await models.load(Topology, command.topology);
+    const { model: invite } = await models.load(StandingInvite, command.invite);
+    return invite.issue(command, { bindings, topology }, context);
+  },
+  async judgeRetry(models, command) {
+    // As for a role invite's retry (#408): one who does not own the topology the retry names is refused, whoever
+    // first sent it. An invite of another topology than the retry names is judged once the stored outcome is read.
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    const issuer = command.issuedBy.id;
+    return bindings.holds(issuer, "owner") ? ok(undefined) : err({ code: "standing_invite_not_owner", issuer });
+  },
+};
+
+/**
+ * Issues a standing invite. A retry of the same command id by the same
+ * issuer returns the same invite, with the same text, or the same refusal,
+ * and appends nothing, while the issuer still owns the topology, as a role
+ * invite's retry does: one who does not own it is refused as
+ * `standing_invite_not_owner`, a retry by another owner throws, and a retry
+ * naming another topology is given the first invite only while the issuer
+ * also owns the invite's own topology.
+ *
+ * Every call takes a new id from the call context for the invite, and a
+ * retry leaves it unused: the id returned is the stored stream's.
+ *
+ * Throws, storing nothing, when the host holds no usable credential key: see
+ * {@link CredentialKey.fetch}.
+ */
+export async function issueStandingInvite(
+  host: StandingInviteHost,
+  call: { readonly command: IssueStandingInvite; readonly context: CallContext },
+): Promise<Result<IssuedStandingInvite, StandingInviteIssueError>> {
+  const { context } = call;
+  // Fetched first, so a host with no key never stores an invite nobody could be given.
+  const key = await CredentialKey.fetch(host.secrets);
+  const invite = standingInviteId(context.newId());
+  if (!invite.ok) throw new Error(`The call context gave a new id that does not parse: ${invite.error.code}`);
+  const handled = await handle(host.storage, {
+    handler: issueStandingInviteHandler,
+    command: { ...call.command, invite: invite.value },
+    context,
+  });
+  if (!handled.ok) {
+    const { issuer, ...error } = handled.error;
+    if (issuer !== call.command.issuedBy.id) throw handledForAnother(call.command.commandId, issuer, call.command);
+    return err(error);
+  }
+  const [stored, ...rest] = handled.value;
+  if (stored === undefined || rest.length > 0 || stored.stream.kind !== StandingInvite.streamKind) {
+    throw new Error("IssueStandingInvite stored an outcome other than one StandingInviteIssued");
+  }
+  const event = parseEvent(StandingInvite, stored);
+  if (event.type !== "StandingInviteIssued") {
+    throw new Error(`IssueStandingInvite stored ${event.type} where StandingInviteIssued belongs`);
+  }
+  if (event.payload.issuedBy.id !== call.command.issuedBy.id) {
+    throw handledForAnother(call.command.commandId, event.payload.issuedBy.id, call.command);
+  }
+  if (event.payload.topology !== call.command.topology) {
+    const own = event.payload.topology;
+    const { model: bindings } = await host.storage.transaction((tx) => load(tx, RoleBindings, own));
+    if (!bindings.holds(call.command.issuedBy.id, "owner")) return err({ code: "standing_invite_not_owner" });
+  }
+  const id = standingInviteId(event.stream.id);
+  if (!id.ok) throw new Error(`StandingInviteIssued is stored in a stream whose id does not parse: ${id.error.code}`);
+  const { topology, covers, expiresAt } = event.payload;
+  const text = await standingInviteText(key, id.value);
+  return ok({ id: id.value, topology, covers, expiresAt, text });
+}
+
+/** A retry under a command id whose stored outcome was judged for another person. */
+function handledForAnother(
+  commandId: string,
+  stored: string,
+  command: { readonly issuedBy: { readonly id: string } } | { readonly revokedBy: { readonly id: string } },
+): Error {
+  const sent = "issuedBy" in command ? command.issuedBy.id : command.revokedBy.id;
+  return new Error(`Command id ${commandId} was handled for ${stored}, and sent again by ${sent}`);
+}
+
+/**
+ * Thin: the role bindings of the topology the command names are read, and
+ * the invite decides, refusing one of another topology as never issued.
+ */
+const revokeStandingInviteHandler: Handler<RevokeStandingInvite, RevokeStandingInviteRefusal> = {
+  name: "RevokeStandingInvite",
+  error: revokeStandingInviteRefusal,
+  streams: (command) => ({
+    reads: [StandingInvite.stream(command.invite), RoleBindings.stream(command.topology)],
+    writes: [StandingInvite.stream(command.invite)],
+  }),
+  async decide(models, command, context) {
+    const { model: invite } = await models.load(StandingInvite, command.invite);
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    return invite.revoke(command, bindings, context);
+  },
+  async judgeRetry(models, command) {
+    // A revoke retried by one who no longer owns the topology is refused, as an issue's retry is.
+    const issuer = command.revokedBy.id;
+    const { model: bindings } = await models.load(RoleBindings, command.topology);
+    return bindings.holds(issuer, "owner")
+      ? ok(undefined)
+      : err({ code: "standing_invite_not_owner", invite: command.invite, issuer });
+  },
+};
+
+/**
+ * Revokes a standing invite of the command's topology for new joins, by an
+ * owner of that topology now; an invite of another is refused as
+ * `standing_invite_invalid`, as one never issued is.
+ * The sessions that joined by it stay. A retry of the same command id by the
+ * same person returns the same answer while they own the topology; a retry
+ * by another person, or for another invite, throws, since the stored outcome
+ * was judged for the first.
+ */
+export async function revokeStandingInvite(
+  host: StandingInviteRevokeHost,
+  call: { readonly command: RevokeStandingInvite; readonly context: CallContext },
+): Promise<Result<void, RevokeStandingInviteError>> {
+  const { command, context } = call;
+  const handled = await handle(host.storage, { handler: revokeStandingInviteHandler, command, context });
+  if (!handled.ok) {
+    const { invite, issuer, ...error } = handled.error;
+    if (issuer !== command.revokedBy.id) throw handledForAnother(command.commandId, issuer, command);
+    if (invite !== command.invite) throw joinedForAnother(command.commandId, invite, command.invite);
+    return err(error);
+  }
+  const [stored, ...rest] = handled.value;
+  if (stored === undefined || rest.length > 0) {
+    throw new Error("RevokeStandingInvite stored an outcome other than one StandingInviteRevoked");
+  }
+  const event = parseEvent(StandingInvite, stored);
+  if (event.type !== "StandingInviteRevoked") {
+    throw new Error(`RevokeStandingInvite stored ${event.type} where StandingInviteRevoked belongs`);
+  }
+  if (event.stream.id !== command.invite) throw joinedForAnother(command.commandId, event.stream.id, command.invite);
+  if (event.payload.revokedBy.id !== command.revokedBy.id) {
+    throw handledForAnother(command.commandId, event.payload.revokedBy.id, command);
+  }
+  return ok(undefined);
+}
+
+/**
+ * The join as handled: with the invite's topology, read first, absent for an
+ * invite never issued, and the issuer's sign-in as identity answered it.
+ */
+type JoinStandingInviteIn = JoinStandingInvite & {
+  readonly topology?: TopologyName;
+  readonly issuer: PersonSignIn;
+};
+
+/**
+ * Thin: the invite decides the seat from its positions as they stand, each
+ * with its last contact, read in the command's own transaction so two joins
+ * at once never both judge one seat silent, and from the topology and its
+ * bindings; the policy has the position bind the session. Every position the
+ * invite recorded is declared, since which one a join takes is known only
+ * once they are loaded.
+ */
+const joinStandingInviteHandler: Handler<JoinStandingInviteIn, JoinStandingInviteRefusal> = {
+  name: "JoinStandingInvite",
+  error: joinStandingInviteRefusal,
+  streams: (command) => {
+    const positions = command.positions.map((position) => Position.stream(position));
+    const topology =
+      command.topology === undefined ? [] : [RoleBindings.stream(command.topology), Topology.stream(command.topology)];
+    return {
+      reads: [StandingInvite.stream(command.invite), ...topology, ...positions],
+      writes: [StandingInvite.stream(command.invite), ...positions],
+    };
+  },
+  async decide(models, command, context) {
+    const { model: invite } = await models.load(StandingInvite, command.invite);
+    const topologyName = command.topology;
+    if (topologyName === undefined) {
+      // Never issued: the invite refuses it before it would read the topology.
+      return invite.join(
+        command,
+        { seats: [], bindings: RoleBindings.fromEvents([]), issuer: command.issuer, topology: Topology.fromEvents([]) },
+        context,
+      );
+    }
+    const { model: bindings } = await models.load(RoleBindings, topologyName);
+    const { model: topology } = await models.load(Topology, topologyName);
+    const seats: StandingSeat[] = [];
+    // One after another: calls on one storage transaction are never made together.
+    for (const id of command.positions) {
+      const { model: position } = await models.load(Position, id);
+      const heard = await models.readIndex((tx) => lastHeardFrom(tx, id));
+      seats.push({ position, heard });
+    }
+    return invite.join(command, { seats, bindings, issuer: command.issuer, topology }, context);
+  },
+  policies: [bindStandingSession],
+  // The mail the binding holds is marked in its own transaction, and a session a join replaced has its own mail
+  // sent back, as for any binding that replaces another.
+  writeIndexes: async (tx, { context, events }) => {
+    await markBoundMail(tx, { events, now: context.now });
+    await markReplacedSessionMail(tx, { events, now: context.now });
+  },
+};
+
+/**
+ * What a join gives: the position it took, the generation of the session
+ * bound to it, and the topology version its binding records, from which
+ * report-in builds the charter.
+ */
+export type JoinedStandingInvite = {
+  readonly position: PositionId;
+  readonly generation: number;
+  readonly charterVersion: number;
+};
+
+/**
+ * Joins by a standing invite whose text was checked already, and binds a
+ * session to the seat the rules give. The invite is read first, in a
+ * transaction of its own, for the positions its issue recorded and its
+ * topology, so the command can name their streams before anything is loaded;
+ * they are facts the issue recorded and never change. The issuer's sign-in is
+ * asked of the host's identity then too: a directory that does not answer
+ * throws, storing nothing, so the join is tried again and no passing fault
+ * is stored as `standing_invite_issuer_gone`.
+ *
+ * A retry of the same command id for the same invite returns the seat the
+ * first call got, and joins nothing again, only while the invite still
+ * admits joins and that seat's session is the one the first call bound:
+ * otherwise it is told why, as {@link StandingInvite.retryStands} judges,
+ * and the next join is a new one. A retry for another invite throws: the
+ * caller scopes its command id to the invite.
+ */
+export async function joinStandingInvite(
+  host: StandingInviteJoinHost,
+  call: {
+    readonly command: Omit<JoinStandingInvite, "positions" | "topology">;
+    readonly context: CallContext;
+  },
+): Promise<Result<JoinedStandingInvite, JoinStandingInviteError>> {
+  const { command, context } = call;
+  const { model } = await host.storage.transaction((tx) => load(tx, StandingInvite, command.invite));
+  const read = joinReads(model);
+  const issuer = read === undefined ? "never_held" : await host.identity.canSignIn(read.issuer);
+  const handled = await handle(host.storage, {
+    handler: joinStandingInviteHandler,
+    command: {
+      ...command,
+      positions: read?.positions ?? [],
+      issuer,
+      ...(read === undefined ? {} : { topology: read.topology }),
+    },
+    context,
+  });
+  if (!handled.ok) {
+    const { invite, ...error } = handled.error;
+    if (invite !== command.invite) throw joinedForAnother(command.commandId, invite, command.invite);
+    return err(error);
+  }
+  const joined = joinOutcome(handled.value);
+  if (joined.invite !== command.invite) throw joinedForAnother(command.commandId, joined.invite, command.invite);
+  // A join was stored, so the invite was issued, which nothing undoes: the read before the command saw it.
+  if (read === undefined)
+    throw new Error(`Invite ${command.invite} was joined under ${command.commandId}, and read as never issued`);
+  // A retry returns the stored outcome without deciding again, so whether its seat is still the join's is judged
+  // now. For the first call it is, unless another join took the seat between the two transactions, which is told
+  // so as a retry would be.
+  const stands = await host.storage.transaction(async (tx) => {
+    const { model: invite } = await load(tx, StandingInvite, command.invite);
+    const { model: position } = await load(tx, Position, joined.redeemed.position);
+    // The retry names the topology the join was judged in, the invite's own, as report-in names none.
+    return invite.retryStands({ topology: read.topology, joined: joined.redeemed, position }, context);
+  });
+  if (!stands.ok) {
+    const { invite: _invite, ...error } = stands.error;
+    return err(error);
+  }
+  const { position, generation } = joined.redeemed;
+  return ok({ position, generation, charterVersion: joined.charterVersion });
+}
+
+/** What a join reads of its invite before the command: none for one never issued. */
+function joinReads(invite: StandingInvite):
+  | {
+      readonly positions: readonly PositionId[];
+      readonly topology: TopologyName;
+      readonly issuer: string;
+    }
+  | undefined {
+  switch (invite.state.status) {
+    case "absent":
+      return undefined;
+    case "issued":
+      return {
+        positions: coveredPositions(invite.state.covers),
+        topology: invite.state.topology,
+        issuer: invite.state.issuedBy.id,
+      };
+    default:
+      return unreachable(invite.state);
+  }
+}
+
+/** A retry under a command id whose stored outcome belongs to another invite: a bug in the caller. */
+function joinedForAnother(commandId: string, stored: string, sent: StandingInviteId): Error {
+  return new Error(`Command id ${commandId} was handled for invite ${stored}, and sent again for ${sent}`);
+}
+
+/** What a join's stored outcome records: the invite's join, then the binding its policy made. Anything else is a bug. */
+function joinOutcome(stored: readonly StoredEvent[]): {
+  readonly invite: string;
+  readonly redeemed: StandingInviteRedeemedPayload;
+  readonly charterVersion: number;
+} {
+  const [redeemedEvent, boundEvent, ...rest] = stored;
+  if (redeemedEvent === undefined || boundEvent === undefined || rest.length > 0) {
+    throw new Error(`JoinStandingInvite stored ${stored.length} events where a join and a binding belong`);
+  }
+  const redeemed = parseEvent(StandingInvite, redeemedEvent);
+  if (redeemed.type !== "StandingInviteRedeemed") {
+    throw new Error(`JoinStandingInvite stored ${redeemed.type} where StandingInviteRedeemed belongs`);
+  }
+  const bound = parseEvent(Position, boundEvent);
+  if (
+    bound.type !== "SessionBound" ||
+    bound.stream.id !== redeemed.payload.position ||
+    bound.payload.generation !== redeemed.payload.generation
+  ) {
+    throw new Error("JoinStandingInvite stored a binding other than the one its join took");
+  }
+  const { charterVersion } = bound.payload;
+  if (charterVersion === undefined)
+    throw new Error("JoinStandingInvite stored a binding that records no charter version");
+  return { invite: redeemed.stream.id, redeemed: redeemed.payload, charterVersion };
+}

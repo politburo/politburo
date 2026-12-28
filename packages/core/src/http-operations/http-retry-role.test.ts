@@ -49,6 +49,9 @@ const RETRY_CLASSES = {
   plan_topology: "judges_afresh",
   issue_enrolment_code: "replays_person_command",
   issue_role_invite: "replays_person_command",
+  issue_standing_invite: "replays_person_command",
+  list_standing_invites: "judges_afresh",
+  revoke_standing_invite: "replays_person_command",
   report_in: "not_person",
   bind_role: "replays_person_command",
   unbind_role: "replays_person_command",
@@ -102,6 +105,32 @@ const SCENARIOS: { readonly [Name in Replaying]: Scenario } = {
   issue_role_invite: {
     body: async () => ({ commandId: "invite", topology: "build", team: "payments", role: "lead" }),
     refused: { status: 403, code: "role_invite_not_owner" },
+  },
+  issue_standing_invite: {
+    body: async () => ({
+      commandId: "standing",
+      topology: "build",
+      covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+    }),
+    refused: { status: 403, code: "standing_invite_not_owner" },
+  },
+  revoke_standing_invite: {
+    body: async () => {
+      const issued = await world.post(
+        "issue_standing_invite",
+        {
+          commandId: "standing",
+          topology: "build",
+          covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+        },
+        ADA,
+      );
+      expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+      const answer = resultOf(issued);
+      const invite = typeof answer === "object" && answer !== null ? Reflect.get(answer, "id") : undefined;
+      return { commandId: "revoke", topology: "build", invite };
+    },
+    refused: { status: 403, code: "standing_invite_not_owner" },
   },
   bind_role: {
     before: async () => world.host.identity.signIn("cy-credential", "cy"),

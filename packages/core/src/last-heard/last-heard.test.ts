@@ -622,6 +622,9 @@ describe("a workspace written before the ask was kept", () => {
         await tx.exec("DROP TABLE send_limit_told", []);
         // Step 24's table, whether the workspace is closed.
         await tx.exec("DROP TABLE workspace_closed", []);
+        // Step 25's column and table, the standing invites'.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
+        await tx.exec("DROP TABLE standing_invites", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );

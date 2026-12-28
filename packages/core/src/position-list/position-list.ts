@@ -4,6 +4,7 @@ import type { EventBody } from "../model/model.ts";
 import { Position, type PositionCreated, type PositionEvent } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { Projector } from "../projection/projection.ts";
+import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import type { SqlValue, StorageRow, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
 import {
@@ -59,6 +60,12 @@ export type PositionListEntry = {
    * `lapseStands` judges it for the telling (#14, step 2, change 4).
    */
   readonly lapse?: { readonly generation: number; readonly askedAt?: Instant };
+  /**
+   * The standing invite the current binding joined by, from its
+   * `SessionBound`; absent for a binding by an enrolment code or a role
+   * invite, and while no session is bound (#490).
+   */
+  readonly joinedBy?: StandingInviteId;
 };
 
 /**
@@ -91,8 +98,9 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
   // Version 2 keeps the version each position is at and when it began to drain (#257); version 3 keeps the row of a
   // position whose drain ended, with the version it retired in (#258); version 4 keeps the last instant of a drain
   // given a limit (#297); version 5 keeps the lapse recorded for the current binding, so the list calls its mail
-  // unattended while the telling still names it (#14, step 2, change 4).
-  version: 5,
+  // unattended while the telling still names it (#14, step 2, change 4); version 6 keeps the standing invite the
+  // current binding joined by, so an owner sees which sessions joined by one (#490).
+  version: 6,
   source: Position,
   tables: ["position_list"],
   async project(tx, event) {
@@ -107,8 +115,12 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // A new binding ends the lapse of the one before it.
         storedGeneration.parse(event.payload.generation);
         await tx.exec(
-          "UPDATE position_list SET generation = ?, lapse_generation = NULL, lapse_asked_at = NULL WHERE position_id = ?",
-          [event.payload.generation, event.stream.id],
+          "UPDATE position_list SET generation = ?, lapse_generation = NULL, lapse_asked_at = NULL, joined_by = ? WHERE position_id = ?",
+          [
+            event.payload.generation,
+            event.payload.boundBy.kind === "standing_invite" ? event.payload.boundBy.id : null,
+            event.stream.id,
+          ],
         );
         return;
       case "PositionVersionApplied":
@@ -129,7 +141,7 @@ export const positionListProjector: Projector<EventBody<PositionEvent>> = {
         // session and no drain left, and a retirement with no session takes it away, as before.
         storedVersion.parse(event.payload.topologyVersion);
         await tx.exec(
-          "UPDATE position_list SET retired_in = ?, generation = NULL, draining_since = NULL, drain_ends_by = NULL, lapse_generation = NULL, lapse_asked_at = NULL WHERE position_id = ? AND draining_since IS NOT NULL",
+          "UPDATE position_list SET retired_in = ?, generation = NULL, draining_since = NULL, drain_ends_by = NULL, lapse_generation = NULL, lapse_asked_at = NULL, joined_by = NULL WHERE position_id = ? AND draining_since IS NOT NULL",
           [event.payload.topologyVersion, event.stream.id],
         );
         await tx.exec("DELETE FROM position_list WHERE position_id = ? AND retired_in IS NULL", [event.stream.id]);
@@ -277,6 +289,7 @@ const COLUMNS = [
   "retired_in",
   "lapse_generation",
   "lapse_asked_at",
+  "joined_by",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
@@ -297,6 +310,7 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     retired_in: null,
     lapse_generation: null,
     lapse_asked_at: null,
+    joined_by: null,
   };
   // Through the reader's parser first, so no row is written that could not be read.
   parseRow(row);
@@ -329,6 +343,15 @@ const positionListRow = z.strictObject({
   retired_in: z.union([z.null(), storedVersion]),
   lapse_generation: z.union([z.null(), storedGeneration]),
   lapse_asked_at: z.union([z.null(), storedInstant]),
+  joined_by: z.union([
+    z.null(),
+    z.string().transform((input, context) => {
+      const made = standingInviteId(input);
+      if (made.ok) return made.value;
+      context.issues.push({ code: "custom", input, message: made.error.code });
+      return z.NEVER;
+    }),
+  ]),
 });
 
 function parseRow(row: StorageRow): PositionListEntry {
@@ -348,6 +371,7 @@ function parseRow(row: StorageRow): PositionListEntry {
     ...(columns.drain_ends_by === null ? {} : { drainEndsBy: columns.drain_ends_by }),
     ...(columns.retired_in === null ? {} : { retiredIn: columns.retired_in }),
     ...lapseOf(columns),
+    ...(columns.joined_by === null ? {} : { joinedBy: columns.joined_by }),
   };
 }
 

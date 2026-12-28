@@ -258,6 +258,22 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The topology no longer has every position the invite was for: ask an owner of the topology for a new invite.",
   role_invite_no_position:
     "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
+  standing_invite_invalid:
+    "The standing invite is not one this workspace issued: check the environment's settings, or ask an owner of the topology for a new one.",
+  standing_invite_revoked: "The standing invite was revoked: ask an owner of the topology for a new one.",
+  standing_invite_expired: "The standing invite has expired: ask an owner of the topology for a new one.",
+  standing_invite_issuer_gone:
+    "The person who issued the standing invite no longer owns the topology, or can no longer sign in: ask an owner of the topology for a new one.",
+  standing_invite_already_joined:
+    "The session this one keeps already joined by the standing invite: carry on as that session, or report in again without keeping it.",
+  standing_invite_outdated:
+    "Every position the standing invite covers is retired, or gone from the topology: ask an owner of the topology for a new one.",
+  standing_invite_direct_not_allowed:
+    "The role the standing invite covers may direct others, and the invite was issued without the owner's word that it may: ask an owner of the topology for a new one.",
+  standing_invite_no_position:
+    "Every position the standing invite covers is held by a session still heard from, so none is free for this one: ask an owner of the topology.",
+  standing_invite_join_lapsed:
+    "The session this report-in was retried for is no longer its position's current one: report in again.",
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   workspace_already_closed:
     "The workspace is closed already, so this changed nothing: `politburo workspace open` opens it again.",
