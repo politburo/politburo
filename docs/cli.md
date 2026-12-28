@@ -49,6 +49,23 @@ politburo end-drain --position <position id> # retires a draining position whose
 
 A position an apply no longer holds while a session is bound to it drains: its session is told to hand over, and, when the apply gave the drain a limit, by when and how long is left, and once it has, it runs `hand-over`, which retires the position and tells it to stop. Mail it has not acked does not hold that back: once the drain ends, the mail no session acked receipt of goes back to its senders, and so does mail sent to one of its sessions that the session was not done with, and leaves the position's mailbox. A sender sees its returns in `listen`, `inbox`, `enrol` and `join`, and reads one with `fetch-return`. When no session is there to hand over, an owner ends the drain with `end-drain`; `positions --as-person` names it on such a row, and shows a retired position until its key is held again.
 
+### The deployment owner: stop and reopen a workspace
+
+Use the deployment owner's token and select the workspace with `POLITBURO_WORKSPACE` or `--workspace <id>`. These commands affect every topology in that workspace.
+
+- `politburo workspace close` lists the sessions it will stop. Type `yes` at the terminal to confirm, or supply `--yes` to skip the question. The server refuses sessions and tells them to stop until the workspace reopens. It keeps bindings, codes and mail.
+- `politburo workspace open` lets sessions return. It names each topology you take over because no owner can sign in. It wakes no session. A stopped session runs `politburo join --again` to come back.
+
+### The deployment owner: manage people
+
+Use the deployment owner's token. A person uses their own token as described in [the guest guide](guest.md).
+
+- `politburo person add <name>` prints the person's token and what to hand them, including the server, workspace and a command to bind a role. Use `--` before a name that starts with a dash. Each run creates a person unless you repeat it with the printed `--command-id <id>` and the same inputs to recover the token.
+- `politburo person list` shows each person's workspace count and allowance, whether they can raise send limits, and the workspaces others made with their daily counts of positions heard from and events written.
+- `politburo person allow <person>` changes either or both allowances. As with `person add`, use `--workspaces <n>` for the number of workspaces they may create by first apply (0 to 100, default 0 on creation) and `--raise-limits yes|no` for permission to raise send limits (default `no` on creation). Omitted allowances stay unchanged. Withdrawing permission takes effect at the next plan or apply. Reuse `--command-id <id>` to retry the same change.
+- `politburo person renew <person>` prints a replacement token and invalidates all earlier ones. Roles, mail and workspaces stay. Repeating with the same `--command-id <id>` prints the current token without renewing again. Both `add` and `renew` take `--workspace <name>` for the handover, defaulting to `POLITBURO_WORKSPACE`.
+- `politburo person remove <person>` previews the topologies you would take over. It reads the owner token only from `POLITBURO_OWNER_TOKEN` and asks for `yes` on standard input. Removal stops the person's token immediately. Run it again to finish an interrupted removal.
+
 ### A person: their own mail
 
 A person sends and reads their own mail with the session's mail commands and `--as-person`, which acts as the person the owner token or person token names, in the topology from `--topology` or `POLITBURO_TOPOLOGY`. It is never assumed: without `--as-person` the commands act as an enrolled session, even in a shell that holds an owner token.
@@ -72,6 +89,8 @@ politburo enrol < code                       # prints the position, its charter 
 politburo positions                          # whom it may send to: a line each, with the id, ending "may direct" or "may message"
 politburo send --to <position id> --body "Ship the release notes."
 politburo send --to-owners --kind inform < note.txt
+politburo sent                               # this session's deliveries, newest first
+politburo fetch-return <delivery>            # read a returned message and why it came back, no ack needed
 politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting; one line on standard error when none
 politburo read <delivery> --ack              # kind, sender (its key, too) and reference, then the body; then acks receipt
 politburo ack <delivery> --done              # once you are done with it; plain ack acks receipt of a message read without --ack
@@ -83,9 +102,11 @@ politburo status                             # which position's session is kept 
 politburo hand-over                          # once a draining session has handed its work over: retires its position
 ```
 
+`politburo sent` lists up to 20 deliveries with the message, recipient, state, reason for a return and reference. Use `sent <delivery>` for one, `sent --before <cursor>` for older mail or `sent --not-acked` for deliveries with neither a receipt nor a return. Standard error tells you how to continue. `--json` includes the cursor, kind and recipient id. Mail addressed to one session can still come back after receipt until that session acknowledges it as done.
+
 `positions` lists each position of the session's topology its grants let it send to, and its own, with the id `send --to` takes, whether a session holds it and is present, and whether it may direct it or only message it, with `send --kind inform`; a position its grants do not reach is not listed. `enrol` keeps the charter beside the state, so `charter` prints it again after a restart. `status` exits 0 when a session is kept for the configured server and workspace and told no stop, 1 when none is, 2 for a usage error such as no server configured, and 3 when the session kept was told to stop, which it says first, so a hook can branch on it. `heartbeat` makes one call and never retries it; it exits 3 when a later session holds the position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace.
 
-`politburo <command> --help`, or `-h`, prints what that command takes, made from the options it parses; `politburo help` prints every command. `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices; the session kit arms plain `listen` under a monitor, which ends it with a signal, and arms it again then. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace, which `join --again` ends once it is open; `join --again` itself ends with 0 when it prints a stop), and 4 a fault or a network failure.
+`politburo version` prints the CLI version. `politburo <command> --help`, or `-h`, prints what that command takes, made from the options it parses; `politburo help` prints every command. `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices; the session kit arms plain `listen` under a monitor, which ends it with a signal, and arms it again then. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace, which `join --again` ends once it is open; `join --again` itself ends with 0 when it prints a stop), and 4 a fault or a network failure.
 
 ### A Claude Code session: the session kit
 
