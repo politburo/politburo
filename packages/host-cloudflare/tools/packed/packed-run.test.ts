@@ -258,6 +258,8 @@ describe("an interrupt", () => {
           '  checks: ["session"],',
           "  install: async ({ folder }) => {",
           "    console.log(folder);",
+          "    // A timer holds the process open: a promise alone does not, and Node would end it by itself, exit 13.",
+          "    setInterval(() => {}, 1000);",
           "    await new Promise(() => {});",
           "  },",
           "});",
