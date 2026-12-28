@@ -1,13 +1,11 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
+import { freePort, type LocalServer, serveInstalled } from "../local-server/local-server.ts";
 import { runSmoke } from "../smoke/smoke-run.ts";
 import { CHECKS, type Clis, runSuite } from "../suite/suite-run.ts";
 import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
@@ -42,9 +40,6 @@ export const PACKED_FILES: readonly string[] = [
  * only a deployed Worker shows the step passing.
  */
 export const LOCAL_SMOKE_STEP = "No handover was recorded for the listener that went away";
-
-/** How long the local server may take to say it is ready, a first start of the runtime included. */
-const READY_MS = 120_000;
 
 /**
  * Installs the tarball in the empty folder, as npm would: the package under
@@ -97,42 +92,6 @@ export function wrongFiles(files: readonly string[]): string | undefined {
   return parts.length === 0 ? undefined : `The installed package is not the one the build packs: ${parts.join("; ")}.`;
 }
 
-/** A port on the loopback that was free a moment ago, for the local server to listen on. */
-async function freePort(): Promise<number> {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  server.close();
-  await once(server, "close");
-  if (address === null || typeof address === "string") throw new Error("The loopback gave no port");
-  return address.port;
-}
-
-/** Ends the local server and every process it started, by its own process group. */
-async function end(child: ChildProcess): Promise<void> {
-  const group = child.pid;
-  if (group === undefined) return;
-  // The group may be gone already, Wrangler and the runtime with it.
-  const signal = (name: NodeJS.Signals): void => {
-    try {
-      process.kill(-group, name);
-    } catch (error) {
-      if (Reflect.get(Object(error), "code") !== "ESRCH") throw error;
-    }
-  };
-  const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, "exit");
-  signal("SIGTERM");
-  let timer: NodeJS.Timeout | undefined;
-  await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 10_000)))]);
-  // Cleared, or the run would wait out the ten seconds after it has finished.
-  clearTimeout(timer);
-  // Wrangler's exit does not end the runtime it started, which may hold the pipes open, so the group is ended whole.
-  signal("SIGKILL");
-  child.stdout?.destroy();
-  child.stderr?.destroy();
-}
-
 /**
  * Installs the tarball, checks it holds what the build packs, runs the guide's
  * dry run with its command, serves its Worker on the local runtime and runs
@@ -146,16 +105,12 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
   const project = join(folder, "project");
   mkdirSync(home);
   mkdirSync(project);
-  let server: ChildProcess | undefined;
+  let server: LocalServer | undefined;
   // From the folder's making to the run's very end, an interrupt ends the run at once: it reaches this process
   // alone where it is sent to it, and the server has a group of its own, so the server is ended here and the
   // folder taken away. One during an install may leave the folder behind, as npm may still be writing to it.
   const onInterrupt = (signal: NodeJS.Signals): void => {
-    try {
-      if (server?.pid !== undefined) process.kill(-server.pid, "SIGKILL");
-    } catch (error) {
-      if (Reflect.get(Object(error), "code") !== "ESRCH") throw error;
-    }
+    server?.kill();
     rmSync(folder, { recursive: true, force: true });
     process.exit(signal === "SIGINT" ? 130 : 143);
   };
@@ -219,71 +174,23 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
     print(`Its command's dry run printed what docs/your-own.md shows.`);
 
     // The Worker and settings the command uploads, served by the Wrangler it installed, as its own dependency.
-    const settingsFile: unknown = JSON.parse(readFileSync(join(installed, BUILT_SETTINGS), "utf8"));
-    const config = join(folder, "deployment.json");
-    writeFileSync(
-      config,
-      JSON.stringify({
-        ...Object(settingsFile),
-        name: "politburo-packed",
-        main: join(installed, BUILT_WORKER),
-        no_bundle: true,
-        vars: { ...Object(Reflect.get(Object(settingsFile), "vars")), OWNER_PERSON_ID: "packed-owner" },
-      }),
-    );
-    const wrangler = join(
-      dirname(createRequire(join(installed, "package.json")).resolve("wrangler/package.json")),
-      "bin",
-      "wrangler.js",
-    );
     const ownerToken = `packed-${randomBytes(24).toString("hex")}`;
     const deploymentSecret = `packed-${randomBytes(24).toString("hex")}`;
     const port = await freePort();
-    // A process group of its own, so the run ends the runtime Wrangler starts with it, and nothing else.
-    const child = spawn(
-      process.execPath,
-      [
-        wrangler,
-        "dev",
-        "--config",
-        config,
-        "--ip",
-        "127.0.0.1",
-        "--port",
-        String(port),
-        "--persist-to",
-        join(folder, "state"),
-        "--show-interactive-dev-session=false",
-        "--var",
-        `OWNER_TOKEN:${ownerToken}`,
-        "--var",
-        `DEPLOYMENT_SECRET:${deploymentSecret}`,
-      ],
-      { cwd: folder, env: environment, detached: true, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    server = child;
-    let printed = "";
-    // What Wrangler printed may name the bindings' values, the two the run made among them.
-    const redacted = (): string =>
-      printed.split(ownerToken).join("<owner token>").split(deploymentSecret).join("<deployment secret>").trim();
-    const ready = new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), READY_MS);
-      for (const stream of [child.stdout, child.stderr]) {
-        stream?.setEncoding("utf8").on("data", (text: string) => {
-          printed += text;
-          if (printed.includes(`Ready on http://127.0.0.1:${port}`)) {
-            clearTimeout(timer);
-            resolve(true);
-          }
-        });
-      }
-      child.on("close", () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
+    server = serveInstalled({
+      installed,
+      folder,
+      name: "politburo-packed",
+      port,
+      state: join(folder, "state"),
+      environment,
+      ownerToken,
+      ownerPersonId: "packed-owner",
+      deploymentSecret,
     });
-    if (!(await ready))
-      return fail(`the local runtime did not serve the installed Worker. Wrangler printed:\n${redacted()}`);
+    const { printed } = server;
+    if (!(await server.ready))
+      return fail(`the local runtime did not serve the installed Worker. Wrangler printed:\n${printed()}`);
     print(`Its Worker is served on the local runtime by the Wrangler it installed.`);
 
     const checks = (settings.checks ?? CHECKS).filter((name) => name !== "smoke");
@@ -335,13 +242,13 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
       print("");
       print("### What the local server printed");
       print("");
-      print(redacted());
+      print(printed());
     }
     print("");
     print(passed ? "The packed package passed." : "The packed package failed.");
     return passed ? "passed" : "failed";
   } finally {
-    if (server !== undefined) await end(server);
+    await server?.end();
     rmSync(folder, { recursive: true, force: true });
     // Last, since the wait for the server to end is one an interrupt may come in.
     process.off("SIGINT", onInterrupt);

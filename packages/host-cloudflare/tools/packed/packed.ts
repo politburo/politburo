@@ -16,45 +16,18 @@
 // sessions' check with CLIs it installs from npm. It exits 0 when
 // all passed, 1 when one failed, and 2 when the tarball is not given. CI runs
 // it on each Node line `engines` admits.
-import { execFile } from "node:child_process";
-import { statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { NPM_BIN, npmInstall } from "../npm-install/npm-install.ts";
 import { npmClis } from "../suite/clis.ts";
 import { type Install, runPacked } from "./packed-run.ts";
-
-const run = promisify(execFile);
-const NPM_BIN = join(import.meta.dirname, "..", "..", "node_modules", "npm", "bin");
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
 }
 
 /** npm's own install of the tarball, with a configuration of the run's own, so no login or registry a person keeps is read. */
-const install: Install = async ({ tarball, folder, home }) => {
-  const user = join(home, "npmrc");
-  const global = join(home, "npmrc-global");
-  writeFileSync(user, "");
-  writeFileSync(global, "");
-  await run(process.execPath, [join(NPM_BIN, "npm-cli.js"), "install", "--no-audit", "--no-fund", tarball], {
-    cwd: folder,
-    env: {
-      PATH: process.env.PATH ?? "",
-      HOME: home,
-      npm_config_userconfig: user,
-      npm_config_globalconfig: global,
-      npm_config_cache: join(home, "npm-cache"),
-      npm_config_update_notifier: "false",
-      // A run behind a proxy reaches the registry through it, as a person's npx does.
-      ...Object.fromEntries(
-        ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"].flatMap((name) => {
-          const value = process.env[name];
-          return value === undefined ? [] : [[name, value]];
-        }),
-      ),
-    },
-  });
-};
+const install: Install = ({ tarball, folder, home }) => npmInstall({ from: tarball, folder, home });
 
 const [given, ...rest] = process.argv.slice(2);
 if (given === undefined || rest.length > 0 || statSync(given, { throwIfNoEntry: false })?.isFile() !== true) {

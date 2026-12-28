@@ -132,3 +132,35 @@ jobs:
           set -e
           test "$status" = 1
           grep --fixed-strings "it lacks dist/third-party-notices.txt." "$RUNNER_TEMP/lacking.log"
+  # The update check (#501): the version npm's latest tag names, from the
+  # registry with no credential, is served locally with a team, unread mail
+  # and a listener, then the packed host is served on its storage, as a
+  # deploy of it would replace the Worker. One Node line, the one CI uses.
+  packed-host-update:
+    needs: pack-host
+    runs-on: ubuntu-latest
+    # A run takes under a minute; a hang ends here, not at GitHub's six hours.
+    timeout-minutes: 15
+    steps:
+      # v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # v6.1.1.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      # v7.2.0.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # v8.0.2.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packed-host
+          path: ${{ runner.temp }}/package
+      - name: Check the tarball is the one packed
+        working-directory: ${{ runner.temp }}/package
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Update the version published before to the packed host
+        run: node packages/host-cloudflare/tools/update/update.ts "$RUNNER_TEMP"/package/*.tgz
