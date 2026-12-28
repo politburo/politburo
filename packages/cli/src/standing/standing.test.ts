@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Secret } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { type WorkspaceId, workspaceId } from "../configuration/configuration.ts";
-import { keepStandingSession, keptByHarness, keptInCommand, standingFile } from "../state/kept-standing.ts";
+import { keepStandingSession, keptByHarness, keptInCommand, standingFolder } from "../state/kept-standing.ts";
 import {
   HARNESS_ID_VARIABLES,
   harnessFrom,
@@ -135,7 +135,31 @@ describe("a standing join kept in the home", () => {
       },
       { commandId: "command-2", code: PLACEHOLDER, harness: second.harness },
     ]);
-    expect(readFileSync(standingFile(home), "utf8")).not.toContain("SECRET");
+    for (const name of readdirSync(standingFolder(home))) {
+      expect(readFileSync(join(standingFolder(home), name), "utf8")).not.toContain("SECRET");
+    }
+  });
+
+  it("keeps two conversations' joins apart when they keep at the same moment", async () => {
+    const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
+    const [one, two] = await Promise.all([
+      keptByHarness(home, { ...first, invite }),
+      keptByHarness(home, { ...second, invite }),
+    ]);
+
+    await Promise.all([one.commandId("command-1"), two.commandId("command-2")]);
+    await Promise.all([
+      keepStandingSession(home, { ...first, session: { position: "p-1", generation: 1 } }),
+      (await keptByHarness(home, { ...second, invite })).keep("command-2", { position: "p-2" }),
+    ]);
+
+    expect([
+      (await keptByHarness(home, { ...first, invite })).own,
+      await (await keptByHarness(home, { ...second, invite })).commandId("command-x"),
+    ]).toEqual([
+      { position: "p-1", generation: 1 },
+      { commandId: "command-2", earlier: true, position: "p-2" },
+    ]);
   });
 
   it("forgets the command id after a refusal, keeping the session beside it, so the next join is a new command", async () => {

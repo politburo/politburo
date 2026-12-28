@@ -1,5 +1,6 @@
 import { Secret } from "@politburo/core";
 import { ENV } from "../configuration/configuration.ts";
+import type { OwnSentences } from "../refusal/refusal.ts";
 
 // What `join --standing` reads from its environment and sends in its
 // report-in (designed 28 Dec 2026, #483; built for #491). A standing invite
@@ -89,14 +90,19 @@ export function standingReportInBody(given: {
 export const STANDING_ALREADY_JOINED = "standing_invite_already_joined";
 
 /**
- * What `join --standing` says of each refusal its report-in can give, in
- * plain words, since a person coming back to a conversation meets them. A
- * plain record for now: once #490's route names these codes, it is typed
- * over the route's own, as `REPORT_IN_SENTENCES` is.
+ * What `join --standing` says of the refusals its report-in can give that a
+ * person coming back to a conversation needs in plain words, beyond the
+ * sentence the refusal table holds for each.
  */
-export const STANDING_SENTENCES: Readonly<Record<string, string>> = {
+export const STANDING_SENTENCES: OwnSentences<
+  "report_in",
+  | "standing_invite_no_position"
+  | "standing_invite_outdated"
+  | "standing_invite_direct_not_allowed"
+  | "standing_invite_issuer_gone"
+> = {
   standing_invite_no_position:
-    "Every seat this standing invite covers is held by a session heard from lately, so this join took none. One of them may be this same session from before its machine was replaced. Where the line above gives a time, run join --standing again then, when the earliest of them falls silent. Where it gives none, the seats are held by sessions that joined by another credential, which never fall silent for this invite: ask an owner of the topology which position to take.",
+    "Every seat this standing invite covers is held by a session heard from lately, so this join took none. One of them may be this same session from before its machine was replaced. Where the line above gives a time to try again, run join --standing again then, when a seat may have come free. Where the server gives a reason instead: chain_draining, a seat is being drained, and its drain's end frees no place, so ask an owner of the topology; held_by_another_credential, the seats are held by sessions that joined by another credential, which never fall silent for this invite, so ask an owner which position to take; invite_expires_first, the invite ends before a seat comes free, so ask an owner for a new one.",
   standing_invite_outdated:
     "Every position this standing invite covers is retired or gone, so it admits no one. Ask an owner of the topology for a standing invite for a position it holds now, and put that in the environment's settings in this one's place.",
   standing_invite_direct_not_allowed:

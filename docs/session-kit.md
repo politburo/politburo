@@ -124,7 +124,7 @@ It lasts 90 days unless `--days` gives another lifetime, from 1 to 365. `--repla
 | `POLITBURO_STANDING_INVITE` | The invite, a secret. The CLI reads it once, sends it unchanged in one field of the report-in's body and never prints it, keeps it in the home or puts it in an address |
 | `POLITBURO_URL` | The control plane's base URL, as above |
 | `POLITBURO_WORKSPACE` | The workspace |
-| `POLITBURO_TOPOLOGY` | The topology the invite belongs to |
+| `POLITBURO_TOPOLOGY` | The topology the invite belongs to. A join takes the invite's own topology, and says to set this to it where it names another |
 
 `join --standing` needs all four, and names each one missing before it calls anything.
 
@@ -148,7 +148,7 @@ Every session in the environment sees the variable, so its being set starts noth
 npx -y @politburo/cli@<version> join --standing
 ```
 
-The join then goes on as any join: the charter, the standing instructions and the listener to arm. After a wipe, the same line takes the session back to its seat once it has been silent for the presence window. A session that runs it again in the same conversation goes on with the session it kept, under the same command id, since a join that reached the server and lost its answer must not take a second seat. A refusal is said in plain words: where every seat is held, one may be this same session from before its machine was replaced, and the line gives the minute to try again.
+The join then goes on as any join: the charter, the standing instructions and the listener to arm. After a wipe, the same line takes the session back to its seat once it has been silent for the presence window. A session that runs it again in the same conversation goes on with the session it kept, under the same command id, since a join that reached the server and lost its answer must not take a second seat. The server keeps each invite's joins apart, so if the environment gives another standing invite in between, the same command id is a new join by it, and the line says it cannot tell which happened, since it never reads the invite. A refusal is said in plain words: where every seat is held, one may be this same session from before its machine was replaced, and the line gives the minute to try again.
 
 ### The owner's list
 

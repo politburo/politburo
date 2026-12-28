@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -14,11 +14,11 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import { STANDING_SENTENCES } from "../standing/standing.ts";
-import { standingFile } from "../state/kept-standing.ts";
+import { standingFolder } from "../state/kept-standing.ts";
 
 // `politburo join --standing` run in-process against the core over real HTTP
-// on the loopback (#491). The routes that take a standing invite are #490's,
-// not yet built, so each test answers report-in at the boundary: with the
+// on the loopback (#491). Each test answers report-in at the boundary, so it
+// can give any answer #490's routes give without issuing an invite first: with the
 // answer a real report-in gave for a code the world issued, or with a
 // refusal the design names, and reads the request the CLI sent.
 
@@ -161,7 +161,9 @@ describe("join --standing", () => {
     }
     expect(ran.stdout + ran.stderr).not.toContain("codex_secret");
     expect(ran.stdout).toContain(position);
-    expect(readFileSync(standingFile(home), "utf8")).not.toContain("codex_secret");
+    for (const name of readdirSync(standingFolder(home))) {
+      expect(readFileSync(join(standingFolder(home), name), "utf8")).not.toContain("codex_secret");
+    }
   });
 
   it("sends the session it kept under the harness id on the next join, as a new command, and goes on with it when the server says it is its own", async () => {
@@ -202,7 +204,7 @@ describe("join --standing", () => {
   });
 
   it("says a join that found no seat in plain words, with the minute to try again, and sends the next as a new command", async () => {
-    interceptions.push(refusing("standing_invite_no_position", { nextAt: 70_000 }));
+    interceptions.push(refusing("standing_invite_no_position", { invite: "standing-1", retryAt: 120_000 }));
 
     const ran = await cli(["join", "--standing"]);
     await cli(["join", "--standing"]);
@@ -210,12 +212,12 @@ describe("join --standing", () => {
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toContain("refused: standing_invite_no_position");
     expect(ran.stderr).toContain(STANDING_SENTENCES.standing_invite_no_position);
-    expect(ran.stderr).toMatch(/1970-01-01/);
+    expect(ran.stderr).toMatch(/Try again from: 1970-01-01/);
     const [first, second] = reportIns().map(bodyOf);
     expect(second?.commandId).not.toBe(first?.commandId);
   });
 
-  it.each(["standing_invite_outdated", "standing_invite_direct_not_allowed", "standing_invite_issuer_gone"])(
+  it.each(["standing_invite_outdated", "standing_invite_direct_not_allowed", "standing_invite_issuer_gone"] as const)(
     "says %s in plain words",
     async (code) => {
       interceptions.push(refusing(code));
@@ -227,8 +229,9 @@ describe("join --standing", () => {
     },
   );
 
-  it("says what the home keeps could not be read, and sends nothing, when its standing joins' file cannot be read", async () => {
-    mkdirSync(standingFile(home), { recursive: true });
+  it("says what the home keeps could not be read, and sends nothing, when its standing joins' folder cannot be read", async () => {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(standingFolder(home), "");
     const before = reportIns().length;
 
     const ran = await cli(["join", "--standing"]);
@@ -236,6 +239,19 @@ describe("join --standing", () => {
     expect(ran.exit).toBe(EXIT.fault);
     expect(ran.stderr).toContain("could not be read");
     expect(reportIns()).toHaveLength(before);
+  });
+
+  it("takes the invite's own topology when the variable names another, and says to set the variable", async () => {
+    const { body, position } = await joinedAnswer();
+    interceptions.push(answering(200, body));
+
+    const ran = await cli(["join", "--standing"], { POLITBURO_TOPOLOGY: "ops" });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(position);
+    expect(ran.stderr).toContain(
+      "this standing invite is for topology build, not the ops that POLITBURO_TOPOLOGY names",
+    );
   });
 
   it("keeps nothing in the home for a join that gives no harness id", async () => {
@@ -246,7 +262,7 @@ describe("join --standing", () => {
 
     expect(ran.exit, ran.stderr).toBe(EXIT.ok);
     expect(bodyOf(reportIns().slice(-1)[0]).harness).toBeUndefined();
-    expect(existsSync(standingFile(home))).toBe(false);
+    expect(existsSync(standingFolder(home))).toBe(false);
   });
 
   it("names every setting it lacks and calls nothing, taking any text at all but an empty one as the invite", async () => {
@@ -276,6 +292,6 @@ describe("join --standing", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(server.seen).toEqual([]);
-    expect(existsSync(standingFile(home))).toBe(false);
+    expect(existsSync(standingFolder(home))).toBe(false);
   });
 });

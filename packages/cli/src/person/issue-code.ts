@@ -274,8 +274,15 @@ async function standingPlace(
     const seats = given.seats === undefined ? undefined : Number(given.seats);
     return { kind: "place", place: { kind: "role", team: target.team, role: target.role, seats } };
   }
+  // The route takes a position by its key, so an id given alone names nothing it reads.
   if (target.kind === "position") {
-    return { kind: "place", place: { kind: "position", position: target.position, named: target.position } };
+    return {
+      kind: "ended",
+      exit: failUsage(io, {
+        json,
+        message: "A standing invite names its position by key, such as app/workers-1: give the key, not the id.",
+      }),
+    };
   }
   const looked = await lookUpKeys(io, { ...given.owner, topology, keys: [target.key], caller: "person" });
   if (looked.kind === "failed") {
@@ -291,7 +298,7 @@ async function standingPlace(
   if (id === undefined) throw new Error("a lookup that found its keys gave no id for one");
   return {
     kind: "place",
-    place: { kind: "position", position: id, named: positionName({ position: id, key: target.key }) },
+    place: { kind: "position", key: target.key, position: id, named: positionName({ position: id, key: target.key }) },
   };
 }
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Secret } from "@politburo/core";
@@ -18,36 +19,47 @@ import { isAbsent, replaceFile } from "./state.ts";
 // session. A join that gives no harness id keeps nothing here: its command id
 // lives only in the running command, for its own retries, so two
 // conversations of a harness that gives no id never share an id or a seat.
-// It holds nothing secret: neither a harness id nor a position is one.
+// Each key has a file of its own, so two conversations that join at once
+// never write over each other's entry. It holds nothing secret: neither a
+// harness id nor a position is one.
 
 /** The version of the file's shape. */
 export const STANDING_FORMAT: 1 = 1;
 
-const standingSchema = z.strictObject({
-  format: z.literal(STANDING_FORMAT),
-  joins: z.array(
-    z.strictObject({
-      server: z.string(),
-      workspace: z.string(),
-      topology: z.string(),
-      harness: z.strictObject({ variable: z.enum(HARNESS_ID_VARIABLES), id: z.string().min(1) }),
-      commandId: z.string().min(1).exactOptional(),
-      position: z.string().min(1).exactOptional(),
-      afterRetired: z.literal(true).exactOptional(),
-      clearsTold: z.literal(true).exactOptional(),
-      session: z.strictObject({ position: z.string().min(1), generation: z.int().positive() }).exactOptional(),
-    }),
-  ),
+const keptSchema = z.strictObject({
+  server: z.string(),
+  workspace: z.string(),
+  topology: z.string(),
+  harness: z.strictObject({ variable: z.enum(HARNESS_ID_VARIABLES), id: z.string().min(1) }),
+  commandId: z.string().min(1).exactOptional(),
+  position: z.string().min(1).exactOptional(),
+  afterRetired: z.literal(true).exactOptional(),
+  clearsTold: z.literal(true).exactOptional(),
+  session: z.strictObject({ position: z.string().min(1), generation: z.int().positive() }).exactOptional(),
 });
 
-type Kept = z.infer<typeof standingSchema>["joins"][number];
+const standingSchema = z.strictObject({ format: z.literal(STANDING_FORMAT), join: keptSchema });
+
+type Kept = z.infer<typeof keptSchema>;
 
 /** Which standing join of this home a command id and a session are kept for. */
 export type StandingFor = { readonly server: Server; readonly topology: string; readonly harness: Harness };
 
-/** The file, in the state folder itself, beside `report-in.json`. */
-export function standingFile(home: string): string {
-  return join(home, "standing.json");
+/** The folder of this home's standing joins, in the state folder itself, beside `report-in.json`. */
+export function standingFolder(home: string): string {
+  return join(home, "standing");
+}
+
+/**
+ * The file of one standing join, named by a hash of its key, so a harness id,
+ * which a harness may make of any characters, never makes a path.
+ */
+function standingFile(home: string, given: StandingFor): string {
+  const name = createHash("sha256")
+    .update(JSON.stringify(keyOf(given)))
+    .digest("hex")
+    .slice(0, 32);
+  return join(standingFolder(home), `${name}.json`);
 }
 
 /** A standing join's keeping, with the session it sends as its own, if any. */
@@ -64,23 +76,21 @@ export async function keptByHarness(
   home: string,
   given: StandingFor & { readonly invite: Secret<string> },
 ): Promise<StandingKeeping> {
-  const own = (await readKept(home)).find((entry) => sameKey(entry, given))?.session;
+  const own = (await readKept(home, given))?.session;
   const write = async (change: (found: Kept | undefined) => Kept | undefined): Promise<void> => {
-    const kept = await readKept(home);
-    const changed = change(kept.find((entry) => sameKey(entry, given)));
-    const left = [...kept.filter((entry) => !sameKey(entry, given)), ...(changed === undefined ? [] : [changed])];
-    if (left.length === 0) {
-      await rm(standingFile(home), { force: true });
+    const changed = change(await readKept(home, given));
+    if (changed === undefined) {
+      await rm(standingFile(home, given), { force: true });
       return;
     }
-    await writeKept(home, left);
+    await writeKept(home, given, changed);
   };
   const withSession = (found: Kept | undefined): Pick<Kept, "session"> =>
     found?.session === undefined ? {} : { session: found.session };
   return {
     own,
     commandId: async (made): Promise<ReportInCommand> => {
-      const found = (await readKept(home)).find((entry) => sameKey(entry, given));
+      const found = await readKept(home, given);
       if (found?.commandId !== undefined) {
         const { commandId, position, afterRetired, clearsTold } = found;
         return {
@@ -138,9 +148,7 @@ export async function keepStandingSession(
   home: string,
   given: StandingFor & { readonly session: OwnSession },
 ): Promise<void> {
-  const kept = await readKept(home);
-  const entry: Kept = { ...keyOf(given), session: given.session };
-  await writeKept(home, [...kept.filter((other) => !sameKey(other, given)), entry]);
+  await writeKept(home, given, { ...keyOf(given), session: given.session });
 }
 
 function keyOf(given: StandingFor): Pick<Kept, "server" | "workspace" | "topology" | "harness"> {
@@ -152,39 +160,38 @@ function keyOf(given: StandingFor): Pick<Kept, "server" | "workspace" | "topolog
   };
 }
 
-function sameKey(entry: Kept, given: StandingFor): boolean {
-  return (
-    entry.server === given.server.base &&
-    entry.workspace === given.server.workspace &&
-    entry.topology === given.topology &&
-    entry.harness.variable === given.harness.variable &&
-    entry.harness.id === given.harness.id
-  );
-}
-
-// A file that does not read is read as holding nothing: the ids in it are
-// lost, which costs a re-run its replay and its own seat until the presence
-// window passes, and it is written over.
-async function readKept(home: string): Promise<readonly Kept[]> {
+// A file that does not read, or holds another key's join, is read as holding
+// nothing: the id in it is lost, which costs a re-run its replay and its own
+// seat until the presence window passes, and it is written over.
+async function readKept(home: string, given: StandingFor): Promise<Kept | undefined> {
   let text: string;
   try {
-    text = await readFile(standingFile(home), "utf8");
+    text = await readFile(standingFile(home, given), "utf8");
   } catch (error) {
-    if (isAbsent(error)) return [];
+    if (isAbsent(error)) return undefined;
     throw error;
   }
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return [];
+    return undefined;
   }
   const parsed = standingSchema.safeParse(value);
-  return parsed.success ? parsed.data.joins : [];
+  if (!parsed.success) return undefined;
+  const kept = parsed.data.join;
+  const key = keyOf(given);
+  const same =
+    kept.server === key.server &&
+    kept.workspace === key.workspace &&
+    kept.topology === key.topology &&
+    kept.harness.variable === key.harness.variable &&
+    kept.harness.id === key.harness.id;
+  return same ? kept : undefined;
 }
 
-async function writeKept(home: string, joins: readonly Kept[]): Promise<void> {
+async function writeKept(home: string, given: StandingFor, kept: Kept): Promise<void> {
   // A home folder that already exists is left as it is, as the state's writer leaves it.
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await replaceFile(standingFile(home), `${JSON.stringify({ format: STANDING_FORMAT, joins }, null, 2)}\n`);
+  await mkdir(standingFolder(home), { recursive: true, mode: 0o700 });
+  await replaceFile(standingFile(home, given), `${JSON.stringify({ format: STANDING_FORMAT, join: kept }, null, 2)}\n`);
 }

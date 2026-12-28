@@ -180,7 +180,9 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
     server: server.value,
     credential: { keeping },
     json: false,
-    topology: topology.value,
+    // No topology is given: the server joins a standing invite in its own
+    // (#490), so the answer's is taken, as refusing it would leave the seat
+    // bound to no one.
     again: "join",
     rerun: { words: "run join --standing again", session: keyed === undefined ? "not_promised" : "given_back" },
     take: given.take,
@@ -213,6 +215,11 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
       }
     },
   });
+  if (redeemed.kind === "enrolled" && redeemed.state.topology !== topology.value) {
+    io.stderr(
+      `politburo: this standing invite is for topology ${redeemed.state.topology}, not the ${topology.value} that ${ENV.topology} names, so the session joined ${redeemed.state.topology}. Set ${ENV.topology} to ${redeemed.state.topology} in the environment's settings, so the commands a person runs from it name the same topology.\n`,
+    );
+  }
   return await printJoined(io, {
     redeemed,
     held,
@@ -334,9 +341,13 @@ const EARLIER: Readonly<Record<"invite" | "standing", string>> = {
     "Politburo: this home has joined with this invite before, so join gave back the session it took then, not a new one.",
     "That is what running join again is for. But if another session joined by this invite from this home, both are now one session.",
   ].join("\n"),
-  // Kept per harness id, so only this conversation's own earlier join is replayed.
-  standing:
-    "Politburo: this conversation's earlier join --standing from this home lost its answer, so join gave back the session it took then, not a new one.",
+  // Kept per harness id, so only this conversation's own earlier join is
+  // replayed. The server scopes the stored id by the invite, which the CLI
+  // never reads, so it cannot tell a replay from a join by another invite.
+  standing: [
+    "Politburo: this conversation's earlier join --standing from this home lost its answer, so join sent it again under the same command id.",
+    "With the same standing invite that gives back the session it took then; if the environment now gives another invite, the server took this as a new join.",
+  ].join("\n"),
 };
 
 // How a session runs its join again, which gives the same session back.

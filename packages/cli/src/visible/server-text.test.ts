@@ -53,7 +53,10 @@ const ADA_TOKEN = "ada-owner-token-for-tests-only-5e1b7c3d9f";
 const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" }, worker: { role: "worker" } } } };
 const NOW = Date.UTC(2026, 11, 26, 9, 0, 0);
 
-/** A standing invite's answers, in the shapes the CLI reads until #490 serves them. */
+/**
+ * A standing invite's answers, in the shapes #490's routes give, so the walk
+ * reaches every string `standing-invites` prints without issuing one first.
+ */
 const STANDING_ANSWERS: { readonly [operation: string]: Tampered } = {
   list_standing_invites: {
     status: 200,
@@ -61,36 +64,31 @@ const STANDING_ANSWERS: { readonly [operation: string]: Tampered } = {
       result: {
         invites: [
           {
-            invite: "inv-1",
-            team: "payments",
-            role: "worker",
-            positions: ["p-1"],
+            id: "inv-1",
+            topology: "build",
+            covers: {
+              kind: "role",
+              team: "payments",
+              role: "worker",
+              positions: ["p-1"],
+              seats: 1,
+              direct: "not_allowed",
+            },
+            issuedAt: NOW,
+            issuedBy: "ada",
             expiresAt: NOW,
-            lastUsedAt: NOW,
-            replaces: "inv-0",
-            refused: "standing_invite_seats_taken",
+            joins: 1,
+            lastJoinedAt: NOW,
+            refused: "direct_not_allowed",
           },
         ],
+        next: 1,
+        more: false,
       },
     },
   },
-  revoke_standing_invite: { status: 200, body: { result: { invite: "inv-1", revokedAt: NOW } } },
+  revoke_standing_invite: { status: 200, body: { result: { invite: "inv-1" } } },
 };
-
-/** How many strings of a standing invite's answers took the hostile text, which the core's tamper does not count. */
-let standingTainted = 0;
-
-function withHostile(value: unknown): unknown {
-  if (typeof value === "string") {
-    standingTainted += 1;
-    return `${value}${HOSTILE}`;
-  }
-  if (Array.isArray(value)) return value.map(withHostile);
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, withHostile(each)]));
-  }
-  return value;
-}
 
 let server: LoopbackServer;
 let root: string;
@@ -118,7 +116,8 @@ type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: st
  * The routes no workspace's core serves yet, answered here through the same
  * tampering as a workspace's answers, so the commands that call them are
  * walked as every other command is: the deployment's own, as the host's route
- * answers its owner, and a standing invite's, which #490 brings.
+ * answers its owner, and a standing invite's list and revoke, answered with
+ * an invite so the walk needs none issued first.
  */
 function deploymentAnswer(path: string): Interception | undefined {
   const standing = /^\/w\/acme\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
@@ -126,11 +125,9 @@ function deploymentAnswer(path: string): Interception | undefined {
     const result = STANDING_ANSWERS[standing];
     if (result === undefined) return undefined;
     if (tampering === undefined) return { kind: "answer", status: result.status, body: JSON.stringify(result.body) };
-    // A refusal goes as it is; the core's hostile tamper reads an answer by the core's schema, which has none for
-    // these yet, so every string of an answer is tainted here.
+    // The core's hostile tamper reads each answer by the core's own schema for its route.
     const answer = tampering(standing, result);
-    const body = answer.status === 200 ? withHostile(answer.body) : answer.body;
-    return { kind: "answer", status: answer.status, body: JSON.stringify(body) };
+    return { kind: "answer", status: answer.status, body: JSON.stringify(answer.body) };
   }
   const operation = /^\/d\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
   if (operation !== "list_people") return undefined;
@@ -209,10 +206,9 @@ type Seen = { readonly ran: Ran; readonly tainted: number };
 async function hostileWhile(step: () => Promise<Ran>, ...leave: readonly string[]): Promise<Seen> {
   const answers = hostileAnswers(HOSTILE, leave);
   tampering = answers.tamper;
-  standingTainted = 0;
   try {
     const ran = await step();
-    return { ran, tainted: answers.tainted() + standingTainted };
+    return { ran, tainted: answers.tainted() };
   } finally {
     tampering = undefined;
   }

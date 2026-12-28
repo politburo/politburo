@@ -1,6 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  type IssuedStandingInviteAnswer,
+  issueStandingInviteRequest,
+  type ListedStandingInviteAnswer,
+  listStandingInvitesRequest,
+  revokeStandingInviteRequest,
+} from "@politburo/core";
 import {
   type Interception,
   type LoopbackServer,
@@ -13,16 +20,27 @@ import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 
-// The owner's side of a standing invite (#491), run in-process over real HTTP
-// on the loopback. Its routes are #490's, not yet built, so each test answers
-// at the boundary with the shape the CLI reads, and reads what it sent.
+// The owner's side of a standing invite (#491), run in-process against the
+// core over real HTTP on the loopback, so each command meets #490's routes as
+// they are. A test answers at the boundary only with what the core would not
+// give for what was asked, such as a text that would break a setting's line or
+// a page whose cursor does not move, and each body the CLI sends is read with
+// the route's own request schema.
 
+const ADA_TOKEN = "ada-owner-token-for-tests-only-7f3c9a1e5b";
+const YAML_TEAM = `topology: build
+teams:
+  payments:
+    lead: { role: lead }
+    worker-1: { role: worker }
+    worker-2: { role: worker }
+`;
 const TEXT = "pbsi_inv-1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const DAY = 86_400_000;
 
 let server: LoopbackServer;
 let root: string;
-let answers: Map<string, { readonly status: number; readonly body: unknown }>;
+let answers: Map<string, readonly unknown[]>;
 let commands = 0;
 
 beforeEach(async () => {
@@ -31,12 +49,13 @@ beforeEach(async () => {
   server = await loopbackServer({
     intercept: (seen: SeenRequest): Interception | undefined => {
       const operation = seen.path.split("/").at(-1) ?? "";
-      const answer = answers.get(operation);
-      return answer === undefined
-        ? { kind: "answer", status: 404, body: JSON.stringify({ error: { code: "unknown_operation" } }) }
-        : { kind: "answer", status: answer.status, body: JSON.stringify(answer.body) };
+      const [result, ...rest] = answers.get(operation) ?? [];
+      if (result === undefined) return undefined;
+      answers.set(operation, rest);
+      return { kind: "answer", status: 200, body: JSON.stringify({ result }) };
     },
   });
+  server.world("acme").host.identity.signIn(ADA_TOKEN, "ada");
   root = mkdtempSync(join(tmpdir(), "politburo-standing-invite-"));
 });
 afterEach(async () => {
@@ -44,17 +63,14 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const issuedFor = (fields: Readonly<Record<string, unknown>>) => ({
-  status: 200,
-  body: { result: { invite: "inv-1", code: TEXT, topology: "build", expiresAt: 90 * DAY, ...fields } },
-});
+/** Answers the next calls to `operation` at the boundary with these results, in turn. */
+function answer(operation: string, ...results: readonly unknown[]): void {
+  answers.set(operation, results);
+}
 
-function sent(operation: string): Record<string, unknown> {
-  const seen = server.seen.filter((each) => each.path.endsWith(`/v1/${operation}`)).at(-1);
-  if (seen === undefined) throw new Error(`No ${operation} was sent`);
-  const value: unknown = JSON.parse(seen.body);
-  if (typeof value !== "object" || value === null) throw new Error("A body is an object");
-  return Object.fromEntries(Object.entries(value));
+/** The bodies sent to `operation`, in order. */
+function sent(operation: string): readonly unknown[] {
+  return server.seen.filter((each) => each.path.endsWith(`/v1/${operation}`)).map((each) => JSON.parse(each.body));
 }
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
@@ -69,7 +85,7 @@ async function cli(argv: readonly string[]): Promise<Ran> {
       POLITBURO_URL: server.url,
       POLITBURO_WORKSPACE: "acme",
       POLITBURO_TOPOLOGY: "build",
-      POLITBURO_OWNER_TOKEN: "owner-token",
+      POLITBURO_OWNER_TOKEN: ADA_TOKEN,
     },
     stdinIsTerminal: true,
     stdin: () => Promise.resolve(new Uint8Array()),
@@ -100,32 +116,78 @@ async function cli(argv: readonly string[]): Promise<Ran> {
   return { exit, stdout, stderr };
 }
 
-describe("issue-code --standing", () => {
-  it("issues one for a position and prints the four settings and the command that joins, the invite only on its own line", async () => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"] }));
+/** Applies the team as Ada, who so owns topology build, and gives each position's id by key. */
+async function applied(): Promise<Readonly<Record<string, string>>> {
+  const path = join(root, "team.yaml");
+  writeFileSync(path, YAML_TEAM);
+  const ran = await cli(["apply", path]);
+  expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+  const positions: Record<string, string> = {};
+  for (const line of ran.stdout.trimEnd().split("\n").slice(1)) {
+    const [id = "", key = ""] = line.split(" ");
+    positions[key] = id;
+  }
+  return positions;
+}
 
-    const ran = await cli(["issue-code", "--standing", "p-1"]);
+/** The invite's id that issue-code's closing line names. */
+function issuedId(ran: Ran): string {
+  const [, id] = /^Standing invite (\S+) expires at /m.exec(ran.stderr) ?? [];
+  if (id === undefined) throw new Error(`No invite in ${ran.stderr}`);
+  return id;
+}
+
+/** Each body sent to issue_standing_invite, read by the route's own schema. */
+function issueBodies(): readonly unknown[] {
+  const bodies = sent("issue_standing_invite");
+  for (const body of bodies)
+    expect(issueStandingInviteRequest.safeParse(body).success, JSON.stringify(body)).toBe(true);
+  return bodies;
+}
+
+/** An issued invite as the core would not answer it for what was asked, at the boundary. */
+function issuedAnswer(fields: Partial<IssuedStandingInviteAnswer>): IssuedStandingInviteAnswer {
+  return {
+    id: "inv-1",
+    topology: "build",
+    covers: { kind: "position", position: "p-1", direct: "not_allowed" },
+    expiresAt: 90 * DAY,
+    code: TEXT,
+    ...fields,
+  };
+}
+
+describe("issue-code --standing", () => {
+  it("issues one for a position by its key and prints the four settings and the command that joins, the invite only on its own line", async () => {
+    const positions = await applied();
+
+    const ran = await cli(["issue-code", "--standing", "payments/worker-1"]);
 
     expect(ran.exit, ran.stderr).toBe(EXIT.ok);
-    expect(sent("issue_standing_invite")).toEqual({ commandId: "cli-1", topology: "build", position: "p-1" });
+    expect(issueBodies()).toEqual([
+      { commandId: "cli-1", topology: "build", covers: { kind: "position", position: "payments/worker-1" } },
+    ]);
     const lines = ran.stdout.split("\n");
-    expect(lines).toContain(`POLITBURO_STANDING_INVITE=${TEXT}`);
+    const settings = lines.filter((line) => line.startsWith("POLITBURO_STANDING_INVITE="));
+    expect(settings).toHaveLength(1);
     expect(lines).toContain(`POLITBURO_URL=${server.url}`);
     expect(lines).toContain("POLITBURO_WORKSPACE=acme");
     expect(lines).toContain("POLITBURO_TOPOLOGY=build");
     expect(lines).toContain("npx -y @politburo/cli@1.2.3 join --standing");
-    expect(lines.filter((line) => line.includes(TEXT))).toHaveLength(1);
-    expect(ran.stderr).toContain("Standing invite inv-1 expires at 1970-04-01T00:00:00.000Z.");
-    expect(ran.stderr).not.toContain(TEXT);
+    expect(ran.stdout).toContain(
+      `position payments/worker-1 (id ${positions["payments/worker-1"]}), of topology build.`,
+    );
+    const code = settings[0]?.slice("POLITBURO_STANDING_INVITE=".length) ?? "";
+    expect(code.length).toBeGreaterThan(16);
+    expect(ran.stderr).not.toContain(code);
+    expect(ran.stderr).toMatch(/^Standing invite \S+ expires at 1970-04-01T00:00:10\.000Z\./m);
   });
 
-  it("sends a role's seats, its lifetime in days and the invite it replaces", async () => {
-    answers.set(
-      "issue_standing_invite",
-      issuedFor({ positions: ["p-1", "p-2", "p-3"], team: "payments", role: "worker", seats: 2 }),
-    );
+  it("sends a role's seats and a lifetime in days, and says its seats among its positions", async () => {
+    await applied();
 
-    const ran = await cli([
+    const two = await cli(["issue-code", "--standing", "--team", "payments", "--role", "worker", "--seats", "2"]);
+    const year = await cli([
       "issue-code",
       "--standing",
       "--team",
@@ -133,63 +195,84 @@ describe("issue-code --standing", () => {
       "--role",
       "worker",
       "--seats",
-      "2",
+      "1",
       "--days",
       "365",
-      "--replaces",
-      "inv-0",
     ]);
 
-    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
-    expect(sent("issue_standing_invite")).toEqual({
-      commandId: "cli-1",
-      topology: "build",
-      team: "payments",
-      role: "worker",
-      seats: 2,
-      lifetime: 365 * DAY,
-      replaces: "inv-0",
-    });
-    expect(ran.stdout).toContain("the role of worker in team payments, 2 seats among its 3 positions");
+    expect([two.exit, year.exit], two.stderr + year.stderr).toEqual([EXIT.ok, EXIT.ok]);
+    expect(issueBodies()).toEqual([
+      { commandId: "cli-1", topology: "build", covers: { kind: "role", team: "payments", role: "worker", seats: 2 } },
+      {
+        commandId: "cli-2",
+        topology: "build",
+        covers: { kind: "role", team: "payments", role: "worker", seats: 1 },
+        lifetime: 365 * DAY,
+      },
+    ]);
+    expect(two.stdout).toContain("the role of worker in team payments, 2 seats among its 2 positions");
+    expect(year.stdout).toContain("one seat among its 2 positions");
+    expect(year.stderr).toContain(`expires at ${new Date(10_000 + 365 * DAY).toISOString()}`);
   });
 
-  it("sends the owner's word for a role that may direct", async () => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"] }));
+  it("sends the owner's word that its sessions may direct, for a position and for a role of one seat", async () => {
+    await applied();
 
-    await cli(["issue-code", "--standing", "p-1", "--allow-direct"]);
+    const position = await cli(["issue-code", "--standing", "payments/lead", "--allow-direct"]);
+    const role = await cli([
+      "issue-code",
+      "--standing",
+      "--team",
+      "payments",
+      "--role",
+      "lead",
+      "--seats",
+      "1",
+      "--allow-direct",
+    ]);
 
-    expect(sent("issue_standing_invite")).toEqual({
-      commandId: "cli-1",
-      topology: "build",
-      position: "p-1",
-      allowDirect: true,
-    });
+    expect([position.exit, role.exit], position.stderr + role.stderr).toEqual([EXIT.ok, EXIT.ok]);
+    expect(issueBodies()).toEqual([
+      {
+        commandId: "cli-1",
+        topology: "build",
+        covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+      },
+      {
+        commandId: "cli-2",
+        topology: "build",
+        covers: { kind: "role", team: "payments", role: "lead", seats: 1, direct: "allowed" },
+      },
+    ]);
+    expect(role.stdout).toContain("one seat among its one position");
   });
 
-  it("sends the owner's word for a role that may direct, which holds one seat", async () => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"], team: "t", role: "r", seats: 1 }));
+  it("says the server's refusal of a replacement, which it does not issue yet, and prints no settings", async () => {
+    await applied();
 
-    const ran = await cli(["issue-code", "--standing", "--team", "t", "--role", "r", "--allow-direct", "--seats", "1"]);
+    const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--replaces", "inv-0"]);
 
-    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
-    expect(sent("issue_standing_invite")).toEqual({
-      commandId: "cli-1",
-      topology: "build",
-      team: "t",
-      role: "r",
-      seats: 1,
-      allowDirect: true,
-    });
-    expect(ran.stdout).toContain("one seat among its one position");
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(issueBodies()).toEqual([
+      {
+        commandId: "cli-1",
+        topology: "build",
+        covers: { kind: "position", position: "payments/worker-1" },
+        replaces: "inv-0",
+      },
+    ]);
+    expect(ran.stderr).toContain("standing_invite_replacement_not_built");
+    expect(ran.stdout).toBe("");
   });
 
-  it("refuses an answer for another number of seats, as a command id reused gives", async () => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1", "p-2"], team: "t", role: "r", seats: 1 }));
+  it("refuses a position given by its id before issuing, since the route names it by key", async () => {
+    const positions = await applied();
 
-    const ran = await cli(["issue-code", "--standing", "--team", "t", "--role", "r", "--seats", "2"]);
+    const ran = await cli(["issue-code", "--standing", positions["payments/worker-1"] ?? ""]);
 
     expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stdout + ran.stderr).not.toContain(TEXT);
+    expect(ran.stderr).toContain("names its position by key");
+    expect(sent("issue_standing_invite")).toEqual([]);
   });
 
   it.each([
@@ -197,9 +280,14 @@ describe("issue-code --standing", () => {
     ["a space", "abc def"],
     ["a control character", "abc\u0007"],
   ])("prints no settings for an invite whose text holds %s, and says to revoke it", async (_, code) => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"], code }));
+    const positions = await applied();
+    const worker = positions["payments/worker-1"] ?? "";
+    answer(
+      "issue_standing_invite",
+      issuedAnswer({ code, covers: { kind: "position", position: worker, direct: "not_allowed" } }),
+    );
 
-    const ran = await cli(["issue-code", "--standing", "p-1"]);
+    const ran = await cli(["issue-code", "--standing", "payments/worker-1"]);
 
     expect(ran.exit).toBe(EXIT.fault);
     expect(ran.stdout).toBe("");
@@ -207,41 +295,84 @@ describe("issue-code --standing", () => {
     expect(ran.stderr).toContain("revoke-invite inv-1");
   });
 
-  it("prints the answer with the invite under --json, and no settings", async () => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"] }));
+  it("prints the server's answer, the text in it, under --json, and no settings", async () => {
+    const positions = await applied();
 
-    const ran = await cli(["issue-code", "--standing", "p-1", "--json"]);
+    const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--json"]);
 
     expect(ran.exit, ran.stderr).toBe(EXIT.ok);
-    expect(JSON.parse(ran.stdout)).toEqual({
-      invite: "inv-1",
-      code: TEXT,
+    const printed: unknown = JSON.parse(ran.stdout);
+    expect(printed).toMatchObject({
       topology: "build",
-      positions: ["p-1"],
-      expiresAt: 90 * DAY,
+      covers: { kind: "position", position: positions["payments/worker-1"], direct: "not_allowed" },
+      expiresAt: 10_000 + 90 * DAY,
     });
+    expect(Object.keys(printed ?? {}).sort()).toEqual(["code", "covers", "expiresAt", "id", "topology"]);
     expect(ran.stderr).toBe("");
   });
 
-  it("refuses an answer for other places, as a command id reused gives, and prints no invite", async () => {
-    answers.set("issue_standing_invite", issuedFor({ positions: ["p-2"] }));
+  it.each([
+    [
+      "another position",
+      (worker: string): Partial<IssuedStandingInviteAnswer> => ({
+        covers: { kind: "position", position: `${worker}x`, direct: "not_allowed" },
+      }),
+    ],
+    [
+      "the owner's word it was not given",
+      (worker: string): Partial<IssuedStandingInviteAnswer> => ({
+        covers: { kind: "position", position: worker, direct: "allowed" },
+      }),
+    ],
+    [
+      "another topology",
+      (worker: string): Partial<IssuedStandingInviteAnswer> => ({
+        topology: "other",
+        covers: { kind: "position", position: worker, direct: "not_allowed" },
+      }),
+    ],
+  ] as const)("refuses an answer for %s, as a command id reused gives, and prints no invite", async (_, fields) => {
+    const positions = await applied();
+    answer("issue_standing_invite", issuedAnswer(fields(positions["payments/worker-1"] ?? "")));
 
-    const ran = await cli(["issue-code", "--standing", "p-1", "--command-id", "reused"]);
+    const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "reused"]);
 
     expect(ran.exit).toBe(EXIT.usage);
     expect(ran.stderr).toContain("issued a standing invite for other places");
     expect(ran.stdout + ran.stderr).not.toContain(TEXT);
   });
 
+  it("refuses an answer for another number of a role's seats", async () => {
+    await applied();
+    answer(
+      "issue_standing_invite",
+      issuedAnswer({
+        covers: {
+          kind: "role",
+          team: "payments",
+          role: "worker",
+          positions: ["p-1", "p-2"],
+          seats: 1,
+          direct: "not_allowed",
+        },
+      }),
+    );
+
+    const ran = await cli(["issue-code", "--standing", "--team", "payments", "--role", "worker", "--seats", "2"]);
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stdout + ran.stderr).not.toContain(TEXT);
+  });
+
   it.each([
-    [["issue-code", "p-1", "--seats", "2"], "go with --standing"],
-    [["issue-code", "p-1", "--days", "2"], "go with --standing"],
+    [["issue-code", "payments/worker-1", "--seats", "2"], "go with --standing"],
+    [["issue-code", "payments/worker-1", "--days", "2"], "go with --standing"],
     [["issue-code", "--standing", "--team", "t", "--role", "r", "--uses", "2"], "counts no uses"],
-    [["issue-code", "--standing", "p-1", "--seats", "2"], "--seats goes with --team"],
+    [["issue-code", "--standing", "payments/worker-1", "--seats", "2"], "--seats goes with --team"],
     [["issue-code", "--standing", "--team", "t", "--role", "r", "--seats", "0"], "--seats takes a whole number"],
-    [["issue-code", "--standing", "p-1", "--days", "366"], "from 1 to 365"],
-    [["issue-code", "--standing", "p-1", "--days", "0"], "from 1 to 365"],
-    [["issue-code", "--standing", "p-1", "--replaces", TEXT], "--replaces takes a standing invite's id"],
+    [["issue-code", "--standing", "payments/worker-1", "--days", "366"], "from 1 to 365"],
+    [["issue-code", "--standing", "payments/worker-1", "--days", "0"], "from 1 to 365"],
+    [["issue-code", "--standing", "payments/worker-1", "--replaces", TEXT], "--replaces takes a standing invite's id"],
     [["issue-code", "--standing", "--team", "t", "--role", "r", "--allow-direct", "--seats", "2"], "holds one seat"],
     [["issue-code", "--standing", "--team", "t", "--role", "r"], "takes --seats"],
   ])("refuses %j before any call", async (argv, said) => {
@@ -254,47 +385,105 @@ describe("issue-code --standing", () => {
   });
 });
 
+/** A listed invite, as the route answers one. */
+function listedOne(id: string, fields: Partial<ListedStandingInviteAnswer> = {}): ListedStandingInviteAnswer {
+  return {
+    id,
+    topology: "build",
+    covers: { kind: "position", position: "p-1", direct: "not_allowed" },
+    issuedAt: 0,
+    issuedBy: "ada",
+    expiresAt: 90 * DAY,
+    joins: 0,
+    ...fields,
+  };
+}
+
 describe("standing-invites", () => {
-  it("lists each invite on a line, its state and last use, and never asks for or prints a text", async () => {
-    answers.set("list_standing_invites", {
-      status: 200,
-      body: {
-        result: {
-          invites: [
-            { invite: "inv-1", position: "p-1", positions: ["p-1"], expiresAt: 90 * DAY, lastUsedAt: DAY },
-            {
-              invite: "inv-2",
-              team: "payments",
-              role: "lead",
-              seats: 1,
-              positions: ["p-2"],
-              expiresAt: 90 * DAY,
-              revokedAt: 2 * DAY,
-              replaces: "inv-0",
-              refused: "standing_invite_direct_not_allowed",
-            },
-          ],
-        },
-      },
-    });
+  it("lists each invite on a line, what it covers, its state and its joins, and never a text", async () => {
+    const positions = await applied();
+    const one = issuedId(await cli(["issue-code", "--standing", "payments/lead", "--allow-direct"]));
+    const two = issuedId(
+      await cli(["issue-code", "--standing", "--team", "payments", "--role", "worker", "--seats", "2"]),
+    );
+    expect((await cli(["revoke-invite", two])).exit).toBe(EXIT.ok);
 
     const ran = await cli(["standing-invites"]);
 
     expect(ran.exit, ran.stderr).toBe(EXIT.ok);
-    expect(sent("list_standing_invites")).toEqual({ topology: "build" });
+    const bodies = sent("list_standing_invites");
+    for (const body of bodies) expect(listStandingInvitesRequest.safeParse(body).success).toBe(true);
+    expect(bodies).toEqual([{ topology: "build", after: 0 }]);
+    const expires = new Date(10_000 + 90 * DAY).toISOString();
     expect(ran.stdout.split("\n")).toEqual([
-      "inv-1  position p-1  positions p-1  expires 1970-04-01T00:00:00.000Z  last used 1970-01-02T00:00:00.000Z",
-      "inv-2  role lead in team payments, one seat  positions p-2  revoked 1970-01-03T00:00:00.000Z, admits no one new  never used  replaces inv-0  refused: standing_invite_direct_not_allowed",
+      `${one}  position ${positions["payments/lead"]}, may direct  expires ${expires}  never joined`,
+      `${two}  role worker in team payments, 2 seats  positions ${positions["payments/worker-1"]}, ${positions["payments/worker-2"]}  revoked 1970-01-01T00:00:10.000Z, admits no one new  never joined`,
+      "",
+    ]);
+    expect(ran.stdout).not.toContain("pbsi_");
+  });
+
+  it("reads every page from the cursor each gives, and names the joins and a refusal for a direct grant", async () => {
+    answer(
+      "list_standing_invites",
+      { invites: [listedOne("inv-1", { joins: 3, lastJoinedAt: DAY })], next: 5, more: true },
+      {
+        invites: [listedOne("inv-2", { joins: 1, lastJoinedAt: 2 * DAY, refused: "direct_not_allowed" })],
+        next: 9,
+        more: false,
+      },
+    );
+
+    const ran = await cli(["standing-invites"]);
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(sent("list_standing_invites")).toEqual([
+      { topology: "build", after: 0 },
+      { topology: "build", after: 5 },
+    ]);
+    expect(ran.stdout.split("\n")).toEqual([
+      "inv-1  position p-1  expires 1970-04-01T00:00:00.000Z  3 joins, the last 1970-01-02T00:00:00.000Z",
+      "inv-2  position p-1  expires 1970-04-01T00:00:00.000Z  one join, the last 1970-01-03T00:00:00.000Z  refuses every join: its role holds a direct grant, and it was issued without --allow-direct",
       "",
     ]);
   });
 
-  it("says when a topology has none", async () => {
-    answers.set("list_standing_invites", { status: 200, body: { result: { invites: [] } } });
+  it("prints every page's invites as one list under --json", async () => {
+    answer(
+      "list_standing_invites",
+      { invites: [listedOne("inv-1")], next: 5, more: true },
+      { invites: [listedOne("inv-2")], next: 9, more: false },
+    );
+
+    const ran = await cli(["standing-invites", "--json"]);
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(JSON.parse(ran.stdout)).toEqual({ invites: [listedOne("inv-1"), listedOne("inv-2")] });
+  });
+
+  it.each([
+    ["at", 5],
+    ["before", 4],
+  ])("ends as a fault when a page gives a next cursor %s the one it was asked from", async (_, next) => {
+    answer(
+      "list_standing_invites",
+      { invites: [listedOne("inv-1")], next: 5, more: true },
+      { invites: [listedOne("inv-2")], next, more: true },
+    );
 
     const ran = await cli(["standing-invites"]);
 
-    expect(ran.stdout).toBe("Topology build has no standing invites.\n");
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(sent("list_standing_invites")).toHaveLength(2);
+    expect(ran.stderr).toContain("next page at or before");
+  });
+
+  it("says when a topology has none", async () => {
+    await applied();
+
+    const ran = await cli(["standing-invites"]);
+
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, "Topology build has no standing invites.\n"]);
   });
 
   it("takes no argument", async () => {
@@ -306,14 +495,25 @@ describe("standing-invites", () => {
 });
 
 describe("revoke-invite", () => {
-  it("revokes the invite named by its id under a new command id", async () => {
-    answers.set("revoke_standing_invite", { status: 200, body: { result: { invite: "inv-1", revokedAt: DAY } } });
+  it("revokes the invite named by its id under a new command id each run, so a second run is refused as revoked", async () => {
+    await applied();
+    const id = issuedId(await cli(["issue-code", "--standing", "payments/worker-1"]));
 
-    const ran = await cli(["revoke-invite", "inv-1"]);
+    const ran = await cli(["revoke-invite", id]);
+    const again = await cli(["revoke-invite", id]);
 
     expect(ran.exit, ran.stderr).toBe(EXIT.ok);
-    expect(sent("revoke_standing_invite")).toEqual({ commandId: "cli-1", topology: "build", invite: "inv-1" });
-    expect(ran.stdout).toContain("Revoked standing invite inv-1 at 1970-01-02T00:00:00.000Z");
+    const bodies = sent("revoke_standing_invite");
+    for (const body of bodies) expect(revokeStandingInviteRequest.safeParse(body).success).toBe(true);
+    expect(bodies).toEqual([
+      { commandId: "cli-2", topology: "build", invite: id },
+      { commandId: "cli-3", topology: "build", invite: id },
+    ]);
+    expect(ran.stdout).toBe(
+      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave.\n`,
+    );
+    expect(again.exit).toBe(EXIT.refused);
+    expect(again.stderr).toContain("standing_invite_revoked");
   });
 
   it("refuses an invite's text in place of its id, without repeating it, before any call", async () => {
@@ -325,15 +525,12 @@ describe("revoke-invite", () => {
     expect(server.seen).toEqual([]);
   });
 
-  it("says the server's refusal, its code named", async () => {
-    answers.set("revoke_standing_invite", {
-      status: 409,
-      body: { error: { code: "standing_invite_not_owner" } },
-    });
+  it("says the server's refusal of an invite it never issued, its code named", async () => {
+    await applied();
 
-    const ran = await cli(["revoke-invite", "inv-1"]);
+    const ran = await cli(["revoke-invite", "inv-none"]);
 
     expect(ran.exit).toBe(EXIT.refused);
-    expect(ran.stderr).toContain("standing_invite_not_owner");
+    expect(ran.stderr).toMatch(/standing_invite_\w+/);
   });
 });
