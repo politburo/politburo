@@ -10,7 +10,7 @@ const config: ViteUserConfig = defineConfig({
     environment: "node",
     include: ["tools/**/*.test.ts"],
     // Runs in the Workers runtime, by vitest.config.ts.
-    exclude: ["tools/smoke/smoke-run.test.ts"],
+    exclude: ["tools/smoke/smoke-run.test.ts", "tools/suite/suite-run.test.ts"],
     allowOnly: false,
     // Some tests start processes, a git repository and its commits among
     // them, which Vitest's five-second default leaves little room for on a

@@ -9,6 +9,6 @@
     "types": ["node"]
   },
   "include": ["tools"],
-  // Runs in the Workers runtime, and is checked with its types by tsconfig.test.json.
-  "exclude": ["tools/smoke/smoke-run.test.ts"]
+  // These run in the Workers runtime, and are checked with its types by tsconfig.test.json.
+  "exclude": ["tools/smoke/smoke-run.test.ts", "tools/suite/suite-run.test.ts"]
 }

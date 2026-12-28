@@ -6,6 +6,7 @@ import { DIRECTORY_HEADER, DIRECTORY_MISSING } from "../../src/directory-told/di
 import { ObjectWake } from "../../src/object-wake/object-wake.ts";
 import { worker } from "../../src/worker/worker.ts";
 import { DIRECTORY_HEADER_READ, DIRECTORY_MISSING_NOTE, runSmoke, type SmokeFetch } from "./smoke-run.ts";
+import { credentialsIn, type SetClock, setClock, slices } from "./smoke-test-support.ts";
 
 // The smoke run's steps in the Workers runtime, against a real Durable Object:
 // its `fetch` is the Worker's own default export, so a request and its
@@ -57,48 +58,6 @@ type Change =
    * all the same, so a runner too slow for it says so instead of passing.
    */
   | { readonly kind: "no_disconnect"; readonly index: number };
-
-/**
- * The run's clock in every test: the real one, except that step 6 reads the
- * round trip the test set, so no test of the run hangs on the runner's speed.
- * The measured receive is the run's first receive. Once it is answered, the
- * clock reads its start plus the wait it asked plus `roundTrip` until the
- * run's next request, then runs on from there, so every other time the run
- * reads stays real: a receive answered before its wait, or a listener
- * answered before the send, still fails as it would.
- */
-type SetClock = { readonly now: () => number; readonly fetch: (inner: SmokeFetch) => SmokeFetch };
-
-function setClock(roundTrip: number): SetClock {
-  let offset = 0;
-  let held: number | undefined;
-  let measured = false;
-  // The time the clock last gave the run: for the measured receive, the run's own start of it.
-  let last = 0;
-  const real = (): number => performance.now() + offset;
-  return {
-    now: () => {
-      last = held ?? real();
-      return last;
-    },
-    fetch: (inner) => async (url, init) => {
-      if (held !== undefined) {
-        offset += held - real();
-        held = undefined;
-      }
-      if (measured || !url.endsWith("/v1/receive")) return inner(url, init);
-      measured = true;
-      const sent: unknown = JSON.parse(String(init.body));
-      const wait = typeof sent === "object" && sent !== null ? Reflect.get(sent, "wait") : undefined;
-      if (typeof wait !== "number") throw new Error("The run's first receive does not ask to wait");
-      const started = last;
-      const response = await inner(url, init);
-      // A receive answered before its wait is left as it came, for the run's own check of the hold.
-      if (real() - started >= wait) held = started + wait + roundTrip;
-      return response;
-    },
-  };
-}
 
 /**
  * Which deployment the run meets: the test configuration's, or one whose own
@@ -186,26 +145,6 @@ function unheld(init: RequestInit): RequestInit {
   const body: unknown = JSON.parse(String(init.body));
   if (typeof body !== "object" || body === null) throw new Error("A receive's body is an object");
   return { ...init, body: JSON.stringify({ ...body, wait: 0 }) };
-}
-
-/** Every string under a key named `code`, `token` or `text` in the answers: the codes and tokens the Worker gave. */
-function credentialsIn(texts: readonly string[]): readonly string[] {
-  const found: string[] = [];
-  const walk = (value: unknown, key: string): void => {
-    if (typeof value === "string") {
-      if (["code", "token", "text"].includes(key)) found.push(value);
-    } else if (Array.isArray(value)) {
-      for (const item of value) walk(item, key);
-    } else if (typeof value === "object" && value !== null) {
-      for (const [name, inner] of Object.entries(value)) walk(inner, name);
-    }
-  };
-  for (const text of texts) walk(JSON.parse(text), "");
-  return found;
-}
-
-function slices(secret: string): readonly string[] {
-  return [secret, secret.slice(0, 12), secret.slice(-12)];
 }
 
 type Ran = {

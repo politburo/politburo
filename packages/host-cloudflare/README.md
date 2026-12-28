@@ -6,6 +6,7 @@ The Cloudflare host for Politburo: a Worker that routes each request to its work
 - `wrangler.jsonc` is the Worker as the tests run it. It holds no detail of any deployment.
 - `wrangler.deploy.example.jsonc` is an example of a deployment's own configuration, which lives outside this repository.
 - `tools/smoke/` is the smoke run: the minimum version end to end over HTTP against a running Worker.
+- `tools/suite/` is the release suite: what a team relies on, checked over HTTP against a running Worker.
 
 ## Deploying from a checkout
 
@@ -81,6 +82,28 @@ It runs the minimum version end to end over HTTP (apply, two codes, two sessions
 Node 22's `fetch` ignores the proxy named by `HTTPS_PROXY`. From a cloud session that reaches the internet only through such a proxy, every request fails with a connection error; run the smoke run from a machine with direct access to the Worker.
 
 The smoke run is tested without an account: its steps in the Workers runtime through the Worker's own `fetch`, where every step passes, and the script itself with Node against Wrangler's local dev server. The local server cannot pass on a client's disconnect to the Worker, so there the run stops at the step that checks it; only a deployed Worker shows that step passing.
+
+### 5. On a deployment kept for tests, run the release suite
+
+Run the suite only against a deployment with no chat webhook set, and never against production.
+
+```sh
+POLITBURO_BASE_URL=https://politburo.example.org \
+POLITBURO_OWNER_TOKEN="$(cat ~/politburo-deploy/owner-token)" \
+pnpm --dir packages/host-cloudflare run suite
+```
+
+The release suite ([#496](https://github.com/politburo/politburo/issues/496)) checks what a team relies on, each check in a new workspace of its own named for the run, `suite-<run>-<check>`, so it can run again on the same server and no check reads another's mail. It prints each check's steps, then a summary of pass or fail for each, with no token, code or base URL, and exits 1 when any check failed and 2, before any request, when a setting is missing or malformed. Give it a deployment kept for such runs, such as a staging one: the workspaces keep the run's data, and it closes one of its own and opens it again. A run takes up to about two minutes, as the minute's limit waits. The checks, and what each guards:
+
+- **The smoke run, whole,** as step 4 runs it: the minimum version end to end.
+- **A session joins, listens, reads, acks and sends:** two sessions report in, the worker's waiting receive is answered by the lead's send, the worker reads the message and acks its receipt and that it is done with it, the lead's `list_sent` says so, and the worker's message to the lead arrives.
+- **A removed position drains and hands over:** the lead sends it two messages and its session takes the first; an apply without it leaves the session to drain, which a receive is told in its answer; the draining session may renew its listener's token but not direct another; it hands over and is then refused with a stop; and only the message it did not take comes back to the lead, with a reason.
+- **The minute's limit on sending:** thirty sends in one clock minute are stored and the next is refused `send_limit_reached`, naming `sender_per_minute` and its bound, and a send in the next minute is stored. The limit counts the server's clock minute, not the last sixty seconds, so the check reads the server's time from the `Date` header of its answers, or this machine's clock where there is none, and starts its burst between two and ten seconds into the server's minute, waiting for the next minute if it must, since a burst that crossed into the next minute would pass with nothing wrong. The refusal must name the next minute's start as the time to send again; one that names a later minute says the burst crossed anyway, and the run is made again. The send in the next minute waits for that time and asks again each second, ten times at most, while it is refused for the same minute.
+- **Closing a workspace and opening it:** a listener waiting at the close is answered `workspace_closed` with a stop when its hold ends, a session's send is refused while the workspace is closed, and once it is open the session's send, with the token it had, reaches the worker.
+
+Each check sends from a position the run made, so a send refused at the minute's limit is told to a person through the chat webhook where one is set, which is why the suite runs only where none is. Telling a person of mail nobody has asked for is left out, as it waits 15 minutes and more, which would make every run that long. Each check acks the receipt of what it was sent, so a run that passed leaves no mail for such a telling; a run that failed may leave up to 31 messages of the limit's unread.
+
+The suite runs on every change, under `pnpm check` and CI, in the Workers runtime with the Worker's own `fetch` and no secret, by `tools/suite/suite-run.test.ts`, which also breaks one answer of the Worker's at a time and sees the check that guards it fail. The script's own settings are checked with Node. As the smoke run's, Node 22's `fetch` ignores `HTTPS_PROXY`.
 
 ## The platform's daily limits
 
