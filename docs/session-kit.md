@@ -105,6 +105,8 @@ The session-start hook has already told the agent how to report in; the agent ru
 
 ## A standing invite
 
+For Codex Cloud without hooks, see [how to join, listen and resume](codex.md).
+
 A session whose machine may be wiped between turns loses the home that kept it, and with a one-time code a person would make and paste a new invite each time. A standing invite is made once and put in the environment's settings, and a session there joins, and joins again after a wipe, with nothing pasted. [Standing invites](design/standing-invites.md#standing-invites) has the design. The CLI's commands are in place (#491); a server answers them once the routes of #490 are deployed, and until then refuses them as an operation it does not know.
 
 An owner issues one for a position, or for a role in a team, whose positions it covers up to a number held at once, its seats:
