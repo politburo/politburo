@@ -152,7 +152,8 @@ export async function giveDrain(world: HttpWorld, ids: DrainIds, at: number = DR
   }
 }
 
-async function reportIn(world: HttpWorld, position: string, prefix = "first"): Promise<ReportedSession> {
+/** Reports a session in to `position` of `build`, with a code ada issues. */
+export async function reportIn(world: HttpWorld, position: string, prefix = "first"): Promise<ReportedSession> {
   const issued = issuedEnrolmentCodeAnswer.parse(
     resultOf(
       await world.post(

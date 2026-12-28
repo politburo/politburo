@@ -60,6 +60,7 @@ const RETRY_CLASSES = {
   fetch: "judges_afresh",
   fetch_return: "judges_afresh",
   list_returns: "judges_afresh",
+  list_unacked: "not_person",
   list_sent: "not_person",
   ack_receipt: "replays_person_command",
   ack_processing: "replays_person_command",
