@@ -7,6 +7,18 @@ import {
   sentAnswer,
 } from "@politburo/core";
 import { DIRECTORY_MISSING_NOTE } from "../../src/directory-missing/directory-missing.ts";
+import {
+  type Answer,
+  check,
+  describe,
+  errorCode,
+  NotJson,
+  reasonOf,
+  resultOf,
+  StepFailed,
+  stopOf,
+  withoutHost,
+} from "../answers/answers.ts";
 
 // The smoke run's steps, written with web-standard APIs alone, so the same
 // run is made by `smoke.ts` from Node over real HTTP and by a test in the
@@ -61,28 +73,8 @@ export type SmokeOutcome = "passed" | "failed";
 /** How the record names a session, and how its command ids do. */
 type Named = { readonly name: string; readonly key: string };
 
-type Answer = { readonly status: number; readonly body: unknown };
-
-/** A step's check failed: the reason says what was expected and what came, and holds no credential. */
-class StepFailed extends Error {}
-
-/** An answer that is not JSON, such as a platform's own error page. */
-class NotJson extends StepFailed {
-  readonly status: number;
-
-  constructor(operation: string, status: number) {
-    super(`the answer to ${operation} is not JSON (status ${status})`);
-    this.status = status;
-  }
-}
-
 /** Unwinds the run after a failed step's row and reason are printed. */
 class RunStopped extends Error {}
-
-/** A schema the route's answer parses by: the core's exported answer schemas have this shape. */
-type AnswerSchema<T> = {
-  readonly safeParse: (value: unknown) => { readonly success: true; readonly data: T } | { readonly success: false };
-};
 
 /**
  * Runs the minimum version end to end against the Worker at `baseUrl`, in
@@ -131,7 +123,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     if (response.headers.get(DIRECTORY_HEADER_READ) === "missing") directoryMissing = true;
     const text = await response.text();
     try {
-      return { status: response.status, body: JSON.parse(text) };
+      return { status: response.status, body: JSON.parse(text), headers: response.headers };
     } catch {
       throw new NotJson(sent.operation, response.status);
     }
@@ -168,10 +160,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       print(row("FAIL"));
       print("");
       // A platform's error message can name the host, which names the deployment.
-      const reason = [base.host, base.hostname].reduce(
-        (text, host) => text.replaceAll(host, "<host>"),
-        reasonOf(error),
-      );
+      const reason = withoutHost(reasonOf(error), base);
       print(`Failed at step ${count}, "${name}": ${reason}.`);
       throw new RunStopped();
     }
@@ -469,50 +458,4 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
     // After the record's last line, so a person selecting the record on a terminal, where both streams show, leaves it out.
     if (directoryMissing) tellOwner(DIRECTORY_MISSING_NOTE);
   }
-}
-
-function errorCode(body: unknown): string | undefined {
-  const error = fieldOf(body, "error");
-  const code = fieldOf(error, "code");
-  return typeof code === "string" ? code : undefined;
-}
-
-function stopOf(body: unknown): unknown {
-  return fieldOf(fieldOf(body, "error"), "stop");
-}
-
-function fieldOf(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null && Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined;
-}
-
-/** An answer as the record and a reason name it: its status, and its error code when it has one. */
-function describe(answer: Answer): string {
-  const code = errorCode(answer.body);
-  return code === undefined ? `${answer.status}` : `${answer.status} ${code}`;
-}
-
-/** The answer's result, which must parse by the route's own answer schema; anything else fails the step. */
-function resultOf<T>(answer: Answer, schema: AnswerSchema<T>): T {
-  if (answer.status !== 200 || !Object.hasOwn(Object(answer.body), "result")) {
-    throw new StepFailed(`expected 200 with a result, got ${describe(answer)}`);
-  }
-  const parsed = schema.safeParse(fieldOf(answer.body, "result"));
-  if (!parsed.success) throw new StepFailed("the result does not have the route's shape");
-  return parsed.data;
-}
-
-function check(condition: boolean, reason: string): void {
-  if (!condition) throw new StepFailed(reason);
-}
-
-/**
- * Why a step failed, as the record says it: a check's own reason, or the
- * error's name and message and its cause's code. The cause's message is left
- * out: Node's `fetch` names the host and address there.
- */
-function reasonOf(error: unknown): string {
-  if (error instanceof StepFailed) return error.message;
-  if (!(error instanceof Error)) return String(error);
-  const code = error.cause instanceof Error ? fieldOf(error.cause, "code") : undefined;
-  return `${error.name}: ${error.message}${typeof code === "string" ? ` (${code})` : ""}`;
 }

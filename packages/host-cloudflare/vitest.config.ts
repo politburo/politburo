@@ -31,7 +31,7 @@ const config: ViteUserConfig = defineConfig({
     name: "host-cloudflare",
     // The smoke run's steps are tested here too, through the Worker's own
     // fetch; the rest of tools/ runs in Node, by vitest.tools.config.ts.
-    include: ["src/**/*.test.ts", "tools/smoke/smoke-run.test.ts"],
+    include: ["src/**/*.test.ts", "tools/smoke/smoke-run.test.ts", "tools/suite/suite-run.test.ts"],
     // A focused test would silently skip the rest of the suite.
     allowOnly: false,
   },

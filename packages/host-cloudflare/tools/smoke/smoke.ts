@@ -45,6 +45,7 @@
 // fails with a connection error, and the run stops at its first step. Run it
 // from a machine with direct access to the Worker.
 import { idConstructor } from "@politburo/core";
+import { refusedConnection } from "../settings/settings.ts";
 import { runSmoke } from "./smoke-run.ts";
 
 const NAMES = ["POLITBURO_BASE_URL", "POLITBURO_WORKSPACE", "POLITBURO_OWNER_TOKEN"] as const;
@@ -64,36 +65,12 @@ function settings(): { readonly baseUrl: string; readonly workspace: string; rea
   if (missing.length > 0 || baseUrl === undefined || workspace === undefined || ownerToken === undefined) {
     return `Set ${missing.join(", ")}.`;
   }
-  if (!isOrigin(baseUrl)) {
-    return "POLITBURO_BASE_URL is not the Worker's https origin (or http on this machine), with no path, query or credentials.";
-  }
-  // Headers refuses such a value with an error that quotes it, and the run prints its errors.
-  if (!/^[\x21-\x7e]+$/.test(ownerToken)) {
-    return "POLITBURO_OWNER_TOKEN holds a character a header cannot carry: only visible ASCII, with no spaces or line breaks.";
-  }
+  const refused = refusedConnection(baseUrl, ownerToken);
+  if (refused !== undefined) return refused;
   if (!idConstructor("WorkspaceId")(workspace).ok) {
     return "POLITBURO_WORKSPACE is not a workspace id: 1 to 64 ASCII letters, digits, _ and -, starting with a letter or a digit.";
   }
   return { baseUrl, workspace, ownerToken };
-}
-
-/**
- * An https URL, or an http one for a Worker on this machine, with nothing past
- * its origin but a trailing slash. Plain http elsewhere would send the owner
- * token in the clear.
- */
-function isOrigin(text: string): boolean {
-  if (!URL.canParse(text)) return false;
-  const url = new URL(text);
-  const local = ["localhost", "[::1]"].includes(url.hostname) || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
-  return (
-    (url.protocol === "https:" || (url.protocol === "http:" && local)) &&
-    url.pathname === "/" &&
-    url.search === "" &&
-    url.hash === "" &&
-    url.username === "" &&
-    url.password === ""
-  );
 }
 
 const given = settings();

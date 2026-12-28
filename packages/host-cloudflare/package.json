@@ -16,7 +16,8 @@
   "scripts": {
     "typecheck": "tsc -p . && tsc -p tsconfig.test.json && tsc -p tsconfig.config.json && tsc -p tsconfig.tools.json",
     "deploy-worker": "wrangler deploy src/index.ts --config",
-    "smoke": "node tools/smoke/smoke.ts"
+    "smoke": "node tools/smoke/smoke.ts",
+    "suite": "node tools/suite/suite.ts"
   },
   "dependencies": {
     "@politburo/core": "workspace:*"

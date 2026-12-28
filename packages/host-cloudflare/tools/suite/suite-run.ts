@@ -1,0 +1,730 @@
+import {
+  appliedTopologyAnswer,
+  DRAIN_HEADER,
+  DRAIN_READS,
+  DRAIN_TOLD,
+  fetchedAnswer,
+  handedOverAnswer,
+  issuedEnrolmentCodeAnswer,
+  listedReturnsAnswer,
+  listedSentAnswer,
+  RETURNS_HEADER,
+  RETURNS_READS,
+  type ReportedInAnswer,
+  receivedAnswer,
+  reportedInAnswer,
+  sentAnswer,
+  workspaceClosedAnswer,
+  workspaceOpenedAnswer,
+} from "@politburo/core";
+import {
+  type Answer,
+  check,
+  describe,
+  errorCode,
+  fieldOf,
+  NotJson,
+  reasonOf,
+  resultOf,
+  StepFailed,
+  stopOf,
+  withoutHost,
+} from "../answers/answers.ts";
+import { runSmoke, type SmokeFetch } from "../smoke/smoke-run.ts";
+
+// The host's release suite (#496): checks of what a team relies on, made
+// against a running Worker over its HTTP routes, each in a workspace of its
+// own that the run makes, so a run can be made again on the same server and
+// no check reads another's mail. Written with web-standard APIs alone, as the
+// smoke run is, so `suite.ts` runs it from Node over real HTTP and a test runs
+// it in the Workers runtime through the Worker's own `fetch`, with no secret.
+// See `suite.ts` for how to run it, and the host's readme for what each check
+// guards.
+
+/** The pause between requests that must not overlap, as the smoke run's: a hold is taken within it. */
+const PAUSE_MS = 1_000;
+/** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
+const LISTEN_WAIT_MS = 30_000;
+/**
+ * How far into a clock minute the limit's burst may start. The minute's limit
+ * counts the clock's minute, not the last sixty seconds, so a burst that
+ * crosses into the next minute passes whole with nothing wrong, as the owners
+ * found: started in the first half, the burst ends well inside it.
+ */
+const BURST_START_LATEST_MS = 30_000;
+const MINUTE_MS = 60_000;
+/**
+ * The minute's limit: deliveries from one sender to positions in a clock
+ * minute, which no topology changes. Written here and not read from the core,
+ * so the check holds the deployment to the number its users are told.
+ */
+const MINUTE_BOUND = 30;
+
+/** The checks, in the order the record gives them. */
+export const CHECKS = ["smoke", "session", "drain", "limit", "close"] as const;
+
+export type CheckName = (typeof CHECKS)[number];
+
+export type SuiteSettings = {
+  readonly fetch: SmokeFetch;
+  /** The Worker's origin: requests go to `<origin>/w/<workspace>/v1/<operation>`, and any path it has is ignored. */
+  readonly baseUrl: string;
+  /** The deployment owner's token: the suite makes its own workspaces and closes one. */
+  readonly ownerToken: string;
+  /** Prints one line of the record. */
+  readonly print: (line: string) => void;
+  /** Prints a line for the owner alone, apart from the record, as the smoke run's `tellOwner`. */
+  readonly tellOwner: (line: string) => void;
+  /** The pause between requests that must not overlap; {@link PAUSE_MS} when absent. Tests shorten it. */
+  readonly pauseMs?: number;
+  /** The clock a check reads the minute from, in milliseconds since the epoch; `Date.now` when absent. */
+  readonly clock?: () => number;
+  /** The checks to run; every one of {@link CHECKS} when absent. Tests run one at a time. */
+  readonly checks?: readonly CheckName[];
+};
+
+/** Whether every check passed. The record says which step of which check failed, and why. */
+export type SuiteOutcome = "passed" | "failed";
+
+/** What a check's steps can do: a step of the record, a request, a pause and the minute's clock. */
+type Steps = {
+  readonly workspace: string;
+  readonly topology: string;
+  /** A command id the run has not used before, named for the check's record. */
+  readonly id: (name: string) => string;
+  readonly step: <T>(name: string, work: () => Promise<T>) => Promise<T>;
+  readonly post: (authorization: string | undefined, sent: Sent) => Promise<Answer>;
+  readonly pause: () => Promise<void>;
+  readonly sleep: (milliseconds: number) => Promise<void>;
+  readonly clock: () => number;
+};
+
+type Sent = {
+  readonly operation: string;
+  readonly body: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+};
+
+/** A check's record: its lines, and whether every step passed. */
+type Ran = {
+  readonly name: CheckName;
+  readonly lines: readonly string[];
+  readonly passed: boolean;
+  readonly took: number;
+};
+
+/** Unwinds a check after a failed step's row and reason are printed. */
+class CheckStopped extends Error {}
+
+const TITLES: { readonly [Name in CheckName]: string } = {
+  smoke: "The smoke run, whole",
+  session: "A session joins, listens, reads, acks and sends",
+  drain: "A removed position drains and hands over",
+  limit: "The minute's limit on sending",
+  close: "Closing a workspace and opening it",
+};
+
+/**
+ * Runs the suite against the Worker at `baseUrl` as its deployment owner,
+ * printing a record of each check, with each step's row, and a summary.
+ * The checks run side by side, each in its own new workspace, and the record
+ * gives them in {@link CHECKS}' order. A check stops at its first failed step;
+ * the others run on. Never prints a token, a code, the owner token or the
+ * base URL.
+ */
+export async function runSuite(settings: SuiteSettings): Promise<SuiteOutcome> {
+  const { print } = settings;
+  const base = new URL(settings.baseUrl);
+  const run = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
+  const chosen = CHECKS.filter((name) => settings.checks === undefined || settings.checks.includes(name));
+
+  print("## Release suite");
+  print("");
+  print(`Run ${run}, started ${new Date().toISOString()}, ${chosen.length} checks, each in a new workspace.`);
+
+  const told = new Set<string>();
+  const ran = await Promise.all(
+    chosen.map((name) => runCheck({ name, run, base, settings, tellOwner: (line) => told.add(line) })),
+  );
+
+  for (const { name, lines } of ran) {
+    print("");
+    print(`### ${TITLES[name]}`);
+    print("");
+    for (const line of lines) print(line);
+  }
+  print("");
+  print("### Summary");
+  print("");
+  print("| Check | Result | Took |");
+  print("| --- | --- | --- |");
+  for (const { name, passed, took } of ran) {
+    print(`| ${TITLES[name]} | ${passed ? "pass" : "FAIL"} | ${Math.round(took / 1000)} s |`);
+  }
+  const failed = ran.filter((each) => !each.passed).length;
+  print("");
+  print(failed === 0 ? `All ${ran.length} checks passed.` : `${failed} of ${ran.length} checks failed.`);
+  print("");
+  print(`Each check's workspace, named suite-${run}-<check>, now holds this run's test data on this deployment.`);
+  // After the record's last line, as the smoke run does, so the record can be selected without it.
+  for (const line of told) settings.tellOwner(line);
+  return failed === 0 ? "passed" : "failed";
+}
+
+async function runCheck({
+  name,
+  run,
+  base,
+  settings,
+  tellOwner,
+}: {
+  readonly name: CheckName;
+  readonly run: string;
+  readonly base: URL;
+  readonly settings: SuiteSettings;
+  readonly tellOwner: (line: string) => void;
+}): Promise<Ran> {
+  const lines: string[] = [];
+  const started = performance.now();
+  const workspace = `suite-${run}-${name}`;
+  const pauseMs = settings.pauseMs ?? PAUSE_MS;
+  const sleep = (milliseconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  if (name === "smoke") {
+    const outcome = await runSmoke({
+      fetch: settings.fetch,
+      baseUrl: base.origin,
+      workspace,
+      ownerToken: settings.ownerToken,
+      print: (line) => lines.push(line),
+      tellOwner,
+      pauseMs,
+    });
+    return { name, lines, passed: outcome === "passed", took: performance.now() - started };
+  }
+
+  const answers: string[] = [];
+  let count = 0;
+  const post = async (authorization: string | undefined, sent: Sent): Promise<Answer> => {
+    const response = await settings.fetch(`${base.origin}/w/${workspace}/v1/${sent.operation}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...sent.headers,
+        ...(authorization === undefined ? {} : { authorization }),
+      },
+      body: JSON.stringify(sent.body),
+      // The Worker never redirects, and following one would resend a code or a token elsewhere.
+      redirect: "manual",
+      ...(sent.signal === undefined ? {} : { signal: sent.signal }),
+    });
+    const text = await response.text();
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      answers.push(`${response.status} (not JSON)`);
+      throw new NotJson(sent.operation, response.status);
+    }
+    const answer = { status: response.status, body, headers: response.headers };
+    answers.push(describe(answer));
+    return answer;
+  };
+  const step = async <T>(stepName: string, work: () => Promise<T>): Promise<T> => {
+    count += 1;
+    answers.length = 0;
+    const at = performance.now();
+    const row = (result: string): string =>
+      `| ${count} | ${stepName} | ${result} | ${Math.round(performance.now() - at)} ms | ${summarise(answers)} |`;
+    try {
+      const value = await work();
+      lines.push(row("pass"));
+      return value;
+    } catch (error) {
+      lines.push(row("FAIL"));
+      lines.push("");
+      lines.push(`Failed at step ${count}, "${stepName}": ${withoutHost(reasonOf(error), base)}.`);
+      throw new CheckStopped();
+    }
+  };
+  let ids = 0;
+  const steps: Steps = {
+    workspace,
+    topology: `team-${run}`,
+    id: (what) => {
+      ids += 1;
+      return `${run}-${ids}-${what}`;
+    },
+    step,
+    post,
+    pause: () => sleep(pauseMs),
+    sleep,
+    clock: settings.clock ?? ((): number => Date.now()),
+  };
+
+  lines.push("| # | Step | Result | Took | Answers |");
+  lines.push("| --- | --- | --- | --- | --- |");
+  try {
+    await WORK[name](steps, owner(settings.ownerToken));
+  } catch (error) {
+    if (!(error instanceof CheckStopped)) throw error;
+    return { name, lines, passed: false, took: performance.now() - started };
+  }
+  lines.push("");
+  lines.push(`All ${count} steps passed.`);
+  return { name, lines, passed: true, took: performance.now() - started };
+}
+
+/** A step's answers as its row names them, a run of the same answer counted once, so the limit's burst takes one cell. */
+function summarise(answers: readonly string[]): string {
+  if (answers.length === 0) return "none";
+  const runs: { answer: string; times: number }[] = [];
+  for (const answer of answers) {
+    const last = runs.at(-1);
+    if (last?.answer === answer) last.times += 1;
+    else runs.push({ answer, times: 1 });
+  }
+  return runs.map(({ answer, times }) => (times === 1 ? answer : `${answer} ×${times}`)).join(", ");
+}
+
+const owner = (token: string): string => `Owner ${token}`;
+const bearer = (token: string): string => `Bearer ${token}`;
+
+/** A session the check reported in, with the authorisations its calls carry. */
+type Session = {
+  readonly position: string;
+  readonly generation: number;
+  /** The session token, for every call but a receive by its listener. */
+  readonly calls: string;
+  /** The listener's token, which a receive takes. */
+  readonly listens: string;
+  /** The cursor its first receive starts from. */
+  readonly next: number;
+};
+
+/** The team every check but the smoke run starts from: a lead and two workers, so a check can remove one. */
+function teamDocument(topology: string, workers: readonly string[]): unknown {
+  const team: Record<string, unknown> = { lead: { role: "lead" } };
+  for (const worker of workers) team[worker] = { role: "worker" };
+  return { topology, teams: { suite: team } };
+}
+
+/** The owner applies the team, a new topology at version 1, and the step gives each position's id by its key. */
+async function applyTeam(t: Steps, as: string, workers: readonly string[]): Promise<ReadonlyMap<string, string>> {
+  return t.step("The owner applies a new topology", async () => {
+    const applied = resultOf(
+      await t.post(as, {
+        operation: "apply_topology",
+        body: {
+          commandId: t.id("apply"),
+          topology: t.topology,
+          baseVersion: 0,
+          document: teamDocument(t.topology, workers),
+        },
+      }),
+      appliedTopologyAnswer,
+    );
+    check(applied.version === 1, `expected version 1, got ${applied.version}`);
+    return new Map(applied.positions.map((position) => [position.key.replace(/^suite\//, ""), position.id]));
+  });
+}
+
+function positionOf(positions: ReadonlyMap<string, string>, key: string): string {
+  const id = positions.get(key);
+  if (id === undefined) throw new StepFailed(`the topology has no position ${key}`);
+  return id;
+}
+
+/** The owner issues a code for the position and a session reports in with it: a session joins. */
+async function join(
+  t: Steps,
+  as: string,
+  { position, name, key }: { readonly position: string; readonly name: string; readonly key: string },
+): Promise<Session> {
+  const code = await t.step(
+    `The owner issues an enrolment code for the ${name}`,
+    async () =>
+      resultOf(
+        await t.post(as, {
+          operation: "issue_enrolment_code",
+          body: { commandId: t.id(`issue-${key}`), topology: t.topology, position },
+        }),
+        issuedEnrolmentCodeAnswer,
+      ).code,
+  );
+  return t.step(`A session reports in as the ${name}`, async () => {
+    const reported: ReportedInAnswer = resultOf(
+      await t.post(undefined, { operation: "report_in", body: { commandId: t.id(`report-${key}`), code } }),
+      reportedInAnswer,
+    );
+    check(reported.position === position, "the session reported in for another position");
+    check(reported.generation === 1, `expected generation 1, got ${reported.generation}`);
+    return {
+      position,
+      generation: reported.generation,
+      calls: bearer(reported.token),
+      listens: bearer(reported.mailboxToken.text),
+      next: reported.mail.next,
+    };
+  });
+}
+
+async function send(
+  t: Steps,
+  from: Session,
+  {
+    to,
+    kind,
+    body,
+    key,
+  }: { readonly to: string; readonly kind: "direct" | "inform"; readonly body: string; readonly key: string },
+): Promise<Answer> {
+  return t.post(from.calls, {
+    operation: "send",
+    body: { commandId: t.id(key), topology: t.topology, to: { kind: "position", position: to }, kind, body },
+  });
+}
+
+/** A send that must be stored, with the one delivery it made. */
+async function sent(t: Steps, from: Session, message: Parameters<typeof send>[2]): Promise<string> {
+  const answer = resultOf(await send(t, from, message), sentAnswer);
+  check(answer.deliveries.length === 1, `expected one delivery, got ${answer.deliveries.length}`);
+  return answer.deliveries[0] ?? "";
+}
+
+/** Acks the receipt of a delivery, which leaves its mail unread no more. */
+async function ackReceipt(t: Steps, by: Session, delivery: string): Promise<void> {
+  const answer = await t.post(by.calls, {
+    operation: "ack_receipt",
+    body: { commandId: t.id("ack-receipt"), topology: t.topology, delivery },
+  });
+  check(answer.status === 200, `expected 200 to the receipt ack, got ${describe(answer)}`);
+}
+
+/** Receives every delivery after the session's cursor, at once, and acks each one's receipt. */
+async function takeAll(t: Steps, by: Session, after: number): Promise<number> {
+  let cursor = after;
+  for (;;) {
+    const got = resultOf(
+      await t.post(by.listens, { operation: "receive", body: { topology: t.topology, after: cursor } }),
+      receivedAnswer,
+    );
+    for (const notice of got.notices) await ackReceipt(t, by, notice.delivery);
+    if (got.notices.length === 0) return cursor;
+    cursor = got.next;
+  }
+}
+
+/** A receive by the session's listener that waits, settled at once so a failure before it is read is no unhandled rejection. */
+function listen(
+  t: Steps,
+  by: Session,
+  { after, signal }: { readonly after: number; readonly signal: AbortSignal },
+): Promise<{ readonly answer: Answer; readonly at: number } | { readonly error: unknown }> {
+  return t
+    .post(by.listens, {
+      operation: "receive",
+      body: { topology: t.topology, after, wait: LISTEN_WAIT_MS },
+      signal,
+    })
+    .then(
+      (answer) => ({ answer, at: performance.now() }),
+      (error: unknown) => ({ error }),
+    );
+}
+
+async function heard(waiting: ReturnType<typeof listen>): Promise<{ readonly answer: Answer; readonly at: number }> {
+  const outcome = await waiting;
+  if ("error" in outcome) throw outcome.error;
+  return outcome;
+}
+
+const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: string) => Promise<void> } = {
+  session: async (t, as) => {
+    const positions = await applyTeam(t, as, ["worker"]);
+    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
+    const worker = await join(t, as, { position: positionOf(positions, "worker"), name: "worker", key: "worker" });
+
+    const listening = new AbortController();
+    try {
+      const waiting = listen(t, worker, { after: worker.next, signal: listening.signal });
+      await t.pause();
+      const body = `Release suite ${t.topology}: to the worker.`;
+      const sendingAt = performance.now();
+      const delivery = await t.step("The lead sends to the worker while the worker listens", () =>
+        sent(t, lead, { to: worker.position, kind: "direct", body, key: "to-worker" }),
+      );
+      await t.step("The worker's listener is answered by the send", async () => {
+        const { answer, at } = await heard(waiting);
+        const got = resultOf(answer, receivedAnswer);
+        check(
+          got.notices.length === 1 && got.notices[0]?.delivery === delivery,
+          `expected the one notice of the send, got ${got.notices.length} notices`,
+        );
+        check(at >= sendingAt, "the receive answered before the send");
+      });
+      await t.step("The worker reads the message", async () => {
+        const fetched = resultOf(
+          await t.post(worker.calls, { operation: "fetch", body: { topology: t.topology, delivery } }),
+          fetchedAnswer,
+        );
+        check(fetched.body === body, "the fetched body is not the body sent");
+        check(
+          fetched.sender.kind === "position" && fetched.sender.position === lead.position,
+          "the fetched message's sender is not the lead",
+        );
+      });
+      await t.step("The worker acks the message's receipt", () => ackReceipt(t, worker, delivery));
+      await t.step("The worker acks that it is done with the message", async () => {
+        const answer = await t.post(worker.calls, {
+          operation: "ack_processing",
+          // As `ack --done` sends it, which a server from before #296 requires.
+          body: { commandId: t.id("ack-done"), topology: t.topology, delivery, outcome: "finished" },
+        });
+        check(answer.status === 200, `expected 200, got ${describe(answer)}`);
+      });
+      await t.step("The lead's sent mail says the worker is done with it", async () => {
+        const listed = resultOf(
+          await t.post(lead.calls, { operation: "list_sent", body: { topology: t.topology, delivery } }),
+          listedSentAnswer,
+        );
+        const entry = listed.sent[0];
+        check(
+          listed.sent.length === 1 && entry?.delivery === delivery,
+          `expected the one delivery sent, got ${listed.sent.length}`,
+        );
+        check(entry?.state === "done", `expected the state done, got ${entry?.state}`);
+      });
+      const reply = await t.step("The worker sends to the lead", () =>
+        sent(t, worker, {
+          to: lead.position,
+          kind: "inform",
+          body: `Release suite ${t.topology}: to the lead.`,
+          key: "to-lead",
+        }),
+      );
+      await t.step("The lead receives the worker's message and acks its receipt", async () => {
+        const got = resultOf(
+          await t.post(lead.listens, { operation: "receive", body: { topology: t.topology, after: lead.next } }),
+          receivedAnswer,
+        );
+        check(
+          got.notices.length === 1 && got.notices[0]?.delivery === reply,
+          `expected the one notice of the worker's send, got ${got.notices.length} notices`,
+        );
+        await ackReceipt(t, lead, reply);
+      });
+    } finally {
+      listening.abort();
+    }
+  },
+
+  drain: async (t, as) => {
+    const positions = await applyTeam(t, as, ["worker", "gone"]);
+    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
+    const gone = await join(t, as, {
+      position: positionOf(positions, "gone"),
+      name: "position to remove",
+      key: "gone",
+    });
+    const taken = await t.step("The lead sends a first message to the position to remove", () =>
+      sent(t, lead, { to: gone.position, kind: "direct", body: `Release suite ${t.topology}: taken.`, key: "taken" }),
+    );
+    const left = await t.step("The lead sends a second message to it", () =>
+      sent(t, lead, { to: gone.position, kind: "direct", body: `Release suite ${t.topology}: left.`, key: "left" }),
+    );
+    await t.step("Its session takes the first, and is done with it", async () => {
+      const got = resultOf(
+        await t.post(gone.listens, { operation: "receive", body: { topology: t.topology, after: gone.next } }),
+        receivedAnswer,
+      );
+      check(
+        got.notices.length === 2 && got.notices[0]?.delivery === taken,
+        `expected the two notices in order, got ${got.notices.length}`,
+      );
+      await ackReceipt(t, gone, taken);
+      const done = await t.post(gone.calls, {
+        operation: "ack_processing",
+        body: { commandId: t.id("ack-done"), topology: t.topology, delivery: taken, outcome: "finished" },
+      });
+      check(done.status === 200, `expected 200, got ${describe(done)}`);
+    });
+    await t.step("The owner applies the topology without it, which leaves its session to drain", async () => {
+      const applied = resultOf(
+        await t.post(as, {
+          operation: "apply_topology",
+          body: {
+            commandId: t.id("remove"),
+            topology: t.topology,
+            baseVersion: 1,
+            document: teamDocument(t.topology, ["worker"]),
+          },
+        }),
+        appliedTopologyAnswer,
+      );
+      check(applied.version === 2, `expected version 2, got ${applied.version}`);
+      check(applied.terminated === undefined || applied.terminated.length === 0, "the apply terminated a position");
+    });
+    await t.step("Its session is told to hand over", async () => {
+      const answer = await t.post(gone.calls, {
+        operation: "receive",
+        body: { topology: t.topology, after: 0 },
+        headers: { [DRAIN_HEADER]: DRAIN_READS },
+      });
+      check(answer.status === 200, `expected 200, got ${describe(answer)}`);
+      check(answer.headers.get(DRAIN_HEADER) === DRAIN_TOLD, "the answer does not tell the session to hand over");
+    });
+    await t.step("A draining session may renew its listener's token, and not direct another", async () => {
+      const renewed = await t.post(gone.calls, { operation: "issue_mailbox_token", body: {} });
+      check(renewed.status === 200, `expected 200 to the token's renewal, got ${describe(renewed)}`);
+      const refused = await send(t, gone, {
+        to: positionOf(positions, "worker"),
+        kind: "direct",
+        body: "A directive while draining.",
+        key: "refused",
+      });
+      check(
+        refused.status === 409 && errorCode(refused.body) === "position_draining",
+        `expected 409 position_draining, got ${describe(refused)}`,
+      );
+    });
+    await t.step("Its session hands over", async () => {
+      const handed = resultOf(
+        await t.post(gone.calls, { operation: "hand_over", body: { commandId: t.id("hand-over") } }),
+        handedOverAnswer,
+      );
+      check(handed.retiredIn === 2, `expected it retired in version 2, got ${handed.retiredIn}`);
+    });
+    await t.step("Its session can do nothing more", async () => {
+      const answer = await t.post(gone.calls, { operation: "receive", body: { topology: t.topology, after: 0 } });
+      check(
+        answer.status === 409 && errorCode(answer.body) === "session_position_retired" && stopOf(answer.body) === true,
+        `expected 409 session_position_retired with stop, got ${describe(answer)}`,
+      );
+    });
+    await t.step("The lead's returns hold the message it did not take, and not the one it did", async () => {
+      const listed = resultOf(
+        await t.post(lead.calls, {
+          operation: "list_returns",
+          body: { topology: t.topology, after: 0 },
+          headers: { [RETURNS_HEADER]: RETURNS_READS },
+        }),
+        listedReturnsAnswer,
+      );
+      check(
+        listed.returns.length === 1 && listed.returns[0]?.delivery === left,
+        `expected the one return of the second message, got ${listed.returns.length} returns`,
+      );
+    });
+    await t.step("The lead reads the return, with why it came back", async () => {
+      const answer = await t.post(lead.calls, {
+        operation: "fetch_return",
+        body: { topology: t.topology, delivery: left },
+      });
+      check(answer.status === 200, `expected 200, got ${describe(answer)}`);
+      const reason = fieldOf(fieldOf(answer.body, "result"), "reason");
+      check(typeof reason === "string" && reason !== "", "the return gives no reason");
+    });
+  },
+
+  limit: async (t, as) => {
+    const positions = await applyTeam(t, as, ["worker"]);
+    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
+    const worker = await join(t, as, { position: positionOf(positions, "worker"), name: "worker", key: "worker" });
+    const bound = MINUTE_BOUND;
+    await t.step("The check waits for the first half of a clock minute", async () => {
+      const into = t.clock() % MINUTE_MS;
+      if (into > BURST_START_LATEST_MS) await t.sleep(MINUTE_MS - into);
+    });
+    const minute = Math.floor(t.clock() / MINUTE_MS);
+    await t.step(`The lead sends ${bound} messages, each stored`, async () => {
+      for (let each = 1; each <= bound; each += 1) {
+        await sent(t, lead, {
+          to: worker.position,
+          kind: "direct",
+          body: `Release suite: ${each} of ${bound}.`,
+          key: `burst-${each}`,
+        });
+      }
+    });
+    await t.step("The next is refused at the minute's limit, which the refusal names", async () => {
+      const answer = await send(t, lead, { to: worker.position, kind: "direct", body: "One too many.", key: "over" });
+      const error = fieldOf(answer.body, "error");
+      check(
+        answer.status === 429 && errorCode(answer.body) === "send_limit_reached",
+        `expected 429 send_limit_reached, got ${describe(answer)}`,
+      );
+      check(
+        fieldOf(error, "limit") === "sender_per_minute",
+        `expected the limit sender_per_minute, got ${String(fieldOf(error, "limit"))}`,
+      );
+      check(fieldOf(error, "bound") === bound, `expected the bound ${bound}, got ${String(fieldOf(error, "bound"))}`);
+      check(
+        Math.floor(t.clock() / MINUTE_MS) === minute,
+        "the burst ran into the next clock minute, so it shows nothing",
+      );
+    });
+    await t.step("In the next clock minute the lead sends again", async () => {
+      const into = t.clock() % MINUTE_MS;
+      if (Math.floor(t.clock() / MINUTE_MS) === minute) await t.sleep(MINUTE_MS - into);
+      await sent(t, lead, { to: worker.position, kind: "direct", body: "The next minute.", key: "after" });
+    });
+    await t.step("The worker acks the receipt of all it was sent, so no mail is left unread", async () => {
+      await takeAll(t, worker, worker.next);
+    });
+  },
+
+  close: async (t, as) => {
+    const positions = await applyTeam(t, as, ["worker"]);
+    const lead = await join(t, as, { position: positionOf(positions, "lead"), name: "lead", key: "lead" });
+    const worker = await join(t, as, { position: positionOf(positions, "worker"), name: "worker", key: "worker" });
+    const listening = new AbortController();
+    try {
+      const waiting = listen(t, worker, { after: worker.next, signal: listening.signal });
+      await t.pause();
+      await t.step("The owner closes the workspace while the worker listens", async () => {
+        resultOf(
+          await t.post(as, { operation: "close_workspace", body: { commandId: t.id("close") } }),
+          workspaceClosedAnswer,
+        );
+      });
+      // The closing ends no hold: the listener's answer, at its hold's end, tells it to stop, and a CLI's listener then ends.
+      await t.step("The worker's listener is told to stop, as the workspace is closed", async () => {
+        const { answer } = await heard(waiting);
+        check(
+          answer.status === 403 && errorCode(answer.body) === "workspace_closed" && stopOf(answer.body) === true,
+          `expected 403 workspace_closed with stop, got ${describe(answer)}`,
+        );
+      });
+      await t.step("A session's send is refused while the workspace is closed", async () => {
+        const answer = await send(t, lead, { to: worker.position, kind: "direct", body: "Closed.", key: "closed" });
+        check(
+          answer.status === 403 && errorCode(answer.body) === "workspace_closed",
+          `expected 403 workspace_closed, got ${describe(answer)}`,
+        );
+      });
+      await t.step("The owner opens the workspace", async () => {
+        resultOf(
+          await t.post(as, { operation: "open_workspace", body: { commandId: t.id("open") } }),
+          workspaceOpenedAnswer,
+        );
+      });
+      const delivery = await t.step("The lead's session sends again, with the token it had", () =>
+        sent(t, lead, { to: worker.position, kind: "direct", body: `Release suite ${t.topology}: open.`, key: "open" }),
+      );
+      await t.step("The worker receives it and acks its receipt", async () => {
+        const got = resultOf(
+          await t.post(worker.listens, { operation: "receive", body: { topology: t.topology, after: worker.next } }),
+          receivedAnswer,
+        );
+        check(
+          got.notices.length === 1 && got.notices[0]?.delivery === delivery,
+          `expected the one notice of the send, got ${got.notices.length} notices`,
+        );
+        await ackReceipt(t, worker, delivery);
+      });
+    } finally {
+      listening.abort();
+    }
+  },
+};
