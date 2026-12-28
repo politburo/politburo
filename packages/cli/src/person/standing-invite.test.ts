@@ -192,6 +192,21 @@ describe("issue-code --standing", () => {
     expect(ran.stdout + ran.stderr).not.toContain(TEXT);
   });
 
+  it.each([
+    ["a line break", "abc\nPOLITBURO_URL=https://elsewhere.example"],
+    ["a space", "abc def"],
+    ["a control character", "abc\u0007"],
+  ])("prints no settings for an invite whose text holds %s, and says to revoke it", async (_, code) => {
+    answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"], code }));
+
+    const ran = await cli(["issue-code", "--standing", "p-1"]);
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toContain("cannot be written as a setting");
+    expect(ran.stderr).toContain("revoke-invite inv-1");
+  });
+
   it("prints the answer with the invite under --json, and no settings", async () => {
     answers.set("issue_standing_invite", issuedFor({ positions: ["p-1"] }));
 

@@ -100,22 +100,35 @@ describe("a standing join kept in the home", () => {
   const second = { ...first, harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "two" } } as const;
   const invite = new Secret(PLACEHOLDER);
 
-  it("keeps one command id per harness id, and gives a second conversation neither the first's id nor its session", async () => {
+  it("keeps one command id per harness id until its answer is read, so a join whose answer was lost is replayed", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
 
     const made1 = await (await keptByHarness(home, { ...first, invite })).commandId("command-1");
-    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
-    const again = await keptByHarness(home, { ...first, invite });
-    const other = await keptByHarness(home, { ...second, invite });
+    const lost = await (await keptByHarness(home, { ...first, invite })).commandId("command-x");
+    const other = await (await keptByHarness(home, { ...second, invite })).commandId("command-2");
 
-    expect([made1, await again.commandId("command-x"), await other.commandId("command-2")]).toEqual([
+    expect([made1, lost, other]).toEqual([
       { commandId: "command-1", earlier: false },
       { commandId: "command-1", earlier: true },
       { commandId: "command-2", earlier: false },
     ]);
-    expect([again.body("command-1"), other.body("command-2")]).toEqual([
+  });
+
+  it("keeps the session in place of the command id once a join's answer is read, so the next join is a new command that sends it", async () => {
+    const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
+
+    await (await keptByHarness(home, { ...first, invite })).commandId("command-1");
+    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
+    const again = await keptByHarness(home, { ...first, invite });
+    const other = await keptByHarness(home, { ...second, invite });
+
+    expect([await again.commandId("command-3"), await other.commandId("command-2")]).toEqual([
+      { commandId: "command-3", earlier: false },
+      { commandId: "command-2", earlier: false },
+    ]);
+    expect([again.body("command-3"), other.body("command-2")]).toEqual([
       {
-        commandId: "command-1",
+        commandId: "command-3",
         code: PLACEHOLDER,
         harness: first.harness,
         session: { position: "p-1", generation: 2 },

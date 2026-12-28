@@ -27,6 +27,8 @@ const DAYS_MAX = 365;
 const DAY_MS = 86_400_000;
 // A whole number as a person types it, from 1, in plain digits.
 const WHOLE = /^[1-9][0-9]{0,8}$/;
+// A setting's value as it goes on one line of an environment's settings: no space and no control character.
+const SETTING_VALUE = /^[^\s\p{Cc}]+$/u;
 // An id as the core makes one: 1 to 64 ASCII letters, digits, '_' and '-', starting with a letter or a digit.
 const INVITE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
@@ -141,6 +143,14 @@ export async function issueStanding(
       json,
       message: "That --command-id issued a standing invite for other places: give a new id, or none.",
     });
+  }
+  // The code goes into a setting's line, so one that would break the line, or
+  // add another setting under it, is never printed as one.
+  if (call.version !== undefined && !SETTING_VALUE.test(invite.code.reveal())) {
+    io.stderr(
+      `politburo: the server gave standing invite ${visibleLine(invite.invite)} a text that cannot be written as a setting, so none is printed. Revoke it with ${io.cli} revoke-invite ${visibleLine(invite.invite)} --topology ${topology}.\n`,
+    );
+    return EXIT.fault;
   }
   const text =
     call.version === undefined

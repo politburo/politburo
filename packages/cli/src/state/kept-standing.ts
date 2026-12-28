@@ -128,17 +128,18 @@ export function keptInCommand(invite: Secret<string>): StandingKeeping {
 }
 
 /**
- * Keeps the session a standing join got beside its command id, the one the
- * next join under the same harness id sends. Throws as {@link keptByHarness}'s
- * keeping does.
+ * Keeps the session a standing join got, the one the next join under the same
+ * harness id sends, in place of its command id and what was beside it: the
+ * join's answer was read, so the next join is a new command, which the server
+ * judges by that session, rather than a replay of this one's outcome. Throws
+ * as {@link keptByHarness}'s keeping does.
  */
 export async function keepStandingSession(
   home: string,
   given: StandingFor & { readonly session: OwnSession },
 ): Promise<void> {
   const kept = await readKept(home);
-  const found = kept.find((entry) => sameKey(entry, given));
-  const entry: Kept = { ...(found ?? keyOf(given)), session: given.session };
+  const entry: Kept = { ...keyOf(given), session: given.session };
   await writeKept(home, [...kept.filter((other) => !sameKey(other, given)), entry]);
 }
 

@@ -439,6 +439,13 @@ export async function redeem(
     readonly json: boolean;
     readonly topology?: TopologyName;
     readonly again?: "enrol" | "join";
+    /**
+     * How the command is run again, where `again`'s "with the same code" or
+     * "invite" does not fit, and whether that gives the same session back:
+     * a standing join gives none to repeat, and keeps no command id where the
+     * harness gives no id.
+     */
+    readonly rerun?: { readonly words: string; readonly session: "given_back" | "not_promised" };
     readonly take?: boolean;
     /** The command's own words for a refusal, read before report-in's. */
     readonly sentences?: Readonly<Record<string, string>>;
@@ -462,7 +469,8 @@ export async function redeem(
     "keeping" in given.credential
       ? given.credential.keeping
       : keptByCode(home, { server, code: given.credential.code });
-  const sameAgain = `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
+  const sameAgain = given.rerun?.words ?? `run ${again} again with the same ${again === "enrol" ? "code" : "invite"}`;
+  const sameBack = given.rerun?.session === "not_promised" ? "" : ": it gives the same session back";
   let command: ReportInCommand;
   try {
     command = await reportIn.commandId(io.newCommandId());
@@ -631,7 +639,7 @@ export async function redeem(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
-        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and ${sameAgain}: it gives the same session back.\n`,
+        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and ${sameAgain}${sameBack}.\n`,
     );
     return ended(EXIT.fault);
   }

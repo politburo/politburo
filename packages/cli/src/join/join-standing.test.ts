@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
@@ -164,7 +164,7 @@ describe("join --standing", () => {
     expect(readFileSync(standingFile(home), "utf8")).not.toContain("codex_secret");
   });
 
-  it("sends the session it kept under the harness id on the next join, under the same id, and goes on with it when the server says it is its own", async () => {
+  it("sends the session it kept under the harness id on the next join, as a new command, and goes on with it when the server says it is its own", async () => {
     const { body, position } = await joinedAnswer();
     interceptions.push(answering(200, body));
     await cli(["join", "--standing"]);
@@ -175,8 +175,9 @@ describe("join --standing", () => {
     const ran = await cli(["join", "--standing"]);
 
     const second = bodyOf(reportIns().slice(-1)[0]);
+    expect(second.commandId).not.toBe(first.commandId);
     expect(second).toEqual({
-      commandId: first.commandId,
+      commandId: expect.any(String),
       code: PLACEHOLDER,
       harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "conversation-1" },
       session: { position, generation: expect.any(Number) },
@@ -225,6 +226,17 @@ describe("join --standing", () => {
       expect(ran.stderr).toContain(STANDING_SENTENCES[code]);
     },
   );
+
+  it("says what the home keeps could not be read, and sends nothing, when its standing joins' file cannot be read", async () => {
+    mkdirSync(standingFile(home), { recursive: true });
+    const before = reportIns().length;
+
+    const ran = await cli(["join", "--standing"]);
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(ran.stderr).toContain("could not be read");
+    expect(reportIns()).toHaveLength(before);
+  });
 
   it("keeps nothing in the home for a join that gives no harness id", async () => {
     const { body } = await joinedAnswer();

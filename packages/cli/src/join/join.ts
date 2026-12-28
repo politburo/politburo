@@ -47,7 +47,7 @@ import { BINDING_CLAIM_LIFETIME_MS, claimWaits, keepBindingClaim, readBinding } 
 import { charterText, readCharters } from "../state/kept-charter.ts";
 import { dropStop, isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import { JOINED_FORMAT, readJoined, writeJoined } from "../state/kept-join.ts";
-import { keepStandingSession, keptByHarness, keptInCommand } from "../state/kept-standing.ts";
+import { keepStandingSession, keptByHarness, keptInCommand, type StandingKeeping } from "../state/kept-standing.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
 import { visibleLine } from "../visible/visible.ts";
 
@@ -135,7 +135,7 @@ export async function join(io: PrintingIo, args: readonly string[]): Promise<Exi
       }
     },
   });
-  return await printJoined(io, { redeemed, held, server: invite.value.server, by: "invite" });
+  return await printJoined(io, { redeemed, held, server: invite.value.server, by: "invite", rerun: "given_back" });
 }
 
 // Where a standing join reads all it needs, which a usage error names.
@@ -164,7 +164,17 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
   const home = stateHome({ env: io.env, home: io.home });
   const harness = harnessFrom(io.env);
   const keyed = harness === undefined ? undefined : { server: server.value, topology: topology.value, harness };
-  const keeping = keyed === undefined ? keptInCommand(invite) : await keptByHarness(home, { ...keyed, invite });
+  let keeping: StandingKeeping;
+  try {
+    keeping = keyed === undefined ? keptInCommand(invite) : await keptByHarness(home, { ...keyed, invite });
+  } catch (error) {
+    io.stderr(
+      `politburo: what this home keeps of its standing joins could not be read in ${home} (${errorCode(error)}), so nothing was sent. Make the folder readable and run join --standing again.\n`,
+    );
+    return EXIT.fault;
+  }
+  // Only a harness id keeps the command id past this run, so only then does a run again give the same session back.
+  const sameBack = keyed === undefined ? "" : ": it gives the same session back";
   const held = await findState({ home, workspace: server.value.workspace, position: undefined });
   const redeemed = await redeem(io, {
     server: server.value,
@@ -172,6 +182,7 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
     json: false,
     topology: topology.value,
     again: "join",
+    rerun: { words: "run join --standing again", session: keyed === undefined ? "not_promised" : "given_back" },
     take: given.take,
     sentences: STANDING_SENTENCES,
     own: {
@@ -196,13 +207,19 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
         return true;
       } catch (error) {
         io.stderr(
-          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and run join --standing again: it gives the same session back.\n`,
+          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and run join --standing again${sameBack}.\n`,
         );
         return false;
       }
     },
   });
-  return await printJoined(io, { redeemed, held, server: server.value, by: "standing" });
+  return await printJoined(io, {
+    redeemed,
+    held,
+    server: server.value,
+    by: "standing",
+    rerun: keyed === undefined ? "not_promised" : "given_back",
+  });
 }
 
 /** Prints what a session that joined is told, by an invite or by a standing invite. */
@@ -213,9 +230,11 @@ async function printJoined(
     readonly held: Awaited<ReturnType<typeof findState>>;
     readonly server: Server;
     readonly by: "invite" | "standing";
+    /** Whether running the join again gives this session back: a standing join with no harness id keeps no command id. */
+    readonly rerun: "given_back" | "not_promised";
   },
 ): Promise<ExitCode> {
-  const { redeemed, held, server, by } = given;
+  const { redeemed, held, server, by, rerun } = given;
   if (redeemed.kind === "ended") return redeemed.exit;
   const { state, home } = redeemed;
   // Read once where it joined is kept, so a session cut off in the read can still tell which server it is with.
@@ -257,7 +276,7 @@ async function printJoined(
     text: output,
     json: false,
     taken: {
-      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} ${JOIN_AGAIN[by]} to print what it says, which gives this session back with a new binding claim.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} ${JOIN_AGAIN[by]} to print what it says${rerun === "given_back" ? ", which gives this session back with a new binding claim" : ""}.`,
       fields: { position: state.position },
     },
   });
