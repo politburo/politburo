@@ -243,7 +243,7 @@ describe("a package that drifted", () => {
 });
 
 describe("an interrupt", () => {
-  test("takes the run's folder away and ends the run, even while it installs", async () => {
+  test("ends the run and takes its folder away, during an install that writes nothing to it", async () => {
     const scripts = mkdtempSync(join(tmpdir(), "politburo-packed-interrupt-"));
     try {
       const script = join(scripts, "interrupted.ts");

@@ -149,7 +149,7 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
   let server: ChildProcess | undefined;
   // From the folder's making to the run's very end, an interrupt ends the run at once: it reaches this process
   // alone where it is sent to it, and the server has a group of its own, so the server is ended here and the
-  // folder taken away.
+  // folder taken away. One during an install may leave the folder behind, as npm may still be writing to it.
   const onInterrupt = (signal: NodeJS.Signals): void => {
     try {
       if (server?.pid !== undefined) process.kill(-server.pid, "SIGKILL");
