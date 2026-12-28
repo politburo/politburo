@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -336,6 +336,7 @@ describe("the release suite on the platform", () => {
     const given = world();
     let interrupt: ((code: number) => Promise<void>) | undefined;
     let handled: Promise<void> | undefined;
+    let again: Promise<void> | undefined;
     let fired = false;
     let stopped = 0;
     const seen: { aborted?: boolean; exitsWhileDeploying?: number } = {};
@@ -356,6 +357,8 @@ describe("the release suite on the platform", () => {
           // A signal comes in a later turn of the event loop, never while the deploy is being started.
           await new Promise((done) => setTimeout(done, 0));
           handled = interrupt?.(143);
+          // A second Ctrl-C, as a person may press while waiting, changes nothing.
+          again = interrupt?.(130);
           seen.aborted = deploying.signal.aborted;
           await new Promise((done) => setTimeout(done, 50));
           seen.exitsWhileDeploying = exits.length;
@@ -364,12 +367,29 @@ describe("the release suite on the platform", () => {
       },
     });
     await handled;
+    await again;
     const record = lines.join("\n");
     expect(seen).toEqual({ aborted: true, exitsWhileDeploying: 0 });
     expect(exits).toEqual([{ code: 143, folderThere: false }]);
-    expect(record).toContain("Interrupted: the run's servers may still be on the account, which the next run deletes.");
+    expect(record.match(/Interrupted: ending the run and taking its folder away\./g)).toHaveLength(1);
+    expect(record).toContain("The run's servers may still be on the account, which the next run deletes.");
     expect(record).not.toContain("could not be taken away");
     expect(stopped).toBe(1);
+  });
+
+  test("listens for an interrupt until its folder is gone", async () => {
+    const given = world();
+    let folder = "";
+    const atStop: boolean[] = [];
+    const { outcome } = await runWith("9.9.1", given, {
+      interrupts: () => () => atStop.push(existsSync(folder)),
+      deploy: async (deploying) => {
+        folder = dirname(deploying.config);
+        return given.deploy(deploying);
+      },
+    });
+    expect(outcome).toBe("passed");
+    expect(atStop).toEqual([false]);
   });
 
   test("at an interrupt during an install, ends npm and takes the folder away though npm was writing", async () => {
@@ -412,6 +432,42 @@ describe("the release suite on the platform", () => {
     expect(outcome).toBe("failed");
     expect(given.asked).not.toContain("workers");
   });
+
+  // In a process of its own, as Vitest's keeps alive what Node alone would end, which is where both faults showed.
+  for (const [given, signals, code] of [
+    ["once", "SIGTERM", 143],
+    ["twice", "SIGINT twice", 130],
+  ] as const)
+    test(`in a process of its own, at ${signals} while what npm started still writes, takes the folder away, says so and exits ${code}`, async () => {
+      const stand = join(scratch, `stands-for-a-tarball-${given}`);
+      writeFileSync(stand, "x");
+      const ran = await new Promise<{
+        readonly code: number | null;
+        readonly signal: string | null;
+        readonly out: string;
+      }>((done) => {
+        const child = spawn(
+          process.execPath,
+          [join(import.meta.dirname, "interrupted", "interrupted.ts"), stand, ...(given === "twice" ? ["twice"] : [])],
+          { stdio: ["ignore", "pipe", "inherit"] },
+        );
+        let out = "";
+        child.stdout.on("data", (chunk: Buffer) => {
+          out += String(chunk);
+        });
+        child.on("close", (exited, signal) => done({ code: exited, signal, out }));
+      });
+      const folder = /^folder (.+)$/m.exec(ran.out)?.[1] ?? "";
+      const there = existsSync(folder);
+      // What npm started stops writing half a second after the signal, and the folder is taken away here if a run left it.
+      await new Promise((done) => setTimeout(done, 700));
+      rmSync(folder, { recursive: true, force: true });
+      expect(folder).not.toBe("");
+      expect({ code: ran.code, signal: ran.signal, there }).toEqual({ code, signal: null, there: false });
+      expect(ran.out.match(/Interrupted: ending the run and taking its folder away\./g)).toHaveLength(1);
+      expect(ran.out).toContain("The run's servers may still be on the account, which the next run deletes.");
+      expect(ran.out).not.toContain("could not be taken away");
+    }, 30_000);
 
   test("prints no address, account or owner token", async () => {
     const given = world({ deployFails: UPDATED });

@@ -27,7 +27,14 @@ import { npmClis } from "../suite/clis.ts";
 import { runSuite } from "../suite/suite-run.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
 import { runGroup } from "./deploy-process.ts";
-import { DEPLOY_LIMIT_MS, type Deploy, type Interrupts, runOnPlatform, type Suite, type Told } from "./platform-run.ts";
+import {
+  DEPLOY_LIMIT_MS,
+  type Deploy,
+  processInterrupts,
+  runOnPlatform,
+  type Suite,
+  type Told,
+} from "./platform-run.ts";
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
@@ -65,22 +72,6 @@ const deploy: Deploy = async ({ installed, name, config, signal }) => {
   return {
     code: ran.code,
     out: `${ran.out}${ran.stopped ? `\nStopped after ${DEPLOY_LIMIT_MS / 60_000} minutes.` : ""}`,
-  };
-};
-
-/** SIGINT and SIGTERM, each once, as 130 and 143. */
-const interrupts: Interrupts = (handle) => {
-  // The handler ends the process itself; a fault in it is a bug, which the rejection crashes on.
-  const on = (signal: NodeJS.Signals): void => {
-    handle(signal === "SIGINT" ? 130 : 143).catch((error: unknown) => {
-      throw error;
-    });
-  };
-  process.once("SIGINT", on);
-  process.once("SIGTERM", on);
-  return () => {
-    process.off("SIGINT", on);
-    process.off("SIGTERM", on);
   };
 };
 
@@ -144,7 +135,7 @@ if (
     deploy,
     suite,
     told,
-    interrupts,
+    interrupts: processInterrupts,
     exit: (code) => process.exit(code),
     pause: (ms) => new Promise((done) => setTimeout(done, ms)),
     run: run ?? "",

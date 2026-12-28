@@ -197,10 +197,30 @@ export function withoutAccount(printed: string): string {
     .join("\n");
 }
 
-/** A wait that keeps no process alive. */
+/**
+ * A wait that keeps the process alive, so a clean-up that pauses, once npm has
+ * ended, still ends before Node does: with nothing else waited on, a top-level
+ * await left unsettled ends Node with code 13, its clean-up undone.
+ */
 function ended(ms: number): Promise<void> {
-  return new Promise((done) => setTimeout(done, ms).unref());
+  return new Promise((done) => setTimeout(done, ms));
 }
+
+/** SIGINT and SIGTERM, as 130 and 143, each time they come: the run's handler ignores a repeat, which a second Ctrl-C would otherwise end the process with, its folder left. */
+export const processInterrupts: Interrupts = (handle) => {
+  // The handler ends the process itself; a fault in it is a bug, which the rejection crashes on.
+  const on = (signal: NodeJS.Signals): void => {
+    handle(signal === "SIGINT" ? 130 : 143).catch((error: unknown) => {
+      throw error;
+    });
+  };
+  process.on("SIGINT", on);
+  process.on("SIGTERM", on);
+  return () => {
+    process.off("SIGINT", on);
+    process.off("SIGTERM", on);
+  };
+};
 
 /**
  * Takes the folder away, starting again while a process just ended, such as
@@ -281,12 +301,16 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     running.add(step);
     return step.finally(() => running.delete(step));
   };
+  let interrupted = false;
   const stopListening = settings.interrupts(async (code) => {
+    if (interrupted) return;
+    interrupted = true;
+    out("");
+    out("Interrupted: ending the run and taking its folder away.");
     stopping.abort();
     await Promise.race([Promise.allSettled(running), ended(STOP_WAIT_MS)]);
     const kept = await removeFolder(folder);
-    out("");
-    out("Interrupted: the run's servers may still be on the account, which the next run deletes.");
+    out("The run's servers may still be on the account, which the next run deletes.");
     if (kept) out("Its folder could not be taken away, as something still wrote to it.");
     settings.exit(code);
   });
@@ -305,8 +329,9 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       // Before the folder, whose removal throws while anything still writes there.
       if (!(await removeServers({ platform, names: [...started], pause: settings.pause, out }))) outcome = "failed";
     } finally {
-      stopListening();
+      // Listening until the folder is gone, so an interrupt during its removal still takes it away.
       if (await removeFolder(folder)) out("The run's folder could not be taken away, as something still wrote to it.");
+      stopListening();
     }
   }
   return outcome;
