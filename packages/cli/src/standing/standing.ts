@@ -84,3 +84,23 @@ export function standingReportInBody(given: {
     ...(given.own === undefined ? {} : { session: { position: given.own.position, generation: given.own.generation } }),
   };
 }
+
+/** The refusal that is no failure: the session this join sends is its own, current, and binds nothing. */
+export const STANDING_ALREADY_JOINED = "standing_invite_already_joined";
+
+/**
+ * What `join --standing` says of each refusal its report-in can give, in
+ * plain words, since a person coming back to a conversation meets them. A
+ * plain record for now: once #490's route names these codes, it is typed
+ * over the route's own, as `REPORT_IN_SENTENCES` is.
+ */
+export const STANDING_SENTENCES: Readonly<Record<string, string>> = {
+  standing_invite_no_position:
+    "Every seat this standing invite covers is held by a session heard from lately, so this join took none. One of them may be this same session from before its machine was replaced. Where the line above gives a time, run join --standing again then, when the earliest of them falls silent. Where it gives none, the seats are held by sessions that joined by another credential, which never fall silent for this invite: ask an owner of the topology which position to take.",
+  standing_invite_outdated:
+    "Every position this standing invite covers is retired or gone, so it admits no one. Ask an owner of the topology for a standing invite for a position it holds now, and put that in the environment's settings in this one's place.",
+  standing_invite_direct_not_allowed:
+    "The position this standing invite would give may now direct others, which an owner did not allow when issuing it, so no session joins by it. Ask an owner of the topology to issue one that allows it, or to say which position to take.",
+  standing_invite_issuer_gone:
+    "The person who issued this standing invite no longer owns the topology, so it admits no one. Ask an owner of the topology for a new standing invite.",
+};

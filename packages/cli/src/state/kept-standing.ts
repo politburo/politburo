@@ -1,8 +1,10 @@
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { Secret } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
-import { HARNESS_ID_VARIABLES, type Harness, type OwnSession } from "../standing/standing.ts";
+import { HARNESS_ID_VARIABLES, type Harness, type OwnSession, standingReportInBody } from "../standing/standing.ts";
+import type { KeptBeside, ReportInCommand, ReportInKeeping } from "./kept-report-in.ts";
 import { isAbsent, replaceFile } from "./state.ts";
 
 // What this home keeps of its standing joins, per server, workspace, topology
@@ -30,6 +32,9 @@ const standingSchema = z.strictObject({
       topology: z.string(),
       harness: z.strictObject({ variable: z.enum(HARNESS_ID_VARIABLES), id: z.string().min(1) }),
       commandId: z.string().min(1).exactOptional(),
+      position: z.string().min(1).exactOptional(),
+      afterRetired: z.literal(true).exactOptional(),
+      clearsTold: z.literal(true).exactOptional(),
       session: z.strictObject({ position: z.string().min(1), generation: z.int().positive() }).exactOptional(),
     }),
   ),
@@ -45,60 +50,96 @@ export function standingFile(home: string): string {
   return join(home, "standing.json");
 }
 
-/** A standing join's command id, whether it was kept from an earlier join, and the session kept beside it, if any. */
-export type StandingCommand = { readonly commandId: string; readonly earlier: boolean; readonly own?: OwnSession };
+/** A standing join's keeping, with the session it sends as its own, if any. */
+export type StandingKeeping = ReportInKeeping & { readonly own: OwnSession | undefined };
 
 /**
- * The command id of this home's standing join for `given`: the one kept, or
- * `made` kept in its place, with the session kept beside it. Throws when the
- * file cannot be read or written, since a join sent under an id that is not
- * kept could take a second seat on a re-run.
+ * The keeping of this home's standing join for `given`: its command id kept
+ * per server, workspace, topology and harness id, with what report-in keeps
+ * beside it, and its body carrying the session kept under that harness id,
+ * read once here. A refusal forgets the id and what is beside it, and keeps
+ * the session, since the server still judges whether it is this join's own.
  */
-export async function standingCommandId(
+export async function keptByHarness(
   home: string,
-  given: StandingFor & { readonly made: string },
-): Promise<StandingCommand> {
-  const kept = await readKept(home);
-  const found = kept.find((entry) => sameKey(entry, given));
-  const own = found?.session;
-  if (found?.commandId !== undefined) {
-    return { commandId: found.commandId, earlier: true, ...(own === undefined ? {} : { own }) };
-  }
-  await writeKept(home, [
-    ...kept.filter((entry) => !sameKey(entry, given)),
-    { ...keyOf(given), commandId: given.made, ...(own === undefined ? {} : { session: own }) },
-  ]);
-  return { commandId: given.made, earlier: false, ...(own === undefined ? {} : { own }) };
+  given: StandingFor & { readonly invite: Secret<string> },
+): Promise<StandingKeeping> {
+  const own = (await readKept(home)).find((entry) => sameKey(entry, given))?.session;
+  const write = async (change: (found: Kept | undefined) => Kept | undefined): Promise<void> => {
+    const kept = await readKept(home);
+    const changed = change(kept.find((entry) => sameKey(entry, given)));
+    const left = [...kept.filter((entry) => !sameKey(entry, given)), ...(changed === undefined ? [] : [changed])];
+    if (left.length === 0) {
+      await rm(standingFile(home), { force: true });
+      return;
+    }
+    await writeKept(home, left);
+  };
+  const withSession = (found: Kept | undefined): Pick<Kept, "session"> =>
+    found?.session === undefined ? {} : { session: found.session };
+  return {
+    own,
+    commandId: async (made): Promise<ReportInCommand> => {
+      const found = (await readKept(home)).find((entry) => sameKey(entry, given));
+      if (found?.commandId !== undefined) {
+        const { commandId, position, afterRetired, clearsTold } = found;
+        return {
+          commandId,
+          earlier: true,
+          ...(position === undefined ? {} : { position }),
+          ...(afterRetired === undefined ? {} : { afterRetired }),
+          ...(clearsTold === undefined ? {} : { clearsTold }),
+        };
+      }
+      await write((was) => ({ ...keyOf(given), commandId: made, ...withSession(was) }));
+      return { commandId: made, earlier: false };
+    },
+    keep: async (commandId, kept: KeptBeside) =>
+      await write((was) => ({ ...keyOf(given), commandId, ...kept, ...withSession(was) })),
+    forget: async () =>
+      await write((was) => (was?.session === undefined ? undefined : { ...keyOf(given), session: was.session })),
+    body: (commandId) => standingReportInBody({ commandId, invite: given.invite, harness: given.harness, own }),
+  };
 }
 
-/** Keeps the session a standing join got, beside its command id. Throws as {@link standingCommandId} does. */
+/**
+ * The keeping of a standing join that gives no harness id: nothing in the
+ * home, the id only in the running command for its own retries, so two
+ * conversations of such a harness never share an id or a seat.
+ */
+export function keptInCommand(invite: Secret<string>): StandingKeeping {
+  let kept: ReportInCommand | undefined;
+  return {
+    own: undefined,
+    commandId: async (made) => {
+      kept ??= { commandId: made, earlier: false };
+      return await Promise.resolve(kept);
+    },
+    keep: async (commandId, beside) => {
+      kept = { commandId, earlier: false, ...beside };
+      await Promise.resolve();
+    },
+    forget: async () => {
+      kept = undefined;
+      await Promise.resolve();
+    },
+    body: (commandId) => standingReportInBody({ commandId, invite, harness: undefined, own: undefined }),
+  };
+}
+
+/**
+ * Keeps the session a standing join got beside its command id, the one the
+ * next join under the same harness id sends. Throws as {@link keptByHarness}'s
+ * keeping does.
+ */
 export async function keepStandingSession(
   home: string,
-  given: StandingFor & { readonly commandId: string; readonly session: OwnSession },
+  given: StandingFor & { readonly session: OwnSession },
 ): Promise<void> {
   const kept = await readKept(home);
-  const entry: Kept = { ...keyOf(given), commandId: given.commandId, session: given.session };
-  await writeKept(home, [...kept.filter((other) => !sameKey(other, given)), entry]);
-}
-
-/**
- * Forgets the command id of the standing join for `given`, after a refusal or
- * a replay that is no longer accepted, so the next join is a new command; the
- * session kept beside it stays, since the server still judges whether it is
- * this join's own.
- */
-export async function forgetStandingCommand(home: string, given: StandingFor): Promise<void> {
-  const kept = await readKept(home);
   const found = kept.find((entry) => sameKey(entry, given));
-  if (found?.commandId === undefined) return;
-  const rest = kept.filter((entry) => !sameKey(entry, given));
-  const left: readonly Kept[] =
-    found.session === undefined ? rest : [...rest, { ...keyOf(given), session: found.session }];
-  if (left.length === 0) {
-    await rm(standingFile(home), { force: true });
-    return;
-  }
-  await writeKept(home, left);
+  const entry: Kept = { ...(found ?? keyOf(given)), session: given.session };
+  await writeKept(home, [...kept.filter((other) => !sameKey(other, given)), entry]);
 }
 
 function keyOf(given: StandingFor): Pick<Kept, "server" | "workspace" | "topology" | "harness"> {

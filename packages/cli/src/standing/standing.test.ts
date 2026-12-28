@@ -1,9 +1,10 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Secret } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { type WorkspaceId, workspaceId } from "../configuration/configuration.ts";
-import { forgetStandingCommand, keepStandingSession, standingCommandId, standingFile } from "../state/kept-standing.ts";
+import { keepStandingSession, keptByHarness, keptInCommand, standingFile } from "../state/kept-standing.ts";
 import {
   HARNESS_ID_VARIABLES,
   harnessFrom,
@@ -97,34 +98,64 @@ describe("a standing join kept in the home", () => {
   const server = { base: "https://politburo.example.org", workspace: made("acme") };
   const first = { server, topology: "build", harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "one" } } as const;
   const second = { ...first, harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "two" } } as const;
+  const invite = new Secret(PLACEHOLDER);
 
   it("keeps one command id per harness id, and gives a second conversation neither the first's id nor its session", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
 
-    const made1 = await standingCommandId(home, { ...first, made: "command-1" });
-    await keepStandingSession(home, { ...first, commandId: "command-1", session: { position: "p-1", generation: 2 } });
-    const again = await standingCommandId(home, { ...first, made: "command-x" });
-    const other = await standingCommandId(home, { ...second, made: "command-2" });
+    const made1 = await (await keptByHarness(home, { ...first, invite })).commandId("command-1");
+    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
+    const again = await keptByHarness(home, { ...first, invite });
+    const other = await keptByHarness(home, { ...second, invite });
 
-    expect([made1, again, other]).toEqual([
+    expect([made1, await again.commandId("command-x"), await other.commandId("command-2")]).toEqual([
       { commandId: "command-1", earlier: false },
-      { commandId: "command-1", earlier: true, own: { position: "p-1", generation: 2 } },
+      { commandId: "command-1", earlier: true },
       { commandId: "command-2", earlier: false },
+    ]);
+    expect([again.body("command-1"), other.body("command-2")]).toEqual([
+      {
+        commandId: "command-1",
+        code: PLACEHOLDER,
+        harness: first.harness,
+        session: { position: "p-1", generation: 2 },
+      },
+      { commandId: "command-2", code: PLACEHOLDER, harness: second.harness },
     ]);
     expect(readFileSync(standingFile(home), "utf8")).not.toContain("SECRET");
   });
 
   it("forgets the command id after a refusal, keeping the session beside it, so the next join is a new command", async () => {
     const home = mkdtempSync(join(tmpdir(), "politburo-standing-"));
-    await standingCommandId(home, { ...first, made: "command-1" });
-    await keepStandingSession(home, { ...first, commandId: "command-1", session: { position: "p-1", generation: 2 } });
+    await (await keptByHarness(home, { ...first, invite })).commandId("command-1");
+    await keepStandingSession(home, { ...first, session: { position: "p-1", generation: 2 } });
+    await (await keptByHarness(home, { ...first, invite })).keep("command-1", { position: "p-1" });
 
-    await forgetStandingCommand(home, first);
+    await (await keptByHarness(home, { ...first, invite })).forget();
+    const next = await keptByHarness(home, { ...first, invite });
 
-    expect(await standingCommandId(home, { ...first, made: "command-3" })).toEqual({
-      commandId: "command-3",
-      earlier: false,
-      own: { position: "p-1", generation: 2 },
-    });
+    expect([await next.commandId("command-3"), next.body("command-3")]).toEqual([
+      { commandId: "command-3", earlier: false },
+      {
+        commandId: "command-3",
+        code: PLACEHOLDER,
+        harness: first.harness,
+        session: { position: "p-1", generation: 2 },
+      },
+    ]);
+  });
+
+  it("keeps nothing in the home for a join that gives no harness id, only in the running command", async () => {
+    const keeping = keptInCommand(invite);
+
+    const firstId = await keeping.commandId("command-1");
+    const retried = await keeping.commandId("command-x");
+    await keeping.forget();
+
+    expect([firstId, retried, await keeping.commandId("command-2")]).toEqual([
+      { commandId: "command-1", earlier: false },
+      { commandId: "command-1", earlier: false },
+      { commandId: "command-2", earlier: false },
+    ]);
   });
 });
