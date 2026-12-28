@@ -2396,7 +2396,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     const bound: StoredEvent<PositionEvent> = {
       ...stored,
       type: "SessionBound",
-      v: 3,
+      v: 4,
       stream: { kind: "position", id },
       streamVersion: 2,
       sequence: 2,

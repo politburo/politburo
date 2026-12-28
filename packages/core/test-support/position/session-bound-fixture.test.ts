@@ -15,7 +15,8 @@ import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 
 // The stored SessionBound of each released version. Versions 1 and 2 were
 // written by those versions and are only reopened now, read through their
-// upcasters. Version 3 is what the code writes: by the policy that follows a
+// upcasters, and so is version 3 since version 4 (#487) let a binding name a
+// standing invite. Version 4 is what the code writes: by the policy that follows a
 // code's redemption at report-in, binding the first session of a position its
 // topology's first apply created.
 
@@ -126,8 +127,42 @@ describe("the stored SessionBound v2", () => {
 });
 
 describe("the stored SessionBound v3", () => {
-  // While v3 is the version the code writes. When v4 arrives, this test moves
-  // to the v4 fixture, and this one is only reopened.
+  it("reopens after the creation it follows: both append to a fresh log unchanged", async () => {
+    const created = readEventFixture("PositionCreated", 1);
+    const fixture = readEventFixture("SessionBound", 3);
+
+    // Written after its topology's apply, its position's creation, the
+    // owner's binding, its code's issue and redemption it was the sixth;
+    // after the creation alone it is the second.
+    expect(await reopen(created, fixture)).toEqual([
+      { ...created, sequence: 1 },
+      { ...fixture, sequence: 2 },
+    ]);
+    expect(fixture.payload).toEqual({
+      generation: 1,
+      boundBy: { kind: "enrolment_code", id: "code-1" },
+      charterVersion: 1,
+    });
+  });
+
+  it("loads as bound through its upcaster, every field copied as it stands", async () => {
+    const created = readEventFixture("PositionCreated", 1);
+    const fixture = readEventFixture("SessionBound", 3);
+    await reopen(created, fixture);
+
+    const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
+
+    expect(state).toEqual({
+      status: "bound",
+      ...created.payload,
+      session: { ...fixture.payload, boundAt: fixture.occurredAt },
+    });
+  });
+});
+
+describe("the stored SessionBound v4", () => {
+  // While v4 is the version the code writes. When v5 arrives, this test moves
+  // to the v5 fixture, and this one is only reopened.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
@@ -136,7 +171,7 @@ describe("the stored SessionBound v3", () => {
 
   it("reopens after the creation it follows: both append to a fresh log unchanged and load as bound", async () => {
     const created = readEventFixture("PositionCreated", 1);
-    const fixture = readEventFixture("SessionBound", 3);
+    const fixture = readEventFixture("SessionBound", 4);
 
     // Written after its topology's apply, its position's creation, the
     // owner's binding, its code's issue and redemption it was the sixth;

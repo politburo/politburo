@@ -42,7 +42,7 @@ const MEMBERSHIP = { team: made(parseTeamPath("payments")), role: made(roleName(
 function bound(generation: number, charterVersion: number): SessionBound {
   return {
     type: "SessionBound",
-    v: 3,
+    v: 4,
     stream: { kind: "position", id: "position-1" },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(1_000 + generation)),

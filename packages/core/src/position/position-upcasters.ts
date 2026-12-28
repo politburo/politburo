@@ -1,5 +1,6 @@
 import type { EnrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent } from "../event/event.ts";
+import type { RoleInviteId } from "../role-invite-id/role-invite-id.ts";
 import type { PositionDrainAppliedPayload, SessionBoundPayload } from "./position.ts";
 
 // The released versions of the Position model's events that the code no
@@ -40,8 +41,35 @@ export function upcastSessionBoundV1(payload: SessionBoundV1Payload): SessionBou
  * by redeeming an enrolment code, the one way there was, so the code it
  * recorded is what bound it. A charter version it lacks stays absent.
  */
-export function upcastSessionBoundV2(payload: SessionBoundV2Payload): SessionBoundPayload {
+export function upcastSessionBoundV2(payload: SessionBoundV2Payload): SessionBoundV3Payload {
   const boundBy = { kind: "enrolment_code", id: payload.enrolmentCode } as const;
+  return payload.charterVersion === undefined
+    ? { generation: payload.generation, boundBy }
+    : { generation: payload.generation, boundBy, charterVersion: payload.charterVersion };
+}
+
+/** `SessionBound` as version 3 recorded it: bound by an enrolment code or a role invite, never a standing invite. */
+export type SessionBoundV3Payload = {
+  readonly generation: number;
+  readonly boundBy:
+    | { readonly kind: "enrolment_code"; readonly id: EnrolmentCodeId }
+    | { readonly kind: "role_invite"; readonly id: RoleInviteId };
+  /** Absent only from a version 1 binding read as version 3, which was given no charter. */
+  readonly charterVersion?: number;
+};
+
+export type SessionBoundV3 = NewEvent<"SessionBound", 3, SessionBoundV3Payload>;
+
+/**
+ * A version 3 binding as version 4. Version 4 only widens what bound a
+ * session with the standing invite, which version 3 could not name, so every
+ * field is copied as it stands, and a charter version it lacks stays absent.
+ */
+export function upcastSessionBoundV3(payload: SessionBoundV3Payload): SessionBoundPayload {
+  const boundBy =
+    payload.boundBy.kind === "enrolment_code"
+      ? ({ kind: "enrolment_code", id: payload.boundBy.id } as const)
+      : ({ kind: "role_invite", id: payload.boundBy.id } as const);
   return payload.charterVersion === undefined
     ? { generation: payload.generation, boundBy }
     : { generation: payload.generation, boundBy, charterVersion: payload.charterVersion };

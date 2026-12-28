@@ -1,0 +1,24 @@
+{
+  "type": "StandingInviteRevoked",
+  "v": 1,
+  "stream": {
+    "kind": "standing-invite",
+    "id": "standing-2"
+  },
+  "streamVersion": 3,
+  "sequence": 3,
+  "assertedBy": {
+    "kind": "person",
+    "id": "ada"
+  },
+  "occurredAt": 1797552000000,
+  "recordedAt": 1797552000000,
+  "commandId": "replace",
+  "payload": {
+    "revokedBy": {
+      "kind": "person",
+      "id": "ada"
+    },
+    "replacedBy": "standing-3"
+  }
+}

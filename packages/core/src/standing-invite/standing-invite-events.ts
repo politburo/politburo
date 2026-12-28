@@ -1,0 +1,184 @@
+import { z } from "zod";
+import type { NewEvent } from "../event/event.ts";
+import type { RecordedPerson } from "../identity/identity.ts";
+import type { EventBody } from "../model/model.ts";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
+import type { Result } from "../result/result.ts";
+import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
+import { storedRoleName, storedTeamPath, storedTopologyName } from "../topology-document/topology-document.ts";
+import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+
+// The events of a standing invite, in the stream kind `standing-invite` whose
+// id is the invite's id (#483, docs/design/standing-invites.md, "Events and
+// who asserts them"). They come before the model that decides them, so
+// nothing writes them yet: the model, `StandingInvite`, takes `events` from
+// `standingInviteEvents` and its fold from the union below.
+
+/**
+ * What an invite admits to: one position, or a role in a team up to a number
+ * of its positions, the first in the order of their keys when it was issued.
+ * Each variant carries only what exists in it: an invite to a role is never
+ * one to a role that may direct, which an owner may allow for one position
+ * alone, and an invite to one position has no list beside it to disagree with.
+ */
+export type StandingInviteCovers =
+  | {
+      readonly kind: "position";
+      readonly position: PositionId;
+      /** Whether the owner allowed a role that may direct, judged again at each join: `not_allowed` refuses a join once the role may direct. */
+      readonly direct: "allowed" | "not_allowed";
+    }
+  | {
+      readonly kind: "role";
+      readonly team: TeamPath;
+      readonly role: RoleName;
+      /** The positions recorded at issue, its seats, in the order of their keys: the ones a join may take. */
+      readonly positions: readonly PositionId[];
+    };
+
+export type StandingInviteIssuedPayload = {
+  readonly topology: TopologyName;
+  readonly covers: StandingInviteCovers;
+  /** The first instant at which the invite admits nobody new. */
+  readonly expiresAt: Instant;
+  readonly issuedBy: RecordedPerson;
+  /**
+   * The invite this one replaces, then the one that one replaced, and so on
+   * to the start of the chain: empty for an invite that replaces none. Kept
+   * whole so a join declares every stream of the chain before it loads
+   * anything.
+   */
+  readonly replaces: readonly StandingInviteId[];
+};
+
+/** Asserted by the person who issued the invite: issuing is their act, which the control plane records. */
+export type StandingInviteIssued = NewEvent<"StandingInviteIssued", 1, StandingInviteIssuedPayload>;
+
+/**
+ * The variables a harness gives its own id for a conversation in, harnesses'
+ * own first, so a value set by hand never hides one. A join reads the first
+ * that is set; a session's own seat is found only by an id from the same one.
+ */
+export const HARNESS_VARIABLES = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "POLITBURO_HARNESS_ID"] as const;
+export type HarnessVariable = (typeof HARNESS_VARIABLES)[number];
+
+/** The longest harness id kept, in characters. The ids known are UUIDs and shorter. */
+export const HARNESS_ID_MAX_LENGTH = 128;
+
+/** The harness id a join gave and the variable it came from. It is not a secret and proves nothing. */
+export type StandingJoinHarness = { readonly variable: HarnessVariable; readonly id: string };
+
+/** The session a join took a seat back from: its generation, and when it was last heard from. */
+export type StandingJoinReplaced = { readonly generation: number; readonly lastHeardAt: Instant };
+
+export type StandingInviteRedeemedPayload = {
+  /** The position the join took, which the policy that follows binds. */
+  readonly position: PositionId;
+  /** The generation of the session bound, the position's next. */
+  readonly generation: number;
+  /** Absent for a join that gave no harness id. */
+  readonly harness?: StandingJoinHarness;
+  /**
+   * Absent for a join that took a free seat. For one that took a seat back
+   * from a silent session, the presence the decision found, since it comes
+   * from `last_heard`, which replay never reads.
+   */
+  readonly replaced?: StandingJoinReplaced;
+};
+
+/** Asserted by the control plane: accepting the invite and choosing the position are its own decisions. Its time is the invite's last use. */
+export type StandingInviteRedeemed = NewEvent<"StandingInviteRedeemed", 1, StandingInviteRedeemedPayload>;
+
+export type StandingInviteRevokedPayload = {
+  readonly revokedBy: RecordedPerson;
+  /** The invite whose issue revoked this one. Absent for a revoke an owner asked for. */
+  readonly replacedBy?: StandingInviteId;
+};
+
+/**
+ * Asserted by the person who revoked the invite, or, for a replacement, the
+ * person who issued the new one. It stops new joins only: the sessions that
+ * joined by the invite stay.
+ */
+export type StandingInviteRevoked = NewEvent<"StandingInviteRevoked", 1, StandingInviteRevokedPayload>;
+
+export type StandingInviteEvent = StandingInviteIssued | StandingInviteRedeemed | StandingInviteRevoked;
+
+function storedThrough<T>(make: (input: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
+  return z.string().transform((input, context) => {
+    const made = make(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  });
+}
+
+const storedPositionId = storedThrough(positionId);
+const storedStandingInviteId = storedThrough(standingInviteId);
+const storedPerson: z.ZodType<RecordedPerson> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person"), id: z.string().min(1) }),
+]);
+
+// Visible ASCII, no space: a harness's id is a UUID or a token like one, and
+// it is shown to owners in their list of positions.
+const HARNESS_ID_SYNTAX = /^[!-~]+$/;
+
+const storedCovers = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("position"),
+    position: storedPositionId,
+    direct: z.enum(["allowed", "not_allowed"]),
+  }),
+  z.strictObject({
+    kind: z.literal("role"),
+    team: storedTeamPath,
+    role: storedRoleName,
+    positions: z
+      .array(storedPositionId)
+      .min(1)
+      .refine((positions) => new Set(positions).size === positions.length, "a position named twice"),
+  }),
+]);
+
+/** Every version of every standing invite event, as a load reads it. */
+export const standingInviteEvents: z.ZodType<EventBody<StandingInviteEvent>> = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("StandingInviteIssued"),
+    v: z.literal(1),
+    payload: z.strictObject({
+      topology: storedTopologyName,
+      covers: storedCovers,
+      expiresAt: storedInstant,
+      issuedBy: storedPerson,
+      replaces: z
+        .array(storedStandingInviteId)
+        .refine((replaces) => new Set(replaces).size === replaces.length, "an invite named twice in its chain"),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal("StandingInviteRedeemed"),
+    v: z.literal(1),
+    payload: z
+      .strictObject({
+        position: storedPositionId,
+        generation: z.int().min(1),
+        harness: z
+          .strictObject({
+            variable: z.enum(HARNESS_VARIABLES),
+            id: z.string().min(1).max(HARNESS_ID_MAX_LENGTH).regex(HARNESS_ID_SYNTAX),
+          })
+          .exactOptional(),
+        replaced: z.strictObject({ generation: z.int().min(1), lastHeardAt: storedInstant }).exactOptional(),
+      })
+      .refine(
+        (payload) => payload.replaced === undefined || payload.replaced.generation < payload.generation,
+        "a replaced session no older than the one bound",
+      ),
+  }),
+  z.strictObject({
+    type: z.literal("StandingInviteRevoked"),
+    v: z.literal(1),
+    payload: z.strictObject({ revokedBy: storedPerson, replacedBy: storedStandingInviteId.exactOptional() }),
+  }),
+]);

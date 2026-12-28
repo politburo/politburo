@@ -1,0 +1,37 @@
+{
+  "type": "StandingInviteIssued",
+  "v": 1,
+  "stream": {
+    "kind": "standing-invite",
+    "id": "standing-2"
+  },
+  "streamVersion": 1,
+  "sequence": 1,
+  "assertedBy": {
+    "kind": "person",
+    "id": "ada"
+  },
+  "occurredAt": 1797379200000,
+  "recordedAt": 1797379200000,
+  "commandId": "issue",
+  "payload": {
+    "topology": "build",
+    "covers": {
+      "kind": "role",
+      "team": "payments",
+      "role": "worker",
+      "positions": [
+        "position-1",
+        "position-2"
+      ]
+    },
+    "expiresAt": 1805155200000,
+    "issuedBy": {
+      "kind": "person",
+      "id": "ada"
+    },
+    "replaces": [
+      "standing-1"
+    ]
+  }
+}
