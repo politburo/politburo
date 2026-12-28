@@ -187,6 +187,12 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
 export const CLAIM_HOLDS_MS: number = 10 * 60 * 1000;
 
 /**
+ * Who made a workspace's first apply, which the mark after it carries (#470
+ * part 5): the deployment's owner, or the person whose claim it waited for.
+ */
+export type FirstApply = { readonly by: "owner" } | { readonly by: "person"; readonly person: string };
+
+/**
  * What a claim of a name gives (#470 part 5). `claimed` says the claim is
  * held under the id it was sent with, so the workspace's object releases it
  * if no topology is applied; `go_on` says the name is opened already, by the
@@ -292,19 +298,31 @@ export class DirectoryObject extends DurableObject {
    * Marks the workspace `name` opened, noting it first where it is not noted,
    * as {@link noteWorkspace} would: called once an apply there was answered
    * 200, or by a note made where a topology was applied already, so the
-   * mark says a topology is there. Safe to call again. The mark after an
-   * apply carries the applier as `maker` where a person applied (#470 part
-   * 5): a mark that finds no row writes it with them as its maker, since
-   * their apply waited for a claim that wrote one, which only a reset can
-   * have lost; a row there keeps its maker. A mark clears a release.
+   * mark says a topology is there. Safe to call again. A mark clears a
+   * release. The mark after a first apply carries who applied (#470 part
+   * 5): where the row is not opened yet, it becomes theirs, the person's
+   * whose claim it waited for, or no one's for the deployment's owner, so
+   * an owner's apply in a name a person's claim still held is never noted as
+   * that person's; a row opened keeps its maker, and so does every row the
+   * mark of a note finds.
    */
-  async noteOpened(name: string, maker?: string): Promise<void> {
+  async noteOpened(name: string, first?: FirstApply): Promise<void> {
     checkWorkspaceName(name);
-    if (maker !== undefined && maker.length === 0) throw new Error("A workspace's maker is not an empty id");
+    if (first === undefined) {
+      await this.#open((tx) =>
+        tx.exec(
+          "INSERT INTO workspaces (name, opened) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET opened = 1, released = 0",
+          [name],
+        ),
+      );
+      return;
+    }
+    const maker = first.by === "owner" ? null : first.person;
+    if (maker !== null && maker.length === 0) throw new Error("A workspace's maker is not an empty id");
     await this.#open((tx) =>
       tx.exec(
-        "INSERT INTO workspaces (name, maker, opened) VALUES (?, ?, 1) ON CONFLICT (name) DO UPDATE SET opened = 1, released = 0",
-        [name, maker ?? null],
+        "INSERT INTO workspaces (name, maker, opened) VALUES (?, ?, 1) ON CONFLICT (name) DO UPDATE SET maker = CASE WHEN opened = 0 THEN excluded.maker ELSE maker END, opened = 1, released = 0",
+        [name, maker],
       ),
     );
   }

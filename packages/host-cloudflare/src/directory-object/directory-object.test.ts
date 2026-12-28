@@ -561,7 +561,7 @@ describe("a person's claim of a workspace's name (#470 part 5)", () => {
 
     expect(await claim(stub, "cy", person.id, "first")).toEqual({ kind: "claimed" });
     expect(await claim(stub, "cy", person.id, "second")).toEqual({ kind: "claimed" });
-    await stub.noteOpened("cy", person.id);
+    await stub.noteOpened("cy", { by: "person", person: person.id });
     expect(await claim(stub, "cy", person.id, "third")).toEqual({ kind: "go_on" });
     expect(await stub.workspace("cy")).toEqual({ maker: person.id, opened: true });
   });
@@ -632,7 +632,7 @@ describe("a person's claim of a workspace's name (#470 part 5)", () => {
     await stub.releaseClaim({ name: "fay", claimId: "second" });
     expect(await claim(stub, "other", person.id)).toEqual({ kind: "claimed" });
 
-    await stub.noteOpened("other", person.id);
+    await stub.noteOpened("other", { by: "person", person: person.id });
     await stub.releaseClaim({ name: "other", claimId: "claim-other" });
     expect(await stub.workspace("other")).toEqual({ maker: person.id, opened: true });
     expect(await claim(stub, "third", person.id)).toEqual({ kind: "refused", code: "allowance_reached" });

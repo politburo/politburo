@@ -31,7 +31,7 @@ import {
   DirectoryUnavailable,
   routeOf,
 } from "../deployment-identity/deployment-identity.ts";
-import { DIRECTORY_NAME, type NotedTopology } from "../directory-object/directory-object.ts";
+import { DIRECTORY_NAME, type FirstApply, type NotedTopology } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { holdLimit } from "../hold-limit/hold-limit.ts";
 import {
@@ -161,7 +161,8 @@ export class WorkspaceObject extends DurableObject {
         signal: request.signal,
       });
       if (route === "apply_topology" && response.status === 200) {
-        await this.#markOpened(workspace, claim?.person);
+        await this.#markOpened(workspace, firstApplyOf(found, claim));
+        if (claim !== undefined) await this.#closeIfRemoved(workspace, claim);
       } else if (claim?.kind === "claimed") {
         await this.#releaseClaim(workspace, claim.claimId);
       }
@@ -426,6 +427,47 @@ export class WorkspaceObject extends DurableObject {
     }
   }
 
+  // Closes the workspace a person's first apply opened where the person was
+  // removed meanwhile (#470 part 5): a removal marks them removed before it
+  // asks any workspace, and one that asked this workspace while the apply
+  // was still deciding found no topology and moved nothing, so this check,
+  // made after the opened mark, sees the removal wherever that removal could
+  // not see the topology. It runs as a removal runs, under the claim's id,
+  // so a later removal changes nothing more. One the directory cannot answer
+  // now is logged, and the workspace stays as the apply left it.
+  async #closeIfRemoved(
+    workspace: WorkspaceId,
+    claim: { readonly person: string; readonly claimId: string },
+  ): Promise<void> {
+    const { DIRECTORY } = this.env;
+    if (DIRECTORY === undefined) return;
+    try {
+      const held = await askDirectory(
+        {
+          directory: () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
+          askingAgain: (first) => this.#askingAgain(first),
+        },
+        (directory) => directory.person(claim.person),
+      );
+      if (held !== undefined && !held.removed) return;
+      await this.remove({ run: claim.claimId, maker: "removed_person" });
+    } catch (error) {
+      if (!(error instanceof DirectoryUnavailable)) {
+        logFault(
+          "the workspace object's check, after a first apply answered 200, that its maker was not removed",
+          error,
+        );
+        return;
+      }
+      logNotice({
+        where: "the workspace object",
+        what: `the deployment's directory could not say whether the person who made workspace ${workspace} was removed during its first apply`,
+        error,
+        ending: "plain",
+      });
+    }
+  }
+
   // Whether the workspace was ever opened: its database holds a table. The
   // platform's own tables, named `_cf_`, do not count.
   async #opened(): Promise<boolean> {
@@ -440,7 +482,7 @@ export class WorkspaceObject extends DurableObject {
   // core's answer stands: the next apply answered 200 writes it, and so does
   // the next note of an apply, bind or unbind, since it says a topology is
   // applied here.
-  async #markOpened(workspace: WorkspaceId, maker: string | undefined): Promise<void> {
+  async #markOpened(workspace: WorkspaceId, first: FirstApply | undefined): Promise<void> {
     const { DIRECTORY } = this.env;
     if (DIRECTORY === undefined) return;
     try {
@@ -449,7 +491,7 @@ export class WorkspaceObject extends DurableObject {
           directory: () => DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)),
           askingAgain: (first) => this.#askingAgain(first),
         },
-        (directory) => directory.noteOpened(workspace, maker),
+        (directory) => directory.noteOpened(workspace, first),
       );
     } catch (error) {
       if (!(error instanceof DirectoryUnavailable)) {
@@ -578,4 +620,15 @@ function callContext(): CallContext {
   const now = instant(Date.now());
   if (!now.ok) throw new Error(`The platform's clock gave no instant: ${now.error.code}`);
   return { now: now.value, newId: () => crypto.randomUUID() };
+}
+
+// Who made a first apply, which its opened mark carries (#470 part 5): the
+// person whose claim it waited for, the deployment's owner where the
+// workspace held no topology, and nobody to name where it held one.
+function firstApplyOf(
+  found: NotedTopology | "claim",
+  claim: { readonly person: string } | undefined,
+): FirstApply | undefined {
+  if (claim !== undefined) return { by: "person", person: claim.person };
+  return found === "none" ? { by: "owner" } : undefined;
 }

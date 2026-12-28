@@ -6,6 +6,7 @@ import {
   CLAIM_HOLDS_MS,
   DIRECTORY_NAME,
   type DirectoryObject,
+  type FirstApply,
   type NotedTopology,
 } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
@@ -123,7 +124,7 @@ function setInDirectory(statement: string, params: readonly (string | number)[])
 type GivenDirectory = {
   readonly workspace?: (name: string) => Promise<unknown>;
   readonly noteWorkspace?: (name: string, topology: NotedTopology) => Promise<unknown>;
-  readonly noteOpened?: (name: string, maker?: string) => Promise<unknown>;
+  readonly noteOpened?: (name: string, first?: FirstApply) => Promise<unknown>;
   readonly claimWorkspace?: (given: Parameters<DirectoryObject["claimWorkspace"]>[0]) => Promise<unknown>;
   readonly releaseClaim?: (given: Parameters<DirectoryObject["releaseClaim"]>[0]) => Promise<unknown>;
 };
@@ -141,7 +142,7 @@ function giveDirectory(
     workspace: given.workspace ?? ((name: string) => directory().workspace(name)),
     noteWorkspace:
       given.noteWorkspace ?? ((name: string, topology: NotedTopology) => directory().noteWorkspace(name, topology)),
-    noteOpened: given.noteOpened ?? ((name: string, maker?: string) => directory().noteOpened(name, maker)),
+    noteOpened: given.noteOpened ?? ((name: string, first?: FirstApply) => directory().noteOpened(name, first)),
     claimWorkspace:
       given.claimWorkspace ??
       ((claim: Parameters<DirectoryObject["claimWorkspace"]>[0]) => directory().claimWorkspace(claim)),
@@ -418,6 +419,55 @@ describe("a person token through the Worker", () => {
     );
     expect(lapsed.status).toBe(200);
     expect(await directory().workspace(workspace)).toEqual({ maker: other.id, opened: true });
+  });
+
+  it("notes the owner's first apply as the owner's where a person's claim of the name came after the owner's standing was read (#470 part 5)", async () => {
+    const workspace = "people-owner-over-claim";
+    const holder = await directory().addPerson({ name: "Cleo", workspaces: 1 });
+    // The person's claim, written while the owner's apply was deciding: the
+    // owner's standing read the name before it, as no one's.
+    await setInDirectory(
+      "INSERT INTO workspaces (name, maker, opened, claim_id, claimed_at, released) VALUES (?, ?, 0, 'racing', ?, 0)",
+      [workspace, holder.id, Date.now()],
+    );
+    await giveDirectory(workspace, (id) => directory().person(id), { workspace: () => Promise.resolve(undefined) });
+
+    const applied = await answer(`/w/${workspace}/v1/apply_topology`, OWNER, {
+      commandId: "owner-over-claim",
+      topology: "build",
+      baseVersion: 0,
+      document: TEAM,
+    });
+
+    expect(applied.status).toBe(200);
+    expect(await directory().workspace(workspace)).toEqual({ opened: true });
+  });
+
+  it("closes a person's first workspace where they were removed while its apply decided (#470 part 5)", async () => {
+    const workspace = "people-removed-meanwhile";
+    const person = await directory().addPerson({ name: "Remy", workspaces: 1 });
+    const asRemy = `Person ${await tokenFor(person.id, 1)}`;
+    // The removal marks them removed after the core identified them, and
+    // asked this workspace before its topology was there, so moved nothing.
+    await giveDirectory(workspace, (id) => directory().person(id), {
+      noteOpened: async (name, first) => {
+        await setInDirectory("UPDATE people SET removed = 1 WHERE id = ?", [person.id]);
+        return directory().noteOpened(name, first);
+      },
+    });
+
+    const applied = await answer(`/w/${workspace}/v1/apply_topology`, asRemy, {
+      commandId: "remy-apply",
+      topology: "remy",
+      baseVersion: 0,
+      document: { ...TEAM, topology: "remy" },
+    });
+
+    expect(applied.status).toBe(200);
+    const closed = await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance: WorkspaceObject) =>
+      instance.storage.transaction((tx) => tx.query("SELECT payload FROM events WHERE type = 'WorkspaceClosed'", [])),
+    );
+    expect(closed).toEqual([{ payload: JSON.stringify({ closedBy: { kind: "control_plane" } }) }]);
   });
 
   it("answers a person's apply where nothing is applied 503 host_unavailable while the directory cannot answer, writing nothing (#470 part 5)", async () => {
