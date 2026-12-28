@@ -8,13 +8,13 @@ import { misnamedDecisionEntries, tableRowsOf } from "./decisions.ts";
  * The rows of `docs/decisions.md`, its header included, when each decision became a file of its own (#505). The
  * table is the record of the decisions before #505 and takes no new row, so the count only stays.
  */
-const TABLE_ROWS = 827;
+const TABLE_ROWS = 828;
 
 /**
  * How the table's newest row begins. A new row written over an old one keeps the count, and the likeliest place
  * for it is the top, where rows were added; an old row's link may still be mended.
  */
-const NEWEST_ROW = "| The standing invite's role cover (#487, PR #495) |";
+const NEWEST_ROW = "| Where to refuse standing invites in text (#488) |";
 
 const repository = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
