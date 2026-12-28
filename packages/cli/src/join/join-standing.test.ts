@@ -185,6 +185,9 @@ async function cli(
   return { exit, stdout, stderr };
 }
 
+/** What the refusal says of unsetting the variable read first. */
+const FIRST_UNSET =
+  "Unset it to send the first of CODEX_THREAD_ID and POLITBURO_HARNESS_ID that is set instead, or no id if neither is";
 describe("join --standing", () => {
   it("sends the invite unchanged in report-in's credential field, square brackets and all, and nowhere else", async () => {
     const { body, position } = await joinedAnswer();
@@ -434,6 +437,65 @@ describe("join --standing", () => {
       }
     },
   );
+
+  it.each([
+    { id: "a", length: 1 },
+    { id: "x".repeat(128), length: 128 },
+  ])("sends a harness id at the core's bounds, of $length characters (issue #521)", async ({ id }) => {
+    const ran = await cli(["join", "--standing"], {
+      POLITBURO_STANDING_INVITE: await realInvite(1),
+      CLAUDE_CODE_SESSION_ID: id,
+    });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(bodyOf(reportIns()[0]).harness).toEqual({ variable: "CLAUDE_CODE_SESSION_ID", id });
+  });
+
+  it.each([
+    { variable: "CLAUDE_CODE_SESSION_ID", id: "x".repeat(129), what: "129 characters", unset: FIRST_UNSET },
+    { variable: "CLAUDE_CODE_SESSION_ID", id: "an id", what: "a space", unset: FIRST_UNSET },
+    {
+      variable: "CLAUDE_CODE_SESSION_ID",
+      id: "caf\u00e9",
+      what: "a character outside printable ASCII",
+      unset: FIRST_UNSET,
+    },
+    {
+      variable: "CODEX_THREAD_ID",
+      id: "an id",
+      what: "a space, in the variable read second",
+      unset: "Unset it to send POLITBURO_HARNESS_ID instead, if it is set, or no id if it is not",
+    },
+    {
+      variable: "POLITBURO_HARNESS_ID",
+      id: "an id",
+      what: "a space, in the variable read last",
+      unset: "Unset it to join without one",
+    },
+  ])(
+    "refuses a harness id past the core's bounds, $what, naming its variable and calling nothing (issue #521)",
+    async ({ variable, id, unset }) => {
+      const ran = await cli(["join", "--standing"], { CLAUDE_CODE_SESSION_ID: "", [variable]: id });
+
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toBe(
+        `politburo: ${variable} holds no harness id a standing join can send: one is 1 to 128 printable ASCII characters, with no space. ${unset}; an id set by hand must be new in each conversation.\n`,
+      );
+      expect(server.seen).toEqual([]);
+    },
+  );
+
+  it("refuses a bad harness id without falling back to a later variable that holds a good one (issue #521)", async () => {
+    const ran = await cli(["join", "--standing"], {
+      POLITBURO_STANDING_INVITE: await realInvite(1),
+      CLAUDE_CODE_SESSION_ID: "an id",
+      POLITBURO_HARNESS_ID: "conversation-1",
+    });
+
+    expect(ran.exit).toBe(EXIT.usage);
+    expect(ran.stderr).toContain("CLAUDE_CODE_SESSION_ID holds no harness id a standing join can send");
+    expect(server.seen).toEqual([]);
+  });
 
   it("names every setting it lacks and calls nothing, taking any text at all but an empty one as the invite", async () => {
     const ran = await cli(["join", "--standing"], {

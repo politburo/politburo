@@ -584,7 +584,12 @@ export type {
   RevokeStandingInviteError,
   StandingInviteIssueError,
 } from "./standing-invite/standing-invite.ts";
-export type { StandingInviteCovers, StandingJoinHarness } from "./standing-invite/standing-invite-events.ts";
+export {
+  HARNESS_ID_MAX_LENGTH,
+  isHarnessId,
+  type StandingInviteCovers,
+  type StandingJoinHarness,
+} from "./standing-invite/standing-invite-events.ts";
 export {
   type IssuedStandingInvite,
   issueStandingInvite,
