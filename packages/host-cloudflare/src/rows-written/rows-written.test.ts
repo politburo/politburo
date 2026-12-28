@@ -426,7 +426,10 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
   // earlier session of the position left open makes one page read.
   const RUN = 60;
 
-  it("is the same before and after a long run of mail acked and not done, and a page or less per earlier session", async () => {
+  // Three calls for each of the run's 60 messages, through a real Durable Object: its own timeout.
+  it("is the same before and after a long run of mail acked and not done, and a page or less per earlier session", {
+    timeout: 60_000,
+  }, async () => {
     const workspace = "rows-unacked";
     const post = poster(workspace);
     const applied = appliedTopologyAnswer.parse(
