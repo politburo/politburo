@@ -19,10 +19,11 @@ const config: ViteUserConfig = defineConfig({
           // from source names none, which its own test gives.
           HOST_VERSION: "0.9.1-test.1",
           // Short enough that a test of a hold reaching the limit runs in
-          // seconds. Fake timers cannot stand in: a timer the test's clock
+          // seconds, and long enough for the release suite's session check,
+          // which needs a hold to outlast its wake by a margin (#514). Fake timers cannot stand in: a timer the test's clock
           // fires runs outside the object, which then cannot touch its
           // storage. The default and the bounds are tested without it.
-          RECEIVE_HOLD_LIMIT_MS: "3000",
+          RECEIVE_HOLD_LIMIT_MS: "5000",
         },
       },
     }),

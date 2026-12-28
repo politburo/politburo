@@ -484,6 +484,65 @@ describe("the release suite", () => {
     expect(removals.every((person) => person === made)).toBe(true);
   }, 60_000);
 
+  it("removes the person an add made when the add's answer and the next are lost, trying again a pause apart (#514)", async () => {
+    let adds = 0;
+    let made: unknown;
+    const removals: unknown[] = [];
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, request, answer) => {
+        if (operation === "remove_person") {
+          const body: unknown = await request.clone().json();
+          if (isRecord(body)) removals.push(body.person);
+        }
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        if (adds > 3) return answer;
+        // As a server restarting: the add and the clean-up's first two adds again are answered with a fault.
+        const body: unknown = await answer.json();
+        if (isRecord(body)) made = objectAt(body, "result").person;
+        return new Response(JSON.stringify({ error: { code: "fault" } }), { status: 503 });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
+    expect(adds).toBe(4);
+    expect(removals.length).toBeGreaterThan(0);
+    expect(removals.every((person) => person === made)).toBe(true);
+  }, 60_000);
+
+  it("removes the person an add's answer names when the rest of the answer does not parse (#514)", async () => {
+    let adds = 0;
+    let made: unknown;
+    const removals: unknown[] = [];
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, request, answer) => {
+        if (operation === "remove_person") {
+          const body: unknown = await request.clone().json();
+          if (isRecord(body)) removals.push(body.person);
+        }
+        if (operation !== "add_person") return answer;
+        adds += 1;
+        // The person is added, and the answer names them but lacks their token.
+        return rewritten(answer, (body) => {
+          const result = objectAt(body, "result");
+          made = result.person;
+          delete result.token;
+        });
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain('Failed at step 1, "The owner adds a person, allowed no workspace"');
+    expect(out).toMatch(/\| 2 \| The owner removes the person an unanswered add may have made \| pass \|/);
+    // The answer named the person, so no add is sent again to learn who it was.
+    expect(adds).toBe(1);
+    expect(typeof made).toBe("string");
+    expect(removals.length).toBeGreaterThan(0);
+    expect(removals.every((person) => person === made)).toBe(true);
+  }, 60_000);
+
   it("removes nobody when the add is refused, as a refusal made nobody (#514)", async () => {
     let adds = 0;
     let removals = 0;

@@ -15,17 +15,16 @@ export const NPM_BIN: string = join(import.meta.dirname, "..", "..", "node_modul
 
 /**
  * The variables a run behind a proxy reaches the registry with, as a person's
- * npx does, where they are set: npm takes its HTTPS proxy from `HTTP_PROXY`
- * where no `HTTPS_PROXY` is set, so a machine with only that one still reaches it.
+ * npx does, where they are set. npm sends a request to an `https:` registry
+ * through `HTTPS_PROXY` alone, never through `HTTP_PROXY`, so that one is not
+ * passed on: a machine with only it reaches the registry no more than its npx does.
  */
 function proxyEnvironment(): Readonly<Record<string, string>> {
   return Object.fromEntries(
-    ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"].flatMap(
-      (name) => {
-        const value = process.env[name];
-        return value === undefined ? [] : [[name, value]];
-      },
-    ),
+    ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"].flatMap((name) => {
+      const value = process.env[name];
+      return value === undefined ? [] : [[name, value]];
+    }),
   );
 }
 

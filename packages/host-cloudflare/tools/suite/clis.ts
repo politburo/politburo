@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { npmEnvironment } from "../npm-install/npm-install.ts";
+import { NPM_BIN, npmEnvironment } from "../npm-install/npm-install.ts";
 import type { CliRun, Clis } from "./suite-run.ts";
 
 const REGISTRY = "https://registry.npmjs.org/";
@@ -75,8 +75,15 @@ export function cliAt(main: string, home: string): CliRun {
   return (args, options) => runProgram({ command: process.execPath, args: [main, ...args], env, ...options });
 }
 
-/** The CLIs from npm, and a way to take away the folders their installs made; `npm` names the program, for a test. */
-export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
+/**
+ * The CLIs from npm, and a way to take away the folders their installs made.
+ * npm is the one the host pins, as the packed run's, so every machine runs the
+ * same npm and none a version manager's, which an empty home could leave
+ * without its settings; `npm` names another program, for a test.
+ */
+export function npmClis(npm?: string): Clis & { readonly dispose: () => void } {
+  const [command, ...before] = npm === undefined ? [process.execPath, path.join(NPM_BIN, "npm-cli.js")] : [npm];
+  if (command === undefined) throw new Error("npm is a program to run");
   const folders: string[] = [];
   /** A folder of the run's own with a `package.json`, so npm takes it as the project and reads no other's `.npmrc`. */
   const own = (): string => {
@@ -89,8 +96,8 @@ export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
     newest: async () => {
       const folder = own();
       const { code, out, stdout } = await runProgram({
-        command: npm,
-        args: ["view", "@politburo/cli", "version", ...NPM],
+        command,
+        args: [...before, "view", "@politburo/cli", "version", ...NPM],
         env: npmEnvironment(folder),
         cwd: folder,
       });
@@ -101,8 +108,8 @@ export function npmClis(npm = "npm"): Clis & { readonly dispose: () => void } {
     install: async (version) => {
       const folder = own();
       const { code, out } = await runProgram({
-        command: npm,
-        args: ["install", "--ignore-scripts", ...NPM, `@politburo/cli@${version}`],
+        command,
+        args: [...before, "install", "--ignore-scripts", ...NPM, `@politburo/cli@${version}`],
         env: npmEnvironment(folder),
         // In its own folder, or npm installs into whatever project the suite was run from.
         cwd: folder,

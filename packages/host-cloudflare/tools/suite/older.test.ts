@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
 import { cliAt } from "./clis.ts";
-import { type CliRun, type Clis, runSuite } from "./suite-run.ts";
+import { type CheckName, type CliRun, type Clis, runSuite } from "./suite-run.ts";
 
 // The older-sessions check against a Worker run on this machine, in Node,
 // since it runs CLIs as programs. The CLI from this checkout's source stands
@@ -23,10 +23,13 @@ type Worker = Awaited<ReturnType<typeof unstable_startWorker>>;
 
 let worker: Worker | undefined;
 let base = "";
+// A Worker whose hold limit is too short to tell a wake from a hold that ended (#514).
+let short: Worker | undefined;
+let shortBase = "";
 const homes: string[] = [];
 
-beforeAll(async () => {
-  worker = await unstable_startWorker({
+function started(holdLimitMs: number): Promise<Worker> {
+  return unstable_startWorker({
     config: path.join(PACKAGE, "wrangler.jsonc"),
     // No .env or .dev.vars a developer keeps beside the package is read.
     envFiles: [],
@@ -35,7 +38,7 @@ beforeAll(async () => {
       OWNER_TOKEN: { type: "secret_text", value: OWNER_TOKEN },
       OWNER_PERSON_ID: { type: "plain_text", value: "older-owner" },
       DEPLOYMENT_SECRET: { type: "secret_text", value: "older-test-deployment-secret-for-tests-only" },
-      RECEIVE_HOLD_LIMIT_MS: { type: "plain_text", value: "5000" },
+      RECEIVE_HOLD_LIMIT_MS: { type: "plain_text", value: String(holdLimitMs) },
     },
     dev: {
       server: { hostname: "127.0.0.1", port: 0 },
@@ -46,11 +49,16 @@ beforeAll(async () => {
       logLevel: "none",
     },
   });
+}
+
+beforeAll(async () => {
+  [worker, short] = await Promise.all([started(5_000), started(2_000)]);
   base = (await worker.url).origin;
+  shortBase = (await short.url).origin;
 }, 60_000);
 
 afterAll(async () => {
-  await worker?.dispose();
+  await Promise.all([worker?.dispose(), short?.dispose()]);
   for (const home of homes) rmSync(home, { recursive: true, force: true });
 });
 
@@ -67,15 +75,18 @@ function sourceClis(broken?: (version: string, args: readonly string[], run: Cli
   };
 }
 
-async function older(clis: Clis): Promise<{ readonly outcome: string; readonly out: string }> {
+async function older(
+  clis: Clis,
+  { at = base, checks = ["older"] }: { readonly at?: string; readonly checks?: readonly CheckName[] } = {},
+): Promise<{ readonly outcome: string; readonly out: string }> {
   const lines: string[] = [];
   const outcome = await runSuite({
     fetch,
-    baseUrl: `${base}/`,
+    baseUrl: `${at}/`,
     ownerToken: OWNER_TOKEN,
     print: (line) => lines.push(line),
     tellOwner: () => {},
-    checks: ["older"],
+    checks,
     clis,
   });
   return { outcome, out: lines.join("\n") };
@@ -171,6 +182,36 @@ describe("the release suite's older-sessions check", () => {
     expect(failedAt(out)).toContain("CLI 0.12.0's listener asks the server for mail");
     expect(failedAt(out)).toContain("the server had no ask for mail from the listener");
     expect(out).not.toContain("The lead sends to the session on CLI 0.12.0");
+  }, 60_000);
+
+  it("fails with the listener's own words, and at once, when a CLI's listener ends before it asks (#514)", async () => {
+    const at = performance.now();
+    const { outcome, out } = await older(
+      sourceClis((version, args) =>
+        version === "0.12.0" && args[0] === "listen"
+          ? async () => ({ code: 1, out: "politburo: this session's state cannot be read.\n" })
+          : undefined,
+      ),
+    );
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("CLI 0.12.0's listener asks the server for mail");
+    expect(failedAt(out)).toContain("and it ended, exit 1: politburo: this session's state cannot be read.");
+    // Long before the ten seconds the ask is waited for.
+    expect(performance.now() - at).toBeLessThan(10_000 + 30_000);
+  }, 60_000);
+
+  it("fails the older-sessions check where the deployment's hold limit is too short to judge the wake (#514)", async () => {
+    const { outcome, out } = await older(sourceClis(), { at: shortBase });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("The deployment's hold lasts past the time CLI 0.4.1's wake took");
+    expect(failedAt(out)).toContain("the deployment's hold limit is too short to judge the wake");
+  }, 60_000);
+
+  it("fails the session check where the deployment's hold limit is too short to judge the wake (#514)", async () => {
+    const { outcome, out } = await older(sourceClis(), { at: shortBase, checks: ["session"] });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("A hold with nothing to answer lasts past the time the wake took");
+    expect(failedAt(out)).toContain("the deployment's hold limit is too short to judge the wake");
   }, 60_000);
 
   it("prints a failed join's output with its code and invite redacted", async () => {
