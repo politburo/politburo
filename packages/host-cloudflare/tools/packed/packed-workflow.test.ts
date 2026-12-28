@@ -4,10 +4,10 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 
 // The check workflow's jobs that run the release suite against the packed
-// host (#500), read as GitHub parses them: they pack it as the publish
-// workflow does, record the tarball's digest, run on each Node line
-// `engines` admits, and publish nothing, hold no OIDC token and read no
-// secret.
+// host (#500) and its update check (#501), read as GitHub parses them: they
+// pack it as the publish workflow does, record the tarball's digest, run on
+// each Node line `engines` admits, and publish nothing, hold no OIDC token
+// and read no secret.
 
 const ROOT = join(import.meta.dirname, "..", "..", "..", "..");
 const read = (file: string): unknown => parse(readFileSync(join(ROOT, ".github", "workflows", file), "utf8"));
@@ -36,7 +36,7 @@ const uses = (workflow: unknown, job: string): readonly string[] =>
     return typeof used === "string" ? [used] : [];
   });
 
-const JOBS = ["pack-host", "packed-host-suite"] as const;
+const JOBS = ["pack-host", "packed-host-suite", "packed-host-update"] as const;
 
 /** The major Node lines a range of `engines` admits: each `^N` gives N, and a `>=N` gives N, the line it starts at. */
 function engineLines(range: string): readonly number[] {
@@ -99,6 +99,19 @@ describe("the packed host's jobs", () => {
     const ran = suite.indexOf('node packages/host-cloudflare/tools/packed/packed.ts "$RUNNER_TEMP"/package/*.tgz');
     expect(checked).toBeGreaterThanOrEqual(0);
     expect(ran).toBeGreaterThan(checked);
+  });
+
+  test("check the tarball's digest before the update run, which runs on the line CI uses", () => {
+    expect(at(CHECK, "jobs", "packed-host-update", "needs")).toBe("pack-host");
+    const update = runs(CHECK, "packed-host-update");
+    const checked = update.indexOf("sha256sum --check --strict SHA256SUMS");
+    const ran = update.indexOf('node packages/host-cloudflare/tools/update/update.ts "$RUNNER_TEMP"/package/*.tgz');
+    expect(checked).toBeGreaterThanOrEqual(0);
+    expect(ran).toBeGreaterThan(checked);
+    const setup = steps(CHECK, "packed-host-update").find((step) =>
+      String(at(step, "uses")).startsWith("actions/setup-node@"),
+    );
+    expect(at(setup, "with", "node-version-file")).toBe(".nvmrc");
   });
 
   test("see a tarball with a file left out refused for that file", () => {

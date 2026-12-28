@@ -2,12 +2,15 @@ import {
   addedPersonAnswer,
   allowanceAnswer,
   appliedTopologyAnswer,
+  CHARTER_HEADER,
+  CHARTER_READS,
   DRAIN_HEADER,
   DRAIN_READS,
   DRAIN_TOLD,
   fetchedAnswer,
   handedOverAnswer,
   issuedEnrolmentCodeAnswer,
+  listedPositionsAnswer,
   listedReturnsAnswer,
   listedSentAnswer,
   RETURNS_HEADER,
@@ -35,6 +38,7 @@ import {
   stopOf,
   withoutHost,
 } from "../answers/answers.ts";
+import { LONGEST_RESTART_MS } from "../local-server/restart.ts";
 import { runSmoke, type SmokeFetch } from "../smoke/smoke-run.ts";
 
 // The host's release suite (#496): checks of what a team relies on, made
@@ -65,6 +69,62 @@ const WAKE_BOUND_MS = 1_000;
  * by the hold's end, past {@link WAKE_BOUND_MS}.
  */
 const CLI_LISTEN_SETTLE_MS = 3_000;
+/** How many messages the update check leaves unread across the update. */
+const UPDATE_UNREAD = 3;
+/**
+ * How long a listener may take to make its first ask for mail, as the
+ * server records it, before the update check takes it as one that never
+ * started waiting (#515): an update under a listener not yet asking would
+ * pass without testing that a listener keeps waiting across it.
+ */
+const LISTEN_ASK_BOUND_MS = 10_000;
+/** How often the owner's list is read while the update check waits for its listener's ask. */
+const LISTEN_ASK_POLL_MS = 250;
+/**
+ * The longest the CLI's listener waits between asks after a failure, as
+ * `BACKOFF_MAX` in the CLI's `mail/listen.ts` has it: it asks again at one
+ * second, then two, four and so on up to this.
+ */
+const CLI_BACKOFF_MAX_MS = 60_000;
+/**
+ * How long a message sent after an update may wait before the listener that
+ * waited across it names it, beyond what its backoff explains. A server away
+ * for some seconds is asked again within about as many seconds of answering,
+ * and never later than {@link CLI_BACKOFF_MAX_MS}, so the bound grows with
+ * the update up to that and no further: a slow runner's update fails no
+ * release that has nothing wrong, and a listener slower than its backoff
+ * explains fails.
+ */
+const UPDATE_WAIT_BOUND_MS = 20_000;
+/** How long the update check's listener is allowed for the steps between its parts, past their own waits. */
+const UPDATE_STEPS_MS = 10_000;
+
+/** The longest a message sent after an update of `updateMs` may wait for the listener, as {@link namedWithinBound} judges. */
+export function updateWaitBoundMs(updateMs: number): number {
+  return UPDATE_WAIT_BOUND_MS + Math.min(updateMs, CLI_BACKOFF_MAX_MS);
+}
+
+/** Whether a message that waited `waitedMs` after an update of `updateMs` was named within the update check's bound. */
+export function namedWithinBound({
+  waitedMs,
+  updateMs,
+}: {
+  readonly waitedMs: number;
+  readonly updateMs: number;
+}): boolean {
+  return waitedMs <= updateWaitBoundMs(updateMs);
+}
+
+/**
+ * How long the update check's listener is given in all, from its start to
+ * the mail after the update, made of its parts (#515): its first ask, the
+ * longest update the run allows ({@link LONGEST_RESTART_MS}, the old
+ * server's end and the new one's start), the wait the bound allows the mail
+ * after an update that long, and the steps between. So a sound release whose
+ * update takes as long as the run allows is named before this ends it.
+ */
+export const UPDATE_LISTEN_MS: number =
+  LISTEN_ASK_BOUND_MS + LONGEST_RESTART_MS + updateWaitBoundMs(LONGEST_RESTART_MS) + UPDATE_STEPS_MS;
 /**
  * Where in the server's clock minute the limit's burst may start. The limit
  * counts the server's clock minute, not the last sixty seconds, so a burst
@@ -137,6 +197,25 @@ export type Clis = {
 
 export type CheckName = (typeof CHECKS)[number];
 
+/**
+ * The update check (#501), apart from {@link CHECKS} and run only when asked
+ * for by name: it needs a server the run can update in place, which only a
+ * run that serves its own server has, never one against a deployment.
+ */
+export const UPDATE_CHECK = "update";
+
+/** A check the suite can run: one of {@link CHECKS}, or the update check. */
+export type RunName = CheckName | typeof UPDATE_CHECK;
+
+const EVERY_CHECK: readonly RunName[] = [...CHECKS, UPDATE_CHECK];
+
+/**
+ * Ends the server the run serves and serves the new package in its place, on
+ * the same storage and at the same address, resolving once it answers; it
+ * throws, with a reason that names no credential, when it cannot.
+ */
+export type Update = () => Promise<void>;
+
 export type SuiteSettings = {
   readonly fetch: SmokeFetch;
   /** The Worker's origin: requests go to `<origin>/w/<workspace>/v1/<operation>`, and any path it has is ignored. */
@@ -160,10 +239,12 @@ export type SuiteSettings = {
    * so no test of the run hangs on the runner's speed.
    */
   readonly now?: () => number;
-  /** The checks to run; every one of {@link CHECKS} when absent. Tests run one at a time. */
-  readonly checks?: readonly CheckName[];
-  /** The CLIs the older-sessions check runs; without them that check fails at its first step. */
+  /** The checks to run; every one of {@link CHECKS} when absent, never the update check. Tests run one at a time. */
+  readonly checks?: readonly RunName[];
+  /** The CLIs the older-sessions and update checks run; without them those checks fail at their first step. */
   readonly clis?: Clis;
+  /** How the update check updates the server; without it that check fails at its first step. */
+  readonly update?: Update;
 };
 
 /** Whether every check passed. The record says which step of which check failed, and why. */
@@ -183,6 +264,7 @@ type Steps = {
   /** The base URL's origin, as an invite names the server. */
   readonly origin: string;
   readonly clis: Clis | undefined;
+  readonly update: Update | undefined;
 };
 
 type Sent = {
@@ -199,7 +281,7 @@ type Sent = {
 
 /** A check's record: its lines, and whether every step passed. */
 type Ran = {
-  readonly name: CheckName;
+  readonly name: RunName;
   readonly lines: readonly string[];
   readonly passed: boolean;
   readonly took: number;
@@ -208,7 +290,7 @@ type Ran = {
 /** Unwinds a check after a failed step's row and reason are printed. */
 class CheckStopped extends Error {}
 
-const TITLES: { readonly [Name in CheckName]: string } = {
+const TITLES: { readonly [Name in RunName]: string } = {
   smoke: "The smoke run, whole",
   session: "A session joins, listens, reads, acks and sends",
   drain: "A removed position drains and hands over",
@@ -216,6 +298,7 @@ const TITLES: { readonly [Name in CheckName]: string } = {
   close: "Closing a workspace and opening it",
   people: "A person's allowance, renewal and removal",
   older: "Sessions on older CLIs join, listen, read, ack and send",
+  update: "A server updated in place keeps its mail and its listeners",
 };
 
 /**
@@ -230,7 +313,12 @@ export async function runSuite(settings: SuiteSettings): Promise<SuiteOutcome> {
   const { print } = settings;
   const base = new URL(settings.baseUrl);
   const run = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
-  const chosen = CHECKS.filter((name) => settings.checks === undefined || settings.checks.includes(name));
+  const asked = settings.checks;
+  const chosen: readonly RunName[] = asked === undefined ? CHECKS : EVERY_CHECK.filter((name) => asked.includes(name));
+  // The update check ends the server the others would be using side by side, so it runs alone.
+  if (chosen.includes(UPDATE_CHECK) && chosen.length > 1) {
+    throw new Error("The update check runs alone: it ends the server the other checks are using.");
+  }
 
   print("## Release suite");
   print("");
@@ -279,7 +367,7 @@ async function runCheck({
   settings,
   tellOwner,
 }: {
-  readonly name: CheckName;
+  readonly name: RunName;
   readonly run: string;
   readonly base: URL;
   readonly settings: SuiteSettings;
@@ -366,6 +454,7 @@ async function runCheck({
     clock: settings.clock ?? ((): number => Date.now()),
     origin: base.origin,
     clis: settings.clis,
+    update: settings.update,
   };
 
   lines.push("| # | Step | Result | Took | Answers |");
@@ -596,7 +685,90 @@ async function heard(waiting: ReturnType<typeof listen>): Promise<{ readonly ans
   return outcome;
 }
 
-const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: string) => Promise<void> } = {
+/**
+ * Waits until the server records `position`'s first ask for mail, as the
+ * owner's list of positions shows it, and fails past
+ * {@link LISTEN_ASK_BOUND_MS}. Only a receive that holds for mail is an ask,
+ * so a listener that never reached the server, or stalled before its first
+ * call, is told from one waiting on it.
+ */
+async function askedForMail(t: Steps, as: string, position: string): Promise<void> {
+  const started = performance.now();
+  for (;;) {
+    const listed = resultOf(
+      await t.post(as, {
+        operation: "list_positions",
+        body: { topology: t.topology, after: 0 },
+        // Without it the list passes over each position's mail, as the released CLIs up to 0.5.0 read it.
+        headers: { [CHARTER_HEADER]: CHARTER_READS },
+      }),
+      listedPositionsAnswer,
+    );
+    if (listed.positions.find((each) => each.id === position)?.mail?.lastAskedAt !== undefined) return;
+    const waited = performance.now() - started;
+    check(
+      waited < LISTEN_ASK_BOUND_MS,
+      `the server had no ask for mail from the listener ${Math.round(waited)} ms after it started`,
+    );
+    await t.sleep(LISTEN_ASK_POLL_MS);
+  }
+}
+
+/** npm's newest CLI, as the run's {@link Clis} name it, in a step of its own. */
+async function newestCli(t: Steps): Promise<string> {
+  return t.step("npm names the newest CLI", async () => {
+    if (t.clis === undefined) throw new StepFailed("this run was given no way to install a CLI");
+    const version = await t.clis.newest().catch((error: unknown) => {
+      throw new StepFailed(error instanceof Error ? error.message : String(error));
+    });
+    check(/^\d+\.\d+\.\d+$/.test(version), "npm named no version of the CLI");
+    return version;
+  });
+}
+
+async function installCli(t: Steps, version: string): Promise<CliRun> {
+  return t.step(`CLI ${version} is installed`, () => {
+    if (t.clis === undefined) throw new StepFailed("this run was given no way to install a CLI");
+    return t.clis.install(version);
+  });
+}
+
+/** The owner issues a code for the position, and a session on the CLI `run` joins with an invite holding it, as a person pastes one. */
+async function joinOnCli(
+  t: Steps,
+  as: string,
+  {
+    positions,
+    key,
+    name,
+    run,
+  }: {
+    readonly positions: ReadonlyMap<string, string>;
+    readonly key: string;
+    readonly name: string;
+    readonly run: CliRun;
+  },
+): Promise<{ readonly position: string; readonly code: string }> {
+  const issued = await t.step(`The owner issues an enrolment code for the ${name}`, async () => {
+    const id = positionOf(positions, key);
+    const answer = resultOf(
+      await t.post(as, {
+        operation: "issue_enrolment_code",
+        body: { commandId: t.id(`issue-${key}`), topology: t.topology, position: id },
+      }),
+      issuedEnrolmentCodeAnswer,
+    );
+    return { position: id, code: answer.code };
+  });
+  await t.step(`A ${name} joins with an invite`, async () => {
+    const named = JSON.stringify({ server: t.origin, workspace: t.workspace, topology: t.topology });
+    const { code: exit, out } = await run(["join", "-"], { input: `pb1.${base64url(named)}.${issued.code}` });
+    check(exit === 0, `expected join to exit 0, got ${exit}: ${redacted(out, [issued.code])}`);
+  });
+  return issued;
+}
+
+const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: string) => Promise<void> } = {
   session: async (t, as) => {
     const positions = await applyTeam(t, as, ["worker"]);
     const lead = await join(t, as, { positions, name: "lead", key: "lead" });
@@ -1055,25 +1227,10 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
     }
   },
   older: async (t, as) => {
-    const clis = t.clis;
-    const newest = await t.step("npm names the newest CLI", async () => {
-      if (clis === undefined) throw new StepFailed("this run was given no way to install a CLI");
-      const version = await clis.newest().catch((error: unknown) => {
-        throw new StepFailed(error instanceof Error ? error.message : String(error));
-      });
-      check(/^\d+\.\d+\.\d+$/.test(version), "npm named no version of the CLI");
-      return version;
-    });
+    const newest = await newestCli(t);
     const versions = [...OLDER_CLIS, { version: newest, done: "--done" }];
     const runs: CliRun[] = [];
-    for (const { version } of versions) {
-      runs.push(
-        await t.step(`CLI ${version} is installed`, () => {
-          if (clis === undefined) throw new StepFailed("this run was given no way to install a CLI");
-          return clis.install(version);
-        }),
-      );
-    }
+    for (const { version } of versions) runs.push(await installCli(t, version));
     const keys = versions.map((_, index) => `cli-${index + 1}`);
     const positions = await applyTeam(t, as, keys);
     const lead = await join(t, as, { positions, name: "lead", key: "lead" });
@@ -1082,20 +1239,7 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
       const key = keys[index] ?? "";
       const run = runs[index];
       if (run === undefined) throw new Error("Each version has its install");
-      const { position, code } = await t.step(
-        `The owner issues an enrolment code for the session on CLI ${version}`,
-        async () => {
-          const id = positionOf(positions, key);
-          const issued = resultOf(
-            await t.post(as, {
-              operation: "issue_enrolment_code",
-              body: { commandId: t.id(`issue-${key}`), topology: t.topology, position: id },
-            }),
-            issuedEnrolmentCodeAnswer,
-          );
-          return { position: id, code: issued.code };
-        },
-      );
+      const { position, code } = await joinOnCli(t, as, { positions, key, name: `session on CLI ${version}`, run });
       const cli = async (
         what: string,
         args: readonly string[],
@@ -1105,10 +1249,6 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         check(exit === 0, `expected ${what} to exit 0, got ${exit}: ${redacted(out, [code])}`);
         return out;
       };
-      await t.step(`A session on CLI ${version} joins with an invite`, async () => {
-        const named = JSON.stringify({ server: t.origin, workspace: t.workspace, topology: t.topology });
-        await cli("join", ["join", "-"], { input: `pb1.${base64url(named)}.${code}` });
-      });
       const listening = new AbortController();
       const waiting = run(["listen", "--once"], {
         signal: AbortSignal.any([listening.signal, AbortSignal.timeout(LISTEN_WAIT_MS)]),
@@ -1185,6 +1325,125 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         listening.abort();
         await waiting;
       }
+    }
+  },
+  update: async (t, as) => {
+    const update = t.update;
+    await t.step("The run serves a server it can update", async () => {
+      if (update === undefined) throw new StepFailed("this run was given no way to update its server");
+    });
+    const version = await newestCli(t);
+    const run = await installCli(t, version);
+    const positions = await applyTeam(t, as, ["unread", "listener"]);
+    const lead = await join(t, as, { positions, name: "lead", key: "lead" });
+    const unread = await join(t, as, { positions, name: "worker whose mail stays unread", key: "unread" });
+    const { position: listener, code } = await joinOnCli(t, as, {
+      positions,
+      key: "listener",
+      name: `listener's session on CLI ${version}`,
+      run,
+    });
+    const kept = await t.step(`The lead sends ${UPDATE_UNREAD} messages to the worker, left unread`, async () => {
+      const each: { readonly delivery: string; readonly body: string }[] = [];
+      for (let count = 1; count <= UPDATE_UNREAD; count += 1) {
+        const body = `Release suite ${t.topology}: unread ${count} of ${UPDATE_UNREAD}.`;
+        each.push({
+          delivery: await sent(t, lead, { to: unread.position, kind: "direct", body, key: `unread-${count}` }),
+          body,
+        });
+      }
+      return each;
+    });
+
+    const listening = new AbortController();
+    const waiting = run(["listen", "--once"], {
+      signal: AbortSignal.any([listening.signal, AbortSignal.timeout(UPDATE_LISTEN_MS)]),
+    }).then(
+      (ran) => ({ ...ran, at: performance.now() }),
+      (error: unknown) => ({ code: -1, out: reasonOf(error), at: performance.now() }),
+    );
+    // Whether the listener has ended, without waiting for it: the timer runs after any end already settled.
+    const ended = (): Promise<boolean> =>
+      Promise.race([waiting.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0))]);
+    const endedSaying = async (): Promise<string> => {
+      const { code: exit, out } = await waiting;
+      return `exit ${exit}: ${redacted(out, [code])}`;
+    };
+    try {
+      await t.step(`CLI ${version}'s listener asks the server for mail before the update`, async () => {
+        await askedForMail(t, as, listener);
+        if (await ended()) throw new StepFailed(`the listener ended before the update, ${await endedSaying()}`);
+      });
+      const tookMs = await t.step("The server is updated by the new package, its storage kept", async () => {
+        const at = performance.now();
+        await update?.().catch((error: unknown) => {
+          throw new StepFailed(`the update failed: ${reasonOf(error)}`);
+        });
+        return performance.now() - at;
+      });
+      await t.step(`CLI ${version}'s listener did not end over the update`, async () => {
+        if (await ended()) throw new StepFailed(`the listener ended over the update, ${await endedSaying()}`);
+      });
+      const body = `Release suite ${t.topology}: to the listener, after the update.`;
+      const { delivery, sentAt } = await t.step("The lead sends to the listener after the update", async () => ({
+        delivery: await sent(t, lead, { to: listener, kind: "direct", body, key: "after-update" }),
+        sentAt: performance.now(),
+      }));
+      await t.step(
+        `The listener comes back after the update and names the delivery within ${UPDATE_WAIT_BOUND_MS / 1_000} s of the send, past its backoff`,
+        async () => {
+          const { code: exit, out, at } = await waiting;
+          check(exit === 0, `expected listen --once to exit 0, got ${exit}: ${redacted(out, [code])}`);
+          check(out.split(/\s+/).includes(delivery), "the listener's line does not name the delivery sent");
+          check(
+            namedWithinBound({ waitedMs: at - sentAt, updateMs: tookMs }),
+            `the message waited ${Math.round(at - sentAt)} ms for the listener, more than the ${updateWaitBoundMs(tookMs)} ms allowed after an update of ${Math.round(tookMs)} ms`,
+          );
+        },
+      );
+      await t.step("The worker's unread mail is all there after the update, each body as sent", async () => {
+        const got = resultOf(
+          await t.post(unread.listens, { operation: "receive", body: { topology: t.topology, after: unread.next } }),
+          receivedAnswer,
+        );
+        const found = got.notices.map((notice) => notice.delivery);
+        const lost = kept.filter((each) => !found.includes(each.delivery)).length;
+        check(
+          lost === 0 && found.length === kept.length,
+          `expected the ${kept.length} deliveries sent before the update, got ${found.length}, ${lost} of them lost`,
+        );
+        for (const [index, each] of kept.entries()) {
+          const fetched = await t.post(unread.calls, {
+            operation: "fetch",
+            body: { topology: t.topology, delivery: each.delivery },
+          });
+          check(
+            fetched.status === 200 && resultOf(fetched, fetchedAnswer).body === each.body,
+            `message ${index + 1} of ${kept.length} is not the one sent: ${describe(fetched)}`,
+          );
+        }
+      });
+      await t.step("The worker acks each message's receipt after the update", async () => {
+        for (const each of kept) await ackReceipt(t, unread, each.delivery);
+      });
+      await t.step(`CLI ${version}'s session sends to the lead after the update`, async () => {
+        const { code: exit, out } = await run(
+          [
+            "send",
+            "--to",
+            lead.position,
+            "--kind",
+            "inform",
+            "--body",
+            `Release suite ${t.topology}: after the update.`,
+          ],
+          {},
+        );
+        check(exit === 0, `expected send to exit 0, got ${exit}: ${redacted(out, [code])}`);
+      });
+    } finally {
+      listening.abort();
+      await waiting;
     }
   },
 };
