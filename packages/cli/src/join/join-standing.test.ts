@@ -13,8 +13,8 @@ import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
-import { standingFile } from "../state/kept-standing.ts";
 import { STANDING_SENTENCES } from "../standing/standing.ts";
+import { standingFile } from "../state/kept-standing.ts";
 
 // `politburo join --standing` run in-process against the core over real HTTP
 // on the loopback (#491). The routes that take a standing invite are #490's,
@@ -214,18 +214,17 @@ describe("join --standing", () => {
     expect(second?.commandId).not.toBe(first?.commandId);
   });
 
-  it.each([
-    "standing_invite_outdated",
-    "standing_invite_direct_not_allowed",
-    "standing_invite_issuer_gone",
-  ])("says %s in plain words", async (code) => {
-    interceptions.push(refusing(code));
+  it.each(["standing_invite_outdated", "standing_invite_direct_not_allowed", "standing_invite_issuer_gone"])(
+    "says %s in plain words",
+    async (code) => {
+      interceptions.push(refusing(code));
 
-    const ran = await cli(["join", "--standing"]);
+      const ran = await cli(["join", "--standing"]);
 
-    expect(ran.exit).toBe(EXIT.refused);
-    expect(ran.stderr).toContain(STANDING_SENTENCES[code]);
-  });
+      expect(ran.exit).toBe(EXIT.refused);
+      expect(ran.stderr).toContain(STANDING_SENTENCES[code]);
+    },
+  );
 
   it("keeps nothing in the home for a join that gives no harness id", async () => {
     const { body } = await joinedAnswer();
