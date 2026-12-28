@@ -23,7 +23,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 
 // The owner's list of standing invites: every invite a topology was issued,
 // in the order they were issued, each with what its issue recorded, when it
-// last bound a session, how many sessions it bound and when it was revoked.
+// last bound a session, how many sessions it bound, when its owner revoked it
+// and when a later invite replaced it.
 // A query model over standing invite streams alone; whether a `direct` grant
 // refuses an invite's joins is judged at read time, against the topology as
 // it stands then and, for an invite of one position, the position list's
@@ -47,14 +48,19 @@ export type StandingInviteListEntry = {
   readonly joins: number;
   /** When it last bound a session; absent while it has bound none. */
   readonly lastJoinedAt?: Instant;
-  /** When it was revoked; absent while it is not. */
+  /**
+   * When an owner revoked it; absent while none has. A replacement is not an
+   * owner's revoke, and may follow one.
+   */
   readonly revokedAt?: Instant;
+  /** When the issue of a later invite replaced it, and which; absent while none has. */
+  readonly replaced?: { readonly at: Instant; readonly by: StandingInviteId };
   /**
    * Present when the role it covers holds a `direct` grant in the topology as
    * it stands and the invite was not issued with the owner's word that it
    * may cover one, so a join the invite would otherwise admit is refused. It
-   * stands beside `revokedAt` and an expiry that has passed, which a join is
-   * refused for first.
+   * stands beside `revokedAt`, `replaced` and an expiry that has passed,
+   * which a join is refused for first.
    */
   readonly refused?: "direct_not_allowed";
 };
@@ -76,11 +82,13 @@ export type StandingInviteListPage = {
 /**
  * Keeps the `standing_invites` table: one row per invite issued, keyed by
  * the log sequence number of its issue. A join adds one to its count and
- * sets its last join; a revoke sets when.
+ * sets its last join; an owner's revoke sets when, and a replacement when
+ * and by which invite. Version 2 tells the two apart (#493): version 1 kept
+ * a replacement's time as `revoked_at`, so the table is rebuilt from the log.
  */
 export const standingInviteListProjector: Projector<EventBody<StandingInviteEvent>> = {
   name: "standing_invites",
-  version: 1,
+  version: 2,
   source: StandingInvite,
   tables: ["standing_invites"],
   async project(tx, event) {
@@ -98,6 +106,8 @@ export const standingInviteListProjector: Projector<EventBody<StandingInviteEven
           last_joined_at: null,
           joins: 0,
           revoked_at: null,
+          replaced_at: null,
+          replaced_by: null,
         } satisfies Readonly<Record<Column, string | number | null>>;
         // Through the reader's parser first, so no row is written that could not be read.
         parseRow(row);
@@ -116,10 +126,16 @@ export const standingInviteListProjector: Projector<EventBody<StandingInviteEven
         return;
       case "StandingInviteRevoked":
         storedInstant.parse(event.recordedAt);
-        // A replacement that follows an owner's revoke leaves the owner's time as it was;
-        // the list tells replaced from revoked in #493's second change.
-        await tx.exec("UPDATE standing_invites SET revoked_at = ? WHERE invite = ? AND revoked_at IS NULL", [
+        if (event.payload.replacedBy === undefined) {
+          await tx.exec("UPDATE standing_invites SET revoked_at = ? WHERE invite = ?", [
+            event.recordedAt,
+            event.stream.id,
+          ]);
+          return;
+        }
+        await tx.exec("UPDATE standing_invites SET replaced_at = ?, replaced_by = ? WHERE invite = ?", [
           event.recordedAt,
+          event.payload.replacedBy,
           event.stream.id,
         ]);
         return;
@@ -200,6 +216,8 @@ const COLUMNS = [
   "last_joined_at",
   "joins",
   "revoked_at",
+  "replaced_at",
+  "replaced_by",
 ] as const;
 
 type Column = (typeof COLUMNS)[number];
@@ -232,6 +250,14 @@ const standingInviteRow = z.strictObject({
   last_joined_at: z.union([z.null(), storedInstant]),
   joins: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
   revoked_at: z.union([z.null(), storedInstant]),
+  replaced_at: z.union([z.null(), storedInstant]),
+  replaced_by: z.union([z.null(), z.string()]).transform((input, context) => {
+    if (input === null) return null;
+    const made = standingInviteId(input);
+    if (made.ok) return made.value;
+    context.issues.push({ code: "custom", input, message: made.error.code });
+    return z.NEVER;
+  }),
 });
 
 function parseRow(row: StorageRow): StandingInviteListEntry {
@@ -249,7 +275,15 @@ function parseRow(row: StorageRow): StandingInviteListEntry {
     joins: columns.joins,
     ...(columns.last_joined_at === null ? {} : { lastJoinedAt: columns.last_joined_at }),
     ...(columns.revoked_at === null ? {} : { revokedAt: columns.revoked_at }),
+    ...replacedOf(columns.replaced_at, columns.replaced_by),
   };
+}
+
+// A replacement's two columns are written together, so one without the other is a bug.
+function replacedOf(at: Instant | null, by: StandingInviteId | null): Pick<StandingInviteListEntry, "replaced"> {
+  if (at === null && by === null) return {};
+  if (at === null || by === null) throw new Error("A standing invite list row has half a replacement");
+  return { replaced: { at, by } };
 }
 
 /** Why an owner's list is refused. */

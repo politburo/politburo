@@ -146,6 +146,37 @@ describe("issuing a standing invite that replaces another", () => {
     ]);
     const joined = await world.join({ commandId: command("join"), invite: first.id }, at(4_000));
     expect(joined).toEqual({ ok: false, error: { code: "standing_invite_revoked" } });
+    // The owner's list tells each replaced invite by its replacement, and none of them as revoked by an owner.
+    const listed = (await world.invites(BUILD)).entries;
+    expect(listed.map(({ invite, revokedAt, replaced }) => ({ invite, revokedAt, replaced }))).toEqual([
+      { invite: first.id, revokedAt: undefined, replaced: { at: 2_000, by: second.id } },
+      { invite: second.id, revokedAt: undefined, replaced: { at: 3_000, by: third.id } },
+      { invite: third.id, revokedAt: undefined, replaced: undefined },
+    ]);
+    expect(listed[0]).not.toHaveProperty("revokedAt");
+    expect(listed[2]).not.toHaveProperty("replaced");
+  });
+
+  // The list's version 1 kept a replacement's time as `revoked_at`, so a workspace
+  // opened after #493's second change rebuilds the table from the log.
+  it("moves a replacement the list kept as a revoke to its replaced time once the workspace is opened again", async () => {
+    const first = await issued();
+    const second = await replacing(first.id, "second", 2_000);
+    // As a workspace from before step 26 opens: the table without the step's columns, the step
+    // not recorded, the list at version 1 and the replacement's time where version 1 kept it.
+    await world.within((host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE standing_invites DROP COLUMN replaced_at", []);
+        await tx.exec("ALTER TABLE standing_invites DROP COLUMN replaced_by", []);
+        await tx.exec("UPDATE standing_invites SET revoked_at = 2000 WHERE invite = ?", [first.id]);
+        await tx.exec("DELETE FROM schema_migrations WHERE step >= 26", []);
+        await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'standing_invites'", []);
+      }),
+    );
+
+    const [entry] = (await world.invites(BUILD)).entries;
+    expect(entry).toMatchObject({ invite: first.id, replaced: { at: 2_000, by: second.id } });
+    expect(entry).not.toHaveProperty("revokedAt");
   });
 
   it("returns the same invite to a retry, and stores neither its issue nor its revoke again", async () => {
@@ -293,9 +324,9 @@ describe("issuing a standing invite that replaces another", () => {
     expect((await world.load(first.id)).model.state).toMatchObject({
       revoked: { kind: "replaced", at: 4_000, replacedBy: second.id, revoked: { by: "ada", at: 3_000 } },
     });
-    // The owner's list keeps the owner's own revoke time; the replaced time is #493's second change.
+    // The owner's list keeps the owner's own revoke time beside the replacement's.
     const listed = (await world.invites(BUILD)).entries.find((each) => each.invite === first.id);
-    expect(listed?.revokedAt).toBe(3_000);
+    expect(listed).toMatchObject({ revokedAt: 3_000, replaced: { at: 4_000, by: second.id } });
 
     // The session's machine was wiped: it holds no kept session, and its harness id is all it brings.
     const later = 2_000 + PRESENCE_WINDOW + 2 * MINUTE;

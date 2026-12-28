@@ -524,4 +524,17 @@ END`,
       "CREATE INDEX standing_invites_by_topology ON standing_invites (topology, sequence)",
     ],
   },
+  {
+    step: 26,
+    name: "standing_invites_replaced",
+    statements: [
+      // When a standing invite was replaced and by which invite, NULL while
+      // it is not, beside `revoked_at`, which since this step is an owner's
+      // revoke alone. The list's version 2 rebuilds the table from the log on
+      // the open that runs this step, so a replacement recorded before it
+      // moves from `revoked_at` to these (#493).
+      "ALTER TABLE standing_invites ADD COLUMN replaced_at INTEGER",
+      "ALTER TABLE standing_invites ADD COLUMN replaced_by TEXT",
+    ],
+  },
 ];
