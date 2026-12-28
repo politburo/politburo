@@ -375,7 +375,7 @@ describe("the seat a join takes", () => {
     });
   });
 
-  it("counts a binding as heard from when it was made until its first contact, and a contact of an older generation not at all", () => {
+  it("counts a binding as heard from when it was made until its first contact, and a contact of an older generation not at all, recording no contact for it", () => {
     const model = invite(covering(), joined("position-3", 2, NOW - 1_000), joined("position-4", 1, 1_000));
     const result = joining(model, {
       // Bound a second ago, last heard long ago by its earlier session: present.
@@ -394,7 +394,8 @@ describe("the seat a join takes", () => {
     expect(took(result)).toEqual({
       position: "position-4",
       generation: 2,
-      replaced: { generation: 1, lastHeardAt: 1_000 },
+      // Never heard from, so the join records no contact for it.
+      replaced: { generation: 1 },
     });
   });
 

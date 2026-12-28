@@ -482,7 +482,15 @@ export class StandingInvite {
       ...(command.harness === undefined
         ? {}
         : { harness: { variable: command.harness.variable, id: command.harness.id } }),
-      ...(taken.kind === "free" ? {} : { replaced: { generation: taken.generation, lastHeardAt: taken.lastHeardAt } }),
+      ...(taken.kind === "free"
+        ? {}
+        : {
+            replaced: {
+              generation: taken.generation,
+              // Only a contact is recorded: a session never heard from has none.
+              ...(taken.heardAt === undefined ? {} : { lastHeardAt: taken.heardAt }),
+            },
+          }),
     };
     readBack({ type: "StandingInviteRedeemed", v: 1, payload }, "JoinStandingInvite");
     return ok([
@@ -551,13 +559,15 @@ export class StandingInvite {
         }
         const join = this.#joinOf(id, session);
         if (join === undefined) return { kind: "held", id, position, chain: false };
-        const lastHeardAt = heard !== undefined && heard.generation === session.generation ? heard.at : session.boundAt;
+        const heardAt = heard !== undefined && heard.generation === session.generation ? heard.at : undefined;
+        const lastHeardAt = heardAt ?? session.boundAt;
         return {
           kind: "ours",
           id,
           position,
           generation: session.generation,
           lastHeardAt,
+          ...(heardAt === undefined ? {} : { heardAt }),
           present: now < presenceEnds(lastHeardAt),
           ...(join.harness === undefined ? {} : { harness: join.harness }),
         };
@@ -662,7 +672,10 @@ type Ours = {
   readonly id: PositionId;
   readonly position: Position;
   readonly generation: number;
+  /** When it was last heard from, its binding's instant until its first contact: what the rules compare. */
   readonly lastHeardAt: Instant;
+  /** Its last contact, absent for a session never heard from: what a join that takes it records. */
+  readonly heardAt?: Instant;
   readonly present: boolean;
   readonly harness?: StandingJoinHarness;
 };
