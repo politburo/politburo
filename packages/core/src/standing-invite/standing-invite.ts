@@ -18,6 +18,7 @@ import { type StandingInviteId, standingInviteId } from "../standing-invite-id/s
 import { STANDING_INVITE_MARK } from "../standing-invite-text/standing-invite-text.ts";
 import { addDuration, type Duration, duration, type Instant, instant, storedInstant } from "../time/time.ts";
 import type { Topology } from "../topology/topology.ts";
+import { storedPositionKey } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
@@ -38,9 +39,10 @@ import {
 // stream with what it found, so replay never reads presence again, and the
 // position binds the session through a policy in the same command.
 //
-// Until the chain of replacements is built (#493), an invite's chain is
-// itself: issuing refuses a replacement, and the sessions a join counts as
-// its own are those this invite's joins bound.
+// An invite may replace another (#493): its chain is the invite it replaced,
+// then the one that one replaced, and so on, recorded at its issue. The
+// sessions a join counts as its own are those any invite of the chain bound,
+// so a session that joined by the first takes its seat back with the newest.
 
 /** How long an invite lasts when its owner gives no lifetime. */
 export const STANDING_INVITE_LIFETIME_DEFAULT: Duration = days(90);
@@ -97,7 +99,12 @@ export type StandingInviteState =
   | ({ readonly status: "issued" } & StandingInviteIssuedPayload & {
         readonly id: StandingInviteId;
         readonly lastJoins: Readonly<Partial<Record<PositionId, StandingJoin>>>;
-        readonly revoked?: { readonly by: string; readonly at: Instant };
+        readonly revoked?: {
+          readonly by: string;
+          readonly at: Instant;
+          /** The invite whose issue revoked this one, when a replacement did. */
+          readonly replacedBy?: StandingInviteId;
+        };
       });
 
 /** What an owner asks an invite to cover: one position by its key, or a role in a team for some seats. */
@@ -121,7 +128,7 @@ export type StandingInviteAsked =
 /**
  * Issue a standing invite in `topology`, covering what `covers` asks, lasting
  * `lifetime` from the call's time (90 days when absent). `replaces` names the
- * invite it replaces, which is refused until the chain is built (#493).
+ * invite it replaces, whose issue revokes that one.
  */
 export type IssueStandingInvite = Command & {
   readonly topology: TopologyName;
@@ -131,14 +138,50 @@ export type IssueStandingInvite = Command & {
   readonly issuedBy: Issuer;
 };
 
-/** The command as handled: with the id of the invite to issue, which names its stream before anything is loaded. */
-export type IssueStandingInviteAs = IssueStandingInvite & { readonly invite: StandingInviteId };
+/**
+ * The command as handled: with the id of the invite to issue, which names its
+ * stream before anything is loaded, and, for a replacement, what the issue of
+ * the replaced invite recorded, read first so the handler can declare those
+ * streams too: the chain it replaced in turn and the positions it covers,
+ * both empty for an invite never issued.
+ */
+export type IssueStandingInviteAs = IssueStandingInvite & {
+  readonly invite: StandingInviteId;
+  readonly replacing?: { readonly chain: readonly StandingInviteId[]; readonly positions: readonly PositionId[] };
+};
+
+/**
+ * The invite a replacement names, as an issue reads it: its model, the models
+ * of the invites it replaced in turn, newest first, and the positions it
+ * covers as they stand, in the order its issue recorded them.
+ */
+export type StandingReplaced = {
+  readonly invite: StandingInvite;
+  readonly chain: readonly StandingInvite[];
+  readonly positions: readonly Position[];
+};
 
 export type StandingInviteIssueError =
   /** The person issuing is not an owner of the topology the command names. */
   | { readonly code: "standing_invite_not_owner" }
-  /** A replacement was asked for, which is not built yet (#493). */
-  | { readonly code: "standing_invite_replacement_not_built" }
+  /** The invite named to replace was never issued, or is another topology's, which the answer does not tell apart. */
+  | { readonly code: "standing_invite_unknown" }
+  /** The invite named to replace was revoked by an owner: it ends its chain, and a new invite starts one of its own. */
+  | { readonly code: "standing_invite_already_revoked" }
+  /** The invite named to replace was replaced already: a chain has one newest invite. */
+  | { readonly code: "standing_invite_already_replaced" }
+  /**
+   * The invite asked for covers other places than the one it replaces: another
+   * kind of cover, another position, team or role, or not every position of
+   * the replaced invite that is not retired, a draining one included.
+   */
+  | { readonly code: "standing_invite_replacement_elsewhere" }
+  /**
+   * The chain holds more seats than the invite asked for allows (the owners'
+   * ruling, 28 Dec 2026): `positions` are the keys of the positions its
+   * sessions hold, draining ones included. No session is ended to make room.
+   */
+  | { readonly code: "standing_invite_seats_held"; readonly positions: readonly PositionKey[] }
   /** The topology was never applied, or holds no position of the role in the team. */
   | { readonly code: "role_unknown" }
   /** The topology was never applied, or holds no position by the key asked for. */
@@ -159,7 +202,15 @@ export type IssueStandingInviteRefusal = StandingInviteIssueError & { readonly i
 const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
 export const issueStandingInviteRefusal: z.ZodType<IssueStandingInviteRefusal> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("standing_invite_not_owner"), issuer: refusedIssuer }),
-  z.strictObject({ code: z.literal("standing_invite_replacement_not_built"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("standing_invite_unknown"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("standing_invite_already_revoked"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("standing_invite_already_replaced"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("standing_invite_replacement_elsewhere"), issuer: refusedIssuer }),
+  z.strictObject({
+    code: z.literal("standing_invite_seats_held"),
+    issuer: refusedIssuer,
+    positions: z.array(storedPositionKey).min(1),
+  }),
   z.strictObject({ code: z.literal("role_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_seats_out_of_range"), issuer: refusedIssuer }),
@@ -226,6 +277,8 @@ export type JoinStandingInvite = Command & {
   readonly topology: TopologyName;
   readonly invite: StandingInviteId;
   readonly positions: readonly PositionId[];
+  /** The invites this one replaced, newest first, as its issue recorded them; none for an invite never issued. */
+  readonly chain: readonly StandingInviteId[];
   readonly harness?: StandingJoinHarness;
   readonly kept?: { readonly position: PositionId; readonly generation: number };
 };
@@ -233,9 +286,11 @@ export type JoinStandingInvite = Command & {
 /** One covered position as a join reads it: its model, and its last contact from `last_heard`. */
 export type StandingSeat = { readonly position: Position; readonly heard: LastHeard | undefined };
 
-/** What a join reads besides the invite: its seats in the order the issue recorded, and what judges the issuer and the role. */
+/** What a join reads besides the invite: its seats in the order the issue recorded, its chain, and what judges the issuer and the role. */
 export type StandingJoinReads = {
   readonly seats: readonly StandingSeat[];
+  /** The invites of its chain, in the order the command names them: whose joins count as this invite's own. */
+  readonly chain: readonly StandingInvite[];
   /** The role bindings of the invite's topology: the issuer must still own it. */
   readonly bindings: RoleBindings;
   /** Whether the issuer can still sign in, as the host's identity said; a directory that does not answer throws before this. */
@@ -333,15 +388,27 @@ export class StandingInvite {
 
   /**
    * Issue this invite, with `bindings` and `topology`, the role bindings and
-   * the applied topology the command names. Judged as a role invite is: one
-   * who is not an owner is `standing_invite_not_owner` and learns nothing of
-   * the topology; then a replacement, refused until #493; then the role or
-   * the position, the seats, the lifetime, and last whether the role may
-   * direct.
+   * the applied topology the command names, and `replaced`, the invite it
+   * replaces as read, given exactly when the command names one. Judged as a
+   * role invite is: one who is not an owner is `standing_invite_not_owner`
+   * and learns nothing of the topology; then the invite it replaces, never
+   * issued or another topology's, then revoked by an owner, then replaced
+   * already, so an owner learns of it before anything is judged of what they
+   * asked; then the role or the position, the seats, the lifetime and
+   * whether the role may direct; and last, for a replacement, the places it
+   * covers and the seats its chain holds.
+   *
+   * A replacement revokes the invite it replaces, recording this one as its
+   * replacement, and records the whole chain: that invite, then every invite
+   * it replaced in turn.
    */
   issue(
     command: IssueStandingInviteAs,
-    { bindings, topology }: { readonly bindings: RoleBindings; readonly topology: Topology },
+    {
+      bindings,
+      topology,
+      replaced,
+    }: { readonly bindings: RoleBindings; readonly topology: Topology; readonly replaced?: StandingReplaced },
     context: CallContext,
   ): Decision<IssueStandingInviteRefusal> {
     switch (this.state.status) {
@@ -355,9 +422,15 @@ export class StandingInvite {
       default:
         return unreachable(this.state);
     }
+    if ((command.replaces === undefined) !== (replaced === undefined)) {
+      throw new Error(
+        `IssueStandingInvite ${command.invite} names a replaced invite without reading it, or reads one it names not`,
+      );
+    }
     const issuer = command.issuedBy.id;
     if (!bindings.holds(issuer, "owner")) return err({ code: "standing_invite_not_owner", issuer });
-    if (command.replaces !== undefined) return err({ code: "standing_invite_replacement_not_built", issuer });
+    const old = replaced === undefined ? undefined : replaced.invite.#replaceable(command, replaced, context.now);
+    if (old !== undefined && !old.ok) return err({ ...old.error, issuer });
     const covered = coveredBy(topology, command.covers);
     if (!covered.ok) return err({ code: covered.error.code, issuer });
     const lifetime = command.lifetime ?? STANDING_INVITE_LIFETIME_DEFAULT;
@@ -368,6 +441,18 @@ export class StandingInvite {
     if (mayDirect(topology, { team, role }) && !directAllowed(covers)) {
       return err({ code: "standing_invite_direct_not_allowed", issuer });
     }
+    if (old !== undefined) {
+      const { seats } = old.value;
+      const kept = seats.filter((seat) => seat.kind !== "gone").map((seat) => seat.id);
+      const asked = coveredPositions(covers);
+      if (!samePlaces(old.value.covers, covers) || kept.some((id) => !asked.includes(id))) {
+        return err({ code: "standing_invite_replacement_elsewhere", issuer });
+      }
+      // Every seat a session of the chain holds. A draining one would count as a join counts it, but none is left
+      // here: its position was taken out of the role, so the replacement covers it not and was refused above.
+      const held = seats.flatMap((seat) => (seat.kind === "ours" ? [positionKeyOf(seat.position)] : []));
+      if (held.length > seatLimit(covers)) return err({ code: "standing_invite_seats_held", issuer, positions: held });
+    }
     const payload: StandingInviteIssuedPayload = {
       topology: command.topology,
       covers,
@@ -375,20 +460,108 @@ export class StandingInvite {
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       issuedBy: { kind: "person", id: issuer },
-      replaces: [],
+      replaces: old === undefined ? [] : [old.value.id, ...old.value.chain],
     };
     readBack({ type: "StandingInviteIssued", v: 1, payload }, "IssueStandingInvite");
+    const issued: StandingInviteEvent = {
+      type: "StandingInviteIssued",
+      v: 1,
+      stream: StandingInvite.stream(command.invite),
+      assertedBy: { kind: "person", id: issuer },
+      occurredAt: context.now,
+      commandId: command.commandId,
+      payload,
+    };
+    if (old === undefined) return ok([issued]);
+    const revoked = { revokedBy: { kind: "person", id: issuer }, replacedBy: command.invite } as const;
+    readBack({ type: "StandingInviteRevoked", v: 1, payload: revoked }, "IssueStandingInvite");
     return ok([
+      issued,
       {
-        type: "StandingInviteIssued",
+        type: "StandingInviteRevoked",
         v: 1,
-        stream: StandingInvite.stream(command.invite),
+        stream: StandingInvite.stream(old.value.id),
         assertedBy: { kind: "person", id: issuer },
         occurredAt: context.now,
         commandId: command.commandId,
-        payload,
+        payload: revoked,
       },
     ]);
+  }
+
+  // Whether this invite may be replaced by the issue `command`, with the
+  // chain and positions `replaced` read for it: never issued or another
+  // topology's is unknown, as a revoke answers; one an owner revoked ends its
+  // chain, and one replaced already has its newest invite. What it may be
+  // replaced with gives what the issue judges: what it covers, its id and
+  // chain, and how each of its positions stands, with the sessions of its
+  // whole chain counted as its own.
+  #replaceable(
+    command: IssueStandingInviteAs,
+    replaced: StandingReplaced,
+    now: Instant,
+  ): Result<
+    {
+      readonly id: StandingInviteId;
+      readonly chain: readonly StandingInviteId[];
+      readonly covers: StandingInviteCovers;
+      readonly seats: readonly Seat[];
+    },
+    {
+      readonly code: "standing_invite_unknown" | "standing_invite_already_revoked" | "standing_invite_already_replaced";
+    }
+  > {
+    const reading = command.replacing;
+    if (reading === undefined)
+      throw new Error(`IssueStandingInvite ${command.invite} reads a replaced invite it read nothing of`);
+    const state = this.state;
+    switch (state.status) {
+      case "absent":
+        if (reading.chain.length > 0 || reading.positions.length > 0 || replaced.chain.length > 0) {
+          throw new Error(
+            `IssueStandingInvite names a chain or positions for ${command.replaces}, which was never issued`,
+          );
+        }
+        return err({ code: "standing_invite_unknown" });
+      case "issued":
+        break;
+      default:
+        return unreachable(state);
+    }
+    if (state.id !== command.replaces) {
+      throw new Error(`IssueStandingInvite names ${command.replaces} to replace and read invite ${state.id}`);
+    }
+    const recorded = coveredPositions(state.covers);
+    if (
+      !sameIds(reading.chain, state.replaces) ||
+      !sameIds(
+        replaced.chain.map((each) => each.#issuedId()),
+        state.replaces,
+      ) ||
+      !sameIds(reading.positions, recorded) ||
+      replaced.positions.length !== recorded.length
+    ) {
+      throw new Error(`IssueStandingInvite read another chain or other positions than invite ${state.id} recorded`);
+    }
+    if (state.topology !== command.topology) return err({ code: "standing_invite_unknown" });
+    if (state.revoked !== undefined) {
+      return err({
+        code:
+          state.revoked.replacedBy === undefined
+            ? "standing_invite_already_revoked"
+            : "standing_invite_already_replaced",
+      });
+    }
+    const seats = replaced.positions.map((position, index) =>
+      this.#seat({ position, heard: undefined }, recorded[index], now, replaced.chain),
+    );
+    return ok({ id: state.id, chain: state.replaces, covers: state.covers, seats });
+  }
+
+  // This invite's id, for one read as part of a chain, which was issued since a later invite recorded it.
+  #issuedId(): StandingInviteId {
+    if (this.state.status !== "issued") throw new Error("An invite of a chain was read as never issued");
+    return this.state.id;
   }
 
   /**
@@ -459,8 +632,8 @@ export class StandingInvite {
     const invite = command.invite;
     switch (this.state.status) {
       case "absent":
-        if (command.positions.length > 0) {
-          throw new Error(`JoinStandingInvite names positions for invite ${invite}, which was never issued`);
+        if (command.positions.length > 0 || command.chain.length > 0 || reads.chain.length > 0) {
+          throw new Error(`JoinStandingInvite names positions or a chain for invite ${invite}, which was never issued`);
         }
         return err({ code: "standing_invite_invalid", invite });
       case "issued":
@@ -480,12 +653,21 @@ export class StandingInvite {
     ) {
       throw new Error(`JoinStandingInvite names other positions than invite ${invite} recorded`);
     }
+    if (
+      !sameIds(command.chain, state.replaces) ||
+      !sameIds(
+        reads.chain.map((each) => each.#issuedId()),
+        state.replaces,
+      )
+    ) {
+      throw new Error(`JoinStandingInvite names another chain than invite ${invite} recorded`);
+    }
     if (state.revoked !== undefined) return err({ code: "standing_invite_revoked", invite });
     if (context.now >= state.expiresAt) return err({ code: "standing_invite_expired", invite });
     if (!reads.bindings.holds(state.issuedBy.id, "owner") || reads.issuer !== "signs_in") {
       return err({ code: "standing_invite_issuer_gone", invite });
     }
-    const seats = reads.seats.map((seat, index) => this.#seat(seat, recorded[index], context.now));
+    const seats = reads.seats.map((seat, index) => this.#seat(seat, recorded[index], context.now, reads.chain));
     const kept = command.kept;
     if (kept !== undefined) {
       // A kept session that is draining is answered with its own seat too, so
@@ -612,10 +794,10 @@ export class StandingInvite {
     return current ? ok(undefined) : err({ code: "standing_invite_join_lapsed", invite });
   }
 
-  // How a join sees one covered position. `ours` is a session this invite
-  // bound, with the harness its join gave and when it was last heard from,
-  // its binding's instant until its first contact.
-  #seat(seat: StandingSeat, id: PositionId | undefined, now: Instant): Seat {
+  // How a join sees one covered position. `ours` is a session this invite or
+  // one of its `chain` bound, with the harness its join gave and when it was
+  // last heard from, its binding's instant until its first contact.
+  #seat(seat: StandingSeat, id: PositionId | undefined, now: Instant, chain: readonly StandingInvite[]): Seat {
     if (id === undefined) throw new Error("A seat was read for no recorded position");
     const { position, heard } = seat;
     const state = position.state;
@@ -634,7 +816,7 @@ export class StandingInvite {
         }
         // Until then its session holds the seat, so a session of this invite
         // there still counts against the invite's seats.
-        const join = this.#joinOf(id, state.session);
+        const join = this.#joinOf(id, state.session, chain);
         if (join === undefined) return { kind: "held", id, position };
         return {
           kind: "draining",
@@ -655,7 +837,7 @@ export class StandingInvite {
             `Position ${id} was heard from in generation ${heard.generation}, past its binding's ${session.generation}`,
           );
         }
-        const join = this.#joinOf(id, session);
+        const join = this.#joinOf(id, session, chain);
         if (join === undefined) return { kind: "held", id, position };
         const heardAt = heard !== undefined && heard.generation === session.generation ? heard.at : undefined;
         const lastHeardAt = heardAt ?? session.boundAt;
@@ -675,10 +857,26 @@ export class StandingInvite {
     }
   }
 
-  // The join of this invite that bound `session` at position `id`, if one
-  // did: the policy binds that generation in the join's own transaction, so
-  // the join is what makes the session this invite's.
-  #joinOf(id: PositionId, session: BoundSession): StandingJoin | undefined {
+  // The join of this invite or of one of its `chain` that bound `session` at
+  // position `id`, if one did: the policy binds that generation in the join's
+  // own transaction, so the join is what makes the session the chain's. Each
+  // invite of the chain is judged alone, since each keeps its own joins.
+  #joinOf(id: PositionId, session: BoundSession, chain: readonly StandingInvite[]): StandingJoin | undefined {
+    const joins = [this, ...chain].flatMap((invite) => {
+      const join = invite.#ownJoin(id, session);
+      return join === undefined ? [] : [join];
+    });
+    const [join, ...more] = joins;
+    if (more.length > 0) {
+      throw new Error(
+        `Position ${id}'s generation ${session.generation} was joined by more than one invite of a chain`,
+      );
+    }
+    return join;
+  }
+
+  // The join of this invite alone that bound `session` at position `id`, if one did.
+  #ownJoin(id: PositionId, session: BoundSession): StandingJoin | undefined {
     if (this.state.status !== "issued") throw new Error("A seat was read for an invite never issued");
     const last = this.state.lastJoins[id];
     if (last !== undefined && last.generation > session.generation) {
@@ -771,7 +969,14 @@ export class StandingInvite {
         if (this.state.revoked !== undefined) {
           throw new Error(`StandingInviteRevoked follows an invite revoked already, ${at}`);
         }
-        return new StandingInvite({ ...this.state, revoked: { by: event.payload.revokedBy.id, at: event.occurredAt } });
+        return new StandingInvite({
+          ...this.state,
+          revoked: {
+            by: event.payload.revokedBy.id,
+            at: event.occurredAt,
+            ...(event.payload.replacedBy === undefined ? {} : { replacedBy: event.payload.replacedBy }),
+          },
+        });
       default:
         return unreachable(event);
     }
@@ -910,6 +1115,29 @@ export function mayDirect(
   return topology.state.grants.some(
     (grant) => grant.kind === "direct" && grant.holder.team === held.team && grant.holder.role === held.role,
   );
+}
+
+/** Whether a replacement covers the same places as the invite it replaces: the same position, or the same team and role. */
+function samePlaces(old: StandingInviteCovers, asked: StandingInviteCovers): boolean {
+  switch (old.kind) {
+    case "position":
+      return asked.kind === "position" && asked.position === old.position;
+    case "role":
+      return asked.kind === "role" && asked.team === old.team && asked.role === old.role;
+    default:
+      return unreachable(old);
+  }
+}
+
+/** Whether two lists of ids are the same ids in the same order. */
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((each, index) => each === b[index]);
+}
+
+/** The key of a position a seat of the chain holds, which was created to be held. */
+function positionKeyOf(position: Position): PositionKey {
+  if (position.state.status === "absent") throw new Error("A seat of the chain is held at a position never created");
+  return position.state.key;
 }
 
 /** Whether a join's harness is the one another join gave: the same id from the same variable. */

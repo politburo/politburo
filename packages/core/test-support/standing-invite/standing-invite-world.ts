@@ -59,7 +59,7 @@ export interface StandingInviteWorld {
   ): Promise<Result<IssuedStandingInvite, StandingInviteIssueError>>;
   revoke(command: RevokeStandingInvite, context: CallContext): Promise<Result<void, RevokeStandingInviteError>>;
   join(
-    command: Omit<JoinStandingInvite, "positions" | "topology">,
+    command: Omit<JoinStandingInvite, "positions" | "chain" | "topology">,
     context: CallContext,
   ): Promise<Result<JoinedStandingInvite, JoinStandingInviteError>>;
   /** Records a contact from a position's session, as a caller rule would. */

@@ -291,22 +291,14 @@ describe("issuing a standing invite", () => {
     });
   });
 
-  it("refuses anyone not an owner first, before the cover, the lifetime or a replacement", () => {
+  it("refuses anyone not an owner first, before the cover or the lifetime", () => {
     expect(
       issuing({
         issuedBy: { kind: "person", id: "mallory" },
         covers: workers(9),
         lifetime: lifetime(1),
-        replaces: made(standingInviteId("older")),
       }),
     ).toEqual({ ok: false, error: { code: "standing_invite_not_owner", issuer: "mallory" } });
-  });
-
-  it("refuses a replacement as not built, before the cover and the lifetime", () => {
-    expect(issuing({ replaces: made(standingInviteId("older")), covers: workers(9), lifetime: lifetime(1) })).toEqual({
-      ok: false,
-      error: { code: "standing_invite_replacement_not_built", issuer: "ada" },
-    });
   });
 
   it("judges the cover before the lifetime, and the lifetime before whether the role directs", () => {

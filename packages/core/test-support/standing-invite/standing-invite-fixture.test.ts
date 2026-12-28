@@ -22,13 +22,10 @@ import { type Applied, applied, heard, position } from "./standing-invite-given.
 // later one. Each carries every field its version has, the optional ones
 // included, so a reopen reads all of them, and the issue of an invite to one
 // position, the other shape of what an invite covers, is kept beside them as
-// the variant `position`. The redemption and the issue to one position are
-// decided by the model (#489). It refuses a replacement as not built yet, so
-// it cannot decide an issue that `replaces` or a revocation that names
-// `replacedBy`: until replacing is built (#493) those two are written as the
-// model writes one, their body read back through the schema a load reads it
-// by, then stored through the event store, and once it is, they move to the
-// model's decisions too.
+// the variant `position`. Each is decided by the model: the redemption and the
+// issue to one position since #489, and since the chain was built (#493) the
+// issue, which replaces `standing-1`, and the revocation, which is the issue
+// of `standing-3` replacing it in turn.
 
 const ISSUED_AT = 1_797_379_200_000;
 const DAY = 24 * 3_600_000;
@@ -79,6 +76,14 @@ beforeAll(async () => {
   team = await applied(TEAM);
 });
 
+// The topology the chain is decided by: payments' three workers alone, so an
+// issue for the role covers just the three the fixture records.
+const CHAIN = { topology: "build", teams: { payments: { worker: { role: "worker", count: 3 } } } };
+let chain: Applied;
+beforeAll(async () => {
+  chain = await applied(CHAIN);
+});
+
 const CLAUDE = { variable: "CLAUDE_CODE_SESSION_ID", id: "8d0c1f3e-5b6a-4c2d-9e7f-0a1b2c3d4e5f" } as const;
 const BY_THIS = { kind: "standing_invite", id: INVITE } as const;
 
@@ -92,6 +97,124 @@ function only<E>(
   const [event, ...rest] = result.value;
   if (event === undefined || rest.length > 0) throw new Error("Expected one event");
   return event;
+}
+
+/** A decided event as the log stores it, recorded when it occurred. */
+function stored(event: NewEvent, streamVersion: number, sequence: number): StoredEvent<StandingInviteEvent> {
+  const body = standingInviteEvents.parse({ type: event.type, v: event.v, payload: event.payload });
+  return { ...event, ...body, streamVersion, sequence, recordedAt: event.occurredAt };
+}
+
+const ASKED = {
+  kind: "role",
+  team: made(parseTeamPath("payments")),
+  role: made(roleName("worker")),
+  seats: 2,
+} as const;
+const WORKERS = [made(positionId("position-1")), made(positionId("position-2")), made(positionId("position-3"))];
+
+/** The issue of `standing-1`, which the invite replaces and which replaced none. */
+function standingOne(): StandingInvite {
+  return StandingInvite.fromEvents([
+    stored(
+      only(
+        StandingInvite.fromEvents([]).issue(
+          {
+            commandId: made(commandId("issue-first")),
+            invite: made(standingInviteId("standing-1")),
+            topology: made(topologyName("build")),
+            covers: ASKED,
+            issuedBy: ADA,
+          },
+          { bindings: chain.bindings, topology: chain.topology },
+          { now: made(instant(ISSUED_AT - DAY)), newId: () => "unused" },
+        ),
+      ),
+      1,
+      1,
+    ),
+  ]);
+}
+
+/** The issue as the model decides it: the role's three workers, two seats at once, replacing `standing-1`. */
+function issuedByTheModel(): NewEvent {
+  const [event, revoke, ...rest] = decidedOk(
+    StandingInvite.fromEvents([]).issue(
+      {
+        commandId: made(commandId("issue")),
+        invite: INVITE,
+        topology: made(topologyName("build")),
+        covers: ASKED,
+        replaces: made(standingInviteId("standing-1")),
+        replacing: { chain: [], positions: WORKERS },
+        issuedBy: ADA,
+      },
+      {
+        bindings: chain.bindings,
+        topology: chain.topology,
+        replaced: { invite: standingOne(), chain: [], positions: WORKERS.map((each) => position(chain, each)) },
+      },
+      { now: made(instant(ISSUED_AT)), newId: () => "unused" },
+    ),
+  );
+  if (event === undefined || revoke?.type !== "StandingInviteRevoked" || rest.length > 0) {
+    throw new Error("Expected the issue and the revoke of the invite it replaces");
+  }
+  return event;
+}
+
+/**
+ * The revocation as the model decides it: the issue of `standing-3`, which
+ * replaces the invite, its one session at `position-2` counted as the new
+ * invite's own, revokes it, naming `standing-3` its replacement.
+ */
+function revokedByTheModel(): NewEvent {
+  const [issue, join] = [stored(issuedByTheModel(), 1, 1), stored(redeemedByTheModel(), 2, 2)];
+  const [, revoke, ...rest] = decidedOk(
+    StandingInvite.fromEvents([]).issue(
+      {
+        commandId: made(commandId("replace")),
+        invite: made(standingInviteId("standing-3")),
+        topology: made(topologyName("build")),
+        covers: ASKED,
+        replaces: INVITE,
+        replacing: { chain: [made(standingInviteId("standing-1"))], positions: WORKERS },
+        issuedBy: ADA,
+      },
+      {
+        bindings: chain.bindings,
+        topology: chain.topology,
+        replaced: {
+          invite: StandingInvite.fromEvents([issue, join]),
+          chain: [standingOne()],
+          positions: [
+            position(chain, "position-1"),
+            position(
+              chain,
+              "position-2",
+              { kind: "bound", generation: 1, by: BY_THIS, at: ISSUED_AT + 1_000 },
+              { kind: "bound", generation: 2, by: BY_THIS, at: REDEEMED_AT },
+            ),
+            position(chain, "position-3"),
+          ],
+        },
+      },
+      { now: made(instant(REVOKED_AT)), newId: () => "unused" },
+    ),
+  );
+  if (revoke === undefined || rest.length > 0)
+    throw new Error("Expected the issue and the revoke of the invite it replaces");
+  return revoke;
+}
+
+/** The events a decision gave, or the reason it gave none. */
+function decidedOk<E>(
+  result:
+    | { readonly ok: true; readonly value: readonly E[] }
+    | { readonly ok: false; readonly error: { readonly code: string } },
+): readonly E[] {
+  if (!result.ok) throw new Error(`The model refused: ${result.error.code}`);
+  return result.value;
 }
 
 /**
@@ -132,6 +255,7 @@ function redeemedByTheModel(): NewEvent {
         topology: made(topologyName("build")),
         invite: INVITE,
         positions: issued.covers.kind === "role" ? issued.covers.positions : [],
+        chain: [made(standingInviteId("standing-1"))],
         harness: CLAUDE,
       },
       {
@@ -143,6 +267,7 @@ function redeemedByTheModel(): NewEvent {
           },
           { position: seat("position-3"), heard: undefined },
         ],
+        chain: [standingOne()],
         bindings: team.bindings,
         issuer: "signs_in",
         topology: team.topology,
@@ -150,15 +275,6 @@ function redeemedByTheModel(): NewEvent {
       { now: made(instant(REDEEMED_AT)), newId: () => "unused" },
     ),
   );
-}
-
-/** The event as the model will decide it: refused if its own schema refuses it, as a decision's read-back is. */
-function decided(
-  body: EventBody<StandingInviteEvent>,
-  rest: Pick<NewEvent, "assertedBy" | "occurredAt" | "commandId">,
-): NewEvent {
-  standingInviteEvents.parse(body);
-  return { ...body, stream, ...rest };
 }
 
 let world: TopologyWorld;
@@ -170,21 +286,9 @@ afterEach(() => world.dispose());
 /** The invite's three events, written and stored in turn, as the log gives them. */
 async function writtenByThisVersion(): Promise<readonly StoredEvent[]> {
   const events: readonly (readonly [NewEvent, number])[] = [
-    [
-      decided(
-        { type: "StandingInviteIssued", v: 1, payload: issued },
-        { assertedBy: ADA, occurredAt: made(instant(ISSUED_AT)), commandId: made(commandId("issue")) },
-      ),
-      ISSUED_AT,
-    ],
+    [issuedByTheModel(), ISSUED_AT],
     [redeemedByTheModel(), REDEEMED_AT],
-    [
-      decided(
-        { type: "StandingInviteRevoked", v: 1, payload: revoked },
-        { assertedBy: ADA, occurredAt: made(instant(REVOKED_AT)), commandId: made(commandId("replace")) },
-      ),
-      REVOKED_AT,
-    ],
+    [revokedByTheModel(), REVOKED_AT],
   ];
   for (const [event, at] of events) await world.record([event], made(instant(at)));
   return world.log();

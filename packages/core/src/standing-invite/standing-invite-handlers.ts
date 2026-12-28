@@ -71,24 +71,43 @@ export type IssuedStandingInvite = {
 /**
  * Thin: the role bindings and the applied topology of the topology the
  * command names are read for reference, and the invite decides. Both streams
- * are keyed by the topology's name, which the command carries.
+ * are keyed by the topology's name, which the command carries. A replacement
+ * reads the invite it replaces too, which it revokes, with that invite's
+ * chain and the positions it covers, as the command names them from the read
+ * before it, so the seats its chain holds are judged in the command's own
+ * transaction.
  */
 const issueStandingInviteHandler: Handler<IssueStandingInviteAs, IssueStandingInviteRefusal> = {
   name: "IssueStandingInvite",
   error: issueStandingInviteRefusal,
-  streams: (command) => ({
-    reads: [
-      RoleBindings.stream(command.topology),
-      Topology.stream(command.topology),
-      StandingInvite.stream(command.invite),
-    ],
-    writes: [StandingInvite.stream(command.invite)],
-  }),
+  streams: (command) => {
+    const replaced = command.replaces === undefined ? [] : [StandingInvite.stream(command.replaces)];
+    const chain = (command.replacing?.chain ?? []).map((id) => StandingInvite.stream(id));
+    const positions = (command.replacing?.positions ?? []).map((id) => Position.stream(id));
+    return {
+      reads: [
+        RoleBindings.stream(command.topology),
+        Topology.stream(command.topology),
+        StandingInvite.stream(command.invite),
+        ...replaced,
+        ...chain,
+        ...positions,
+      ],
+      writes: [StandingInvite.stream(command.invite), ...replaced],
+    };
+  },
   async decide(models, command, context) {
     const { model: bindings } = await models.load(RoleBindings, command.topology);
     const { model: topology } = await models.load(Topology, command.topology);
     const { model: invite } = await models.load(StandingInvite, command.invite);
-    return invite.issue(command, { bindings, topology }, context);
+    if (command.replaces === undefined) return invite.issue(command, { bindings, topology }, context);
+    const { model: old } = await models.load(StandingInvite, command.replaces);
+    // One after another: calls on one storage transaction are never made together.
+    const chain: StandingInvite[] = [];
+    for (const id of command.replacing?.chain ?? []) chain.push((await models.load(StandingInvite, id)).model);
+    const positions: Position[] = [];
+    for (const id of command.replacing?.positions ?? []) positions.push((await models.load(Position, id)).model);
+    return invite.issue(command, { bindings, topology, replaced: { invite: old, chain, positions } }, context);
   },
   async judgeRetry(models, command) {
     // As for a role invite's retry (#408): one who does not own the topology the retry names is refused, whoever
@@ -123,9 +142,16 @@ export async function issueStandingInvite(
   const key = await CredentialKey.fetch(host.secrets);
   const invite = standingInviteId(context.newId());
   if (!invite.ok) throw new Error(`The call context gave a new id that does not parse: ${invite.error.code}`);
+  const replaces = call.command.replaces;
+  // What the replaced invite's issue recorded, which never changes, read first so the command can name those
+  // streams; whether it was revoked or replaced meanwhile is judged inside the command.
+  const replacing =
+    replaces === undefined
+      ? undefined
+      : replacingReads(await host.storage.transaction(async (tx) => (await load(tx, StandingInvite, replaces)).model));
   const handled = await handle(host.storage, {
     handler: issueStandingInviteHandler,
-    command: { ...call.command, invite: invite.value },
+    command: { ...call.command, invite: invite.value, ...(replacing === undefined ? {} : { replacing }) },
     context,
   });
   if (!handled.ok) {
@@ -133,9 +159,25 @@ export async function issueStandingInvite(
     if (issuer !== call.command.issuedBy.id) throw handledForAnother(call.command.commandId, issuer, call.command);
     return err(error);
   }
-  const [stored, ...rest] = handled.value;
+  const [stored, revoked, ...rest] = handled.value;
   if (stored === undefined || rest.length > 0 || stored.stream.kind !== StandingInvite.streamKind) {
-    throw new Error("IssueStandingInvite stored an outcome other than one StandingInviteIssued");
+    throw new Error("IssueStandingInvite stored an outcome other than one StandingInviteIssued and its replacement");
+  }
+  // A replacement stores the revoke of the invite it replaces beside the issue; a retry naming another, or none
+  // where the first named one, is a bug in the caller, which scopes its command id to what it asked.
+  const replaced = revoked === undefined ? undefined : parseEvent(StandingInvite, revoked);
+  if (
+    replaced !== undefined &&
+    (replaced.type !== "StandingInviteRevoked" || replaced.payload.replacedBy !== stored.stream.id)
+  ) {
+    throw new Error(
+      "IssueStandingInvite stored beside its issue something other than the revoke of the invite it replaces",
+    );
+  }
+  if (replaced?.stream.id !== replaces) {
+    throw new Error(
+      `Command id ${call.command.commandId} replaced ${replaced?.stream.id ?? "no invite"}, and was sent again replacing ${replaces ?? "none"}`,
+    );
   }
   const event = parseEvent(StandingInvite, stored);
   if (event.type !== "StandingInviteIssued") {
@@ -154,6 +196,18 @@ export async function issueStandingInvite(
   const { topology, covers, expiresAt } = event.payload;
   const text = await standingInviteText(key, id.value);
   return ok({ id: id.value, topology, covers, expiresAt, text });
+}
+
+/** What an issue that replaces `invite` names before it loads anything: the chain and positions its issue recorded, none for one never issued. */
+function replacingReads(invite: StandingInvite): NonNullable<IssueStandingInviteAs["replacing"]> {
+  switch (invite.state.status) {
+    case "absent":
+      return { chain: [], positions: [] };
+    case "issued":
+      return { chain: invite.state.replaces, positions: coveredPositions(invite.state.covers) };
+    default:
+      return unreachable(invite.state);
+  }
 }
 
 /** A retry under a command id whose stored outcome was judged for another person. */
@@ -250,10 +304,11 @@ const joinStandingInviteHandler: Handler<JoinStandingInviteIn, JoinStandingInvit
   error: joinStandingInviteRefusal,
   streams: (command) => {
     const positions = command.positions.map((position) => Position.stream(position));
+    const chain = command.chain.map((id) => StandingInvite.stream(id));
     const topology =
       command.topology === undefined ? [] : [RoleBindings.stream(command.topology), Topology.stream(command.topology)];
     return {
-      reads: [StandingInvite.stream(command.invite), ...topology, ...positions],
+      reads: [StandingInvite.stream(command.invite), ...chain, ...topology, ...positions],
       writes: [StandingInvite.stream(command.invite), ...positions],
     };
   },
@@ -264,10 +319,19 @@ const joinStandingInviteHandler: Handler<JoinStandingInviteIn, JoinStandingInvit
       // Never issued: the invite refuses it before it would read the topology.
       return invite.join(
         command,
-        { seats: [], bindings: RoleBindings.fromEvents([]), issuer: command.issuer, topology: Topology.fromEvents([]) },
+        {
+          seats: [],
+          chain: [],
+          bindings: RoleBindings.fromEvents([]),
+          issuer: command.issuer,
+          topology: Topology.fromEvents([]),
+        },
         context,
       );
     }
+    const chain: StandingInvite[] = [];
+    // One after another: calls on one storage transaction are never made together.
+    for (const id of command.chain) chain.push((await models.load(StandingInvite, id)).model);
     const { model: bindings } = await models.load(RoleBindings, topologyName);
     const { model: topology } = await models.load(Topology, topologyName);
     const seats: StandingSeat[] = [];
@@ -277,7 +341,7 @@ const joinStandingInviteHandler: Handler<JoinStandingInviteIn, JoinStandingInvit
       const heard = await models.readIndex((tx) => lastHeardFrom(tx, id));
       seats.push({ position, heard });
     }
-    return invite.join(command, { seats, bindings, issuer: command.issuer, topology }, context);
+    return invite.join(command, { seats, chain, bindings, issuer: command.issuer, topology }, context);
   },
   policies: [bindStandingSession],
   // The mail the binding holds is marked in its own transaction, and a session a join replaced has its own mail
@@ -320,7 +384,7 @@ export type JoinedStandingInvite = {
 export async function joinStandingInvite(
   host: StandingInviteJoinHost,
   call: {
-    readonly command: Omit<JoinStandingInvite, "positions" | "topology">;
+    readonly command: Omit<JoinStandingInvite, "positions" | "chain" | "topology">;
     readonly context: CallContext;
   },
 ): Promise<Result<JoinedStandingInvite, JoinStandingInviteError>> {
@@ -342,6 +406,7 @@ export async function joinStandingInvite(
     command: {
       ...command,
       positions: read?.positions ?? [],
+      chain: read?.chain ?? [],
       issuer,
       ...(read === undefined ? {} : { topology: read.topology }),
     },
@@ -381,6 +446,7 @@ function joinReads(
 ):
   | {
       readonly positions: readonly PositionId[];
+      readonly chain: readonly StandingInviteId[];
       readonly topology: TopologyName;
       readonly issuer: string;
       /** Whether the invite is revoked or expired, so a join is refused before its issuer is judged. */
@@ -393,6 +459,7 @@ function joinReads(
     case "issued":
       return {
         positions: coveredPositions(invite.state.covers),
+        chain: invite.state.replaces,
         topology: invite.state.topology,
         issuer: invite.state.issuedBy.id,
         refused: invite.state.revoked !== undefined || context.now >= invite.state.expiresAt,
