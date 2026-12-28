@@ -1,0 +1,395 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { KEY } from "../../test-support/enrolment-code/enrolment-code-world.ts";
+import { FakeSecrets } from "../../test-support/fake-secrets.ts";
+import { TEAM } from "../../test-support/role-invite/role-invite-world.ts";
+import {
+  counting,
+  type StandingInviteWorld,
+  standingInviteWorld,
+} from "../../test-support/standing-invite/standing-invite-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import { CredentialKey } from "../credential/credential.ts";
+import { PRESENCE_WINDOW, presenceEnds } from "../last-heard/last-heard.ts";
+import { positionId } from "../position-id/position-id.ts";
+import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import { instant } from "../time/time.ts";
+import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import { type IssueStandingInvite, readStandingInviteText } from "./standing-invite.ts";
+
+// Given an applied topology, when a standing invite is issued, revoked or
+// joined through its handlers, then what each call returns and what the log
+// and the tables keep. The rules a join chooses its seat by are the model's,
+// tested beside it; these show the handlers read what the model needs, in
+// the command's own transaction, and bind what it decides.
+
+let world: StandingInviteWorld;
+beforeEach(async () => {
+  world = standingInviteWorld();
+  const applied = await world.apply();
+  if (!applied.ok) throw new Error(`The topology did not apply: ${applied.error.code}`);
+});
+afterEach(() => world.dispose());
+
+const MINUTE = 60_000;
+const BUILD = made(topologyName("build"));
+const WORKERS = {
+  kind: "role",
+  team: made(parseTeamPath("payments")),
+  role: made(roleName("worker")),
+  seats: 2,
+} as const;
+
+function issueCommand(id = "issue", by = "ada"): IssueStandingInvite {
+  return { commandId: command(id), topology: BUILD, covers: WORKERS, issuedBy: { kind: "person", id: by } };
+}
+
+/** Issues the workers' invite, with two seats, at one second, and returns its id and text. */
+async function issued() {
+  const result = await world.issue(issueCommand(), counting(1_000, "invite"));
+  if (!result.ok) throw new Error(`The invite was not issued: ${result.error.code}`);
+  return result.value;
+}
+
+function at(milliseconds: number) {
+  return counting(milliseconds, "unused");
+}
+
+describe("issuing a standing invite", () => {
+  it("returns its text, which reads back as its id under the credential key, and keeps the text nowhere", async () => {
+    const invite = await issued();
+    expect(invite.id).toBe("invite-1");
+    expect(invite.topology).toBe("build");
+    expect(invite.covers).toEqual({
+      kind: "role",
+      team: "payments",
+      role: "worker",
+      positions: ["position-3", "position-4", "position-5"],
+      seats: 2,
+      direct: "not_allowed",
+    });
+    const key = await CredentialKey.fetch(new FakeSecrets(new Map([["credential_key", KEY]])));
+    expect(await readStandingInviteText(key, invite.text)).toEqual({ ok: true, value: invite.id });
+    const values = await world.everyValue();
+    const text = invite.text.reveal();
+    expect(values.some((value) => typeof value === "string" && value.includes(text))).toBe(false);
+    // The HMAC alone is not kept either: a value holding the text's last part would be a key to forge it.
+    const hmac = text.slice(text.lastIndexOf(".") + 1);
+    expect(values.some((value) => typeof value === "string" && value.includes(hmac))).toBe(false);
+  });
+
+  it("returns the same invite and text to a retry by the same owner, and issues nothing again", async () => {
+    const first = await issued();
+    const retried = await world.issue(issueCommand(), counting(2_000, "other"));
+    if (!retried.ok) throw new Error(`The retry was refused: ${retried.error.code}`);
+    expect(retried.value.id).toBe(first.id);
+    expect(retried.value.text.reveal()).toBe(first.text.reveal());
+    const issues = (await world.log()).filter((event) => event.type === "StandingInviteIssued");
+    expect(issues).toHaveLength(1);
+  });
+
+  it("refuses one who does not own the topology, and stores nothing in the invite's stream", async () => {
+    const refused = await world.issue(issueCommand("issue", "bob"), counting(1_000, "invite"));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_not_owner" } });
+    expect((await world.load(made(standingInviteId("invite-1")))).model.state).toEqual({ status: "absent" });
+  });
+
+  it("refuses a retry by one who does not own the topology, whoever first sent the command", async () => {
+    await issued();
+    const refused = await world.issue(issueCommand("issue", "bob"), counting(2_000, "other"));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_not_owner" } });
+    const issues = (await world.log()).filter((event) => event.type === "StandingInviteIssued");
+    expect(issues).toHaveLength(1);
+  });
+});
+
+describe("revoking a standing invite", () => {
+  it("revokes it for new joins, and a retry by the same owner is answered the same", async () => {
+    const invite = await issued();
+    const revoke = {
+      commandId: command("revoke"),
+      topology: BUILD,
+      invite: invite.id,
+      revokedBy: { kind: "person", id: "ada" },
+    } as const;
+    expect(await world.revoke(revoke, at(2_000))).toEqual({ ok: true, value: undefined });
+    expect(await world.revoke(revoke, at(3_000))).toEqual({ ok: true, value: undefined });
+    const revokes = (await world.log()).filter((event) => event.type === "StandingInviteRevoked");
+    expect(revokes).toHaveLength(1);
+    const joined = await world.join({ commandId: command("join"), invite: invite.id }, at(4_000));
+    expect(joined).toEqual({ ok: false, error: { code: "standing_invite_revoked" } });
+  });
+
+  it("refuses an invite never issued as invalid", async () => {
+    const refused = await world.revoke(
+      {
+        commandId: command("revoke"),
+        topology: BUILD,
+        invite: made(standingInviteId("never-issued")),
+        revokedBy: { kind: "person", id: "ada" },
+      },
+      at(2_000),
+    );
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_invalid" } });
+  });
+
+  it("refuses one who does not own the invite's topology", async () => {
+    const invite = await issued();
+    const refused = await world.revoke(
+      { commandId: command("revoke"), topology: BUILD, invite: invite.id, revokedBy: { kind: "person", id: "bob" } },
+      at(2_000),
+    );
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_not_owner" } });
+  });
+
+  it("refuses an invite of another topology as invalid, and revokes nothing", async () => {
+    const invite = await issued();
+    const refused = await world.revoke(
+      {
+        commandId: command("revoke"),
+        topology: made(topologyName("other")),
+        invite: invite.id,
+        revokedBy: { kind: "person", id: "ada" },
+      },
+      at(2_000),
+    );
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_invalid" } });
+    const revokes = (await world.log()).filter((event) => event.type === "StandingInviteRevoked");
+    expect(revokes).toEqual([]);
+  });
+});
+
+describe("joining by a standing invite", () => {
+  it("binds the first free position, by the invite, at the generation the join recorded", async () => {
+    const invite = await issued();
+    const joined = await world.join({ commandId: command("join-a"), invite: invite.id }, at(2_000));
+    expect(joined).toEqual({ ok: true, value: { position: "position-3", generation: 1, charterVersion: 1 } });
+    const { model } = await world.loadPosition(made(positionId("position-3")));
+    expect(model.state.status).toBe("bound");
+    if (model.state.status !== "bound") return;
+    expect(model.state.session.boundBy).toEqual({ kind: "standing_invite", id: invite.id });
+    const log = await world.log();
+    const last = log.slice(-2).map((event) => [event.type, event.v, event.stream.id]);
+    expect(last).toEqual([
+      ["StandingInviteRedeemed", 1, "invite-1"],
+      ["SessionBound", 4, "position-3"],
+    ]);
+  });
+
+  it("returns the same seat to a retry while that session is current, and joins nothing again", async () => {
+    const invite = await issued();
+    const join = { commandId: command("join-a"), invite: invite.id } as const;
+    const first = await world.join(join, at(2_000));
+    expect(await world.join(join, at(3_000))).toEqual(first);
+    const joins = (await world.log()).filter((event) => event.type === "StandingInviteRedeemed");
+    expect(joins).toHaveLength(1);
+  });
+
+  it("tells a retry that its join lapsed once a later join took the seat back", async () => {
+    const invite = await issued();
+    const harness = { variable: "CLAUDE_CODE_SESSION_ID", id: "conversation-a" } as const;
+    const first = { commandId: command("join-a"), invite: invite.id, harness } as const;
+    await world.join(first, at(2_000));
+    // Silent past the presence window, so a later join with the same harness id takes its own seat back.
+    const later = 2_000 + PRESENCE_WINDOW + 2 * MINUTE;
+    const again = await world.join({ commandId: command("join-b"), invite: invite.id, harness }, at(later));
+    expect(again).toEqual({ ok: true, value: { position: "position-3", generation: 2, charterVersion: 1 } });
+    expect(await world.join(first, at(later + MINUTE))).toEqual({
+      ok: false,
+      error: { code: "standing_invite_join_lapsed" },
+    });
+  });
+
+  it("reads each seat's last contact, so a seat heard from within the window is not taken back", async () => {
+    const invite = await issued();
+    const harness = { variable: "CLAUDE_CODE_SESSION_ID", id: "conversation-a" } as const;
+    await world.join({ commandId: command("join-a"), invite: invite.id, harness }, at(2_000));
+    await world.join({ commandId: command("join-b"), invite: invite.id }, at(3_000));
+    const later = 2_000 + PRESENCE_WINDOW + 2 * MINUTE;
+    // The first seat was heard from a minute ago; the second never since its binding, so it is silent.
+    await world.heard({
+      position: made(positionId("position-3")),
+      generation: 1,
+      at: made(instant(later - MINUTE)),
+      kind: "other",
+    });
+    const joined = await world.join({ commandId: command("join-c"), invite: invite.id, harness }, at(later));
+    expect(joined).toEqual({ ok: true, value: { position: "position-4", generation: 2, charterVersion: 1 } });
+  });
+
+  it("answers a kept session that is current with already joined, binding nothing", async () => {
+    const invite = await issued();
+    const harness = { variable: "CLAUDE_CODE_SESSION_ID", id: "conversation-a" } as const;
+    await world.join({ commandId: command("join-a"), invite: invite.id, harness }, at(2_000));
+    const again = await world.join(
+      {
+        commandId: command("join-b"),
+        invite: invite.id,
+        harness,
+        kept: { position: made(positionId("position-3")), generation: 1 },
+      },
+      at(3_000),
+    );
+    expect(again).toEqual({
+      ok: false,
+      error: { code: "standing_invite_already_joined", position: "position-3", generation: 1 },
+    });
+    const joins = (await world.log()).filter((event) => event.type === "StandingInviteRedeemed");
+    expect(joins).toHaveLength(1);
+  });
+
+  it("refuses an invite whose issuer no longer signs in", async () => {
+    const invite = await issued();
+    world.identity.signsIn("ada", "removed");
+    const refused = await world.join({ commandId: command("join-a"), invite: invite.id }, at(2_000));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_issuer_gone" } });
+  });
+
+  it("throws, storing nothing, while the directory does not answer, so the join is tried again", async () => {
+    const invite = await issued();
+    world.identity.signsIn("ada", "unavailable");
+    const join = { commandId: command("join-a"), invite: invite.id } as const;
+    await expect(world.join(join, at(2_000))).rejects.toThrow(/cannot tell whether ada signs in/);
+    world.identity.signsIn("ada", "signs_in");
+    expect(await world.join(join, at(3_000))).toEqual({
+      ok: true,
+      value: { position: "position-3", generation: 1, charterVersion: 1 },
+    });
+  });
+
+  it("gives a retry its seat back while the directory does not answer, since a retry reads no issuer", async () => {
+    const invite = await issued();
+    const join = { commandId: command("join-a"), invite: invite.id } as const;
+    const first = await world.join(join, at(2_000));
+    world.identity.signsIn("ada", "unavailable");
+    expect(await world.join(join, at(3_000))).toEqual(first);
+  });
+
+  it("refuses a join by a revoked invite while the directory does not answer, asking it nothing", async () => {
+    const invite = await issued();
+    const revoke = {
+      commandId: command("revoke"),
+      topology: BUILD,
+      invite: invite.id,
+      revokedBy: { kind: "person", id: "ada" },
+    } as const;
+    expect((await world.revoke(revoke, at(2_000))).ok).toBe(true);
+    world.identity.signsIn("ada", "unavailable");
+    const refused = await world.join({ commandId: command("join-a"), invite: invite.id }, at(3_000));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_revoked" } });
+  });
+
+  it("refuses a join at its expiry while the directory does not answer, asking it nothing", async () => {
+    const invite = await issued();
+    world.identity.signsIn("ada", "unavailable");
+    const refused = await world.join({ commandId: command("join-a"), invite: invite.id }, at(invite.expiresAt));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_expired" } });
+  });
+
+  it("asks the directory for a join the moment before its expiry, so one that does not answer throws", async () => {
+    const invite = await issued();
+    world.identity.signsIn("ada", "unavailable");
+    const join = { commandId: command("join-a"), invite: invite.id } as const;
+    await expect(world.join(join, at(invite.expiresAt - 1))).rejects.toThrow(/cannot tell whether ada signs in/);
+  });
+
+  it("refuses an invite never issued as invalid, asking the directory nothing", async () => {
+    world.identity.signsIn("ada", "unavailable");
+    const refused = await world.join(
+      { commandId: command("join-a"), invite: made(standingInviteId("never-issued")) },
+      at(2_000),
+    );
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_invalid" } });
+  });
+
+  it("gives the minute to try again once the invite's seats are present", async () => {
+    const invite = await issued();
+    await world.join({ commandId: command("join-a"), invite: invite.id }, at(2_000));
+    await world.join({ commandId: command("join-b"), invite: invite.id }, at(3_000));
+    const refused = await world.join({ commandId: command("join-c"), invite: invite.id }, at(4_000));
+    // The first seat's binding at two seconds is its last contact: it falls silent once its presence ends.
+    const silent = presenceEnds(made(instant(2_000)));
+    expect(refused).toEqual({
+      ok: false,
+      error: { code: "standing_invite_no_position", retryAt: Math.ceil(silent / MINUTE) * MINUTE },
+    });
+  });
+});
+
+describe("the owner's list of standing invites", () => {
+  it("lists each invite with what its issue recorded, its joins and its revoke, and never its text", async () => {
+    const invite = await issued();
+    await world.join({ commandId: command("join-a"), invite: invite.id }, at(2_000));
+    await world.join({ commandId: command("join-b"), invite: invite.id }, at(3_000));
+    await world.revoke(
+      { commandId: command("revoke"), topology: BUILD, invite: invite.id, revokedBy: { kind: "person", id: "ada" } },
+      at(4_000),
+    );
+    const page = await world.invites(BUILD);
+    expect(page).toEqual({
+      entries: [
+        {
+          cursor: expect.any(Number),
+          invite: "invite-1",
+          topology: "build",
+          covers: invite.covers,
+          issuedAt: 1_000,
+          issuedBy: "ada",
+          expiresAt: invite.expiresAt,
+          joins: 2,
+          lastJoinedAt: 3_000,
+          revokedAt: 4_000,
+        },
+      ],
+      next: expect.any(Number),
+      more: false,
+    });
+    expect(JSON.stringify(page)).not.toContain(invite.text.reveal());
+  });
+
+  it("lists an invite never joined with no last join and no revoke", async () => {
+    await issued();
+    const [entry] = (await world.invites(BUILD)).entries;
+    expect(entry).not.toHaveProperty("lastJoinedAt");
+    expect(entry).not.toHaveProperty("revokedAt");
+    expect(entry).not.toHaveProperty("refused");
+    expect(entry?.joins).toBe(0);
+  });
+
+  it("says a `direct` grant refuses an invite's joins once the role it covers holds one", async () => {
+    const invite = await issued();
+    expect((await world.invites(BUILD)).entries[0]).not.toHaveProperty("refused");
+    const directs = { ...TEAM, roles: { worker: { grants: [{ may: "direct", over: "team", to: ["worker"] }] } } };
+    const applied = await world.apply(directs, 1);
+    if (!applied.ok) throw new Error(`The second apply was refused: ${applied.error.code}`);
+    expect((await world.invites(BUILD)).entries[0]).toMatchObject({ refused: "direct_not_allowed" });
+    // The list says what a join meets.
+    const refused = await world.join({ commandId: command("join-a"), invite: invite.id }, at(2_000));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_direct_not_allowed" } });
+  });
+
+  it("says no grant refuses an invite of a position whose role directs, issued with the owner's word", async () => {
+    const lead = { kind: "position", position: made(parsePositionKey("payments/lead")), direct: "allowed" } as const;
+    const issuedLead = await world.issue({ ...issueCommand("issue-lead"), covers: lead }, counting(1_000, "invite"));
+    if (!issuedLead.ok) throw new Error(`The lead's invite was not issued: ${issuedLead.error.code}`);
+    const [entry] = (await world.invites(BUILD)).entries;
+    expect(entry).toMatchObject({ covers: { kind: "position", position: "position-1", direct: "allowed" } });
+    expect(entry).not.toHaveProperty("refused");
+  });
+
+  it("lists no invite of another topology", async () => {
+    await issued();
+    expect((await world.invites(made(topologyName("other")))).entries).toEqual([]);
+  });
+});
+
+describe("the position list", () => {
+  it("names the standing invite a position's current binding joined by", async () => {
+    const invite = await issued();
+    await world.join({ commandId: command("join-a"), invite: invite.id }, at(2_000));
+    const entries = (await world.positions(BUILD)).entries;
+    const joined = entries.filter((entry) => entry.joinedBy !== undefined);
+    expect(joined.map((entry) => [entry.position, entry.joinedBy, entry.generation])).toEqual([
+      ["position-3", "invite-1", 1],
+    ]);
+  });
+});

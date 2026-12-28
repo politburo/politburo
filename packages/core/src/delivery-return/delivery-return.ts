@@ -285,12 +285,14 @@ function lastBound(position: Position): number | undefined {
  * to a generation below the one bound (#360, part 4). A mark already there is
  * kept: one run returns all of it. A binding with no such mail marks nothing,
  * so a first binding, and every binding of a position no session's mail has
- * reached, costs no alarm. Report-in and a role invite's policy bind, and
- * each calls it from its handler's `writeIndexes`; the report-in route asks
- * wake for the mark once the command is stored. A role invite's binding
- * finds nothing today, since an invite binds only a position no session has
- * held, so no mail of an earlier session is there; the call is kept for the
- * day an invite binds a position again, and no test can reach it until then.
+ * reached, costs no alarm. Report-in, a standing invite's join and a role
+ * invite's policy bind, and each calls it from its handler's `writeIndexes`;
+ * the report-in route, which a join goes through too, asks wake for the mark
+ * once the command is stored. A standing invite binds a position again, so
+ * its join can find such mail (#490). A role invite's binding finds nothing
+ * today, since a role invite binds only a position no session has held; the
+ * call is kept for the day it binds one again, and no test can reach it
+ * until then.
  */
 export async function markReplacedSessionMail(
   tx: StorageTransaction,

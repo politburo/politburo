@@ -520,7 +520,7 @@ describe("rebuilding the position list", () => {
       await world.query(
         "SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'position_list'",
       ),
-    ).toEqual([{ projector: "position_list", version: 5, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "position_list", version: 6, rebuilt_at: GIVEN_AT }]);
   });
 
   it("is done when the workspace is opened over a list built at version 1, whose rows hold no version and no drain", async () => {
@@ -564,21 +564,25 @@ describe("rebuilding the position list", () => {
         await tx.exec("DROP TABLE send_limit_told", []);
         // Step 24's table, whether the workspace is closed.
         await tx.exec("DROP TABLE workspace_closed", []);
+        // Step 25's column and table, the standing invites'.
+        await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
+        await tx.exec("DROP TABLE standing_invites", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
     );
 
     expect(await everyTopology()).toEqual(before);
-    // The four steps this list's columns came in, so a later step's row does not change the answer.
-    expect(await world.query("SELECT step FROM schema_migrations WHERE step IN (12, 13, 18, 20)")).toEqual([
+    // The five steps this list's columns came in, so a later step's row does not change the answer.
+    expect(await world.query("SELECT step FROM schema_migrations WHERE step IN (12, 13, 18, 20, 25)")).toEqual([
       { step: 12 },
       { step: 13 },
       { step: 18 },
       { step: 20 },
+      { step: 25 },
     ]);
     expect(await world.query("SELECT version FROM projector_versions WHERE projector = 'position_list'")).toEqual([
-      { version: 5 },
+      { version: 6 },
     ]);
     const entries = before.flatMap((page) => page.entries);
     expect(entries.find((each) => each.position === WORKER)).toMatchObject({

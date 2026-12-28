@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
 import { type Answer, type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { OPERATIONS, type OperationName, receivedAnswer } from "./http-operations.ts";
+import { issuedStandingInviteAnswer, OPERATIONS, type OperationName, receivedAnswer } from "./http-operations.ts";
 
 // Given a person who held a role when the control plane stored their command,
 // when they send the same command again under its id once that role is gone,
@@ -49,6 +49,9 @@ const RETRY_CLASSES = {
   plan_topology: "judges_afresh",
   issue_enrolment_code: "replays_person_command",
   issue_role_invite: "replays_person_command",
+  issue_standing_invite: "replays_person_command",
+  list_standing_invites: "judges_afresh",
+  revoke_standing_invite: "replays_person_command",
   report_in: "not_person",
   bind_role: "replays_person_command",
   unbind_role: "replays_person_command",
@@ -102,6 +105,32 @@ const SCENARIOS: { readonly [Name in Replaying]: Scenario } = {
   issue_role_invite: {
     body: async () => ({ commandId: "invite", topology: "build", team: "payments", role: "lead" }),
     refused: { status: 403, code: "role_invite_not_owner" },
+  },
+  issue_standing_invite: {
+    body: async () => ({
+      commandId: "standing",
+      topology: "build",
+      covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+    }),
+    refused: { status: 403, code: "standing_invite_not_owner" },
+  },
+  revoke_standing_invite: {
+    body: async () => {
+      const issued = await world.post(
+        "issue_standing_invite",
+        {
+          commandId: "standing",
+          topology: "build",
+          covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+        },
+        ADA,
+      );
+      expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+      const answer = resultOf(issued);
+      const invite = typeof answer === "object" && answer !== null ? Reflect.get(answer, "id") : undefined;
+      return { commandId: "revoke", topology: "build", invite };
+    },
+    refused: { status: 403, code: "standing_invite_not_owner" },
   },
   bind_role: {
     before: async () => world.host.identity.signIn("cy-credential", "cy"),
@@ -523,5 +552,62 @@ describe("a role invite's issue sent again under its id, naming another topology
     expect([refused.status, refused.body]).toEqual([403, { error: { code: "role_invite_not_owner" } }]);
     expect(unbound.slice(0, log.length)).toEqual(log);
     expect(await world.log()).toEqual(unbound);
+  });
+});
+
+describe("a standing invite's issue sent again under its id, naming another topology than the first", () => {
+  it("refuses it as a new command there would be, giving nothing of the invite, once the issuer no longer owns its topology", async () => {
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: "apply-other", topology: "other", baseVersion: 0, document: { topology: "other", teams: {} } },
+      BEA,
+    );
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    const body = {
+      commandId: "standing-again",
+      topology: "build",
+      covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+    };
+    const first = await world.post("issue_standing_invite", body, BEA);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    await ownerBinding("unbind_role", "bea", "unbind-bea");
+    const log = await world.log();
+
+    const again = await world.post("issue_standing_invite", { ...body, topology: "other" }, BEA);
+
+    expect([again.status, again.body]).toEqual([403, { error: { code: "standing_invite_not_owner" } }]);
+    expect(await world.log()).toEqual(log);
+  });
+});
+
+describe("a standing invite's revoke sent again under its id, naming another topology than the first", () => {
+  it("refuses it as a new command there would be, giving back no stored success, once the issuer no longer owns its topology", async () => {
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: "apply-other", topology: "other", baseVersion: 0, document: { topology: "other", teams: {} } },
+      BEA,
+    );
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    const issued = await world.post(
+      "issue_standing_invite",
+      {
+        commandId: "standing",
+        topology: "build",
+        covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+      },
+      BEA,
+    );
+    expect(issued.status, JSON.stringify(issued.body)).toBe(200);
+    const invite = issuedStandingInviteAnswer.parse(resultOf(issued)).id;
+    const body = { commandId: "revoke-again", topology: "build", invite };
+    const first = await world.post("revoke_standing_invite", body, BEA);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    await ownerBinding("unbind_role", "bea", "unbind-bea");
+    const log = await world.log();
+
+    const again = await world.post("revoke_standing_invite", { ...body, topology: "other" }, BEA);
+
+    expect([again.status, again.body]).toEqual([404, { error: { code: "standing_invite_unknown" } }]);
+    expect(await world.log()).toEqual(log);
   });
 });

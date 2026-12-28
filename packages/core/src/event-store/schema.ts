@@ -492,4 +492,36 @@ END`,
 )`,
     ],
   },
+  {
+    step: 25,
+    name: "standing_invites",
+    statements: [
+      // The standing invite each position's current binding joined by, NULL
+      // for a binding by an enrolment code or a role invite, while none is
+      // bound, and for every row written before the step. The position
+      // list's version 6 rebuilds the table on the open that runs this step
+      // (#490).
+      "ALTER TABLE position_list ADD COLUMN joined_by TEXT",
+      // The owner's list of standing invites, a query model over the
+      // standing invite streams alone (#490): one row for each invite issued,
+      // keyed by the log sequence number of its issue, with what its issue
+      // recorded, when it last bound a session and when it was revoked. It
+      // never holds an invite's text, which no table holds. Whether a
+      // `direct` grant is refused is judged when it is read, against the
+      // topology as it stands then.
+      `CREATE TABLE standing_invites (
+  sequence INTEGER PRIMARY KEY,
+  invite TEXT NOT NULL UNIQUE,
+  topology TEXT NOT NULL,
+  covers TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  issued_at INTEGER NOT NULL,
+  issued_by TEXT NOT NULL,
+  last_joined_at INTEGER,
+  joins INTEGER NOT NULL,
+  revoked_at INTEGER
+)`,
+      "CREATE INDEX standing_invites_by_topology ON standing_invites (topology, sequence)",
+    ],
+  },
 ];

@@ -1,0 +1,70 @@
+import type { DeclaredStreams, Policy } from "../handler/handler.ts";
+import type { EventBody } from "../model/model.ts";
+import { Position } from "../position/position.ts";
+import { ok } from "../result/result.ts";
+import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+import { StandingInvite } from "./standing-invite.ts";
+import type { StandingInviteEvent } from "./standing-invite-events.ts";
+
+// What a standing invite's events lead to on other streams. The invite
+// decides which position a join takes and the generation it binds; the
+// position decides the binding. The policy sits here, beside the event it
+// reads, so the position never depends on the invite.
+
+/**
+ * Binds a session to the position a join took, with one SessionBound. The
+ * join recorded the generation it bound, which the position computes for
+ * itself: the two disagreeing is a bug, since the join read the position in
+ * the same transaction, so it throws rather than bind another generation
+ * than the invite's stream says.
+ */
+export const bindStandingSession: Policy<EventBody<StandingInviteEvent>> = {
+  name: "BindStandingSession",
+  source: StandingInvite,
+  streams(event) {
+    switch (event.type) {
+      case "StandingInviteRedeemed": {
+        const streams = [Position.stream(event.payload.position)];
+        return { reads: streams, writes: streams } satisfies DeclaredStreams;
+      }
+      case "StandingInviteIssued":
+      case "StandingInviteRevoked":
+        // Neither leads to anything; only the handler that joins names this policy.
+        return { reads: [], writes: [] } satisfies DeclaredStreams;
+      default:
+        return unreachable(event);
+    }
+  },
+  async decide(models, event, context) {
+    switch (event.type) {
+      case "StandingInviteRedeemed": {
+        const invite = standingInviteId(event.stream.id);
+        if (!invite.ok) {
+          throw new Error(`StandingInviteRedeemed is in a stream whose id does not parse: ${invite.error.code}`);
+        }
+        const { position, generation } = event.payload;
+        const { model } = await models.load(Position, position);
+        const bound = model.bind(
+          { commandId: event.commandId, position, boundBy: { kind: "standing_invite", id: invite.value } },
+          context,
+        );
+        if (bound.ok) {
+          for (const each of bound.value) {
+            if (each.type === "SessionBound" && each.payload.generation !== generation) {
+              throw new Error(
+                `Invite ${invite.value} joined generation ${generation} of ${position}, and the position would bind ${each.payload.generation}`,
+              );
+            }
+          }
+        }
+        return bound;
+      }
+      case "StandingInviteIssued":
+      case "StandingInviteRevoked":
+        return ok([]);
+      default:
+        return unreachable(event);
+    }
+  },
+};

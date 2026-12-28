@@ -178,6 +178,13 @@ export type RevokeStandingInvite = Command & {
   readonly revokedBy: Issuer;
 };
 
+/**
+ * The model's refusals of a revoke, which `revokeStandingInvite` returns. The
+ * route, in `RevokeStandingInviteRefusalAnswer`, answers its own codes for two
+ * of them, `standing_invite_invalid` and `standing_invite_revoked`, since those
+ * are a join's too, where the invite is the credential, and gives
+ * `standing_invite_not_owner` unchanged.
+ */
 export type RevokeStandingInviteError =
   /** No invite of that id was issued, or the invite is another topology's, which the answer does not tell apart. */
   | { readonly code: "standing_invite_invalid" }
@@ -865,7 +872,7 @@ function appliedPositions(topology: Topology): readonly {
 }
 
 /** The positions an invite covers, in the order its issue recorded. */
-function coveredPositions(covers: StandingInviteCovers): readonly PositionId[] {
+export function coveredPositions(covers: StandingInviteCovers): readonly PositionId[] {
   return covers.kind === "position" ? [covers.position] : covers.positions;
 }
 
@@ -895,7 +902,7 @@ function seatLimit(covers: StandingInviteCovers): number {
 }
 
 /** Whether `role` in `team` holds a `direct` grant in the topology as applied. */
-function mayDirect(
+export function mayDirect(
   topology: Topology,
   held: { readonly team: TeamPath; readonly role: RoleName } | undefined,
 ): boolean {

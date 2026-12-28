@@ -731,8 +731,9 @@ describe("refusals", () => {
   });
 
   it("checks a text at the length bound, and refuses one past it before checking", async () => {
-    expect(ENROLMENT_CODE_TEXT_MAX).toBe(129);
-    const atBound = `${"c".repeat(64)}.${"0".repeat(64)}`;
+    // The longest credential a session reports in with is a standing invite's: its mark, a 64-character id, a dot and its 64-digit proof.
+    expect(ENROLMENT_CODE_TEXT_MAX).toBe(134);
+    const atBound = `pbsi_${"c".repeat(64)}.${"0".repeat(64)}`;
 
     expect(refusal(await reportIn(atBound)).error).toEqual({ code: "enrolment_code_invalid" });
     expect(refusal(await reportIn(`${atBound}0`)).error).toEqual({ code: "request_invalid", path: ["code"] });
@@ -790,6 +791,22 @@ describe("refusals", () => {
       | "role_invite_expired"
       | "role_invite_outdated"
       | "role_invite_no_position"
+      | "standing_invite_not_owner"
+      | "standing_invite_list_not_owner"
+      | "standing_invite_replacement_not_built"
+      | "standing_invite_seats_out_of_range"
+      | "standing_invite_lifetime_out_of_range"
+      | "standing_invite_unknown"
+      | "standing_invite_already_revoked"
+      | "standing_invite_invalid"
+      | "standing_invite_revoked"
+      | "standing_invite_expired"
+      | "standing_invite_issuer_gone"
+      | "standing_invite_already_joined"
+      | "standing_invite_outdated"
+      | "standing_invite_direct_not_allowed"
+      | "standing_invite_no_position"
+      | "standing_invite_join_lapsed"
       | "role_binding_not_owner"
       | "role_binding_person_invalid"
       | "role_binding_already_bound"

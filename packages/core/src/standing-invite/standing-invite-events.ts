@@ -13,7 +13,7 @@ import type { RoleName, TeamPath, TopologyName } from "../topology-document/topo
 // id is the invite's id (#483, docs/design/standing-invites.md, "Events and
 // who asserts them"). The model, `StandingInvite` (#489), decides them,
 // takes `events` from `standingInviteEvents` and its fold from the union
-// below; no route runs its decisions yet (#490).
+// below; its routes, and `report_in` for a join, run them (#490).
 
 /**
  * What an invite admits to: one position, or any of a role's positions in a
@@ -135,7 +135,13 @@ const HARNESS_ID_SYNTAX = /^[!-~]+$/;
 // A name a shell can set: a letter or an underscore, then letters, digits and underscores.
 const HARNESS_VARIABLE_SYNTAX = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const storedCovers = z.discriminatedUnion("kind", [
+/** A harness id and its variable's name, as an event keeps them and `report_in` takes them. */
+export const storedStandingJoinHarness: z.ZodType<StandingJoinHarness> = z.strictObject({
+  variable: z.string().min(1).max(HARNESS_VARIABLE_MAX_LENGTH).regex(HARNESS_VARIABLE_SYNTAX),
+  id: z.string().min(1).max(HARNESS_ID_MAX_LENGTH).regex(HARNESS_ID_SYNTAX),
+});
+
+export const storedStandingInviteCovers: z.ZodType<StandingInviteCovers> = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("position"),
     position: storedPositionId,
@@ -167,7 +173,7 @@ export const standingInviteEvents: z.ZodType<EventBody<StandingInviteEvent>> = z
     v: z.literal(1),
     payload: z.strictObject({
       topology: storedTopologyName,
-      covers: storedCovers,
+      covers: storedStandingInviteCovers,
       expiresAt: storedInstant,
       issuedBy: storedPerson,
       replaces: z
@@ -182,12 +188,7 @@ export const standingInviteEvents: z.ZodType<EventBody<StandingInviteEvent>> = z
       .strictObject({
         position: storedPositionId,
         generation: z.int().min(1),
-        harness: z
-          .strictObject({
-            variable: z.string().min(1).max(HARNESS_VARIABLE_MAX_LENGTH).regex(HARNESS_VARIABLE_SYNTAX),
-            id: z.string().min(1).max(HARNESS_ID_MAX_LENGTH).regex(HARNESS_ID_SYNTAX),
-          })
-          .exactOptional(),
+        harness: storedStandingJoinHarness.exactOptional(),
         replaced: z
           .strictObject({ generation: z.int().min(1), lastHeardAt: storedInstant.exactOptional() })
           .exactOptional(),

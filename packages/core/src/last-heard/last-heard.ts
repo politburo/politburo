@@ -343,7 +343,10 @@ WHERE excluded.generation > last_heard.generation
  * before reading the time as the current session's. Throws on a row that does
  * not parse: only {@link recordContact} writes the table.
  */
-export async function lastHeardFrom(tx: StorageTransaction, position: PositionId): Promise<LastHeard | undefined> {
+export async function lastHeardFrom(
+  tx: Pick<StorageTransaction, "query">,
+  position: PositionId,
+): Promise<LastHeard | undefined> {
   const [row] = await tx.query(
     "SELECT position_id, generation, heard_at, asked_at, link FROM last_heard WHERE position_id = ?",
     [position],

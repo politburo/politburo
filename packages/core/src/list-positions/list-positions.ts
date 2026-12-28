@@ -14,6 +14,7 @@ import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { readDeliveriesInDay } from "../send-counts/send-counts.ts";
 import type { SessionLink } from "../session-link/session-link.ts";
+import type { StandingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
@@ -88,6 +89,11 @@ export type ListedPosition = {
    * a slow ring, which no limit ends (#381, step 4; see `readDeliveriesInDay`).
    */
   readonly sentInDay?: number;
+  /**
+   * The standing invite the current binding's session joined by, for an owner alone; absent for a session, and
+   * for a binding made by any other credential (#490).
+   */
+  readonly joinedBy?: StandingInviteId;
 };
 
 /**
@@ -316,6 +322,7 @@ export function listPositions(
         ...(mail === undefined ? {} : { mail }),
         ...(link === undefined ? {} : { link }),
         ...(sentInDay === undefined ? {} : { sentInDay }),
+        ...(caller.kind !== "person" || entry.joinedBy === undefined ? {} : { joinedBy: entry.joinedBy }),
       });
     }
     return ok({ positions, next: page.next, more: page.more });

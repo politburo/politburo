@@ -28,6 +28,10 @@ import type { RedeemRoleInviteError } from "../role-invite/role-invite.ts";
 import { redeemRoleInvite } from "../role-invite/role-invite-handlers.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import type { Secret } from "../secret/secret.ts";
+import { type JoinStandingInviteError, readStandingInviteText } from "../standing-invite/standing-invite.ts";
+import type { StandingJoinHarness } from "../standing-invite/standing-invite-events.ts";
+import { joinStandingInvite } from "../standing-invite/standing-invite-handlers.ts";
+import type { StandingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { Topology } from "../topology/topology.ts";
 import type { PositionKey, RoleName, TeamPath } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -56,6 +60,17 @@ export type ReportIn = Command & { readonly code: Secret<string> };
 export type ReportInWithRoleInvite = Command & { readonly invite: Secret<string> };
 
 /**
+ * Report in with a standing invite's text, as the environment holds it, with
+ * the harness's own id for the conversation where the CLI found one, and the
+ * session the CLI keeps from an earlier join where it keeps one (#490).
+ */
+export type ReportInWithStandingInvite = Command & {
+  readonly invite: Secret<string>;
+  readonly harness?: StandingJoinHarness;
+  readonly kept?: { readonly position: PositionId; readonly generation: number };
+};
+
+/**
  * A report-in's own refusals, and the stop for one run again once its
  * position's drain ended: the stored outcome is the binding it made, but no
  * session works as a retired position, so it is told what its tokens would
@@ -63,17 +78,23 @@ export type ReportInWithRoleInvite = Command & { readonly invite: Secret<string>
  * and `session_replaced` for one a later binding replaced before the drain
  * ended.
  */
-export type ReportInError = RedeemError | RedeemRoleInviteError | SessionReplaced | SessionPositionRetired;
+export type ReportInError =
+  | RedeemError
+  | RedeemRoleInviteError
+  | JoinStandingInviteError
+  | SessionReplaced
+  | SessionPositionRetired;
 
 /** The credential a report-in's text is, told by which kind it checks as under the host's key. */
 export type PresentedCredential =
   | { readonly kind: "enrolment_code"; readonly id: EnrolmentCodeId }
-  | { readonly kind: "role_invite"; readonly id: RoleInviteId };
+  | { readonly kind: "role_invite"; readonly id: RoleInviteId }
+  | { readonly kind: "standing_invite"; readonly id: StandingInviteId };
 
 /**
- * Which credential `text` is: an enrolment code or a role invite, with its
- * id, or nothing when it checks as neither. The two kinds are signed apart,
- * so a text checks as one at most. Stores nothing.
+ * Which credential `text` is: an enrolment code, a role invite or a standing
+ * invite, with its id, or nothing when it checks as none. The kinds are
+ * signed apart, so a text checks as one at most. Stores nothing.
  *
  * Throws when the host holds no usable credential key: see
  * {@link CredentialKey.fetch}.
@@ -87,6 +108,8 @@ export async function presentedCredential(
   if (code.ok) return { kind: "enrolment_code", id: code.value };
   const invite = await credentialKey.verify({ kind: "role_invite", text, subject: roleInviteId });
   if (invite.ok) return { kind: "role_invite", id: invite.value };
+  const standing = await readStandingInviteText(credentialKey, text);
+  if (standing.ok) return { kind: "standing_invite", id: standing.value };
   return undefined;
 }
 
@@ -269,6 +292,48 @@ export async function reportInWithRoleInvite(
   });
   if (!redeemed.ok) return redeemed;
   return sessionFor(host, { credentialKey, binding: redeemed.value, context, returns: call.returns });
+}
+
+/**
+ * Joins by the presented standing invite, which binds a session to the seat
+ * its rules give, and returns what {@link reportIn} returns. A text that does
+ * not read as a standing invite under the host's key is
+ * `standing_invite_invalid` before anything is handled; the invite's own
+ * refusals are stored as the command's outcome, but for a refusal of a
+ * retry whose seat has since gone, which is judged anew each time, as
+ * {@link joinStandingInvite} says.
+ *
+ * Many sessions present one invite, so the command id tells their joins
+ * apart, as for a role invite: a client keeps its command id as it keeps its
+ * token, and makes it at random.
+ *
+ * Throws, storing nothing, when the host holds no usable credential key, or
+ * when the host's identity cannot tell whether the invite's issuer still
+ * signs in.
+ */
+export async function reportInWithStandingInvite(
+  host: ReportInHost & Pick<Host, "identity">,
+  call: {
+    readonly command: ReportInWithStandingInvite;
+    readonly context: CallContext;
+    readonly returns: ReturnsRead;
+  },
+): Promise<Result<ReportedIn, ReportInError>> {
+  const { command, context } = call;
+  const credentialKey = await CredentialKey.fetch(host.secrets);
+  const invite = await readStandingInviteText(credentialKey, command.invite);
+  if (!invite.ok) return err({ code: "standing_invite_invalid" });
+  const joined = await joinStandingInvite(host, {
+    command: {
+      commandId: command.commandId,
+      invite: invite.value,
+      ...(command.harness === undefined ? {} : { harness: command.harness }),
+      ...(command.kept === undefined ? {} : { kept: command.kept }),
+    },
+    context,
+  });
+  if (!joined.ok) return joined;
+  return sessionFor(host, { credentialKey, binding: joined.value, context, returns: call.returns });
 }
 
 /**
