@@ -19,9 +19,10 @@
 // each check's steps, their results and answers, then a summary. It never
 // prints a token, a code, the owner token or the base URL. It exits 0 when
 // every check passed, 1 when one failed, and 2 without a request when a
-// setting is missing or malformed. The minute's limit waits for a clock
-// minute's first half and then for the next minute, so a run takes up to
-// about a minute and a half.
+// setting is missing or malformed. The minute's limit waits until two to
+// ten seconds into the server's clock minute and then for its next minute,
+// so a run takes up to about two minutes. Run it only against a deployment
+// with no chat webhook set, and never against production.
 //
 // CI runs the same suite in the Workers runtime, by `suite-run.test.ts`, with
 // no secret. As the smoke run's, Node 22's `fetch` ignores HTTPS_PROXY: run it

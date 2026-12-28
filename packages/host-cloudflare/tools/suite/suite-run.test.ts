@@ -1,6 +1,8 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { CHECKS, type CheckName, runSuite } from "./suite-run.ts";
+import type { SmokeFetch } from "../smoke/smoke-run.ts";
+import { credentialsIn, setClock, slices } from "../smoke/smoke-test-support.ts";
+import { burstWait, CHECKS, type CheckName, runSuite } from "./suite-run.ts";
 
 // The release suite run against the Worker in the Workers runtime, through
 // its own fetch, with no account, no network and no secret but the test
@@ -22,16 +24,28 @@ type Break = (operation: string, request: Request, answer: Response) => Promise<
 
 async function suite(
   options: { readonly checks?: readonly CheckName[]; readonly broken?: Break; readonly clock?: () => number } = {},
-): Promise<{ readonly outcome: string; readonly out: string; readonly told: readonly string[] }> {
+): Promise<{
+  readonly outcome: string;
+  readonly out: string;
+  readonly told: readonly string[];
+  readonly answers: readonly string[];
+}> {
   const lines: string[] = [];
   const told: string[] = [];
+  const answers: string[] = [];
+  const worker: SmokeFetch = async (url, init) => {
+    const request = new Request(url, init);
+    const answer = await exports.default.fetch(request.clone());
+    answers.push(await answer.clone().text());
+    const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
+    return options.broken === undefined ? answer : options.broken(operation, request, answer);
+  };
+  // The smoke run's clock, as its own tests set it, so its round trip is not this runner's speed with four checks beside it.
+  const clock = setClock(0);
+  const smoke = clock.fetch(worker);
   const outcome = await runSuite({
-    fetch: async (url, init) => {
-      const request = new Request(url, init);
-      const answer = await exports.default.fetch(request.clone());
-      const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
-      return options.broken === undefined ? answer : options.broken(operation, request, answer);
-    },
+    fetch: (url, init) => (new URL(url).pathname.includes("-smoke/") ? smoke(url, init) : worker(url, init)),
+    now: clock.now,
     baseUrl: `${ORIGIN}/`,
     ownerToken: OWNER_TOKEN,
     print: (line) => lines.push(line),
@@ -39,7 +53,7 @@ async function suite(
     ...(options.checks === undefined ? {} : { checks: options.checks }),
     ...(options.clock === undefined ? {} : { clock: options.clock }),
   });
-  return { outcome, out: lines.join("\n"), told };
+  return { outcome, out: lines.join("\n"), told, answers };
 }
 
 /** A JSON answer with the same status and headers, its body changed by `change`. */
@@ -69,14 +83,22 @@ function failedAt(out: string): string {
 
 describe("the release suite", () => {
   it("passes every check against the Worker, and prints no secret", async () => {
-    const { outcome, out, told } = await suite();
+    const { outcome, out, told, answers } = await suite();
     expect(outcome, out).toBe("passed");
     expect(out).toContain(`All ${CHECKS.length} checks passed.`);
     expect(out.match(/^\| [^|]+ \| pass \| \d+ s \|$/gm)?.length).toBe(CHECKS.length);
-    expect(out).not.toContain(OWNER_TOKEN);
     expect(out).not.toContain(ORIGIN);
-    expect(out).not.toMatch(/Bearer |pbs_|pbm_/);
-    for (const line of told) expect(line).not.toContain(OWNER_TOKEN);
+    // The search finds what it looks for: every check's codes, and from each report-in a session token and a mailbox token.
+    const credentials = credentialsIn(answers.filter((text) => text.startsWith("{"))).filter(
+      (value) => value.length >= 32,
+    );
+    expect(credentials.length).toBeGreaterThanOrEqual(3 * (CHECKS.length - 1));
+    for (const secret of [OWNER_TOKEN, ...credentials]) {
+      for (const part of slices(secret)) {
+        expect(out).not.toContain(part);
+        for (const line of told) expect(line).not.toContain(part);
+      }
+    }
   }, 180_000);
 
   it("fails the session check when the sent mail names another state", async () => {
@@ -96,6 +118,26 @@ describe("the release suite", () => {
     });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("expected the state done, got receipt_acked");
+  }, 60_000);
+
+  it("fails the session check when the send does not wake the listener, which the hold's end answers", async () => {
+    let held = true;
+    const { outcome, out } = await suite({
+      checks: ["session"],
+      broken: async (operation, request, answer) => {
+        if (operation !== "receive" || !held) return answer;
+        const body: unknown = await request.clone().json();
+        if (typeof body !== "object" || body === null || !("wait" in body)) return answer;
+        held = false;
+        // As the hold's last look answers a listener the send did not wake: later, with the mail.
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        return answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toMatch(
+      /the listener was answered \d+ ms after the send, more than 1000 ms: the send did not wake it/,
+    );
   }, 60_000);
 
   it("fails the session check when a held receive is not answered by the send", async () => {
@@ -181,20 +223,60 @@ describe("the release suite", () => {
     expect(failedAt(out)).toContain("expected the limit sender_per_minute, got mail_not_taken");
   }, 90_000);
 
-  it("says a burst that ran into the next minute shows nothing, and does not blame the limit", async () => {
-    let sends = 0;
+  it("says a burst that ran into the server's next minute shows nothing, and does not blame the limit", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
-      // The minute turns as the 31st send is answered, which the limit then passes.
-      clock: () => Date.now() + (sends > 30 ? 60_000 : 0),
-      broken: async (operation, _request, answer) => {
-        if (operation === "send") sends += 1;
-        return answer;
-      },
+      // The server's minute turned as the 31st send was answered: its refusal names the minute after the next.
+      broken: async (operation, _request, answer) =>
+        operation === "send" && answer.status === 429
+          ? rewritten(answer, (body) => {
+              const error = objectAt(body, "error");
+              if (typeof error.nextAt !== "number") throw new Error("The refusal names no time");
+              error.nextAt += 60_000;
+            })
+          : answer,
     });
     expect(outcome).toBe("failed");
-    expect(failedAt(out)).toContain("the burst ran into the next clock minute");
+    expect(failedAt(out)).toContain("the burst ran into the server's next clock minute");
   }, 90_000);
+
+  it("fails the limit check when the refusal names a time other than the next minute's start", async () => {
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      broken: async (operation, _request, answer) =>
+        operation === "send" && answer.status === 429
+          ? rewritten(answer, (body) => {
+              const error = objectAt(body, "error");
+              if (typeof error.nextAt !== "number") throw new Error("The refusal names no time");
+              error.nextAt += 45_000;
+            })
+          : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toMatch(/expected the time to send again to be the next minute's start, \d+, got \d+/);
+  }, 90_000);
+
+  it("passes the limit check with this machine's clock 3 seconds ahead of the server's, read from its Date header", async () => {
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      clock: () => Date.now() + 3_000,
+      // As Cloudflare's edge sends it, with the server's time, where the Workers runtime alone sends none.
+      broken: async (_operation, _request, answer) => {
+        if (answer.headers.has("date")) return answer;
+        const headers = new Headers(answer.headers);
+        headers.set("date", new Date().toUTCString());
+        return new Response(answer.body, { status: answer.status, headers });
+      },
+    });
+    expect(outcome, out).toBe("passed");
+  }, 150_000);
+
+  it("starts the limit's burst at once inside its window of the server's minute, and waits outside it", () => {
+    expect(burstWait(1_999)).toBe(1);
+    expect(burstWait(2_000)).toBe(0);
+    expect(burstWait(10_000)).toBe(0);
+    expect(burstWait(10_001)).toBe(51_999);
+  });
 
   it("fails a check, and runs the others on, when an apply's answer lacks a position", async () => {
     const { outcome, out } = await suite({

@@ -46,16 +46,26 @@ const PAUSE_MS = 1_000;
 /** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
 const LISTEN_WAIT_MS = 30_000;
 /**
- * How far into a clock minute the limit's burst may start. The minute's limit
+ * How long after a send's answer a waiting listener may be answered. A send
+ * wakes the hold at once; a listener that missed it is still answered, by the
+ * hold's last look at its end, so only a bound well under the shortest hold
+ * the suite meets, three seconds in the tests, tells a wake from no wake.
+ */
+const WAKE_BOUND_MS = 1_000;
+/**
+ * Where in the server's clock minute the limit's burst may start. The limit
  * counts the server's clock minute, not the last sixty seconds, so a burst
  * that crosses into the next minute passes whole with nothing wrong, as the
- * owners found. Started in a minute's first ten seconds, thirty sends of a
- * second each end inside it, with room for this machine's clock to differ
- * from the server's by a few seconds.
+ * owners found. The minute is read from the server's `Date` header, to the
+ * second, so the window starts two seconds in; started by ten seconds,
+ * thirty sends of a second each end inside the minute.
  */
+const BURST_START_EARLIEST_MS = 2_000;
 const BURST_START_LATEST_MS = 10_000;
-/** How long past the refusal's `nextAt` the next minute's send waits, for the two clocks to differ. */
-const NEXT_MINUTE_MARGIN_MS = 2_000;
+/** How long the send after the refusal waits between tries while the server's minute has not yet turned. */
+const NEXT_MINUTE_RETRY_MS = 1_000;
+/** How many tries the send after the refusal makes, past the time the refusal names, before the check fails. */
+const NEXT_MINUTE_TRIES = 10;
 const MINUTE_MS = 60_000;
 /**
  * The minute's limit: deliveries from one sender to positions in a clock
@@ -63,6 +73,27 @@ const MINUTE_MS = 60_000;
  * so the check holds the deployment to the number its users are told.
  */
 const MINUTE_BOUND = 30;
+
+/**
+ * How long to wait, from `into` milliseconds into the server's clock minute,
+ * for the limit's burst to start inside its window: none inside it, to the
+ * window's start before it, and to the next minute's window after it.
+ */
+export function burstWait(into: number): number {
+  if (into < BURST_START_EARLIEST_MS) return BURST_START_EARLIEST_MS - into;
+  if (into > BURST_START_LATEST_MS) return MINUTE_MS - into + BURST_START_EARLIEST_MS;
+  return 0;
+}
+
+/**
+ * The server's time by its answer's `Date` header, to the second, or this
+ * machine's clock where it sends none. Cloudflare's edge sends one.
+ */
+function serverTime(answer: Answer, clock: () => number): number {
+  const date = answer.headers.get("date");
+  const at = date === null ? Number.NaN : Date.parse(date);
+  return Number.isNaN(at) ? clock() : at;
+}
 
 /** The checks, in the order the record gives them. */
 export const CHECKS = ["smoke", "session", "drain", "limit", "close"] as const;
@@ -81,8 +112,17 @@ export type SuiteSettings = {
   readonly tellOwner: (line: string) => void;
   /** The pause between requests that must not overlap; {@link PAUSE_MS} when absent. Tests shorten it. */
   readonly pauseMs?: number;
-  /** The clock a check reads the minute from, in milliseconds since the epoch; `Date.now` when absent. */
+  /**
+   * This machine's clock in milliseconds since the epoch, `Date.now` when
+   * absent: the limit check measures with it, from the server's time.
+   */
   readonly clock?: () => number;
+  /**
+   * The clock the smoke run measures with, passed to it as its `now`;
+   * `performance.now` when absent. Tests set it, as the smoke run's own do,
+   * so no test of the run hangs on the runner's speed.
+   */
+  readonly now?: () => number;
   /** The checks to run; every one of {@link CHECKS} when absent. Tests run one at a time. */
   readonly checks?: readonly CheckName[];
 };
@@ -170,7 +210,9 @@ export async function runSuite(settings: SuiteSettings): Promise<SuiteOutcome> {
   print("");
   print(failed === 0 ? `All ${ran.length} checks passed.` : `${failed} of ${ran.length} checks failed.`);
   print("");
-  print(`Each check's workspace, named suite-${run}-<check>, now holds this run's test data on this deployment.`);
+  print(
+    `Each check's workspace, named suite-${run}-<check>, now holds this run's test data on this deployment, in a topology named team-${run}.`,
+  );
   // After the record's last line, as the smoke run does, so the record can be selected without it.
   for (const line of told) settings.tellOwner(line);
   return failed === 0 ? "passed" : "failed";
@@ -203,6 +245,7 @@ async function runCheck({
       print: (line) => lines.push(line),
       tellOwner,
       pauseMs,
+      ...(settings.now === undefined ? {} : { now: settings.now }),
     });
     return { name, lines, passed: outcome === "passed", took: performance.now() - started };
   }
@@ -459,10 +502,10 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
       const waiting = listen(t, worker, { after: worker.next, signal: listening.signal });
       await t.pause();
       const body = `Release suite ${t.topology}: to the worker.`;
-      const sendingAt = performance.now();
-      const delivery = await t.step("The lead sends to the worker while the worker listens", () =>
-        sent(t, lead, { to: worker.position, kind: "direct", body, key: "to-worker" }),
-      );
+      const { delivery, sentAt } = await t.step("The lead sends to the worker while the worker listens", async () => ({
+        delivery: await sent(t, lead, { to: worker.position, kind: "direct", body, key: "to-worker" }),
+        sentAt: performance.now(),
+      }));
       await t.step("The worker's listener is answered by the send", async () => {
         const { answer, at } = await heard(waiting);
         const got = resultOf(answer, receivedAnswer);
@@ -470,7 +513,10 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
           got.notices.length === 1 && got.notices[0]?.delivery === delivery,
           `expected the one notice of the send, got ${got.notices.length} notices`,
         );
-        check(at >= sendingAt, "the receive answered before the send");
+        check(
+          at - sentAt <= WAKE_BOUND_MS,
+          `the listener was answered ${Math.round(at - sentAt)} ms after the send, more than ${WAKE_BOUND_MS} ms: the send did not wake it`,
+        );
       });
       await t.step("The worker reads the message", async () => {
         const fetched = resultOf(
@@ -637,11 +683,16 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
     const lead = await join(t, as, { positions, name: "lead", key: "lead" });
     const worker = await join(t, as, { positions, name: "worker", key: "worker" });
     const bound = MINUTE_BOUND;
-    await t.step("The check waits for the first seconds of a clock minute", async () => {
-      const into = t.clock() % MINUTE_MS;
-      if (into > BURST_START_LATEST_MS) await t.sleep(MINUTE_MS - into);
+    // This machine's clock, set off by the server's from an answer just before: only the time between them is this clock's.
+    const serverNow = await t.step("The check waits for the first seconds of the server's clock minute", async () => {
+      const answer = await t.post(lead.calls, { operation: "list_sent", body: { topology: t.topology } });
+      check(answer.status === 200, `expected 200, got ${describe(answer)}`);
+      const offset = serverTime(answer, t.clock) - t.clock();
+      const now = (): number => t.clock() + offset;
+      await t.sleep(burstWait(now() % MINUTE_MS));
+      return now;
     });
-    const minute = Math.floor(t.clock() / MINUTE_MS);
+    const minute = Math.floor(serverNow() / MINUTE_MS);
     await t.step(`The lead sends ${bound} messages, each stored`, async () => {
       for (let each = 1; each <= bound; each += 1) {
         await sent(t, lead, {
@@ -654,12 +705,17 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
     });
     const nextAt = await t.step("The next is refused at the minute's limit, which the refusal names", async () => {
       const answer = await send(t, lead, { to: worker.position, kind: "direct", body: "One too many.", key: "over" });
-      // Judged first, so a burst that crossed a minute, which any limit passes, is not read as a broken limit.
-      check(
-        Math.floor(t.clock() / MINUTE_MS) === minute,
-        "the burst ran into the next clock minute, so it shows nothing of the limit: run the suite again",
-      );
       const error = fieldOf(answer.body, "error");
+      const at = fieldOf(error, "nextAt");
+      // Judged first, by the server's own minute, so a burst that crossed one, which any limit passes, is not read as a broken limit.
+      const answeredIn =
+        answer.status === 429 && typeof at === "number"
+          ? Math.floor(at / MINUTE_MS) - 1
+          : Math.floor(serverTime(answer, serverNow) / MINUTE_MS);
+      check(
+        answeredIn === minute,
+        "the burst ran into the server's next clock minute, so it shows nothing of the limit: run the suite again",
+      );
       check(
         answer.status === 429 && errorCode(answer.body) === "send_limit_reached",
         `expected 429 send_limit_reached, got ${describe(answer)}`,
@@ -669,14 +725,32 @@ const WORK: { readonly [Name in Exclude<CheckName, "smoke">]: (t: Steps, as: str
         `expected the limit sender_per_minute, got ${String(fieldOf(error, "limit"))}`,
       );
       check(fieldOf(error, "bound") === bound, `expected the bound ${bound}, got ${String(fieldOf(error, "bound"))}`);
-      const at = fieldOf(error, "nextAt");
       check(typeof at === "number", "the refusal names no time to send again");
-      return typeof at === "number" ? at : 0;
+      const next = (minute + 1) * MINUTE_MS;
+      check(at === next, `expected the time to send again to be the next minute's start, ${next}, got ${String(at)}`);
+      return next;
     });
     await t.step("After the time the refusal names, the lead sends again", async () => {
-      // `nextAt` is the server's clock: the margin covers this machine's differing from it.
-      await t.sleep(Math.max(0, nextAt - t.clock()) + NEXT_MINUTE_MARGIN_MS);
-      await sent(t, lead, { to: worker.position, kind: "direct", body: "The next minute.", key: "after" });
+      await t.sleep(Math.max(0, nextAt - serverNow()));
+      // Tried again while the server still refuses for this minute, so the clocks need not agree to the second.
+      for (let tries = 1; ; tries += 1) {
+        const answer = await send(t, lead, {
+          to: worker.position,
+          kind: "direct",
+          body: "The next minute.",
+          key: "after",
+        });
+        if (answer.status === 200) {
+          resultOf(answer, sentAnswer);
+          return;
+        }
+        const refusedFor = fieldOf(fieldOf(answer.body, "error"), "nextAt");
+        check(
+          answer.status === 429 && refusedFor === nextAt && tries < NEXT_MINUTE_TRIES,
+          `expected 200 with a result, got ${describe(answer)}`,
+        );
+        await t.sleep(NEXT_MINUTE_RETRY_MS);
+      }
     });
     await t.step("The worker acks the receipt of all it was sent, so no mail is left unread", async () => {
       await takeAll(t, worker, worker.next);
