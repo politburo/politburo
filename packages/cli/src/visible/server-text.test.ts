@@ -79,6 +79,7 @@ const STANDING_ANSWERS: { readonly [operation: string]: Tampered } = {
             expiresAt: NOW,
             joins: 1,
             lastJoinedAt: NOW,
+            replaced: { at: NOW, by: "inv-2" },
             refused: "direct_not_allowed",
           },
         ],
