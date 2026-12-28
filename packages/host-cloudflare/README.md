@@ -7,6 +7,7 @@ The Cloudflare host for Politburo: a Worker that routes each request to its work
 - `wrangler.deploy.example.jsonc` is an example of a deployment's own configuration, which lives outside this repository.
 - `tools/smoke/` is the smoke run: the minimum version end to end over HTTP against a running Worker.
 - `tools/suite/` is the release suite: what a team relies on, checked over HTTP against a running Worker.
+- `tools/packed/` runs the release suite against the packed package: installed from its tarball, served on this machine.
 
 ## Deploying from a checkout
 
@@ -106,6 +107,16 @@ The release suite ([#496](https://github.com/politburo/politburo/issues/496)) ch
 Each check sends from a position the run made, so a send refused at the minute's limit is told to a person through the chat webhook where one is set, which is why the suite runs only where none is. Telling a person of mail nobody has asked for is left out, as it waits 15 minutes and more, which would make every run that long. Each check acks the receipt of what it was sent, so a run that passed leaves no mail for such a telling; a run that failed may leave up to 31 messages of the limit's unread.
 
 The suite runs on every change, under `pnpm check` and CI, in the Workers runtime with the Worker's own `fetch` and no secret, by `tools/suite/suite-run.test.ts`, which also breaks one answer of the Worker's at a time and sees the check that guards it fail. The older CLIs' check runs programs, which the Workers runtime cannot, so `tools/suite/older.test.ts` runs it in Node against a Worker run on this machine, with this checkout's CLI standing in for each version, and breaks what one CLI does at a time. The script's own settings are checked with Node. As the smoke run's, Node 22's `fetch` ignores `HTTPS_PROXY`.
+
+### The suite against the packed package
+
+CI also runs the suite against the package a release would publish ([#500](https://github.com/politburo/politburo/issues/500)), with no account and no secret, on each Node line `engines` admits. It builds and packs the host as the publish workflow does, under a version no release uses, records the tarball's SHA-256 in the run's summary, and checks it before each run. The run installs the tarball in an empty folder with the npm the host pins, checks the package holds the files the build packs, runs [the guide's](../../docs/your-own.md) dry run with its command, serves its Worker on the loopback with the Wrangler it installed, and runs the smoke run and the suite against that server, making its own owner token; the older sessions' check installs the published CLIs it runs from npm, as the suite's own script does, with no credential. A run fails when the Worker tells its owner of a fault, such as a missing binding, and a failed run prints what the server printed, with the secrets it made replaced. An interrupt ends the server if it is up and takes the run's folders away, but one during an install may leave the run's folder behind, as npm may still be writing to it; a process the install or the older sessions' check started is ended by one sent to the whole group, as a terminal's Ctrl-C is, and not by one sent to the run alone. A tarball packed with a file left out is run too, and must be refused for that file. To run it by hand, after a build and a pack:
+
+```bash
+node packages/host-cloudflare/tools/packed/packed.ts <tarball>
+```
+
+It exits 0 when all passed, 1 when one failed and 2 when no tarball is given. On the local runtime the smoke run cannot pass its step 17, "No handover was recorded for the listener that went away", as Wrangler's local server does not pass a client's disconnect on to the Worker, so the run passes the smoke run when that step failed for that reason, with every step before it passed; the run stops there, so its later steps, a receive from the same cursor and the second message's acks, are not run, and only a deployed Worker shows them passing. The suite's session check makes a receive and both acks, and the suite's checks all pass there. A whole run takes about a minute and a half, most of it the minute's limit.
 
 ## The platform's daily limits
 
