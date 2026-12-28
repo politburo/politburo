@@ -132,7 +132,7 @@ Events are permanent, so these rules matter more than the rest.
 
 ## How work is done
 
-- **One command checks everything:** `pnpm check` runs the pin checks, types, lint, tests and enola, every step even after one fails, and ends with a summary. Run it before saying work is done, and fix everything it reports, including findings that look unrelated to the change. CI runs the same command.
+- **One command checks everything:** `pnpm check` runs the pin checks, types, lint, tests and enola, every step even after one fails, and ends with a summary. Run it before saying work is done, and fix everything it reports, including findings that look unrelated to the change. CI runs the same steps in parts side by side, as [tools/check/AGENTS.md](tools/check/AGENTS.md) says.
 - **Read the whole output of a check.** Never pipe it through `tail`, `head` or a filter that can hide a failure.
 - **A repeated review finding becomes a check:** a lint rule, an enola rule or a test, with a list of existing offenders that only shrinks.
 - **Ack receipt of a message as soon as you read it, before acting on it,** with `read <delivery> --ack`. The receipt ack is how its sender learns the message arrived. A draining session acks receipt only of what it will deal with, as `read` tells it, since mail no session acked goes back to its sender.

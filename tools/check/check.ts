@@ -9,6 +9,28 @@ import { pinnedEnola } from "./enola.ts";
 import { checkActionPins, checkDependencyPins, checkReleaseAge, checkShrinkwrap, type PinProblem } from "./pins.ts";
 
 const root = join(import.meta.dirname, "..", "..");
+
+// With no argument it runs every step on this machine. CI runs it in parts side
+// by side (#530): `--part static` runs every step but the tests, and `--part
+// tests` runs the tests alone, passing what follows `--` to Vitest, such as
+// `--shard=2/6`. tools/check/parts.ts then shows the parts ran every test file.
+const PARTS = ["all", "static", "tests"] as const;
+type Part = (typeof PARTS)[number];
+function partAsked(argv: readonly string[]): { readonly part: Part; readonly vitest: readonly string[] } {
+  const end = argv.indexOf("--");
+  const own = end === -1 ? argv : argv.slice(0, end);
+  const vitest = end === -1 ? [] : argv.slice(end + 1);
+  if (own.length === 0 && vitest.length === 0) return { part: "all", vitest };
+  const named = own[0] === "--part" ? PARTS.find((part) => part === own[1]) : undefined;
+  if (named === undefined || own.length !== 2 || (vitest.length > 0 && named !== "tests")) {
+    process.stderr.write("usage: node tools/check/check.ts [--part static | --part tests [-- <vitest arguments>]]\n");
+    process.exit(2);
+  }
+  return { part: named, vitest };
+}
+const asked = partAsked(process.argv.slice(2));
+const runsStatic = asked.part !== "tests";
+const runsTests = asked.part !== "static";
 type Outcome = { readonly step: string; readonly passed: boolean };
 const outcomes: Outcome[] = [];
 
@@ -53,28 +75,30 @@ function manifests(): readonly string[] {
   return ["package.json", ...nested];
 }
 
-guarded("dependency pins", () => report("dependency pins", checkDependencyPins(root, manifests())));
-guarded("minimum release age", () => report("minimum release age", checkReleaseAge(root)));
-guarded("CI action pins", () => report("CI action pins", checkActionPins(root)));
-guarded("CLI shrinkwrap", () => report("CLI shrinkwrap", checkShrinkwrap(root)));
+if (runsStatic) {
+  guarded("dependency pins", () => report("dependency pins", checkDependencyPins(root, manifests())));
+  guarded("minimum release age", () => report("minimum release age", checkReleaseAge(root)));
+  guarded("CI action pins", () => report("CI action pins", checkActionPins(root)));
+  guarded("CLI shrinkwrap", () => report("CLI shrinkwrap", checkShrinkwrap(root)));
 
-guarded("enola pin", () => {
-  const enola = pinnedEnola(root);
-  heading("enola pin");
-  process.stdout.write("problem" in enola ? `${enola.problem}\n` : `ok: ${enola.path}\n`);
-  outcomes.push({ step: "enola pin", passed: "path" in enola });
-});
+  guarded("enola pin", () => {
+    const enola = pinnedEnola(root);
+    heading("enola pin");
+    process.stdout.write("problem" in enola ? `${enola.problem}\n` : `ok: ${enola.path}\n`);
+    outcomes.push({ step: "enola pin", passed: "path" in enola });
+  });
 
-run("types", "pnpm", ["typecheck"]);
-run("lint", "pnpm", ["lint"]);
-run("tests", "pnpm", ["test"]);
+  run("types", "pnpm", ["typecheck"]);
+  run("lint", "pnpm", ["lint"]);
+}
+if (runsTests) run("tests", "pnpm", ["test", ...asked.vitest]);
 
 // The binary is verified and extracted again here, right before it runs, so
 // nothing the steps above ran (scripts and tests from the checkout) can swap
 // the file between its check and its use.
 // Compared with HEAD, so the verdict covers the whole graph however the branch
 // relates to main. Every rule is strict, so a breach already committed fails too.
-const enola = guarded("enola", () => pinnedEnola(root));
+const enola = runsStatic ? guarded("enola", () => pinnedEnola(root)) : undefined;
 if (enola !== undefined) {
   if ("path" in enola) {
     run("enola", enola.path, ["check", "--base=HEAD", "--fail-on=constraints,cycles", "."]);
