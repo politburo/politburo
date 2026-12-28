@@ -845,8 +845,8 @@ describe("a return", () => {
     const said = (cursorKept: number): string => waitingLines(mail, cursorKept)[0] ?? "";
 
     expect(said(6)).toContain("the listener may print it too: read each once");
-    expect(said(7)).toContain("the listener will not print it.");
-    expect(said(8)).toContain("the listener will not print it.");
+    expect(said(7)).toContain("the listener will not print it as new mail, though it prints again");
+    expect(said(8)).toContain("the listener will not print it as new mail, though it prints again");
   });
 
   it("is listed by enrol past report-in's first page, every one before the cursor kept", {
