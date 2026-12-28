@@ -568,7 +568,7 @@ describe("revoke-invite", () => {
       { commandId: "cli-3", topology: "build", invite: id },
     ]);
     expect(ran.stdout).toBe(
-      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. Replacing an invite is not built yet (issue #493), so until then no later standing invite can take a seat one of them holds; an enrolment code from \`politburo issue-code <position>\` can.\n`,
+      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. Replacing an invite is not built yet (issue #493), so until then no later standing invite can take a seat one of them holds; an enrolment code from \`politburo issue-code <position> --topology build\` can.\n`,
     );
     expect(again.exit).toBe(EXIT.refused);
     expect(again.stderr).toContain("standing_invite_already_revoked");

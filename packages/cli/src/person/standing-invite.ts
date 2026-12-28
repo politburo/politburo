@@ -361,7 +361,7 @@ export async function revokeInvite(io: PrintingIo, args: readonly string[]): Pro
   return printAnswer(io, {
     text: json
       ? `${visibleJson(done)}\n`
-      : `Revoked standing invite ${visibleLine(done.invite)}: it admits no new session, and the sessions that joined by it stay until they leave. Replacing an invite is not built yet (issue #493), so until then no later standing invite can take a seat one of them holds; an enrolment code from \`${io.cli} issue-code <position>\` can.\n`,
+      : `Revoked standing invite ${visibleLine(done.invite)}: it admits no new session, and the sessions that joined by it stay until they leave. Replacing an invite is not built yet (issue #493), so until then no later standing invite can take a seat one of them holds; an enrolment code from \`${io.cli} issue-code <position> --topology ${topology.value}\` can.\n`,
     json,
     taken: { said: `standing invite ${visibleLine(done.invite)} was revoked.`, fields: { invite: done.invite } },
   });

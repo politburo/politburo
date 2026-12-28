@@ -32,11 +32,15 @@ let root: string;
 let home: string;
 let interceptions: ((seen: SeenRequest) => Interception | undefined)[];
 let commands = 0;
+// The time the server serves each call at, which a test of expiry moves on.
+let clock = 10_000;
 
 beforeEach(async () => {
   interceptions = [];
+  clock = 10_000;
   server = await loopbackServer({
     intercept: (seen) => interceptions.map((intercept) => intercept(seen)).find(Boolean),
+    now: () => clock,
   });
   root = mkdtempSync(join(tmpdir(), "politburo-join-standing-"));
   home = join(root, "home");
@@ -330,7 +334,7 @@ describe("join --standing", () => {
 
     expect(again.exit, again.stderr).toBe(EXIT.ok);
     expect(again.stdout).toBe(
-      `Politburo: this conversation's session is joined already, as position payments/worker-1 (id ${position}), and its listener runs: carry on as that position. If no monitor of this session's own runs for it, or its instructions are gone, run \`politburo join --again --take-from-session-at-work --position ${position}\`.\n`,
+      `Politburo: this conversation's session is joined already, as position payments/worker-1 (id ${position}), and its listener runs: carry on as that position. If no monitor of this session's own runs for it, or its instructions are gone, run \`politburo join --again --position ${position}\`.\n`,
     );
     expect(again.stderr).toBe("");
   });
@@ -460,6 +464,62 @@ describe("join --standing", () => {
           "issue_enrolment_code",
           { commandId: commandId("issue"), topology: "build", position: seat.id },
           ADA,
+        ),
+      ),
+    ).code;
+    home = join(root, "enrolled-home");
+    const enrolled = await cli(["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+
+    expect(enrolled.exit, enrolled.stderr).toBe(EXIT.ok);
+    expect(enrolled.stdout).toContain(seat.id);
+  });
+
+  it("takes a seat an expired invite stranded back by an ordinary enrolment code for its position, where no new invite can (the lead's ruling on #503)", async () => {
+    const day = 86_400_000;
+    const world = server.world("acme");
+    world.host.identity.signIn(ADA.person, "ada");
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: commandId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+      ADA,
+    );
+    const [seat] = appliedTopologyAnswer.parse(resultOf(applied)).positions;
+    if (seat === undefined) throw new Error("The team has one position");
+    const invite = async (lifetime: number): Promise<string> =>
+      issuedStandingInviteAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_standing_invite",
+            {
+              commandId: commandId("standing"),
+              topology: "build",
+              covers: { kind: "role", team: "payments", role: "worker", seats: 1 },
+              lifetime,
+            },
+            { ...ADA, now: clock },
+          ),
+        ),
+      ).code;
+    const old = await invite(day);
+    const joined = await cli(["join", "--standing"], { POLITBURO_STANDING_INVITE: old });
+    expect(joined.exit, joined.stderr).toBe(EXIT.ok);
+    expect(joined.stdout).toContain(seat.id);
+
+    clock += 2 * day;
+    const expired = await cli(["join", "--standing"], { POLITBURO_STANDING_INVITE: old });
+    expect(expired.stdout + expired.stderr).toContain("standing_invite_expired");
+    const next = await invite(30 * day);
+    home = join(root, "other-home");
+    const elsewhere = await cli(["join", "--standing"], { POLITBURO_STANDING_INVITE: next });
+    expect(elsewhere.exit).not.toBe(EXIT.ok);
+    expect(elsewhere.stdout + elsewhere.stderr).toContain("held_by_another_credential");
+
+    const code = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await world.post(
+          "issue_enrolment_code",
+          { commandId: commandId("issue"), topology: "build", position: seat.id },
+          { ...ADA, now: clock },
         ),
       ),
     ).code;

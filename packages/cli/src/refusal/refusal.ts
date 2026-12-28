@@ -277,7 +277,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The topology named has no standing invite of that id: check the id and the topology, as standing-invites lists them.",
   standing_invite_already_revoked:
     "The standing invite was revoked already, by this run's earlier one whose answer was lost or by another owner: it admits no new session.",
-  standing_invite_expired: "The standing invite has expired: ask an owner of the topology for a new one.",
+  standing_invite_expired:
+    "The standing invite has expired: ask an owner of the topology for a new one. Replacing an invite is not built yet (issue #493), so until then a new invite cannot take back a seat a session joined by the expired one holds: for that seat, ask the owner for an enrolment code for its position.",
   standing_invite_issuer_gone:
     "The person who issued the standing invite no longer owns the topology, or can no longer sign in: ask an owner of the topology for a new one.",
   standing_invite_already_joined:
