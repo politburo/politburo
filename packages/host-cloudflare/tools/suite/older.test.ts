@@ -52,7 +52,8 @@ function started(holdLimitMs: number): Promise<Worker> {
 }
 
 beforeAll(async () => {
-  [worker, short] = await Promise.all([started(5_000), started(2_000)]);
+  // The first Worker's limit leaves room for a CLI that starts late on a loaded runner, which its hold step counts.
+  [worker, short] = await Promise.all([started(10_000), started(2_000)]);
   base = (await worker.url).origin;
   shortBase = (await short.url).origin;
 }, 60_000);

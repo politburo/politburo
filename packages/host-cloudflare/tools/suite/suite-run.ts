@@ -10,6 +10,7 @@ import {
   fetchedAnswer,
   handedOverAnswer,
   issuedEnrolmentCodeAnswer,
+  listedPeopleAnswer,
   listedPositionsAnswer,
   listedReturnsAnswer,
   listedSentAnswer,
@@ -58,7 +59,7 @@ const LISTEN_WAIT_MS = 30_000;
  * How long after a send's answer a waiting listener may be answered. A send
  * wakes the hold at once; a listener that missed it is still answered, by the
  * hold's last look at its end, so only a bound well under the shortest hold
- * the suite meets, three seconds in the tests, tells a wake from no wake.
+ * the suite meets, five seconds in the tests, tells a wake from no wake.
  */
 const WAKE_BOUND_MS = 1_000;
 /** How many messages the update check leaves unread across the update. */
@@ -80,6 +81,9 @@ const LISTEN_ASK_POLL_MS = 250;
  * a last look, which finds a message sent just before as quickly as a wake
  * would, so a hold ending within the bound of the send passes with no wake
  * (#514): a deployment with a short hold limit, or a CLI asking a short wait.
+ * The checks catch the first and not the second, as the older-CLIs check
+ * times the lead's hold, with the suite's own wait; no CLI it runs asks a
+ * wait that short.
  */
 const HOLD_MARGIN_MS = 1_000;
 /** How often the clean-up of an add that had no answer tries, a pause apart, so a server's restart does not leave the person active. */
@@ -760,6 +764,9 @@ async function holdsPastTheWake(
     const ended = await Promise.race([probe, t.sleep(need).then(() => undefined)]);
     if (ended === undefined) return;
     if ("error" in ended) throw ended.error;
+    // Any answer but an empty one is a fault of its own, not the limit's.
+    const answer = resultOf(ended.answer, receivedAnswer);
+    check(answer.notices.length === 0, "a hold with nothing to answer was answered with a notice");
     throw new StepFailed(
       `a hold with nothing to answer ended ${Math.round(ended.at - started)} ms after it was asked for, under the ${Math.round(need)} ms that tell a wake from a hold's end: the deployment's hold limit is too short to judge the wake`,
     );
@@ -1193,14 +1200,20 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
       // An add whose answer was lost, failed or did not parse may have made the person all the same. The same add
       // again, under its command id, names the person it made rather than adding another, and is tried a few
       // times, a pause apart, so that a server restarting does not leave the person active (#514).
-      const named = answered?.status === 200 ? personNamed(answered.body) : undefined;
-      await t.step("The owner removes the person an unanswered add may have made", () =>
-        tried(t, async () => {
-          const made = named ?? (await adding()).person;
-          const answer = await removeEveryPage(t, as, made);
-          check(answer.person === made, "the removal named another person");
-        }),
-      );
+      // Once an add names the person, later tries go straight to the removal, and a removal whose answer was lost
+      // is read back before it counts as failed.
+      let made = answered?.status === 200 ? personNamed(answered.body) : undefined;
+      await t.step("The owner removes the person an unanswered add may have made", async () => {
+        try {
+          await tried(t, async () => {
+            made ??= (await adding()).person;
+            const answer = await removeEveryPage(t, as, made);
+            check(answer.person === made, "the removal named another person");
+          });
+        } catch (error) {
+          if (made === undefined || !(await removedAlready(t, as, made))) throw error;
+        }
+      });
       throw error;
     }
     // Removed even where a step fails, so the run leaves no person active on the deployment.
@@ -1571,6 +1584,20 @@ function personNamed(body: unknown): string | undefined {
   const { result } = body;
   if (typeof result !== "object" || result === null || !("person" in result)) return undefined;
   return typeof result.person === "string" ? result.person : undefined;
+}
+
+/** Whether the deployment's list of people has `person` removed: false where it cannot be read. */
+async function removedAlready(t: Steps, as: string, person: string): Promise<boolean> {
+  try {
+    const listed = resultOf(
+      await t.post(as, { at: "deployment", operation: "list_people", body: {} }),
+      listedPeopleAnswer,
+    );
+    return listed.people.find((each) => each.person === person)?.removed === true;
+  } catch {
+    // A list that cannot be read shows nothing removed, and the removal's own failure stands.
+    return false;
+  }
 }
 
 /** `attempt`, tried up to {@link CLEAN_UP_TRIES} times a pause apart, failing with its last failure. */
