@@ -470,12 +470,16 @@ export async function readUnread(
 
 /**
  * The mail the session of `generation` has not read, as {@link readUnread}
- * counts it and {@link readUnacked} lists it (#523): not yet done, and either
+ * counts it: not yet done, and either
  * no receipt was acked for it or another session acked the receipt, since a
  * receipt an earlier session of the position acked is not this one's. The
  * states are constants of the code written into the text, as each partial
  * index's condition is. With no session bound, every receipt is another's.
  * `state <> 'done'` comes first so the index of open mail serves a count.
+ * {@link readUnacked} lists the same mail from the same two states, by parts
+ * rather than by this condition, so the two agree only while every receipt
+ * names its generation, which a row acked with none would break: this
+ * counts it and no part lists it (#523).
  */
 function unreadCondition(generation: number | undefined): {
   readonly sql: string;

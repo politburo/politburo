@@ -295,14 +295,18 @@ describe("the rows a call writes", () => {
       // Three of them are the mark of the recipient's unread mail to be judged (#14, step 2, change 3): the row,
       // its primary key's index and `due_by_time`, as a drain's end's mark counts. Two more are the counts the
       // limits on sending read (#381, part 2): the minute's row of `send_counts` and the delivery's place in
-      // `send_not_taken`, each a table without a rowid, so one row each with no index beside it.
+      // `send_not_taken`, each a table without a rowid, so one row each with no index beside it. One more is the
+      // delivery's entry in `inbox_unreceipted`, the partial index of mail no receipt was acked for (#523).
       "a send to one position": 19,
+      // One of them is the delivery's entry in `inbox_unreceipted`, written again since its condition reads the
+      // state the handover changes (#523).
       "a receive that hands over a notice": 7,
       // The receive gave the session the delivery, so neither the fetch nor the receive again adds a fact,
       // and neither records a handover (#417); before, each wrote the handover's four rows.
       "a fetch": 0,
       "a receive again from the cursor before the notice": 0,
-      // One of them takes the delivery's place out of `send_not_taken` (#381, part 2).
+      // One of them takes the delivery's place out of `send_not_taken` (#381, part 2), and one more is the
+      // delivery leaving `inbox_unreceipted` for `inbox_receipted`, the partial index of acked receipts (#523).
       "an ack of receipt": 8,
       "an ack of processing": 5,
       "a person's list of positions": 0,

@@ -1398,6 +1398,32 @@ function expectedUnread(
   events: readonly StoredEvent[],
   read: { readonly position: PositionId; readonly generation: number | undefined },
 ): Unread {
+  const unread = unreadDeliveries(events, read);
+  const oldest = Math.min(...unread.map((event) => event.occurredAt));
+  return unread.length === 0
+    ? { kind: "none" }
+    : { kind: "waiting", count: unread.length, oldestAt: made(instant(oldest)) };
+}
+
+/**
+ * The deliveries a session has not acked, read from the events alone, as
+ * `readUnacked` should list them: those {@link expectedUnread} counts, in the
+ * order of their `DeliveryCreated`, which is their cursor's.
+ */
+function expectedUnacked(
+  events: readonly StoredEvent[],
+  read: { readonly position: PositionId; readonly generation: number },
+): readonly string[] {
+  return unreadDeliveries(events, read)
+    .toSorted((one, other) => one.sequence - other.sequence)
+    .map((event) => event.stream.id);
+}
+
+/** The `DeliveryCreated` events of the mail {@link expectedUnread} counts. */
+function unreadDeliveries(
+  events: readonly StoredEvent[],
+  read: { readonly position: PositionId; readonly generation: number | undefined },
+): readonly StoredEvent[] {
   const processed = having(events, "ProcessingAcked");
   const returned = having(events, "DeliveryReturned");
   const receiptOf = new Map(
@@ -1418,10 +1444,7 @@ function expectedUnread(
       !returned.has(event.stream.id) &&
       !(receiptOf.has(event.stream.id) && receiptOf.get(event.stream.id) === read.generation),
   );
-  const oldest = Math.min(...unread.map((event) => event.occurredAt));
-  return unread.length === 0
-    ? { kind: "none" }
-    : { kind: "waiting", count: unread.length, oldestAt: made(instant(oldest)) };
+  return unread;
 }
 
 /** The generation a receipt ack records, absent for a person's. */
@@ -1564,6 +1587,12 @@ describe("the inbox's projector", () => {
             expect(first.unread).toEqual(
               [LEAD, WORKER].flatMap((position) =>
                 [undefined, 1, 2].map((generation) => expectedUnread(events, { position, generation })),
+              ),
+            );
+            // The deliveries each session's pages list are those the events leave it unacked, in cursor order.
+            expect(first.unacked.map((listed) => listed.map((entry) => entry.delivery))).toEqual(
+              [LEAD, WORKER].flatMap((position) =>
+                [1, 2].map((generation) => expectedUnacked(events, { position, generation })),
               ),
             );
             // A plan reads every session's directives with the position's, so the worker's

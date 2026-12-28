@@ -136,7 +136,12 @@ describe("a session's unacked notices", () => {
     if (first === undefined || second === undefined || third === undefined) throw new Error("Expected three");
 
     expect((await listed(worker.token, first.cursor, second.cursor)).notices).toEqual([second]);
-    expect((await listed(worker.token, first.cursor, first.cursor)).notices).toEqual([]);
+    // The bound: a through equal to after is an empty range, not a refused one.
+    expect(await listed(worker.token, first.cursor, first.cursor)).toEqual({
+      notices: [],
+      next: first.cursor,
+      more: false,
+    });
     expect((await listed(worker.token, second.cursor, Number.MAX_SAFE_INTEGER)).notices).toEqual([third]);
   });
 
