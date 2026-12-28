@@ -180,7 +180,9 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
   const occupied = await joinedElsewhere(io, server.value);
   if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
   const home = stateHome({ env: io.env, home: io.home });
-  const keyed = harness === undefined ? undefined : { server: server.value, topology: topology.value, harness };
+  const claiming = { now: io.now, sleep: io.sleep };
+  const keyed =
+    harness === undefined ? undefined : { server: server.value, topology: topology.value, harness, claiming };
   let keeping: StandingKeeping;
   try {
     keeping =
@@ -203,7 +205,13 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
     return EXIT.fault;
   }
   // Only a harness id keeps the command id past this run, so only then does a run again give the same session back.
-  const sameBack = keyed === undefined ? "" : ": it gives the same session back";
+  // Without one, a run again is a new join, which takes another seat, so the line names the state already kept, which
+  // prints the session; the commands it then runs need no joined.json, as the variables a standing join needs name
+  // the server and the workspace (issue #516).
+  const goOnWith = (position: string): string =>
+    keyed === undefined
+      ? `run \`${io.cli} join --again --position ${position}\`, which prints the session it joined`
+      : `run \`${io.cli} join --standing\` again: it gives the same session back`;
   const held = await findState({ home, workspace: server.value.workspace, position: undefined });
   const redeemed = await redeem(io, {
     server: server.value,
@@ -234,17 +242,19 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
         });
         if (keyed !== undefined) {
           const session = { position: state.position, generation: state.generation };
-          await keepStandingSession(kept, { ...keyed, session });
           // Under the invite's own topology too, which the run says to set the variable to: kept under the variable's
           // alone, the session would be lost once a person did so, and the next join take a second seat (second review).
+          // That one first, since keeping the session under the variable's takes its command id away: a write that
+          // fails then leaves the id for a run again to replay, which comes back here (issue #516).
           if (state.topology !== keyed.topology) {
             await keepStandingSession(kept, { ...keyed, topology: state.topology, session });
           }
+          await keepStandingSession(kept, { ...keyed, session });
         }
         return true;
       } catch (error) {
         io.stderr(
-          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and run \`${io.cli} join --standing\` again${sameBack}.\n`,
+          `politburo: the session reported in, but where it joined could not be kept in ${kept} (${errorCode(error)}). Make the folder writable and ${goOnWith(state.position)}.\n`,
         );
         return false;
       }

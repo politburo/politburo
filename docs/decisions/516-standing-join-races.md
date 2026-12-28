@@ -1,0 +1,5 @@
+# Keeping a standing join's command id through a failed write and an overlapping run (#516)
+
+A standing join keeps the session under the invite's own topology before the variable's, since keeping it under the variable's takes the command id away, so a write that fails leaves the id for a run again to replay. Two runs of one conversation take the id, and make every change to its file, under a claim on that file, made by an exclusive create with the claim the heartbeat already uses, and read the kept id and session again once they hold it, so they send one id; a claim older than ten seconds is taken as left by a run that ended. A join with no harness id whose `joined.json` could not be written says to run `join --again --position <id>`, which prints the session it got, since a run again of `join --standing` would join afresh, and that environment names the server and the workspace, so nothing after it needs the file.
+
+Set aside from PR #503 by the lead, and labelled ready by the owners, 28 Dec 2026.

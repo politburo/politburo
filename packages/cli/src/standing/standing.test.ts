@@ -96,7 +96,14 @@ describe("the settings a standing join needs", () => {
 
 describe("a standing join kept in the home", () => {
   const server = { base: "https://politburo.example.org", workspace: made("acme") };
-  const first = { server, topology: "build", harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "one" } } as const;
+  // Each run's claim is let go before the next starts, so nothing waits; the join's tests run two at once.
+  const claiming = { now: () => 10_000, sleep: () => Promise.resolve() };
+  const first = {
+    server,
+    topology: "build",
+    harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "one" },
+    claiming,
+  } as const;
   const second = { ...first, harness: { variable: "CLAUDE_CODE_SESSION_ID", id: "two" } } as const;
   const invite = new Secret(PLACEHOLDER);
   // Every kept session's state opens, but where a test says otherwise.
