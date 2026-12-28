@@ -180,8 +180,10 @@ export type RevokeStandingInvite = Command & {
 
 /**
  * The model's refusals of a revoke, which `revokeStandingInvite` returns. The
- * route answers its own codes for them, `RevokeStandingInviteRefusalAnswer`,
- * since two of these are a join's too, where the invite is the credential.
+ * route, in `RevokeStandingInviteRefusalAnswer`, answers its own codes for two
+ * of them, `standing_invite_invalid` and `standing_invite_revoked`, since those
+ * are a join's too, where the invite is the credential, and gives
+ * `standing_invite_not_owner` unchanged.
  */
 export type RevokeStandingInviteError =
   /** No invite of that id was issued, or the invite is another topology's, which the answer does not tell apart. */

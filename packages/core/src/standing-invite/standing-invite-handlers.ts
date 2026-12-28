@@ -330,8 +330,9 @@ export async function joinStandingInvite(
     earlier: await readOutcome(tx, command.commandId),
   }));
   const read = joinReads(model, context);
-  // The directory is asked only where its answer is read: a retry replays its first outcome, and the invite refuses
-  // a revoked or expired join before it reads the issuer, so neither waits on a directory that does not answer.
+  // A retry replays its first outcome, and the invite refuses a revoked or expired join before it reads the issuer,
+  // so neither asks the directory. Every other join asks it, one whose issuer no longer owns the topology included,
+  // since the bindings that tell are read only inside the handler: that join throws while the directory is down.
   const issuer =
     read === undefined || read.refused || earlier !== undefined
       ? "never_held"
