@@ -21,7 +21,6 @@ const FIELDS = new Set([
   "delivery",
   "document",
   "drainLimit",
-  "expiresAt",
   "filter",
   "kind",
   "lifetime",

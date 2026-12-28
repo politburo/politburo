@@ -15,7 +15,10 @@ const AGAIN =
   "run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in";
 
 it("points to the variable that supplied a refused session link", () => {
-  expect(REFUSAL_SENTENCES.standing_invite_in_text).toContain("POLITBURO_SESSION_LINK");
+  const advice = REFUSAL_SENTENCES.standing_invite_in_text;
+  expect(advice).toContain("POLITBURO_SESSION_LINK");
+  expect(advice).not.toMatch(/unset/i);
+  expect(advice).toContain("set it to none to send no address");
 });
 
 describe("the advice to report in again", () => {

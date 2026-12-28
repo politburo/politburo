@@ -153,10 +153,12 @@ describe("standing invites in request text", () => {
 
   it("never echoes an unknown field name in a refusal", async () => {
     await apply();
-    expect(refusal(await world.post("send", { ...send, [invite]: "text" }, ADA))).toEqual({
-      status: 400,
-      error: { code: "standing_invite_in_text", field: "request" },
-    });
+    for (const extra of [{ [invite]: "text" }, { expiresAt: invite }]) {
+      expect(refusal(await world.post("send", { ...send, ...extra }, ADA))).toEqual({
+        status: 400,
+        error: { code: "standing_invite_in_text", field: "request" },
+      });
+    }
   });
 
   it("leaves report-in's code to the credential check", async () => {
