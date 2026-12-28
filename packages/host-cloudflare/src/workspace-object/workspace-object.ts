@@ -163,6 +163,7 @@ export class WorkspaceObject extends DurableObject {
         holds: this.holds,
         limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
         spent,
+        now: () => Date.now(),
         mayHold,
         signal: request.signal,
       });

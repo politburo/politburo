@@ -161,8 +161,10 @@ export class SocketHolds implements Notify {
  * Worker's end of the socket, and {@link HOLD_FOR_HEADER} naming how long to
  * hold, and do nothing more. Otherwise both ends of the socket are closed
  * and that answer sent. The hold lasts no longer than what is left of the wait asked for,
- * once `spent` is taken from it, or the host's limit, whichever is shorter;
- * with nothing left the first answer is sent at once, as for a receive that
+ * once `spent` and the time both asks took are taken from it, or the host's
+ * limit, whichever is shorter; with nothing left after the second ask, both
+ * ends are closed and its answer sent, and with nothing left before it, the
+ * first answer is sent at once, as for a receive that
  * asked for no wait, and so is a receive past {@link HOLDS_MAX} open holds,
  * or {@link HOLDS_PER_POSITION_MAX} for the position, or one the Worker did
  * not mark. A throw from the second ask closes the socket, both its ends.
@@ -178,19 +180,28 @@ export async function holdReceive(held: {
    * when it asks again after a cut-off (see `WAIT_SPENT_HEADER`).
    */
   readonly spent: number;
+  /**
+   * The object's clock, in milliseconds, read before the first ask and after
+   * the second, so the time both asks took comes off the hold too (#480).
+   */
+  readonly now: () => number;
   /** Whether the Worker marked the request as one that may be held ({@link HOLD_HEADER}). */
   readonly mayHold: boolean;
   /** Aborts when the caller goes away. */
   readonly signal: AbortSignal;
 }): Promise<Response> {
-  const { ask, holds, signal } = held;
+  const { ask, holds, signal, now } = held;
+  const started = now();
   const first = await ask();
   if (!held.mayHold || first.wait === undefined || signal.aborted) return first.response;
-  const left = first.wait.longest - held.spent;
-  if (left <= 0) return first.response;
-  const position = first.wait.position;
+  const { longest, position } = first.wait;
+  // A clock that went back counts as nothing gone, never as time added.
+  const left = (): number => longest - held.spent - Math.max(0, now() - started);
+  if (left() <= 0) return first.response;
   if (holds.open() >= HOLDS_MAX || holds.open(position) >= HOLDS_PER_POSITION_MAX) return first.response;
-  const limit = Math.min(left, held.limit());
+  // Read before the socket is made, so a mistyped setting throws as a fault
+  // with no hold left open behind it, every time it is asked (#480).
+  const hostLimit = held.limit();
   const [worker, object] = pairOf();
   holds.accept(object, position);
   let again: Served;
@@ -200,7 +211,12 @@ export async function holdReceive(held: {
     closeBoth(worker, object, { code: 1011, reason: "the hold's second ask threw" });
     throw error;
   }
-  if (again.wait !== undefined && !signal.aborted) {
+  // What is left is read once the second ask is answered, since the Worker
+  // starts its timer only when it has the 101: a slow second ask comes off
+  // the hold rather than being added to the wait the client asked for.
+  const remaining = again.wait === undefined || signal.aborted ? 0 : left();
+  if (remaining > 0) {
+    const limit = Math.min(remaining, hostLimit);
     return new Response(null, { status: 101, webSocket: worker, headers: { [HOLD_FOR_HEADER]: String(limit) } });
   }
   closeBoth(worker, object, { code: 1000, reason: "answered without a hold" });
