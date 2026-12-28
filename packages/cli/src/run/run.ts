@@ -753,7 +753,9 @@ const ENDING = `State is kept in POLITBURO_HOME, else ~/.politburo.
 ${SESSION_LINK_TEXT}
 Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
 4 a fault or network failure (running the command again is safe, except
-send, which may then send the message twice, apply --fresh, a new
+send, which may then send the message twice, join --standing where the
+harness gives no conversation id, which may then take a second seat,
+apply --fresh, a new
 command each run, which is refused as a version conflict if the first was
 applied, person add, which adds a second person unless run again with
 the same name, --workspaces and --raise-limits and the --command-id its

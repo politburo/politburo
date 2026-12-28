@@ -411,6 +411,23 @@ describe("join --standing", () => {
     },
   );
 
+  it.each([
+    { harness: "conversation-1", says: "Running the command again is safe." },
+    { harness: "", says: "running politburo join --standing again is a new join, which may take another seat" },
+  ])(
+    "says what a run again does when the join's answer is lost on the way back (harness id $harness)",
+    async ({ harness, says }) => {
+      const settings = { POLITBURO_STANDING_INVITE: await realInvite(2), CLAUDE_CODE_SESSION_ID: harness };
+      interceptions.push((seen) => (seen.path.endsWith("/v1/report_in") ? { kind: "lose" } : undefined));
+
+      const lost = await cli(["join", "--standing"], settings);
+
+      expect(lost.exit).toBe(EXIT.fault);
+      expect(lost.stderr).toContain(says);
+      if (harness === "") expect(lost.stderr).not.toContain("safe");
+    },
+  );
+
   it("names every setting it lacks and calls nothing, taking any text at all but an empty one as the invite", async () => {
     const ran = await cli(["join", "--standing"], {
       POLITBURO_STANDING_INVITE: "",

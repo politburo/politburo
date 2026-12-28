@@ -540,7 +540,9 @@ export async function redeem(
     return ended(await given.own.goOn());
   if (result.kind !== "ok") {
     const sentences = { ...REPORT_IN_SENTENCES, ...given.sentences };
-    return ended(failCall(io, { json, failure: result, caller: "session", sentences }));
+    // A standing join without a harness id keeps no command id, so a run again is a new join, not the same one.
+    const rerun = given.rerun?.session === "not_promised" ? { rerun: "new_join" as const } : {};
+    return ended(failCall(io, { json, failure: result, caller: "session", sentences, ...rerun }));
   }
   // The returns past report-in's first page are read by the command once it has kept its own files, by
   // `readEveryReturn`, so a session cut off while they are read still holds all it would hold without them.
