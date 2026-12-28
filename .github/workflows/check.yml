@@ -23,3 +23,112 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+
+  # The host as the publish workflow builds and packs it, under a version no
+  # release uses, so the suite runs against the tarball a release would
+  # publish (#500). Nothing here publishes, holds an OIDC token or reads a
+  # secret: the run makes its own owner token, and its server is local.
+  pack-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # v6.1.1.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      # v7.2.0. No cache, as the publish workflow builds from a clean install.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      # The npm the publish workflow packs with, and the host pins.
+      - run: npm install --global --ignore-scripts npm@11.21.3
+      - run: node packages/cli/tools/build/release-toolchain.ts
+      - run: pnpm install --frozen-lockfile
+      - name: Build the package under a version no release uses
+        env:
+          RUN: ${{ github.run_number }}
+        run: node packages/host-cloudflare/tools/build/build.ts --version "0.0.0-packed.$RUN" --out "$RUNNER_TEMP/host"
+      - name: Pack the package
+        working-directory: ${{ runner.temp }}/host
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/package"
+      # A tarball with one file left out, which the suite's run must refuse.
+      - name: Pack it again without its notices
+        working-directory: ${{ runner.temp }}/host
+        run: |
+          mkdir "$RUNNER_TEMP/lacking"
+          rm dist/third-party-notices.txt
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/lacking"
+      - name: Record the tarball's digest
+        working-directory: ${{ runner.temp }}/package
+        run: |
+          sha256sum -- *.tgz > SHA256SUMS
+          { echo '### The packed host'; echo; echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # v7.0.2.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packed-host
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          retention-days: 7
+      # v7.0.2.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packed-host-lacking
+          path: ${{ runner.temp }}/lacking
+          if-no-files-found: error
+          retention-days: 7
+
+  # The release suite against the packed host on each Node line `engines`
+  # admits: installed in an empty folder from the tarball, its command's dry
+  # run as docs/your-own.md shows it, and its Worker served on the runner by
+  # the Wrangler it installed.
+  packed-host-suite:
+    needs: pack-host
+    runs-on: ubuntu-latest
+    # A run takes about a minute and a half; a hang ends here, not at GitHub's six hours.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      # v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # v6.1.1.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      # v7.2.0.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # v8.0.2.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packed-host
+          path: ${{ runner.temp }}/package
+      # v8.0.2.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packed-host-lacking
+          path: ${{ runner.temp }}/lacking
+      - name: Check the tarball is the one packed
+        working-directory: ${{ runner.temp }}/package
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Run the suite against the packed host
+        run: node packages/host-cloudflare/tools/packed/packed.ts "$RUNNER_TEMP"/package/*.tgz
+      # Refused for the file it lacks, and for nothing else, such as an install that failed.
+      - name: See a tarball with a file left out refused
+        run: |
+          set +e
+          node packages/host-cloudflare/tools/packed/packed.ts "$RUNNER_TEMP"/lacking/*.tgz | tee "$RUNNER_TEMP/lacking.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" = 1
+          grep --fixed-strings "it lacks dist/third-party-notices.txt." "$RUNNER_TEMP/lacking.log"
