@@ -122,6 +122,16 @@ async function realInvite(seats: number): Promise<string> {
 }
 
 /** The file this home keeps conversation-1's standing join under, for `topology`. */
+// A file's text, or absent when there is none: a run may take the claim away between a look and a read.
+function textOf(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 function standingFileFor(topology: string): string {
   const parsed = serverFrom({
     env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" },
@@ -157,7 +167,11 @@ type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: st
 async function cli(
   argv: readonly string[],
   env: Readonly<Record<string, string>> = {},
-  given: { readonly outputClosed?: true; readonly sleep?: () => void; readonly now?: () => number } = {},
+  given: {
+    readonly outputClosed?: true;
+    readonly sleep?: () => void | Promise<void>;
+    readonly now?: () => number;
+  } = {},
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -187,9 +201,8 @@ async function cli(
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => {
-      given.sleep?.();
-      return Promise.resolve();
+    sleep: async () => {
+      await given.sleep?.();
     },
     now: given.now ?? (() => 10_000),
     interrupt: new AbortController().signal,
@@ -616,13 +629,20 @@ describe("join --standing", () => {
       const conversation = `conversation-round-${round}`;
       const harness = harnessFrom({ CLAUDE_CODE_SESSION_ID: conversation });
       if (harness === undefined) throw new Error("The test's harness id parses");
-      writeFileSync(`${standingFile(home, { server: parsed.value, topology: "build", harness })}.claim`, "0\n");
-      // One clock for the four, moved on by each pause: four pauses between one run's two readings stay an ordinary
-      // step, so each watches the left claim for 10 seconds and would take it.
+      const claim = `${standingFile(home, { server: parsed.value, topology: "build", harness })}.claim`;
+      writeFileSync(claim, "0\n");
+      // One clock for the four, moved on by a pause only while the claim in place is the one a run left and no run
+      // is taking it over: four pauses between one run's two readings stay an ordinary step, so each watches the
+      // left claim for 10 seconds and would take it. While a run holds a claim of its own, a pause takes a real
+      // millisecond and the clock stands, so that claim never looks left, however long a busy machine takes over
+      // it (second review: a clock moved on by every pause let a live claim pass 10 seconds while no time passed,
+      // and failed 5 of 84 runs with six copies on four cores).
       let now = 10_000;
+      const left = (): boolean => !existsSync(`${claim}.taking`) && textOf(claim) === "0\n";
       const timed = {
-        sleep: () => {
-          now += 250;
+        sleep: async () => {
+          if (left()) now += 250;
+          else await new Promise((resolve) => setTimeout(resolve, 1));
         },
         now: () => now,
       };
