@@ -680,7 +680,7 @@ const listStandingInvitesRoute: Route<CallerRefusal | StandingInviteListError> =
 /**
  * Revoke a standing invite of `topology` for new joins; the sessions that
  * joined by it stay. The caller is an owner of that topology, and an invite
- * of another is refused as `standing_invite_invalid`, as one never issued is.
+ * of another is refused as `standing_invite_unknown`, as one never issued is.
  */
 export type RevokeStandingInviteRequest = {
   readonly commandId: CommandId;
@@ -701,18 +701,58 @@ export const revokedStandingInviteAnswer: z.ZodType<RevokedStandingInviteAnswer>
   invite: z.string(),
 });
 
-const revokeStandingInviteRoute: Route<CallerRefusal | RevokeStandingInviteError> = route({
+// The person and the invite: the revoke throws when a stored outcome is for another invite. The topology too, since
+// the owner is judged against it, so an id reused for another topology is judged again, not replayed.
+const revokeStandingInviteCommand = ({
+  operation,
+  caller,
+  input,
+}: CommandCall<PersonCaller, RevokeStandingInviteRequest>): Promise<CommandId> =>
+  storedCommandId({
+    operation,
+    owner: ownerOf(caller),
+    given: input.commandId,
+    about: [input.topology, input.invite],
+  });
+
+/**
+ * A revoke's refusal as the route answers it. The model's codes for an invite
+ * not there and one revoked already are a join's too, where the invite is the
+ * credential and they answer 401; a revoke's caller is an owner whose token
+ * checked, so the route gives them codes of its own, about its target.
+ */
+export type RevokeStandingInviteRefusalAnswer =
+  /** No invite of that id was issued, or it is another topology's, which the answer does not tell apart. */
+  | { readonly code: "standing_invite_unknown" }
+  | { readonly code: "standing_invite_not_owner" }
+  /** The invite was revoked already, by this owner or another. */
+  | { readonly code: "standing_invite_already_revoked" };
+
+function revokeRefusalAnswer(error: RevokeStandingInviteError): RevokeStandingInviteRefusalAnswer {
+  switch (error.code) {
+    case "standing_invite_invalid":
+      return { code: "standing_invite_unknown" };
+    case "standing_invite_not_owner":
+      return error;
+    case "standing_invite_revoked":
+      return { code: "standing_invite_already_revoked" };
+    default:
+      return unreachable(error);
+  }
+}
+
+const revokeStandingInviteRoute: Route<CallerRefusal | RevokeStandingInviteRefusalAnswer> = route({
   caller: PERSON,
   input: revokeStandingInviteRequest,
-  command: byOwner,
+  command: revokeStandingInviteCommand,
   run: async (host, call) => {
     const { caller, input, context } = call;
-    const stored = await byOwner(call);
+    const stored = await revokeStandingInviteCommand(call);
     const revoked = await revokeStandingInvite(host, {
       command: { commandId: stored, topology: input.topology, invite: input.invite, revokedBy: caller },
       context,
     });
-    return revoked.ok ? ok({ invite: input.invite }) : revoked;
+    return revoked.ok ? ok({ invite: input.invite }) : err(revokeRefusalAnswer(revoked.error));
   },
   answer: (revoked: { readonly invite: StandingInviteId }): RevokedStandingInviteAnswer => revoked,
 });
@@ -2452,7 +2492,7 @@ export type Operations = {
   readonly issue_role_invite: Route<CallerRefusal | RoleInviteIssueError>;
   readonly issue_standing_invite: Route<CallerRefusal | StandingInviteIssueError>;
   readonly list_standing_invites: Route<CallerRefusal | StandingInviteListError>;
-  readonly revoke_standing_invite: Route<CallerRefusal | RevokeStandingInviteError>;
+  readonly revoke_standing_invite: Route<CallerRefusal | RevokeStandingInviteRefusalAnswer>;
   readonly report_in: Route<ReportInError | WorkspaceClosedRefusal>;
   readonly bind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly unbind_role: Route<CallerRefusal | RoleBindingsError>;

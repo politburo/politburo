@@ -52,8 +52,9 @@ export type StandingInviteListEntry = {
   /**
    * Present when the role it covers holds a `direct` grant in the topology as
    * it stands and the invite was not issued with the owner's word that it
-   * may cover one: every join is then refused, though the invite is neither
-   * expired nor revoked.
+   * may cover one, so a join the invite would otherwise admit is refused. It
+   * stands beside `revokedAt` and an expiry that has passed, which a join is
+   * refused for first.
    */
   readonly refused?: "direct_not_allowed";
 };

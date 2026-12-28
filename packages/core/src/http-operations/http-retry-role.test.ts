@@ -554,3 +554,28 @@ describe("a role invite's issue sent again under its id, naming another topology
     expect(await world.log()).toEqual(unbound);
   });
 });
+
+describe("a standing invite's issue sent again under its id, naming another topology than the first", () => {
+  it("refuses it as a new command there would be, giving nothing of the invite, once the issuer no longer owns its topology", async () => {
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: "apply-other", topology: "other", baseVersion: 0, document: { topology: "other", teams: {} } },
+      BEA,
+    );
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    const body = {
+      commandId: "standing-again",
+      topology: "build",
+      covers: { kind: "position", position: "payments/lead", direct: "allowed" },
+    };
+    const first = await world.post("issue_standing_invite", body, BEA);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    await ownerBinding("unbind_role", "bea", "unbind-bea");
+    const log = await world.log();
+
+    const again = await world.post("issue_standing_invite", { ...body, topology: "other" }, BEA);
+
+    expect([again.status, again.body]).toEqual([403, { error: { code: "standing_invite_not_owner" } }]);
+    expect(await world.log()).toEqual(log);
+  });
+});

@@ -256,6 +256,28 @@ describe("joining by a standing invite", () => {
     });
   });
 
+  it("gives a retry its seat back while the directory does not answer, since a retry reads no issuer", async () => {
+    const invite = await issued();
+    const join = { commandId: command("join-a"), invite: invite.id } as const;
+    const first = await world.join(join, at(2_000));
+    world.identity.signsIn("ada", "unavailable");
+    expect(await world.join(join, at(3_000))).toEqual(first);
+  });
+
+  it("refuses a join by a revoked invite while the directory does not answer, asking it nothing", async () => {
+    const invite = await issued();
+    const revoke = {
+      commandId: command("revoke"),
+      topology: BUILD,
+      invite: invite.id,
+      revokedBy: { kind: "person", id: "ada" },
+    } as const;
+    expect((await world.revoke(revoke, at(2_000))).ok).toBe(true);
+    world.identity.signsIn("ada", "unavailable");
+    const refused = await world.join({ commandId: command("join-a"), invite: invite.id }, at(3_000));
+    expect(refused).toEqual({ ok: false, error: { code: "standing_invite_revoked" } });
+  });
+
   it("refuses an invite never issued as invalid, asking the directory nothing", async () => {
     world.identity.signsIn("ada", "unavailable");
     const refused = await world.join(

@@ -3,6 +3,7 @@ import { CredentialKey } from "../credential/credential.ts";
 import { markReplacedSessionMail } from "../delivery-return/delivery-return.ts";
 import type { StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
+import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import type { PersonSignIn } from "../identity/identity.ts";
@@ -304,9 +305,10 @@ export type JoinedStandingInvite = {
  * transaction of its own, for the positions its issue recorded and its
  * topology, so the command can name their streams before anything is loaded;
  * they are facts the issue recorded and never change. The issuer's sign-in is
- * asked of the host's identity then too: a directory that does not answer
- * throws, storing nothing, so the join is tried again and no passing fault
- * is stored as `standing_invite_issuer_gone`.
+ * asked of the host's identity then too, unless the command id has an outcome
+ * stored or the invite is revoked or expired, where no answer is read: a
+ * directory that does not answer throws, storing nothing, so the join is
+ * tried again and no passing fault is stored as `standing_invite_issuer_gone`.
  *
  * A retry of the same command id for the same invite returns the seat the
  * first call got, and joins nothing again, only while the invite still
@@ -323,9 +325,17 @@ export async function joinStandingInvite(
   },
 ): Promise<Result<JoinedStandingInvite, JoinStandingInviteError>> {
   const { command, context } = call;
-  const { model } = await host.storage.transaction((tx) => load(tx, StandingInvite, command.invite));
-  const read = joinReads(model);
-  const issuer = read === undefined ? "never_held" : await host.identity.canSignIn(read.issuer);
+  const { model, earlier } = await host.storage.transaction(async (tx) => ({
+    model: (await load(tx, StandingInvite, command.invite)).model,
+    earlier: await readOutcome(tx, command.commandId),
+  }));
+  const read = joinReads(model, context);
+  // The directory is asked only where its answer is read: a retry replays its first outcome, and the invite refuses
+  // a revoked or expired join before it reads the issuer, so neither waits on a directory that does not answer.
+  const issuer =
+    read === undefined || read.refused || earlier !== undefined
+      ? "never_held"
+      : await host.identity.canSignIn(read.issuer);
   const handled = await handle(host.storage, {
     handler: joinStandingInviteHandler,
     command: {
@@ -364,11 +374,16 @@ export async function joinStandingInvite(
 }
 
 /** What a join reads of its invite before the command: none for one never issued. */
-function joinReads(invite: StandingInvite):
+function joinReads(
+  invite: StandingInvite,
+  context: CallContext,
+):
   | {
       readonly positions: readonly PositionId[];
       readonly topology: TopologyName;
       readonly issuer: string;
+      /** Whether the invite is revoked or expired, so a join is refused before its issuer is judged. */
+      readonly refused: boolean;
     }
   | undefined {
   switch (invite.state.status) {
@@ -379,6 +394,7 @@ function joinReads(invite: StandingInvite):
         positions: coveredPositions(invite.state.covers),
         topology: invite.state.topology,
         issuer: invite.state.issuedBy.id,
+        refused: invite.state.revoked !== undefined || context.now >= invite.state.expiresAt,
       };
     default:
       return unreachable(invite.state);

@@ -796,6 +796,8 @@ describe("refusals", () => {
       | "standing_invite_replacement_not_built"
       | "standing_invite_seats_out_of_range"
       | "standing_invite_lifetime_out_of_range"
+      | "standing_invite_unknown"
+      | "standing_invite_already_revoked"
       | "standing_invite_invalid"
       | "standing_invite_revoked"
       | "standing_invite_expired"

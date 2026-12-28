@@ -158,6 +158,25 @@ describe("list_standing_invites", () => {
     expect(JSON.stringify(answer.body)).not.toContain(invite.code);
   });
 
+  it("gives a hundred invites a page and the one after them on the page that reads on from its cursor", async () => {
+    // One after another: each issue is a request of its own, as a client's would be.
+    for (let each = 0; each < 101; each++) {
+      resultOf(await issue({ commandId: `standing-${each}` }));
+    }
+
+    const first = listedStandingInvitesAnswer.parse(resultOf(await list()));
+    const second = listedStandingInvitesAnswer.parse(
+      resultOf(
+        await world.post("list_standing_invites", { topology: "build", after: first.next }, { ...ADA, now: 40_000 }),
+      ),
+    );
+
+    expect({ count: first.invites.length, more: first.more }).toEqual({ count: 100, more: true });
+    expect({ count: second.invites.length, more: second.more }).toEqual({ count: 1, more: false });
+    const ids = [...first.invites, ...second.invites].map((each) => each.id);
+    expect(new Set(ids).size).toBe(101);
+  }, 30_000);
+
   it("refuses a person who does not own the topology", async () => {
     await issued();
 
@@ -178,6 +197,31 @@ describe("revoke_standing_invite", () => {
     expect(refusal(await reportIn(invite.code))).toEqual({ status: 401, error: { code: "standing_invite_revoked" } });
     const page = listedStandingInvitesAnswer.parse(resultOf(await list()));
     expect(page.invites.map((each) => each.revokedAt)).toEqual([25_000]);
+  });
+
+  it("takes one command id sent with two invites as a revoke of each, and gives each retry its own answer", async () => {
+    const first = await issued();
+    const second = issuedStandingInviteAnswer.parse(resultOf(await issue({ commandId: "standing-2" })));
+    const revoke = (invite: string, now: number) =>
+      world.post("revoke_standing_invite", { commandId: "revoke", topology: "build", invite }, { ...ADA, now });
+
+    expect(resultOf(await revoke(first.id, 25_000))).toEqual({ invite: first.id });
+    expect(resultOf(await revoke(second.id, 26_000))).toEqual({ invite: second.id });
+    expect(resultOf(await revoke(first.id, 27_000))).toEqual({ invite: first.id });
+
+    const revoked = (await world.log()).filter((event) => event.type === "StandingInviteRevoked");
+    expect(revoked.map((event) => event.stream.id)).toEqual([first.id, second.id]);
+    expect(refusal(await reportIn(second.code))).toEqual({ status: 401, error: { code: "standing_invite_revoked" } });
+  });
+
+  it("answers a revoke of an invite revoked already as a conflict about it, not a credential refused", async () => {
+    const invite = await issued();
+    const body = { topology: "build", invite: invite.id };
+    expect((await world.post("revoke_standing_invite", { commandId: "revoke", ...body }, ADA)).status).toBe(200);
+
+    const again = await world.post("revoke_standing_invite", { commandId: "revoke-again", ...body }, ADA);
+
+    expect(refusal(again)).toEqual({ status: 409, error: { code: "standing_invite_already_revoked" } });
   });
 
   it("refuses a person who does not own the invite's topology", async () => {
@@ -206,7 +250,7 @@ describe("revoke_standing_invite", () => {
       BEA,
     );
     expect(refusal(refused)).toEqual(refusal(never));
-    expect(refusal(refused).error).toEqual({ code: "standing_invite_invalid" });
+    expect(refusal(refused)).toEqual({ status: 404, error: { code: "standing_invite_unknown" } });
     expect((await world.log()).filter((event) => event.type === "StandingInviteRevoked")).toEqual([]);
     expect((await reportIn(invite.code)).status).toBe(200);
   });
@@ -294,7 +338,44 @@ describe("report_in with a standing invite", () => {
       ),
     );
     expect(sessions.positions.map((each) => each.joinedBy)).toEqual([undefined]);
+    const older = listedPositionsAnswer.parse(
+      resultOf(await world.post("list_positions", { topology: "build", after: 0 }, { ...ADA, now: 40_000 })),
+    );
+    // A client that does not say it reads the charter header is a CLI up to 0.5.0, which refuses a key it does not know.
+    expect(older.positions.map((each) => each.joinedBy)).toEqual([undefined]);
     expect(await kept()).not.toContain(invite.code.slice(invite.code.indexOf(".") + 1));
+  });
+
+  it("names the invite no more once the drain of the position it bound ends", async () => {
+    const invite = await issued();
+    resultOf(await reportIn(invite.code));
+    const reapplied = await world.post(
+      "apply_topology",
+      {
+        commandId: "reapply",
+        topology: "build",
+        baseVersion: 1,
+        document: { topology: "build", teams: { payments: { worker: { role: "worker" } } } },
+      },
+      { ...ADA, now: 35_000 },
+    );
+    expect(reapplied.status, JSON.stringify(reapplied.body)).toBe(200);
+    const ended = await world.post(
+      "end_drain",
+      { commandId: "end", topology: "build", position: LEAD },
+      { ...ADA, now: 36_000 },
+    );
+    expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+
+    const owners = listedPositionsAnswer.parse(
+      resultOf(
+        await world.post("list_positions", { topology: "build", after: 0 }, { ...ADA, now: 40_000, headers: READS }),
+      ),
+    );
+
+    const lead = owners.positions.find((each) => each.id === LEAD);
+    expect(lead).toMatchObject({ retiredIn: 2 });
+    expect(lead?.joinedBy).toBeUndefined();
   });
 
   it("refuses a kept session that is the invite's current one for the same harness, binding nothing", async () => {
@@ -357,6 +438,36 @@ describe("report_in with a standing invite", () => {
 
     expect(refusal(answer)).toEqual({ status: 401, error: { code: "standing_invite_expired" } });
     expect(await kept()).not.toContain(invite.code.slice(invite.code.indexOf(".") + 1));
+  });
+
+  it("marks the mail a session it replaced left open to go back, as a code's report-in does", async () => {
+    const invite = await issued();
+    const harness = { variable: "CLAUDE_SESSION_ID", id: "abc-1" };
+    resultOf(await reportIn(invite.code, { harness }));
+    const sent = await world.post(
+      "send",
+      {
+        commandId: "send",
+        topology: "build",
+        to: { kind: "session", position: LEAD, generation: 1 },
+        kind: "direct",
+        body: "hello",
+      },
+      { ...ADA, now: 31_000 },
+    );
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    const later = 31_000 + 3 * 3_600_000;
+
+    const rejoined = reportedInAnswer.parse(
+      resultOf(await reportIn(invite.code, { commandId: "rejoin", harness }, later)),
+    );
+
+    expect(rejoined.generation).toBe(2);
+    expect(
+      await world.core((_core, host) =>
+        host.storage.transaction((tx) => tx.query("SELECT stream_id FROM due WHERE kind = 'session_returns'", [])),
+      ),
+    ).toEqual([{ stream_id: LEAD }]);
   });
 
   it("joins the moment before its expiry", async () => {

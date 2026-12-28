@@ -271,7 +271,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   standing_invite_direct_not_allowed:
     "The role the standing invite covers may direct others, and the invite was issued without the owner's word that it may: ask an owner of the topology for a new one.",
   standing_invite_no_position:
-    "Every position the standing invite covers is held by a session still heard from, so none is free for this one: ask an owner of the topology.",
+    "The standing invite has no seat free for this session now: ask an owner of the topology.",
   standing_invite_join_lapsed:
     "The session this report-in was retried for is no longer its position's current one: report in again.",
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,

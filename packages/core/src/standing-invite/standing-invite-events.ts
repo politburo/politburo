@@ -13,7 +13,7 @@ import type { RoleName, TeamPath, TopologyName } from "../topology-document/topo
 // id is the invite's id (#483, docs/design/standing-invites.md, "Events and
 // who asserts them"). The model, `StandingInvite` (#489), decides them,
 // takes `events` from `standingInviteEvents` and its fold from the union
-// below; no route runs its decisions yet (#490).
+// below; its routes, and `report_in` for a join, run them (#490).
 
 /**
  * What an invite admits to: one position, or any of a role's positions in a
