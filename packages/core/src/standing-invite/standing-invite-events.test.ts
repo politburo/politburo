@@ -8,7 +8,14 @@ import { HARNESS_ID_MAX_LENGTH, standingInviteEvents } from "./standing-invite-e
 
 const DAY = 24 * 3_600_000;
 
-const roleCovers = { kind: "role", team: "payments", role: "worker", positions: ["position-1", "position-2"] };
+const roleCovers = {
+  kind: "role",
+  team: "payments",
+  role: "worker",
+  positions: ["position-1", "position-2", "position-3"],
+  seats: 2,
+  direct: "not_allowed",
+};
 const issued = {
   topology: "build",
   covers: roleCovers,
@@ -32,7 +39,7 @@ describe("StandingInviteIssued v1", () => {
 
   it("refuses a key it does not know, at the top and in what it covers", () => {
     expect(issue({ ...issued, uses: 2 }).success).toBe(false);
-    expect(issue({ ...issued, covers: { ...roleCovers, direct: "allowed" } }).success).toBe(false);
+    expect(issue({ ...issued, covers: { ...roleCovers, uses: 2 } }).success).toBe(false);
     expect(
       issue({ ...issued, covers: { kind: "position", position: "position-1", direct: "allowed", positions: [] } })
         .success,
@@ -45,11 +52,29 @@ describe("StandingInviteIssued v1", () => {
     expect(issue(without).success).toBe(false);
   });
 
-  it("refuses a role with no seats, a seat named twice and an invite named twice in its chain", () => {
-    expect(issue({ ...issued, covers: { ...roleCovers, positions: [] } }).success).toBe(false);
+  it("refuses a role cover with no seats, no positions, a missing seat count or direct grant, and a position named twice", () => {
+    const { seats: _seats, ...noSeats } = roleCovers;
+    const { direct: _direct, ...noDirect } = roleCovers;
+
+    expect(issue({ ...issued, covers: noSeats }).success).toBe(false);
+    expect(issue({ ...issued, covers: noDirect }).success).toBe(false);
+    expect(issue({ ...issued, covers: { ...roleCovers, seats: 0 } }).success).toBe(false);
+    expect(issue({ ...issued, covers: { ...roleCovers, seats: 1.5 } }).success).toBe(false);
+    expect(issue({ ...issued, covers: { ...roleCovers, positions: [], seats: 1 } }).success).toBe(false);
     expect(issue({ ...issued, covers: { ...roleCovers, positions: ["position-1", "position-1"] } }).success).toBe(
       false,
     );
+  });
+
+  it("takes seats from one to the number of positions, and more than one only where a role that may direct was not allowed", () => {
+    expect(issue({ ...issued, covers: { ...roleCovers, seats: 1 } }).success).toBe(true);
+    expect(issue({ ...issued, covers: { ...roleCovers, seats: 3 } }).success).toBe(true);
+    expect(issue({ ...issued, covers: { ...roleCovers, seats: 4 } }).success).toBe(false);
+    expect(issue({ ...issued, covers: { ...roleCovers, seats: 1, direct: "allowed" } }).success).toBe(true);
+    expect(issue({ ...issued, covers: { ...roleCovers, seats: 2, direct: "allowed" } }).success).toBe(false);
+  });
+
+  it("refuses an invite named twice in its chain", () => {
     expect(issue({ ...issued, replaces: ["standing-1", "standing-1"] }).success).toBe(false);
     expect(issue({ ...issued, replaces: ["standing-2", "standing-1"] }).success).toBe(true);
   });

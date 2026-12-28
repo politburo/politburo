@@ -16,11 +16,10 @@ import type { RoleName, TeamPath, TopologyName } from "../topology-document/topo
 // `standingInviteEvents` and its fold from the union below.
 
 /**
- * What an invite admits to: one position, or a role in a team up to a number
- * of its positions, the first in the order of their keys when it was issued.
- * Each variant carries only what exists in it: an invite to a role is never
- * one to a role that may direct, which an owner may allow for one position
- * alone, and an invite to one position has no list beside it to disagree with.
+ * What an invite admits to: one position, or any of a role's positions in a
+ * team up to a number held at once, its seats (the owners' ruling of 28 Dec
+ * 2026 on PR #495). Each variant carries only what exists in it: an invite to
+ * one position has no list beside it to disagree with.
  */
 export type StandingInviteCovers =
   | {
@@ -33,8 +32,12 @@ export type StandingInviteCovers =
       readonly kind: "role";
       readonly team: TeamPath;
       readonly role: RoleName;
-      /** The positions recorded at issue, its seats, in the order of their keys: the ones a join may take. */
+      /** Every position of the role in the team at issue, in the order of their keys: the ones a join may take. */
       readonly positions: readonly PositionId[];
+      /** How many of them the invite's chain may hold at once: 1 to the number of `positions`, and 1 where `direct` is `allowed`. */
+      readonly seats: number;
+      /** As for one position: an invite to a role that may direct holds one seat at most. */
+      readonly direct: "allowed" | "not_allowed";
     };
 
 export type StandingInviteIssuedPayload = {
@@ -130,15 +133,23 @@ const storedCovers = z.discriminatedUnion("kind", [
     position: storedPositionId,
     direct: z.enum(["allowed", "not_allowed"]),
   }),
-  z.strictObject({
-    kind: z.literal("role"),
-    team: storedTeamPath,
-    role: storedRoleName,
-    positions: z
-      .array(storedPositionId)
-      .min(1)
-      .refine((positions) => new Set(positions).size === positions.length, "a position named twice"),
-  }),
+  z
+    .strictObject({
+      kind: z.literal("role"),
+      team: storedTeamPath,
+      role: storedRoleName,
+      positions: z
+        .array(storedPositionId)
+        .min(1)
+        .refine((positions) => new Set(positions).size === positions.length, "a position named twice"),
+      seats: z.int().min(1),
+      direct: z.enum(["allowed", "not_allowed"]),
+    })
+    .refine((covers) => covers.seats <= covers.positions.length, "more seats than positions")
+    .refine(
+      (covers) => covers.direct === "not_allowed" || covers.seats === 1,
+      "a role that may direct given more than one seat",
+    ),
 ]);
 
 /** Every version of every standing invite event, as a load reads it. */

@@ -22,8 +22,11 @@
       "role": "worker",
       "positions": [
         "position-1",
-        "position-2"
-      ]
+        "position-2",
+        "position-3"
+      ],
+      "seats": 2,
+      "direct": "not_allowed"
     },
     "expiresAt": 1805155200000,
     "issuedBy": {
