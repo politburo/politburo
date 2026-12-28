@@ -216,7 +216,7 @@ export function claimedHomeLine(cli: string, named: NamedPosition): string {
  * message, and one that is accepted acks a delivery unread.
  */
 export function reportInMailLine(command: (text: string) => string): string {
-  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints those its cursor had not passed, and prints again any this session has not acked receipt of once 10 minutes have passed since they were listed. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
+  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints those its cursor had not passed, and when it starts prints again any this session has not acked receipt of, then not again for 10 minutes. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
 }
 
 /** The standing instructions, their commands naming `position` when one is given. */

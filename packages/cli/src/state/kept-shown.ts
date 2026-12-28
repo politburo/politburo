@@ -118,26 +118,6 @@ export async function keepShown(given: {
   }
 }
 
-/**
- * Notes the notices report-in handed over and enrol or join printed as shown
- * again at `at`, beside what the session's listener already showed. The
- * session read them in the command's own output, so the listener's next run
- * holds them for the window rather than printing them at once, and prints
- * again only those still not acked once it has passed.
- */
-export async function keepShownAtReportIn(given: {
-  readonly home: string;
-  readonly session: Session;
-  readonly deliveries: readonly string[];
-  readonly at: number;
-}): Promise<void> {
-  const { home, session, deliveries, at } = given;
-  if (deliveries.length === 0) return;
-  const shown = await readShown(home, session);
-  const notices = { ...shown.notices, ...Object.fromEntries(deliveries.map((delivery) => [delivery, at])) };
-  await keepShown({ home, session, shown: { notices, returns: shown.returns } });
-}
-
 /** Takes a fetched return out of what was shown, so no listener prints it again. */
 export async function forgetShownReturn(given: {
   readonly home: string;

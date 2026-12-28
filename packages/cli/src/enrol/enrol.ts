@@ -24,9 +24,7 @@ import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, toldAny } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, charterText, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
-import { LISTENER_REARM_MS } from "../state/kept-listener.ts";
 import { type KeptBeside, keptByCode, type ReportInCommand, type ReportInKeeping } from "../state/kept-report-in.ts";
-import { keepShownAtReportIn } from "../state/kept-shown.ts";
 import {
   errorCode,
   readStateAt,
@@ -647,14 +645,6 @@ export async function redeem(
     );
     return ended(EXIT.fault);
   }
-  // The notices printed below were seen in this command's output, so the
-  // listener holds them for its window before printing again any not acked (#523).
-  await keepShownAtReportIn({
-    home,
-    session: keeping,
-    deliveries: answer.mail.notices.map((notice) => notice.delivery),
-    at: io.now(),
-  });
   // A stop kept for an earlier session is none for this one, but the tool-use
   // line's shell test sees only that one is there, and would start the CLI
   // after every tool call for as long as it stayed. The state is kept by now,
@@ -815,9 +805,6 @@ export function waitingLines(mail: SessionAnswer["mail"], cursorKept: number): r
   return lines.length === 0 ? ["No mail is waiting."] : lines;
 }
 
-// The listener holds what report-in printed for its window, then prints again what is not acked (#523).
-const REARM_MINUTES = LISTENER_REARM_MS / 60_000;
-
 function deliveryLines(mail: SessionAnswer["mail"], cursorKept: number): readonly string[] {
   const waiting = mail.notices.length;
   const last = mail.notices.at(-1);
@@ -826,8 +813,8 @@ function deliveryLines(mail: SessionAnswer["mail"], cursorKept: number): readonl
   const listener =
     cursorKept >= last.cursor
       ? waiting === 1
-        ? `so the listener prints it again only if it is still not acked ${REARM_MINUTES} minutes from now`
-        : `so the listener prints again only those still not acked ${REARM_MINUTES} minutes from now`
+        ? "so the listener prints it again when it starts while it is not acked"
+        : "so the listener prints again when it starts those still not acked"
       : waiting === 1
         ? "and the listener may print it too, since this session's listener had not passed it: handle it once"
         : "and the listener may print some or all of them too, since this session's listener had not passed them all: handle each once";

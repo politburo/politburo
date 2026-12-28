@@ -328,7 +328,7 @@ describe("enrol", () => {
     expect(notices).toHaveLength(2);
     // The count, then each delivery report-in handed over, as the listener prints a notice.
     expect(ran.stdout).toContain(
-      `\n2 deliveries are waiting. Report-in handed them over, so the listener prints again only those still not acked 10 minutes from now; one line each, as the listener prints a notice (<delivery> <message> <cursor>):\n${notices.join("\n")}\nState kept in `,
+      `\n2 deliveries are waiting. Report-in handed them over, so the listener prints again when it starts those still not acked; one line each, as the listener prints a notice (<delivery> <message> <cursor>):\n${notices.join("\n")}\nState kept in `,
     );
     // The cursor kept is the one report-in gave, past the mail it handed over.
     expect(stateOf("acme", lead).cursor).toBe(Number(notices.at(-1)?.split(" ")[2]));
@@ -425,7 +425,7 @@ describe("enrol", () => {
     const ran = await enrolWith(await issue("payments/lead"));
 
     expect(ran.stdout).toContain(
-      "\n1 delivery is waiting. Report-in handed it over, so the listener prints it again only if it is still not acked 10 minutes from now; one line each, as the listener prints a notice (<delivery> <message> <cursor>):\n",
+      "\n1 delivery is waiting. Report-in handed it over, so the listener prints it again when it starts while it is not acked; one line each, as the listener prints a notice (<delivery> <message> <cursor>):\n",
     );
   });
 
