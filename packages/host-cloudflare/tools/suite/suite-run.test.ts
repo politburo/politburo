@@ -109,16 +109,23 @@ function failedAt(out: string): string {
 
 describe("the release suite", () => {
   // Every check but the limit runs side by side on this runner's clock, as a release runs them: a faked clock
-  // moved for the limit's minute failed the session and close checks. The limit check passes on its own.
-  const passing: readonly { readonly checks: readonly CheckName[]; readonly minuteAt?: number; readonly on: string }[] =
-    [
-      { checks: IN_WORKERS.filter((name) => name !== "limit"), on: "every check but the limit, side by side" },
-      { checks: ["limit"], minuteAt: 30_000, on: "the limit check, on a faked minute" },
-    ];
-  it.each(passing)(
-    "passes $on against the Worker, and prints no secret",
-    { timeout: 180_000 },
-    async ({ checks, minuteAt }) => {
+  // moved for the limit's minute failed the session and close checks. The limit check passes on its own, on a
+  // faked minute in under a second, so it has 10 seconds, as its failing runs below have (#530).
+  const passing: readonly {
+    readonly checks: readonly CheckName[];
+    readonly minuteAt?: number;
+    readonly on: string;
+    readonly timeout: number;
+  }[] = [
+    {
+      checks: IN_WORKERS.filter((name) => name !== "limit"),
+      on: "every check but the limit, side by side",
+      timeout: 180_000,
+    },
+    { checks: ["limit"], minuteAt: 30_000, on: "the limit check, on a faked minute", timeout: 10_000 },
+  ];
+  for (const { checks, minuteAt, on, timeout } of passing) {
+    it(`passes ${on} against the Worker, and prints no secret`, { timeout }, async () => {
       const { outcome, out, told, answers } = await suite({
         checks,
         ...(minuteAt === undefined ? {} : { minuteAt }),
@@ -140,8 +147,8 @@ describe("the release suite", () => {
           for (const line of told) expect(line).not.toContain(part);
         }
       }
-    },
-  );
+    });
+  }
 
   it("fails the session check when the sent mail names another state", async () => {
     const { outcome, out } = await suite({
