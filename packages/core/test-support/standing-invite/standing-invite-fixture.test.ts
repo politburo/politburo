@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { commandId, type NewEvent, type StoredEvent } from "../../src/event/event.ts";
-import type { EventBody } from "../../src/model/model.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { StandingInvite } from "../../src/standing-invite/standing-invite.ts";
 import {

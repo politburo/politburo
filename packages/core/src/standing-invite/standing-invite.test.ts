@@ -14,7 +14,6 @@ import { CREDENTIAL_KEY_NAME, CredentialKey } from "../credential/credential.ts"
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { Secret } from "../secret/secret.ts";
-import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { holdsStandingInvite, STANDING_INVITE_MARK } from "../standing-invite-text/standing-invite-text.ts";
 import { type Duration, duration, instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
