@@ -313,6 +313,7 @@ describe("a waiting receive through the Worker", () => {
     const workspace = "held-notice-throws";
     const { listen, send } = await world(workspace);
     const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    const started = performance.now();
     const listening = listen({ wait: RECEIVE_WAIT_MAX });
     await held(workspace, 1);
     await runInDurableObject(stubOf(workspace), (_object: WorkspaceObject, state) => {
@@ -325,9 +326,12 @@ describe("a waiting receive through the Worker", () => {
 
     const sent = await send();
 
-    // The closed socket ends the Worker's hold, whose final ask finds the mail.
+    // The 1011 close is a cut-off, so the Worker makes its marked ask again,
+    // which finds the mail at once: well before the limit, where a hold left
+    // open would only have been answered by the final ask.
     const received = receivedAnswer.parse(resultOf(await listening));
     expect(received.notices.map(({ message }) => message)).toEqual([sent.message]);
+    expect(performance.now() - started).toBeLessThan(TEST_LIMIT);
     const stored = (await log(workspace)).filter(({ type }) => type === "MessageStored");
     expect(stored).toHaveLength(1);
     expect(notices.mock.calls.map(([text]) => String(text))).toContainEqual(
@@ -924,6 +928,17 @@ describe("a held socket the platform reports to the object (#481)", () => {
       after: 0,
       open: false,
     });
+  });
+
+  it("holds no place for a socket past its deadline on the object's own clock", async () => {
+    const counted = await runInDurableObject(stubOf("socket-deadline"), (object: WorkspaceObject) => {
+      const [, objectEnd] = Object.values(new WebSocketPair());
+      if (objectEnd === undefined) throw new Error("The pair has no two ends");
+      object.holds.accept(objectEnd, { position: "reported", until: Date.now() - 1 });
+      return object.holds.open("reported");
+    });
+
+    expect(counted).toBe(0);
   });
 
   it("closes its end of a socket the Worker closed, which then holds no place", async () => {

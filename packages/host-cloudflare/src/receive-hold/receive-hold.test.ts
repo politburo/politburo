@@ -164,6 +164,27 @@ describe("the holds", () => {
     expect(closes).toEqual([1001, 1001, 1001, 1001]);
   });
 
+  it("pass over a socket past its deadline whose close throws, and still notify and count the others (#481)", async () => {
+    const sockets = heldSockets();
+    const holds = holdsOver(sockets);
+    take(holds, POSITION, clock.now + 1_000);
+    const healthy = heard(take(holds, POSITION));
+    const [stale] = sockets.getWebSockets(POSITION);
+    if (stale === undefined) throw new Error("The test took no hold");
+    stale.close = () => {
+      throw new Error("the platform refused the close");
+    };
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    clock.now += 1_000;
+
+    await expect(holds.mailWaiting(POSITION)).resolves.toBeUndefined();
+    await events();
+
+    expect(healthy).toEqual([NOTICE_WORD]);
+    expect([holds.open(), holds.open(POSITION)]).toEqual([1, 1]);
+    expect(String(notices.mock.calls[0]?.[0])).toContain("past its deadline refused its close");
+  });
+
   it("keep the place of a socket accepted with no deadline, by code from before it, until it closes", () => {
     const sockets = heldSockets();
     const holds = holdsOver(sockets);

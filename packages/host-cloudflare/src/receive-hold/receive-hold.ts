@@ -146,7 +146,8 @@ export class SocketHolds implements Notify {
    * throws is closed, so its Worker asks again at once, and the throw is
    * logged as a notice and goes no further: a notice is sent after the
    * command that called for it is stored, so a throw here would answer a
-   * stored send with a fault, and its retry would store it again (#481).
+   * stored send with a fault, and whoever ran the send again would store it
+   * twice (#481).
    */
   mailWaiting(position: string): Promise<void> {
     for (const socket of this.#open(position)) {
@@ -200,7 +201,19 @@ export class SocketHolds implements Notify {
     return sockets.filter((socket) => {
       if (socket.readyState !== WebSocket.OPEN) return false;
       if (now < this.#until(socket)) return true;
-      socket.close(1001, "the hold outlived its deadline");
+      try {
+        socket.close(1001, "the hold outlived its deadline");
+      } catch (error) {
+        // A close that throws here would end every send to the position
+        // and every hold of any position that meets this socket, so it is
+        // logged and the socket still holds no place (#481).
+        logNotice({
+          where: "the workspace object",
+          what: "a held receive's socket past its deadline refused its close",
+          error,
+          ending: "plain",
+        });
+      }
       return false;
     });
   }
