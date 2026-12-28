@@ -70,6 +70,13 @@ export type Io = {
   /** The folder the command was started in, from which `init` finds the repository it writes into. */
   readonly cwd: string;
   /**
+   * Tests can stop `init` after it checks this folder. Use the real path of
+   * `cwd` or an ancestor and build `cwd` from that same path. The search
+   * compares strings, so a symlink alias or an extra trailing slash can
+   * let it walk past the fixture.
+   */
+  readonly repositorySearchRoot?: string;
+  /**
    * Waits between attempts of one call, and between `listen`'s receives after
    * a failure; it ends early on an interrupt. A test passes one that does not
    * wait.
