@@ -1060,7 +1060,7 @@ describe("a page of a session's unacked notices (#523)", () => {
     ]);
   });
 
-  // A thousand events given and rebuilt, which a slow runner may take past five seconds to do.
+  // 1,501 events given and rebuilt, which a slow runner may take past five seconds to do.
   it("lists the one notice not acked behind a long run its session acked receipt of and is not done with", {
     timeout: 60_000,
   }, async () => {
