@@ -581,14 +581,34 @@ export const issuedStandingInviteAnswer: z.ZodType<IssuedStandingInviteAnswer> =
   code: z.string(),
 });
 
+/**
+ * An issue's command id is scoped to the invite it replaces too, so a client
+ * that sends one id again naming another invite, or none, issues afresh
+ * rather than meeting the outcome stored for what it first asked.
+ */
+const byOwnerReplacing = ({
+  operation,
+  caller,
+  input,
+}: CommandCall<
+  PersonCaller,
+  { readonly commandId: CommandId; readonly replaces?: StandingInviteId }
+>): Promise<CommandId> =>
+  storedCommandId({
+    operation,
+    owner: ownerOf(caller),
+    given: input.commandId,
+    ...(input.replaces === undefined ? {} : { about: [input.replaces] }),
+  });
+
 const issueStandingInviteRoute: Route<CallerRefusal | StandingInviteIssueError> = route({
   caller: PERSON,
   input: issueStandingInviteRequest,
-  command: byOwner,
+  command: byOwnerReplacing,
   run: async (host, call) => {
     const { caller, input, context } = call;
     const { commandId: _given, lifetime, replaces, ...named } = input;
-    const stored = await byOwner(call);
+    const stored = await byOwnerReplacing(call);
     return issueStandingInvite(host, {
       command: {
         commandId: stored,

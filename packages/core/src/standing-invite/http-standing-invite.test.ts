@@ -132,6 +132,70 @@ describe("issue_standing_invite", () => {
   });
 });
 
+describe("issue_standing_invite replacing another", () => {
+  it("answers the new invite, after which the one it replaces is refused as revoked", async () => {
+    const first = await issued();
+    const second = issuedStandingInviteAnswer.parse(resultOf(await issue({ commandId: "renew", replaces: first.id })));
+
+    expect(second.id).not.toBe(first.id);
+    expect(refusal(await reportIn(first.code))).toEqual({ status: 401, error: { code: "standing_invite_revoked" } });
+    expect(resultOf(await reportIn(second.code))).toMatchObject({ position: LEAD });
+  });
+
+  it("takes one command id sent again naming an invite to replace as another issue, not a retry of the first", async () => {
+    const first = await issued();
+    const second = issuedStandingInviteAnswer.parse(resultOf(await issue({ replaces: first.id })));
+
+    expect(second.id).not.toBe(first.id);
+    expect(resultOf(await issue({ replaces: first.id }))).toEqual(second);
+    expect(resultOf(await issue())).toEqual(first);
+  });
+
+  it("answers each refusal of the invite named with its status", async () => {
+    const first = await issued();
+    expect(resultOf(await issue({ commandId: "renew", replaces: first.id }))).toBeDefined();
+
+    expect(refusal(await issue({ commandId: "again", replaces: first.id }))).toEqual({
+      status: 409,
+      error: { code: "standing_invite_already_replaced" },
+    });
+    expect(refusal(await issue({ commandId: "unknown", replaces: "never-issued" }))).toEqual({
+      status: 404,
+      error: { code: "standing_invite_unknown" },
+    });
+    const lead = issuedStandingInviteAnswer.parse(resultOf(await issue({ commandId: "lead-2" })));
+    const leads = { kind: "role", team: "payments", role: "lead", seats: 1, direct: "allowed" } as const;
+    expect(refusal(await issue({ commandId: "elsewhere", covers: leads, replaces: lead.id }))).toEqual({
+      status: 422,
+      error: { code: "standing_invite_replacement_elsewhere" },
+    });
+  });
+
+  it("refuses fewer seats than the chain holds, naming each position held by its key", async () => {
+    const document = {
+      ...DOCUMENT,
+      teams: { payments: { ...DOCUMENT.teams.payments, worker: { role: "worker", count: 2 } } },
+    };
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: "apply-workers", topology: "build", baseVersion: 1, document },
+      ADA,
+    );
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    const workers = { kind: "role", team: "payments", role: "worker", seats: 2 } as const;
+    const invite = issuedStandingInviteAnswer.parse(resultOf(await issue({ commandId: "workers", covers: workers })));
+    await reportIn(invite.code, { commandId: "report-a" });
+    await reportIn(invite.code, { commandId: "report-b" });
+
+    const fewer = await issue({ commandId: "fewer", covers: { ...workers, seats: 1 }, replaces: invite.id });
+
+    expect(refusal(fewer)).toEqual({
+      status: 409,
+      error: { code: "standing_invite_seats_held", positions: ["payments/worker-1", "payments/worker-2"] },
+    });
+  });
+});
+
 describe("list_standing_invites", () => {
   it("lists an owner's invites with what each covers and how it was used, never its text", async () => {
     const invite = await issued();
