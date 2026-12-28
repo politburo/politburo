@@ -809,7 +809,10 @@ async function realOrAsGiven(path: string): Promise<string> {
   }
 }
 
-/** The top of the repository the folder is in: the nearest folder, from it upwards, that holds `.git`. */
+/**
+ * Find the nearest folder holding `.git`, starting at `start` and walking
+ * upwards. When given, `searchRoot` is the last folder checked.
+ */
 async function repositoryTop(start: string, searchRoot?: string): Promise<string | undefined> {
   let folder = start;
   for (;;) {
