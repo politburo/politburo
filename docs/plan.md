@@ -45,7 +45,7 @@ flowchart TB
   A["4 Authority check on send<br/>check on a send, role bindings, people; done"]
   D["5 Delivery and mailbox<br/>send, body store, inbox, receive, fetch, acks, mailbox token; limits on sending built, done"]
   O["6 Operations layer and HTTP API<br/>HTTP boundary, callers, error envelope, a route for every operation, the wait handed to the host; done"]
-  H["7 Cloudflare host<br/>Durable Object, SQLite storage, Worker, owner token, credential key, waiting receive and alarm built; deploy command and smoke run, deployed and its smoke run passed; release suite in CI, against the packed package and across an update from the version published before; done"]
+  H["7 Cloudflare host<br/>Durable Object, SQLite storage, Worker, owner token, credential key, waiting receive and alarm built; deploy command and smoke run, deployed and its smoke run passed; release suite in CI, against the packed package and across an update from the version published before, and on the platform before each publish; done"]
   C["8 CLI<br/>client, state, enrol, send, inbox, read, ack, listen, a person's apply, issue-code, bind-role and unbind-role, and a person's own mail; done"]
   Kit["9 Session kit<br/>last heard from, the heartbeat route, positions with presence, the CLI's commands, hooks and standing instructions built; the run across two accounts shown; done"]
   MVP{{"Minimum version: the team coordinates through Politburo from here"}}

@@ -19,7 +19,6 @@
 // account and no token, and exits 0 when it passed, 1 when it failed, and 2
 // when a setting is missing. As the suite's own script, Node's `fetch`
 // ignores HTTPS_PROXY: run it where the platform is reached directly.
-import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { BUILT_COMMAND } from "../build/build.ts";
@@ -27,7 +26,8 @@ import { npmInstall, npmLatest } from "../npm-install/npm-install.ts";
 import { npmClis } from "../suite/clis.ts";
 import { runSuite } from "../suite/suite-run.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
-import { type Deploy, runOnPlatform, type Suite } from "./platform-run.ts";
+import { runGroup } from "./deploy-process.ts";
+import { DEPLOY_LIMIT_MS, type Deploy, runOnPlatform, type Suite, type Told } from "./platform-run.ts";
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
@@ -38,38 +38,47 @@ const [account, token, run] = NAMES.map((name) => process.env[name] ?? "");
 const missing = NAMES.filter((name) => (process.env[name] ?? "") === "");
 const [tarball, digest, ...rest] = process.argv.slice(2);
 
-/** The longest a deploy may take; a first deploy of the host takes about a minute. */
-const DEPLOY_LIMIT_MS = 10 * 60_000;
-
-/** Runs an installed package's deploy command with its own Wrangler, as the guide's `npx` would, and keeps what it printed. */
-const deploy: Deploy = ({ installed, name, config }) =>
-  new Promise((done) => {
-    execFile(
-      process.execPath,
-      [join(installed, BUILT_COMMAND), "deploy", "--name", name],
-      {
-        cwd: dirname(config),
-        // Well inside the job's limit, so a deploy that hangs ends with time left to delete the servers.
-        timeout: DEPLOY_LIMIT_MS,
-        maxBuffer: 16 * 1024 * 1024,
-        env: {
-          // The Node this run is on first, as in the packed run.
-          PATH: [dirname(process.execPath), process.env.PATH ?? ""].join(delimiter),
-          HOME: dirname(config),
-          XDG_CONFIG_HOME: config,
-          CI: "true",
-          WRANGLER_SEND_METRICS: "false",
-          CLOUDFLARE_ACCOUNT_ID: account ?? "",
-          CLOUDFLARE_API_TOKEN: token ?? "",
-        },
-      },
-      (error, stdout, stderr) => {
-        const code = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
-        const stopped = error?.killed === true ? `\nStopped after ${DEPLOY_LIMIT_MS / 60_000} minutes.` : "";
-        done({ code, out: `${stdout}${stderr}${stopped}` });
-      },
-    );
+/**
+ * Runs an installed package's deploy command with its own Wrangler, as the
+ * guide's `npx` would, and keeps what it printed. Its Wrangler is a child of
+ * the command, so the whole process group ends at the limit, at an interrupt
+ * and once the command exits, and no upload outlives the run's deletion.
+ */
+const deploy: Deploy = async ({ installed, name, config, signal }) => {
+  const ran = await runGroup({
+    command: process.execPath,
+    args: [join(installed, BUILT_COMMAND), "deploy", "--name", name],
+    cwd: dirname(config),
+    env: {
+      // The Node this run is on first, as in the packed run.
+      PATH: [dirname(process.execPath), process.env.PATH ?? ""].join(delimiter),
+      HOME: dirname(config),
+      XDG_CONFIG_HOME: config,
+      CI: "true",
+      WRANGLER_SEND_METRICS: "false",
+      CLOUDFLARE_ACCOUNT_ID: account ?? "",
+      CLOUDFLARE_API_TOKEN: token ?? "",
+    },
+    limitMs: DEPLOY_LIMIT_MS,
+    signal,
   });
+  return {
+    code: ran.code,
+    out: `${ran.out}${ran.stopped ? `\nStopped after ${DEPLOY_LIMIT_MS / 60_000} minutes.` : ""}`,
+  };
+};
+
+/** The version the server tells its owner at its root, as the host's own deploy reads it; nothing while it does not answer so. */
+const told: Told = async ({ baseUrl, ownerToken }) => {
+  const answer = await fetch(`${baseUrl}/`, {
+    headers: { authorization: `Owner ${ownerToken}` },
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
+  // A new address may not resolve or answer yet, which the run asks again about.
+  if (answer === undefined) return undefined;
+  await answer.body?.cancel();
+  return answer.headers.get("politburo-host-version") ?? undefined;
+};
 
 if (
   missing.length > 0 ||
@@ -89,24 +98,25 @@ if (
   const clis = npmClis();
   // At exit, so an interrupt takes the CLIs' folders away too.
   process.once("exit", () => clis.dispose());
-  const suite: Suite = async ({ baseUrl, ownerToken, checks, update, print: line }) => {
-    const told: string[] = [];
+  const suite: Suite = async ({ baseUrl, ownerToken, checks, update, longestUpdateMs, print: line }) => {
+    const tellings: string[] = [];
     const outcome = await runSuite({
       fetch,
       baseUrl,
       ownerToken,
       print: line,
-      tellOwner: (said) => told.push(said),
+      tellOwner: (said) => tellings.push(said),
       checks,
       clis,
+      longestUpdateMs,
       ...(update === undefined ? {} : { update }),
     });
     // What the Worker told its owner may name the deployment, so only that it told is said; no package that passes tells.
-    if (told.length > 0)
+    if (tellings.length > 0)
       line(
-        `The Worker told its owner ${told.length} thing${told.length === 1 ? "" : "s"}, which no package that passes does.`,
+        `The Worker told its owner ${tellings.length} thing${tellings.length === 1 ? "" : "s"}, which no package that passes does.`,
       );
-    return told.length === 0 ? outcome : "failed";
+    return tellings.length === 0 ? outcome : "failed";
   };
   const outcome = await runOnPlatform({
     tarball: resolve(tarball),
@@ -117,6 +127,7 @@ if (
     platform: cloudflareWorkers({ fetch, account: account ?? "", token: token ?? "" }),
     deploy,
     suite,
+    told,
     pause: (ms) => new Promise((done) => setTimeout(done, ms)),
     run: run ?? "",
     hidden: [account ?? "", token ?? ""],

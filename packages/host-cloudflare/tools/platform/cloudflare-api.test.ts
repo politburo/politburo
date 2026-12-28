@@ -48,6 +48,33 @@ describe("the account's Workers through the platform's API", () => {
     await expect(workers.remove("gone")).resolves.toBeUndefined();
   });
 
+  test("reads the account's name, so the run can hide it", async () => {
+    const { workers, asked } = answering(200, {
+      success: true,
+      errors: [],
+      result: { id: ACCOUNT, name: "Suite's account" },
+    });
+    expect(await workers.accountName()).toBe("Suite's account");
+    expect(asked).toEqual([
+      {
+        url: `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}`,
+        method: "GET",
+        authorization: `Bearer ${TOKEN}`,
+      },
+    ]);
+  });
+
+  test("takes a token refused the account's details as giving no name, and refuses any other failure", async () => {
+    for (const status of [401, 403]) {
+      const { workers } = answering(status, { success: false, errors: [{ code: 9109 }], result: null });
+      expect(await workers.accountName()).toBeUndefined();
+    }
+    const { workers } = answering(500, { success: false, errors: [{ code: 10000 }], result: null });
+    await expect(workers.accountName()).rejects.toThrow(
+      "the platform answered the account's details with 500, codes 10000",
+    );
+  });
+
   test("refuses an answer that is not a success, naming its status and codes and never the token", async () => {
     for (const [status, body] of [
       [403, { success: false, errors: [{ code: 10000 }], result: null }],

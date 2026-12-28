@@ -101,7 +101,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: host-suite
-    # Two deploys, the suite's checks on one, an update and its check on the other, and the deletes, with room.
+    # The update's side is the longer: two deploys of ten minutes at most, a wait of three for each address and
+    # one of five and a half past the platform's deferral of the object's code, about 35 minutes at the worst.
     timeout-minutes: 45
     permissions:
       contents: read

@@ -40,14 +40,43 @@ export interface Platform {
   readonly workers: () => Promise<readonly string[]>;
   /** Deletes the Worker and its Durable Objects' storage. A Worker that is not there is no fault. */
   readonly remove: (name: string) => Promise<void>;
+  /** The account's name, which the record never holds, or nothing where the token cannot read it. */
+  readonly accountName: () => Promise<string | undefined>;
 }
 
-/** Runs an installed package's `deploy --name <name>`, with its settings kept in `config` as `XDG_CONFIG_HOME`. */
+/**
+ * Runs an installed package's `deploy --name <name>`, with its settings kept
+ * in `config` as `XDG_CONFIG_HOME`, and ends it and all it started at
+ * {@link DEPLOY_LIMIT_MS} or when `signal` aborts.
+ */
 export type Deploy = (given: {
   readonly installed: string;
   readonly name: string;
   readonly config: string;
+  readonly signal: AbortSignal;
 }) => Promise<{ readonly code: number; readonly out: string }>;
+
+/** The version a server tells its owner at its root, or nothing while it does not answer so, as a new address may not yet. */
+export type Told = (given: { readonly baseUrl: string; readonly ownerToken: string }) => Promise<string | undefined>;
+
+/** The longest a deploy may take; a first deploy of the host takes about a minute. Well inside the job's limit. */
+export const DEPLOY_LIMIT_MS: number = 10 * 60_000;
+/**
+ * How many times, {@link SERVING_PAUSE_MS} apart, a server is asked its
+ * version after its deploy before the run gives up: a new workers.dev address
+ * is reported to answer 404 for a minute or two after its first deploy.
+ */
+export const SERVING_TRIES = 36;
+export const SERVING_PAUSE_MS = 5_000;
+/**
+ * The wait after the update's deploy before the check goes on: the platform
+ * defers a Durable Object's code update by up to 300 seconds, so before this
+ * the workspace's object may still run the version before. The margin is
+ * for the deploy's own end, after its upload.
+ */
+export const CODE_UPDATE_WAIT_MS = 330_000;
+/** The longest the update may take, which the suite's listener is given beside its own steps. */
+export const LONGEST_UPDATE_MS: number = DEPLOY_LIMIT_MS + SERVING_TRIES * SERVING_PAUSE_MS + CODE_UPDATE_WAIT_MS;
 
 /** Runs the suite's checks against a server, printing its record through `print`. */
 export type Suite = (given: {
@@ -55,6 +84,8 @@ export type Suite = (given: {
   readonly ownerToken: string;
   readonly checks: readonly RunName[];
   readonly update?: Update;
+  /** The longest the update may take, {@link LONGEST_UPDATE_MS}. */
+  readonly longestUpdateMs: number;
   readonly print: (line: string) => void;
 }) => Promise<SuiteOutcome>;
 
@@ -69,7 +100,8 @@ export type PlatformSettings = {
   readonly platform: Platform;
   readonly deploy: Deploy;
   readonly suite: Suite;
-  /** Waits the time given, between two reads of the account's list. */
+  readonly told: Told;
+  /** Waits the time given, between two reads of the account's list or two asks of a server. */
   readonly pause: (ms: number) => Promise<void>;
   /** The run's id, which names its servers. */
   readonly run: string;
@@ -116,6 +148,18 @@ async function stillHeld({
     if (left.length === 0 || read === LIST_TRIES) return left;
     await pause(LIST_PAUSE_MS);
   }
+}
+
+/**
+ * What a deploy printed, less what Wrangler says of the account it is
+ * logged in to: its line on the token and the table of the account's name
+ * and id, which it prints on a refusal such as a missing permission.
+ */
+export function withoutAccount(printed: string): string {
+  return printed
+    .split("\n")
+    .filter((line) => !/logged in with|associated with the account/i.test(line) && !/^\s*[┌├└│┏┣┗┃╭╰]/.test(line))
+    .join("\n");
 }
 
 function versionOf(installed: string): string {
@@ -170,6 +214,18 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     updated: `${SERVER_PREFIX}${settings.run}-update`,
   } as const;
   const folder = mkdtempSync(join(tmpdir(), "politburo-platform-"));
+  // An interrupt ends the deploys' process groups and takes the folder, with the owner tokens in it, away at
+  // once; the servers are left for the next run to delete, as the waits to delete them could be long.
+  const deploying = new AbortController();
+  const onInterrupt = (signal: NodeJS.Signals): void => {
+    deploying.abort();
+    rmSync(folder, { recursive: true, force: true });
+    out("");
+    out("Interrupted: the run's servers may still be on the account, which the next run deletes.");
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onInterrupt);
+  process.once("SIGTERM", onInterrupt);
   const home = join(folder, "home");
   const before = join(folder, "before");
   const after = join(folder, "after");
@@ -180,9 +236,15 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
   try {
     outcome = await attempt();
   } finally {
-    rmSync(folder, { recursive: true, force: true });
-    // Whatever the outcome, an exception's included, so no server outlives the run but one the platform kept.
-    if (!(await removeServers({ platform, names: [...started], pause: settings.pause, out }))) outcome = "failed";
+    try {
+      // Whatever the outcome, an exception's included, so no server outlives the run but one the platform kept.
+      // Before the folder, whose removal throws while anything still writes there.
+      if (!(await removeServers({ platform, names: [...started], pause: settings.pause, out }))) outcome = "failed";
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      process.off("SIGINT", onInterrupt);
+      process.off("SIGTERM", onInterrupt);
+    }
   }
   return outcome;
 
@@ -218,6 +280,9 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       if (version === previous) return fail(`the tarball is ${PACKAGE} ${version}, the version published already.`);
       out(`Installed ${PACKAGE} ${previous}, the version published before, and ${version}, the tarball.`);
 
+      const accountName = await platform.accountName().catch(refusedBy("the account's name"));
+      if (accountName !== undefined && accountName !== "") secret.push(accountName);
+
       const earlier = await platform
         .workers()
         .then(
@@ -249,11 +314,28 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         readonly config: string;
       }): Promise<void> => {
         started.add(name);
-        const deployed = await settings.deploy({ installed, name, config });
+        const deployed = await settings.deploy({ installed, name, config, signal: deploying.signal });
         if (deployed.code !== 0)
           throw new Error(
-            `the deploy of ${versionOf(installed)} exited ${deployed.code}, and printed:\n${deployed.out}`,
+            `the deploy of ${versionOf(installed)} exited ${deployed.code}, and printed:\n${withoutAccount(deployed.out)}`,
           );
+      };
+      // The suite starts only once the address answers as the version deployed, which a new address may not at once.
+      const serving = async ({
+        server,
+        version: deployed,
+      }: {
+        readonly server: { readonly baseUrl: string; readonly ownerToken: string };
+        readonly version: string;
+      }): Promise<void> => {
+        for (let ask = 1; ; ask += 1) {
+          if ((await settings.told(server)) === deployed) return;
+          if (ask === SERVING_TRIES)
+            throw new Error(
+              `the server did not tell its owner it runs ${deployed} within ${(SERVING_TRIES * SERVING_PAUSE_MS) / 1_000} s of its deploy`,
+            );
+          await settings.pause(SERVING_PAUSE_MS);
+        }
       };
 
       // The two run side by side, each into a record of its own, printed once both have ended.
@@ -262,7 +344,10 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         await setUp({ installed: installedAfter, name: names.fresh, config });
         const server = kept(config, names.fresh);
         secret.push(server.baseUrl, server.ownerToken);
-        lines.push(`Set up a new server from ${version} with its own deploy command.`);
+        await serving({ server, version });
+        lines.push(
+          `Set up a new server from ${version} with its own deploy command, which tells its owner ${version}.`,
+        );
         const onPurpose = failsOnPurpose(version);
         if (onPurpose)
           lines.push(
@@ -272,6 +357,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
           baseUrl: server.baseUrl,
           ownerToken: onPurpose ? `wrong-${randomBytes(24).toString("hex")}` : server.ownerToken,
           checks: CHECKS,
+          longestUpdateMs: LONGEST_UPDATE_MS,
           print: (line) => lines.push(line),
         });
       };
@@ -280,6 +366,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         await setUp({ installed: installedBefore, name: names.updated, config });
         const server = kept(config, names.updated);
         secret.push(server.baseUrl, server.ownerToken);
+        await serving({ server, version: previous });
         lines.push(`Set up a server from ${previous}, to be updated to ${version} by its deploy command.`);
         return settings.suite({
           baseUrl: server.baseUrl,
@@ -290,7 +377,14 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
             // The same address: a deploy over a Worker keeps it, which the check's requests rely on.
             if (kept(config, names.updated).baseUrl !== server.baseUrl)
               throw new Error("the update's deploy kept another address");
+            await serving({ server, version });
+            // The Worker tells the new version at once; the workspace's object may run the old one until this has passed.
+            await settings.pause(CODE_UPDATE_WAIT_MS);
+            lines.push(
+              `The update's server told its owner ${version}, and the check waited ${CODE_UPDATE_WAIT_MS / 1_000} s more, past the platform's deferral of the workspace's code update, before going on.`,
+            );
           },
+          longestUpdateMs: LONGEST_UPDATE_MS,
           print: (line) => lines.push(line),
         });
       };

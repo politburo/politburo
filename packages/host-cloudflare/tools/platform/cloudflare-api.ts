@@ -10,6 +10,10 @@ import type { Platform } from "./platform-run.ts";
 // first run on the account is the first, as the decision file for #502 says.
 // The token goes in the header alone and is never printed, nor is the
 // account's id.
+// The account's name, which Wrangler prints and the record must not, is
+// read from `/accounts/<id>` so the run can hide it. A token with that one
+// permission may be refused it; the run then drops the lines of a deploy's
+// output that name it, as platform-run's withoutAccount says.
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -63,6 +67,15 @@ export function cloudflareWorkers({
       if (status === 404) return;
       if (status !== 200 || Reflect.get(Object(body), "success") !== true)
         throw refused(`the deletion of ${name}`, status, body);
+    },
+    accountName: async () => {
+      const { status, body } = await call("GET", "");
+      // A token without the permission to read the account is no fault: the run hides the name another way.
+      if (status === 401 || status === 403) return undefined;
+      const name = Reflect.get(Object(Reflect.get(Object(body), "result")), "name");
+      if (status !== 200 || Reflect.get(Object(body), "success") !== true || typeof name !== "string")
+        throw refused("the account's details", status, body);
+      return name;
     },
   };
 }
