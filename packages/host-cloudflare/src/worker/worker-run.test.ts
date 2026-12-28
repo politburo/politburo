@@ -73,7 +73,7 @@ function inWorkspace<T>(workspace: string, read: (instance: WorkspaceObject) => 
 /** Settles once the workspace's object holds `count` receives, polled from the test's own timers. */
 async function held(workspace: string, count: number): Promise<void> {
   for (;;) {
-    if ((await inWorkspace(workspace, async ({ holds }) => holds.size)) === count) return;
+    if ((await inWorkspace(workspace, async ({ holds }) => holds.open())) === count) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }

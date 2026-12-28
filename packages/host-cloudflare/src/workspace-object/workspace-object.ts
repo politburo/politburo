@@ -32,11 +32,12 @@ import {
 } from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_NAME, type NotedTopology } from "../directory-object/directory-object.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
+import { holdLimit } from "../hold-limit/hold-limit.ts";
 import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { logPassedOver } from "../passed-over/passed-over.ts";
-import { holdLimit, holdReceive, ReceiveHolds } from "../receive-hold/receive-hold.ts";
+import { heldRequestOf, holdReceive, SocketHolds } from "../receive-hold/receive-hold.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { waitSpent } from "../wait-spent/wait-spent.ts";
 import { tellPeopleFor } from "../webhook-tell-people/webhook-tell-people.ts";
@@ -50,20 +51,22 @@ const NOTHING_MOVES: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
  * One workspace: one Durable Object, named by the workspace, holding its
  * event log and query models in the object's built-in SQLite.
  *
- * It keeps nothing of the workspace in memory but the receives it holds,
- * whose loss costs nothing: the listener asks again. The platform may evict
- * or restart the object between any two calls, and a new instance reads only
- * what was committed. `storage` and `holds` are fields, not methods, so they
+ * It keeps nothing of the workspace in memory. A receive it holds is a
+ * hibernatable WebSocket the platform keeps, tagged with its position, so the
+ * object may sleep while one is open (#472). The platform may
+ * evict or restart the object between any two calls, and a new instance
+ * reads only what was committed. `storage` and `holds` are fields, not methods, so they
  * are not callable over RPC; the Worker reaches the object by `fetch`.
  */
 export class WorkspaceObject extends DurableObject {
   readonly storage: Storage;
-  /** The receives held now, and the object's notify. The only thing kept in memory between calls. */
-  readonly holds: ReceiveHolds = new ReceiveHolds();
+  /** The receives held now, as the platform's sockets, and the object's notify. */
+  readonly holds: SocketHolds;
   readonly #wake: ObjectWake;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
+    this.holds = new SocketHolds(ctx);
     this.storage = new DurableObjectStorageAdapter(ctx.storage);
     this.#wake = new ObjectWake(ctx.storage);
   }
@@ -85,20 +88,19 @@ export class WorkspaceObject extends DurableObject {
    * keep a database for every name it sends. That check comes before
    * anything else, the hold included.
    *
-   * A receive that asked to wait and found nothing is held here, by
-   * `holdReceive`, until the notice for its position, the wait asked for or
-   * the host's limit, whichever comes first, and then served again. The
+   * A receive that asked to wait and found nothing, and that the Worker
+   * marked as one it may hold (`HOLD_HEADER`), is held over a hibernatable
+   * WebSocket, by `holdReceive` (#472): the object accepts its
+   * end, tagged with the position, serves the receive again in the same
+   * request and, still empty, answers 101 with the Worker's end and has
+   * nothing more to do. A notice for the position sends one word on the
+   * socket, and the Worker asks again, as the hold did in memory before. The
    * Worker reaches the object by `fetch`, not RPC, because the platform
-   * carries the caller's going away to the request's `signal` over `fetch`
-   * and cannot send an `AbortSignal` over RPC; a hold whose caller has gone
-   * is released and nothing more is served for it. When the Worker asks
+   * carries the caller's going away to the request's `signal` over `fetch`,
+   * and a socket is passed only as a `fetch`'s answer. When the Worker asks
    * again after a cut-off, it says how much of the wait has gone already
-   * (`WAIT_SPENT_HEADER`), and the hold takes only what is left. The body
-   * is read once, and each ask is served a request built afresh from its
-   * bytes.
-   *
-   * While a receive is held the object serves other requests: the hold
-   * awaits a promise, not storage, so the platform's input gate is open.
+   * (`WAIT_SPENT_HEADER`), and the hold takes only what is left. The body is
+   * read once, and each ask is served a request built afresh from its bytes.
    *
    * A throw is a fault. It is logged here, where it was met, and answered
    * 500 with a fixed body, so no detail of it leaves the object. The one
@@ -128,8 +130,9 @@ export class WorkspaceObject extends DurableObject {
    * how a workspace applied to before the mark existed comes to read as
    * opened.
    */
-  override async fetch(request: Request): Promise<Response> {
+  override async fetch(given: Request): Promise<Response> {
     try {
+      const { request, mayHold } = heldRequestOf(given);
       const workspace = this.#workspace();
       // Read first, so a bad value from the Worker faults before any work.
       const spent = waitSpent(request.headers);
@@ -143,6 +146,7 @@ export class WorkspaceObject extends DurableObject {
         holds: this.holds,
         limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
         spent,
+        mayHold,
         signal: request.signal,
       });
       if (route === "apply_topology" && response.status === 200) {
@@ -162,6 +166,20 @@ export class WorkspaceObject extends DurableObject {
       });
       return unavailableResponse();
     }
+  }
+
+  /**
+   * A held socket closed from the Worker's side: its hold ended, by the
+   * notice, the time or its caller going away. The object closes its own end
+   * too, so the socket holds no place under the caps from now on.
+   */
+  override webSocketClose(socket: WebSocket): void {
+    if (socket.readyState === WebSocket.OPEN) socket.close(1000, "the Worker ended the hold");
+  }
+
+  /** A held socket broken, as a close the Worker never sent: it holds no place from now on, as at a close. */
+  override webSocketError(socket: WebSocket): void {
+    if (socket.readyState === WebSocket.OPEN) socket.close(1011, "the hold's socket broke");
   }
 
   /**

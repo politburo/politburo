@@ -2,26 +2,50 @@ import { duration, positionId, type Result, type Served, unreachable } from "@po
 import { describeNotifyContract } from "@politburo/core/contract/notify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  HOLD_LIMIT_DEFAULT,
-  HOLD_LIMIT_MAX,
-  HOLD_LIMIT_MIN,
+  type HeldSockets,
+  HOLD_BODY_HEADER,
+  HOLD_BODY_MAX,
+  HOLD_FOR_HEADER,
+  HOLD_HEADER,
+  HOLD_OVER_SOCKET,
   HOLDS_MAX,
   HOLDS_PER_POSITION_MAX,
-  holdLimit,
+  heldRequestOf,
+  holdFor,
   holdReceive,
-  ReceiveHolds,
-  startWaiting,
+  markForHold,
+  NOTICE_WORD,
+  SocketHolds,
+  waitOnSocket,
 } from "./receive-hold.ts";
 
 // The hold on its own, with asks the test writes, so the order of the asks,
-// the limit and the cap are seen exactly. Time is Vitest's fake clock: these
-// tests run no Durable Object, so nothing else uses the timers.
+// the limit and the cap are seen exactly. The object's sockets are the
+// platform's WebSocketPair, kept by a fake of the object's state that
+// accepts each as the platform would; where time matters it is Vitest's
+// fake clock, since these tests run no Durable Object.
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-describeNotifyContract("the workspace object's holds", () => new ReceiveHolds());
+/**
+ * The object's state as the holds use it: each socket accepted, so what is
+ * sent on it reaches its far end, and listed by its tags.
+ */
+function heldSockets(): HeldSockets {
+  const held: { readonly socket: WebSocket; readonly tags: readonly string[] }[] = [];
+  return {
+    acceptWebSocket: (socket, tags) => {
+      socket.accept();
+      held.push({ socket, tags });
+    },
+    getWebSockets: (tag) =>
+      held.filter(({ tags }) => tag === undefined || tags.includes(tag)).map(({ socket }) => socket),
+  };
+}
+
+describeNotifyContract("the workspace object's holds", () => new SocketHolds(heldSockets()));
 
 // Throwing here is a test's shortcut to a valid value; domain code checks `ok`.
 function made<T>(result: Result<T, { readonly code: string }>): T {
@@ -31,408 +55,429 @@ function made<T>(result: Result<T, { readonly code: string }>): T {
 
 const POSITION = "position-1";
 
-/** What an ask answers: mail, nothing with a wait, or a refusal. */
-type Answer = "mail" | "empty" | "refused";
-
-function served(answer: Answer, longest = 300_000): Served {
-  switch (answer) {
-    case "mail":
-      return { response: new Response("mail") };
-    case "empty":
-      return {
-        response: new Response("empty"),
-        wait: { position: made(positionId(POSITION)), longest: made(duration(longest)) },
-      };
-    case "refused":
-      return { response: new Response("refused", { status: 401 }) };
-    default:
-      return unreachable(answer);
-  }
+/** Takes a hold for `position` as the object would, and gives back its far end, accepted as the Worker accepts it. */
+function take(holds: SocketHolds, position: string): WebSocket {
+  const pair = new WebSocketPair();
+  holds.accept(pair[1], position);
+  pair[0].accept();
+  return pair[0];
 }
 
-/**
- * Asks that answer in turn from `answers`, counting each, and run `during`
- * (when given) inside the ask whose number it names, as a send from another
- * connection would while the core answers.
- */
-function asks(answers: readonly Answer[], during?: { readonly ask: number; readonly run: () => Promise<void> }) {
-  let count = 0;
-  return {
-    count: () => count,
-    ask: async (longest?: number): Promise<Served> => {
-      count += 1;
-      if (during?.ask === count) await during.run();
-      const answer = answers[count - 1];
-      if (answer === undefined) throw new Error(`Ask ${count} was not expected`);
-      return served(answer, longest);
-    },
-  };
+/** The words that reach `socket` from now on. */
+function heard(socket: WebSocket): readonly string[] {
+  const words: string[] = [];
+  socket.addEventListener("message", ({ data }) => {
+    words.push(String(data));
+  });
+  return words;
 }
 
-const PENDING = Symbol("pending");
-
-/** Whether `promise` has settled by now, without waiting for it to. */
-async function settled(promise: Promise<unknown> | undefined): Promise<boolean> {
-  return (await Promise.race([promise, Promise.resolve(PENDING)])) !== PENDING;
+/** Settles once every event already queued has been dispatched. */
+function events(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 20));
 }
 
-async function text(response: Promise<Response>): Promise<string> {
-  return (await response).text();
-}
+describe("the holds", () => {
+  it("send the notice on each open socket of a position, and on no other", async () => {
+    const holds = new SocketHolds(heldSockets());
+    const [first, second, other] = [take(holds, POSITION), take(holds, POSITION), take(holds, "position-2")].map(heard);
 
-describe("the host's limit on a hold", () => {
-  it("is 50 seconds when the setting is absent", () => {
-    expect(holdLimit(undefined)).toBe(HOLD_LIMIT_DEFAULT);
-    expect(HOLD_LIMIT_DEFAULT).toBe(50_000);
+    await holds.mailWaiting(POSITION);
+    await events();
+
+    expect([first, second, other]).toEqual([[NOTICE_WORD], [NOTICE_WORD], []]);
   });
 
-  it("takes a whole number of milliseconds from 1000 to 300000", () => {
-    expect([HOLD_LIMIT_MIN, HOLD_LIMIT_MAX]).toEqual([1_000, 300_000]);
-    expect(["1000", "1001", "50000", "299999", "300000", "0001000"].map(holdLimit)).toEqual([
-      1_000, 1_001, 50_000, 299_999, 300_000, 1_000,
+  it("count the open sockets, in all and for one position", () => {
+    const holds = new SocketHolds(heldSockets());
+    take(holds, POSITION);
+    take(holds, POSITION);
+    take(holds, "position-2");
+
+    expect([holds.open(), holds.open(POSITION), holds.open("position-2"), holds.open("position-3")]).toEqual([
+      3, 2, 1, 0,
     ]);
   });
 
-  it("is a fault one past either bound, or written as anything but digits", () => {
-    for (const setting of ["999", "300001", "0", "", "abc", "1e4", " 5000", "5000 ", "5000.0", "-5000", "+5000"]) {
-      expect(() => holdLimit(setting), setting).toThrow("RECEIVE_HOLD_LIMIT_MS");
-    }
+  it("count no socket the object has closed, and send it nothing", async () => {
+    const sockets = heldSockets();
+    const holds = new SocketHolds(sockets);
+    const kept = heard(take(holds, POSITION));
+    const closed = heard(take(holds, POSITION));
+    const [, objectEnd] = sockets.getWebSockets(POSITION);
+    objectEnd?.close(1000, "the Worker ended the hold");
+
+    await holds.mailWaiting(POSITION);
+    await events();
+
+    expect([holds.open(), holds.open(POSITION)]).toEqual([1, 1]);
+    expect([kept, closed]).toEqual([[NOTICE_WORD], []]);
   });
 });
 
-describe("the holds", () => {
-  it("end every hold on a position at its notice, and no other", async () => {
-    const holds = new ReceiveHolds();
-    const taken = [holds.take(POSITION), holds.take(POSITION), holds.take("position-2")];
-
-    await holds.mailWaiting(POSITION);
-
-    expect(await Promise.all(taken.map((hold) => settled(hold?.notice)))).toEqual([true, true, false]);
-  });
-
-  it("are not ended by a notice that came before the hold was taken", async () => {
-    const holds = new ReceiveHolds();
-    await holds.mailWaiting(POSITION);
-
-    const hold = holds.take(POSITION);
-
-    expect(await settled(hold?.notice)).toBe(false);
-  });
-
-  it(`take a hold up to ${HOLDS_MAX}, and none past it until one is released`, () => {
-    const holds = new ReceiveHolds();
-    const taken = Array.from({ length: HOLDS_MAX - 1 }, (_, index) => holds.take(`position-${index}`));
-    expect(taken.every((hold) => hold !== undefined)).toBe(true);
-
-    const atTheCap = holds.take(POSITION);
-    const pastTheCap = holds.take(POSITION);
-
-    expect(atTheCap).toBeDefined();
-    expect(pastTheCap).toBeUndefined();
-    expect(holds.size).toBe(HOLDS_MAX);
-    taken[0]?.release();
-    taken[0]?.release();
-    expect(holds.size).toBe(HOLDS_MAX - 1);
-    expect(holds.take(POSITION)).toBeDefined();
-  });
-
-  it(`take ${HOLDS_PER_POSITION_MAX} holds for one position, and none past it, while other positions take theirs`, () => {
-    const holds = new ReceiveHolds();
-    const taken = Array.from({ length: HOLDS_PER_POSITION_MAX - 1 }, () => holds.take(POSITION));
-
-    const atTheCap = holds.take(POSITION);
-    const pastTheCap = holds.take(POSITION);
-
-    expect([...taken, atTheCap].every((hold) => hold !== undefined)).toBe(true);
-    expect(pastTheCap).toBeUndefined();
-    expect(holds.take("position-2")).toBeDefined();
-    atTheCap?.release();
-    atTheCap?.release();
-    expect(holds.take(POSITION)).toBeDefined();
-    expect(holds.take(POSITION)).toBeUndefined();
-  });
-
-  it("count a hold for its position after its notice, until it is released", async () => {
-    const holds = new ReceiveHolds();
-    const taken = Array.from({ length: HOLDS_PER_POSITION_MAX }, () => holds.take(POSITION));
-
-    await holds.mailWaiting(POSITION);
-
-    expect(holds.take(POSITION)).toBeUndefined();
-    taken[0]?.release();
-    expect(holds.take(POSITION)).toBeDefined();
-  });
-
-  it("count a hold whose notice came until it is released", async () => {
-    const holds = new ReceiveHolds();
-    const hold = holds.take(POSITION);
-
-    await holds.mailWaiting(POSITION);
-
-    expect(holds.size).toBe(1);
-    hold?.release();
-    expect(holds.size).toBe(0);
-  });
-
-  it("hold nothing for a position once its last hold is released", async () => {
-    const holds = new ReceiveHolds();
-    const released = holds.take(POSITION);
-    released?.release();
-
-    await holds.mailWaiting(POSITION);
-
-    expect(await settled(released?.notice)).toBe(false);
-  });
-});
-
-describe("waiting on a hold", () => {
-  it("ends at the limit, not a millisecond before", async () => {
-    vi.useFakeTimers();
-    const waiting = startWaiting({ notice: new Promise(() => {}), limit: 2_000, signal: new AbortController().signal });
-
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(await settled(waiting.ended)).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await waiting.ended).toBe("limit");
-    waiting.stop();
-  });
-
-  it("ends at the notice", async () => {
-    const waiting = startWaiting({ notice: Promise.resolve(), limit: 60_000, signal: new AbortController().signal });
-
-    expect(await waiting.ended).toBe("notice");
-    waiting.stop();
-  });
-
-  it("ends when the caller goes away, or at once when it has gone already", async () => {
-    const going = new AbortController();
-    const waiting = startWaiting({ notice: new Promise(() => {}), limit: 60_000, signal: going.signal });
-    const gone = startWaiting({ notice: new Promise(() => {}), limit: 60_000, signal: AbortSignal.abort() });
-
-    going.abort();
-
-    expect([await waiting.ended, await gone.ended]).toEqual(["abandoned", "abandoned"]);
-    waiting.stop();
-    gone.stop();
-  });
-
-  it("leaves no timer once stopped", () => {
-    vi.useFakeTimers();
-    const waiting = startWaiting({
-      notice: new Promise(() => {}),
-      limit: 60_000,
-      signal: new AbortController().signal,
-    });
-    expect(vi.getTimerCount()).toBe(1);
-
-    waiting.stop();
-
-    expect(vi.getTimerCount()).toBe(0);
-  });
-});
-
-describe("a held receive", () => {
+describe("a held receive, in the object", () => {
   const LIMIT = 50_000;
 
+  /** What an ask answers: mail, nothing with a wait, or a refusal. */
+  type Answer = "mail" | "empty" | "refused";
+
+  function served(answer: Answer, longest: number): Served {
+    switch (answer) {
+      case "mail":
+        return { response: new Response("mail") };
+      case "empty":
+        return {
+          response: new Response("empty"),
+          wait: { position: made(positionId(POSITION)), longest: made(duration(longest)) },
+        };
+      case "refused":
+        return { response: new Response("refused", { status: 401 }) };
+      default:
+        return unreachable(answer);
+    }
+  }
+
   function hold(
-    asked: ReturnType<typeof asks>,
+    answers: readonly Answer[],
     options: {
-      readonly holds?: ReceiveHolds;
+      readonly holds?: SocketHolds;
       readonly signal?: AbortSignal;
       readonly longest?: number;
       readonly spent?: number;
+      readonly mayHold?: boolean;
+      /** Run inside the ask whose number it names, as a send from another connection would while the core answers. */
+      readonly during?: { readonly ask: number; readonly run: () => Promise<void> };
     } = {},
   ) {
-    const holds = options.holds ?? new ReceiveHolds();
+    const holds = options.holds ?? new SocketHolds(heldSockets());
+    let count = 0;
     let limitRead = 0;
     const response = holdReceive({
-      ask: () => asked.ask(options.longest),
+      ask: async () => {
+        count += 1;
+        if (options.during?.ask === count) await options.during.run();
+        const answer = answers[count - 1];
+        if (answer === undefined) throw new Error(`Ask ${count} was not expected`);
+        return served(answer, options.longest ?? 300_000);
+      },
       holds,
       limit: () => {
         limitRead += 1;
         return LIMIT;
       },
       spent: options.spent ?? 0,
+      mayHold: options.mayHold ?? true,
       signal: options.signal ?? new AbortController().signal,
     });
-    return { response, holds, limitRead: () => limitRead };
+    return { response, holds, asked: () => count, limitRead: () => limitRead };
+  }
+
+  /** The answer's text, or, for one that holds, how long it says to hold. */
+  async function outcome(response: Promise<Response>): Promise<string> {
+    const answer = await response;
+    if (answer.status !== 101) return answer.text();
+    return `hold for ${answer.headers.get(HOLD_FOR_HEADER)}`;
   }
 
   it("is answered at once, asked once, when the core gives no wait", async () => {
-    const asked = asks(["mail"]);
+    const { response, holds, asked, limitRead } = hold(["mail"]);
 
-    const { response, holds, limitRead } = hold(asked);
-
-    expect(await text(response)).toBe("mail");
-    expect([asked.count(), holds.size, limitRead()]).toEqual([1, 0, 0]);
+    expect(await outcome(response)).toBe("mail");
+    expect([asked(), holds.open(), limitRead()]).toEqual([1, 0, 0]);
   });
 
-  it("is asked again once the hold is taken, and sends that answer when it has mail", async () => {
-    const holds = new ReceiveHolds();
+  it("is answered at once, asked once and without a hold, when the Worker did not mark it", async () => {
+    const { response, holds, asked } = hold(["empty"], { mayHold: false });
+
+    expect(await outcome(response)).toBe("empty");
+    expect([asked(), holds.open()]).toEqual([1, 0]);
+  });
+
+  it("is asked again once the hold is taken, and sends that answer, closing the socket, when it has mail", async () => {
+    const holds = new SocketHolds(heldSockets());
     let heldDuringSecond: number | undefined;
-    const asked = asks(["empty", "mail"], {
-      ask: 2,
-      run: async () => {
-        heldDuringSecond = holds.size;
+    const { response, asked } = hold(["empty", "mail"], {
+      holds,
+      during: {
+        ask: 2,
+        run: async () => {
+          heldDuringSecond = holds.open(POSITION);
+        },
       },
     });
 
-    const { response } = hold(asked, { holds });
-
-    expect(await text(response)).toBe("mail");
-    expect([asked.count(), heldDuringSecond, holds.size]).toEqual([2, 1, 0]);
+    expect(await outcome(response)).toBe("mail");
+    expect([asked(), heldDuringSecond, holds.open()]).toEqual([2, 1, 0]);
   });
 
-  it("does not miss a notice that came while the core answered the second ask", async () => {
-    vi.useFakeTimers();
-    const holds = new ReceiveHolds();
-    const asked = asks(["empty", "empty", "mail"], { ask: 2, run: () => holds.mailWaiting(POSITION) });
+  it("leaves no socket in the object's state, not even one closing, when the second ask has mail", async () => {
+    const sockets = heldSockets();
+    const holds = new SocketHolds(sockets);
 
-    const { response } = hold(asked, { holds });
-    await vi.advanceTimersByTimeAsync(0);
+    for (let round = 0; round < 3; round += 1) {
+      expect(await outcome(hold(["empty", "mail"], { holds }).response)).toBe("mail");
+    }
+    await events();
 
-    expect([asked.count(), holds.size]).toEqual([3, 0]);
-    expect(await text(response)).toBe("mail");
+    expect(sockets.getWebSockets().map(({ readyState }) => readyState)).toEqual([
+      WebSocket.CLOSED,
+      WebSocket.CLOSED,
+      WebSocket.CLOSED,
+    ]);
   });
 
-  it("waits for the notice, then asks once more and sends that answer, a refusal included", async () => {
-    vi.useFakeTimers();
-    const holds = new ReceiveHolds();
-    const asked = asks(["empty", "empty", "refused"]);
-    const { response } = hold(asked, { holds });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect([asked.count(), holds.size]).toEqual([2, 1]);
-
-    await holds.mailWaiting(POSITION);
+  it("answers 101 with the Worker's end and how long to hold, when the second ask is empty too", async () => {
+    const { response, holds, asked } = hold(["empty", "empty"]);
 
     const answer = await response;
-    expect([answer.status, await answer.text(), asked.count(), holds.size]).toEqual([401, "refused", 3, 0]);
+
+    expect([answer.status, answer.webSocket === null, answer.headers.get(HOLD_FOR_HEADER)]).toEqual([
+      101,
+      false,
+      String(LIMIT),
+    ]);
+    expect([asked(), holds.open(POSITION)]).toEqual([2, 1]);
   });
 
-  it("lasts the host's limit when the wait asked for is longer, then asks once more", async () => {
-    vi.useFakeTimers();
-    const asked = asks(["empty", "empty", "empty"]);
-    const { response, holds } = hold(asked, { longest: LIMIT + 1 });
+  it("does not miss a notice that came while the core answered the second ask: it waits on the socket", async () => {
+    const holds = new SocketHolds(heldSockets());
+    const { response } = hold(["empty", "empty"], {
+      holds,
+      during: { ask: 2, run: () => holds.mailWaiting(POSITION) },
+    });
 
-    await vi.advanceTimersByTimeAsync(LIMIT - 1);
-    expect([asked.count(), holds.size]).toEqual([2, 1]);
-    await vi.advanceTimersByTimeAsync(1);
+    const workerEnd = (await response).webSocket;
+    if (workerEnd === null) throw new Error("Expected the Worker's end");
 
-    expect(await text(response)).toBe("empty");
-    expect([asked.count(), holds.size]).toEqual([3, 0]);
+    expect(await waitOnSocket(workerEnd, { limit: 5_000, signal: new AbortController().signal })).toBe("notice");
   });
 
-  it("lasts the wait asked for when it is shorter than the host's limit", async () => {
-    vi.useFakeTimers();
-    const asked = asks(["empty", "empty", "empty"]);
-    const { response } = hold(asked, { longest: 2_000 });
+  it("sends a refused second ask as it is, and holds nothing", async () => {
+    const { response, holds } = hold(["empty", "refused"]);
 
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(asked.count()).toBe(2);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await text(response)).toBe("empty");
-    expect(asked.count()).toBe(3);
+    expect(await outcome(response)).toBe("refused");
+    expect(holds.open()).toBe(0);
   });
 
-  it("lasts only what is left of the wait asked for once the time spent is taken from it", async () => {
-    vi.useFakeTimers();
-    const asked = asks(["empty", "empty", "empty"]);
-    const { response } = hold(asked, { longest: 2_000, spent: 500 });
-
-    await vi.advanceTimersByTimeAsync(1_499);
-    expect(asked.count()).toBe(2);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await text(response)).toBe("empty");
-    expect(asked.count()).toBe(3);
+  it("holds for what is left of the wait asked for once the time spent is taken from it, or the host's limit, whichever is shorter", async () => {
+    const cases = [
+      { longest: 300_000, spent: 0, holds: LIMIT },
+      { longest: 10_000, spent: 0, holds: 10_000 },
+      { longest: 10_000, spent: 4_000, holds: 6_000 },
+      { longest: 300_000, spent: 4_000, holds: LIMIT },
+      { longest: 10_000, spent: 9_999, holds: 1 },
+    ];
+    for (const { longest, spent, holds } of cases) {
+      expect(await outcome(hold(["empty", "empty"], { longest, spent }).response), `${longest} ${spent}`).toBe(
+        `hold for ${holds}`,
+      );
+    }
   });
 
-  it("lasts the host's limit when what is left of the wait is longer", async () => {
-    vi.useFakeTimers();
-    const asked = asks(["empty", "empty", "empty"]);
-    const { response } = hold(asked, { longest: LIMIT + 2_000, spent: 1_000 });
+  it("is answered at once, asked once and without a hold, when the time spent is the whole wait asked for or past it", async () => {
+    for (const spent of [10_000, 10_001]) {
+      const { response, holds, asked } = hold(["empty"], { longest: 10_000, spent });
 
-    await vi.advanceTimersByTimeAsync(LIMIT - 1);
-    expect(asked.count()).toBe(2);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await text(response)).toBe("empty");
-    expect(asked.count()).toBe(3);
-  });
-
-  it("holds the last millisecond when the time spent is one short of the wait asked for", async () => {
-    vi.useFakeTimers();
-    const asked = asks(["empty", "empty", "empty"]);
-    const { response, holds } = hold(asked, { longest: 2_000, spent: 1_999 });
-
-    await vi.advanceTimersByTimeAsync(0);
-    expect([asked.count(), holds.size]).toEqual([2, 1]);
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(await text(response)).toBe("empty");
-    expect([asked.count(), holds.size]).toEqual([3, 0]);
-  });
-
-  it("is answered at once, asked once and without a hold, when the time spent is the whole wait asked for", async () => {
-    const asked = asks(["empty"]);
-
-    const { response, holds, limitRead } = hold(asked, { longest: 2_000, spent: 2_000 });
-
-    expect(await text(response)).toBe("empty");
-    expect([asked.count(), holds.size, limitRead()]).toEqual([1, 0, 0]);
-  });
-
-  it("is answered at once, asked once and without a hold, when the time spent is past the wait asked for", async () => {
-    const asked = asks(["empty"]);
-
-    const { response, holds } = hold(asked, { longest: 2_000, spent: 2_001 });
-
-    expect(await text(response)).toBe("empty");
-    expect([asked.count(), holds.size]).toEqual([1, 0]);
-  });
-
-  it("is released, and asked nothing more, when its caller goes away", async () => {
-    vi.useFakeTimers();
-    const going = new AbortController();
-    const asked = asks(["empty", "empty"]);
-    const { response, holds } = hold(asked, { signal: going.signal });
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    going.abort();
-
-    await response;
-    expect([asked.count(), holds.size, vi.getTimerCount()]).toEqual([2, 0, 0]);
+      expect(await outcome(response)).toBe("empty");
+      expect([asked(), holds.open()]).toEqual([1, 0]);
+    }
   });
 
   it("asks nothing more when its caller went away during the first ask", async () => {
     const gone = new AbortController();
-    const asked = asks(["empty"], { ask: 1, run: async () => gone.abort() });
+    const { response, holds, asked } = hold(["empty"], {
+      signal: gone.signal,
+      during: { ask: 1, run: async () => gone.abort() },
+    });
 
-    const { response, holds } = hold(asked, { signal: gone.signal });
-
-    expect(await text(response)).toBe("empty");
-    expect([asked.count(), holds.size]).toEqual([1, 0]);
+    expect(await outcome(response)).toBe("empty");
+    expect([asked(), holds.open()]).toEqual([1, 0]);
   });
 
-  it("is answered at once with the first answer when the holds are at the cap", async () => {
-    const holds = new ReceiveHolds();
-    for (let index = 0; index < HOLDS_MAX; index += 1) holds.take(`position-${index}`);
-    const asked = asks(["empty"]);
+  it("sends the second answer, and keeps no socket, when its caller went away during the second ask", async () => {
+    const gone = new AbortController();
+    const { response, holds, asked } = hold(["empty", "empty"], {
+      signal: gone.signal,
+      during: { ask: 2, run: async () => gone.abort() },
+    });
 
-    const { response } = hold(asked, { holds });
-
-    expect(await text(response)).toBe("empty");
-    expect([asked.count(), holds.size]).toEqual([1, HOLDS_MAX]);
+    expect(await outcome(response)).toBe("empty");
+    expect([asked(), holds.open()]).toEqual([2, 0]);
   });
 
-  it("is released when an ask throws", async () => {
-    const asked = asks(["empty"]);
+  it(`is held as the ${HOLDS_MAX}th, and answered at once with the first answer past it`, async () => {
+    const holds = new SocketHolds(heldSockets());
+    for (let index = 0; index < HOLDS_MAX - 1; index += 1) take(holds, `position-${index + 2}`);
 
-    const { response, holds } = hold(asked);
+    expect(await outcome(hold(["empty", "empty"], { holds }).response)).toBe(`hold for ${LIMIT}`);
+    const past = hold(["empty"], { holds });
+    expect(await outcome(past.response)).toBe("empty");
+    expect([past.asked(), holds.open()]).toEqual([1, HOLDS_MAX]);
+  });
+
+  it(`is held as its position's ${HOLDS_PER_POSITION_MAX}th, and answered at once past it, while other positions take theirs`, async () => {
+    const holds = new SocketHolds(heldSockets());
+    for (let index = 0; index < HOLDS_PER_POSITION_MAX - 1; index += 1) take(holds, POSITION);
+    take(holds, "position-2");
+
+    expect(await outcome(hold(["empty", "empty"], { holds }).response)).toBe(`hold for ${LIMIT}`);
+    const past = hold(["empty"], { holds });
+    expect(await outcome(past.response)).toBe("empty");
+    expect([past.asked(), holds.open(POSITION), holds.open()]).toEqual([
+      1,
+      HOLDS_PER_POSITION_MAX,
+      HOLDS_PER_POSITION_MAX + 1,
+    ]);
+  });
+
+  it(`takes the ${HOLDS_PER_POSITION_MAX}th place of a socket the object has closed`, async () => {
+    const sockets = heldSockets();
+    const holds = new SocketHolds(sockets);
+    for (let index = 0; index < HOLDS_PER_POSITION_MAX; index += 1) take(holds, POSITION);
+    sockets.getWebSockets(POSITION)[0]?.close(1000, "the Worker ended the hold");
+
+    expect(await outcome(hold(["empty", "empty"], { holds }).response)).toBe(`hold for ${LIMIT}`);
+    expect(holds.open(POSITION)).toBe(HOLDS_PER_POSITION_MAX);
+  });
+
+  it("closes both ends of the socket, and throws, when the second ask throws", async () => {
+    const sockets = heldSockets();
+    const { response, holds } = hold(["empty"], { holds: new SocketHolds(sockets) });
 
     await expect(response).rejects.toThrow("Ask 2 was not expected");
-    expect(holds.size).toBe(0);
+    await events();
+    expect(holds.open()).toBe(0);
+    expect(sockets.getWebSockets().map(({ readyState }) => readyState)).toEqual([WebSocket.CLOSED]);
+  });
+});
+
+describe("how long the Worker holds, as the object's answer says", () => {
+  it("is the whole milliseconds the object wrote", () => {
+    expect(["1", "50000", "300000"].map((value) => holdFor(new Headers({ [HOLD_FOR_HEADER]: value })))).toEqual([
+      1, 50_000, 300_000,
+    ]);
+  });
+
+  it("is a fault when the object wrote none, or anything but digits", () => {
+    expect(() => holdFor(new Headers())).toThrow(HOLD_FOR_HEADER);
+    // Headers trims a value, so a space is no test here.
+    for (const value of ["", "1e3", "-1", "1.5", "0x10"]) {
+      expect(() => holdFor(new Headers({ [HOLD_FOR_HEADER]: value })), value).toThrow(HOLD_FOR_HEADER);
+    }
+  });
+});
+
+describe("a receive the Worker marks for a hold", () => {
+  const BODY = new TextEncoder().encode(JSON.stringify({ topology: "build", after: 3, wait: 1_000, note: "\u00e9" }));
+
+  it("reaches the core as the POST it was, with its body and none of the marks", async () => {
+    const headers = new Headers({ "content-type": "application/json", authorization: "Bearer token" });
+
+    expect(markForHold(headers, BODY)).toBe(true);
+    const { request, mayHold } = heldRequestOf(new Request("https://object/v1/receive", { method: "GET", headers }));
+
+    expect(mayHold).toBe(true);
+    expect(request.method).toBe("POST");
+    expect(new Uint8Array(await request.arrayBuffer())).toEqual(BODY);
+    expect([...request.headers.keys()].sort()).toEqual(["authorization", "content-type"]);
+  });
+
+  it(`is marked with a body of ${HOLD_BODY_MAX} bytes, and not with one a byte longer, nor with none`, () => {
+    const marks = [new Uint8Array(HOLD_BODY_MAX), new Uint8Array(HOLD_BODY_MAX + 1), null].map((body) => {
+      const headers = new Headers();
+      return [markForHold(headers, body), headers.get(HOLD_HEADER), headers.get("upgrade")];
+    });
+
+    expect(marks).toEqual([
+      [true, HOLD_OVER_SOCKET, "websocket"],
+      [false, null, null],
+      [false, null, null],
+    ]);
+  });
+
+  it("is served as it came when it carries no mark, and may not be held", () => {
+    const given = new Request("https://object/v1/receive", { method: "POST", body: "{}" });
+
+    const { request, mayHold } = heldRequestOf(given);
+
+    expect([request === given, mayHold]).toEqual([true, false]);
+  });
+
+  it("is a fault when marked without its body, or as anything but a GET", () => {
+    const marked = { [HOLD_HEADER]: HOLD_OVER_SOCKET };
+    expect(() => heldRequestOf(new Request("https://object/v1/receive", { method: "GET", headers: marked }))).toThrow(
+      "marked a receive",
+    );
+    expect(() =>
+      heldRequestOf(
+        new Request("https://object/v1/receive", {
+          method: "POST",
+          headers: { ...marked, [HOLD_BODY_HEADER]: "e30=" },
+          body: "{}",
+        }),
+      ),
+    ).toThrow("marked a receive");
+  });
+});
+
+describe("the Worker waiting on a held socket", () => {
+  function pair(): { readonly worker: WebSocket; readonly object: WebSocket } {
+    const made = new WebSocketPair();
+    made[1].accept();
+    return { worker: made[0], object: made[1] };
+  }
+
+  /** The close the object's end hears, once it comes. */
+  function closeOf(socket: WebSocket): Promise<number> {
+    return new Promise((resolve) => socket.addEventListener("close", ({ code }) => resolve(code)));
+  }
+
+  it("ends at the notice, and closes the socket", async () => {
+    const { worker, object } = pair();
+    const closed = closeOf(object);
+    const ended = waitOnSocket(worker, { limit: 5_000, signal: new AbortController().signal });
+
+    object.send(NOTICE_WORD);
+
+    expect(await ended).toBe("notice");
+    expect(await closed).toBe(1000);
+  });
+
+  it("ends at the limit, not a millisecond before, closes the socket and leaves no timer", async () => {
+    vi.useFakeTimers();
+    const { worker, object } = pair();
+    const closed = closeOf(object);
+    let end: string | undefined;
+    const ended = waitOnSocket(worker, { limit: 1_000, signal: new AbortController().signal }).then((value) => {
+      end = value;
+    });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(end).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await ended;
+
+    expect([end, vi.getTimerCount()]).toEqual(["limit", 0]);
+    vi.useRealTimers();
+    expect(await closed).toBe(1000);
+  });
+
+  it("ends when the caller goes away, or at once when it has gone already, and leaves no timer", async () => {
+    vi.useFakeTimers();
+    const going = new AbortController();
+    const ended = waitOnSocket(pair().worker, { limit: 5_000, signal: going.signal });
+    going.abort();
+    const gone = waitOnSocket(pair().worker, { limit: 5_000, signal: going.signal });
+
+    expect([await ended, await gone, vi.getTimerCount()]).toEqual(["abandoned", "abandoned", 0]);
+  });
+
+  it("ends as a cut-off when the object's side closes the socket", async () => {
+    const { worker, object } = pair();
+    const ended = waitOnSocket(worker, { limit: 5_000, signal: new AbortController().signal });
+
+    object.close(1012, "the object restarts");
+
+    expect(await ended).toBe("cut_off");
   });
 });

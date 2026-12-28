@@ -1,4 +1,12 @@
 import { faultResponse, logFault, logNotice, unavailableResponse } from "../host-answer/host-answer.ts";
+import {
+  HOLD_BODY_HEADER,
+  HOLD_FOR_HEADER,
+  HOLD_HEADER,
+  holdFor,
+  markForHold,
+  waitOnSocket,
+} from "../receive-hold/receive-hold.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 
@@ -70,26 +78,44 @@ export async function callObject(given: {
   const { method, signal } = request;
   // The body sent may be shorter than the one given, cut at the core's bound
   // and a byte, so its length is left for the runtime to set.
-  // Only the Worker may say how much of a wait has gone.
+  // Only the Worker may say how much of a wait has gone, or mark a receive to hold.
   const headers = new Headers(request.headers);
   headers.delete("content-length");
   headers.delete(WAIT_SPENT_HEADER);
-  const ask = (sent: Headers): Promise<Response> =>
-    stub().fetch(new Request(url, { method, headers: sent, signal, body: body === null ? null : body.slice() }));
-  try {
-    return await ask(headers);
-  } catch (first) {
-    if (afterThrow(first) === "answer") {
-      logFault("the Worker", first);
-      return faultResponse();
-    }
-    // A caller already gone hears nothing, and a try with its aborted signal
-    // would only throw again.
+  headers.delete(HOLD_HEADER);
+  headers.delete(HOLD_BODY_HEADER);
+  headers.delete(HOLD_FOR_HEADER);
+  headers.delete("upgrade");
+  const holdable = method === "POST" && url.pathname === RECEIVE_PATH;
+  // A marked ask goes as a GET, its body in a header, since the platform
+  // sends a request for a WebSocket so.
+  const ask = (sent: Headers, marked: boolean): Promise<Response> =>
+    stub().fetch(
+      marked
+        ? new Request(url, { method: "GET", headers: sent, signal })
+        : new Request(url, { method, headers: sent, signal, body: body === null ? null : body.slice() }),
+    );
+  // Each try is marked as one the object may hold, but the last ask after a
+  // hold's end, which is served once, as the hold's last ask was in memory.
+  let mark = holdable;
+  let askedAgain = false;
+  // A cut-off, a throw the platform marks retryable or a held socket closed
+  // from the object's side, is asked again once, marked, with the time spent.
+  const afterCutOff = (cause: unknown): Response | undefined => {
     if (signal.aborted) {
       logNotice({
         where: "the Worker",
         what: `the workspace's object was cut off during ${operation}, after its caller went away`,
-        error: first,
+        error: cause,
+        ending: "points_to_readme",
+      });
+      return unavailableResponse();
+    }
+    if (askedAgain) {
+      logNotice({
+        where: "the Worker",
+        what: `the workspace's object was cut off again during ${operation}; answered 503`,
+        error: cause,
         ending: "points_to_readme",
       });
       return unavailableResponse();
@@ -97,29 +123,57 @@ export async function callObject(given: {
     logNotice({
       where: "the Worker",
       what: `the workspace's object was cut off during ${operation}; asking it once more`,
-      error: first,
+      error: cause,
       ending: "plain",
     });
-    const again = new Headers(headers);
+    askedAgain = true;
+    mark = holdable;
+    return undefined;
+  };
+  const headersToSend = (): Headers => {
+    const sent = new Headers(headers);
     // A clock that went back counts as nothing gone, never as time added.
-    again.set(WAIT_SPENT_HEADER, String(Math.max(0, now() - taken)));
+    if (askedAgain) sent.set(WAIT_SPENT_HEADER, String(Math.max(0, now() - taken)));
+    return sent;
+  };
+  for (;;) {
+    const sent = headersToSend();
+    const marked = mark && markForHold(sent, body);
+    let response: Response;
     try {
-      return await ask(again);
-    } catch (second) {
-      if (afterThrow(second) === "answer") {
-        logFault("the Worker", second);
+      response = await ask(sent, marked);
+      // An object still on code that cannot hold over a socket, as one may
+      // be for minutes after a deploy, sees the marked ask as the GET it is
+      // and answers 405: it is asked once more as the caller asked.
+      if (marked && response.status === 405) {
+        await response.body?.cancel();
+        response = await ask(headersToSend(), false);
+      }
+    } catch (error) {
+      if (afterThrow(error) === "answer") {
+        logFault("the Worker", error);
         return faultResponse();
       }
-      logNotice({
-        where: "the Worker",
-        what: `the workspace's object was cut off again during ${operation}; answered 503`,
-        error: second,
-        ending: "points_to_readme",
-      });
-      return unavailableResponse();
+      const answer = afterCutOff(error);
+      if (answer !== undefined) return answer;
+      continue;
     }
+    const socket = response.status === 101 ? response.webSocket : null;
+    if (socket === null) return response;
+    const end = await waitOnSocket(socket, { limit: holdFor(response.headers), signal });
+    if (end === "abandoned") return unavailableResponse();
+    if (end === "cut_off") {
+      const answer = afterCutOff(new Error("the held receive's socket was closed from the object's side"));
+      if (answer !== undefined) return answer;
+      continue;
+    }
+    mark = false;
   }
 }
+
+// The receive's path, the one operation whose answer may carry a wait, and
+// so the only one the Worker marks for a hold.
+const RECEIVE_PATH = "/v1/receive";
 
 // The operation's name for a log line, from the path the Worker passes on,
 // only when it is one an operation could have: the rest of a path is the

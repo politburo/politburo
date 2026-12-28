@@ -1,6 +1,7 @@
 import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FAULT_POINTER } from "../host-answer/host-answer.ts";
+import { HOLD_BODY_HEADER, HOLD_HEADER, HOLD_OVER_SOCKET } from "../receive-hold/receive-hold.ts";
 import { WAIT_SPENT_HEADER } from "../wait-spent/wait-spent.ts";
 import { afterThrow, callObject, type ObjectStub } from "./object-call.ts";
 
@@ -112,7 +113,7 @@ describe("what follows a stub's throw", () => {
 });
 
 describe("the Worker's call to the object", () => {
-  it("asks a new stub once more after a retryable throw, sends the request whole again, and returns that answer", async () => {
+  it("asks a new stub once more after a retryable throw, sends the request whole and marked again, and returns that answer", async () => {
     const { notices, faults } = spies();
     const tries = stubs([thrown({ retryable: true })]);
     const body = JSON.stringify({ topology: "build", after: 3, wait: 50_000 });
@@ -123,11 +124,18 @@ describe("the Worker's call to the object", () => {
 
     expect(answer).toEqual({ status: 200, retryAfter: null, body: { result: { answered: 2 } } });
     expect(tries.made()).toBe(2);
+    // A receive is marked as one the object may hold, so its body goes in a header.
     const expected: Seen = {
       url: URL_TO_OBJECT.href,
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer not-a-real-token" },
-      body: new TextEncoder().encode(body),
+      method: "GET",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer not-a-real-token",
+        [HOLD_HEADER]: HOLD_OVER_SOCKET,
+        [HOLD_BODY_HEADER]: btoa(body),
+        upgrade: "websocket",
+      },
+      body: new Uint8Array(),
     };
     expect(tries.seen).toEqual([expected, { ...expected, headers: { ...expected.headers, [WAIT_SPENT_HEADER]: "0" } }]);
     expect(notices).toHaveBeenCalledTimes(1);
@@ -135,6 +143,49 @@ describe("the Worker's call to the object", () => {
     expect(JSON.stringify(notices.mock.calls)).toContain(RESET);
     expect(JSON.stringify(notices.mock.calls)).not.toContain("not-a-real-token");
     expect(faults).not.toHaveBeenCalled();
+  });
+
+  it("asks once more as the caller asked when an object still on older code answers the marked ask 405", async () => {
+    // An object from before holds over a socket serves only the request as
+    // the caller sent it, so the marked ask reaches its core as a GET.
+    const seen: { readonly method: string; readonly marked: boolean; readonly body: string }[] = [];
+    const older: ObjectStub = {
+      fetch: async (request) => {
+        seen.push({ method: request.method, marked: request.headers.has(HOLD_HEADER), body: await request.text() });
+        if (request.method !== "POST") return Response.json({ error: { code: "method_not_allowed" } }, { status: 405 });
+        return Response.json({ result: { messages: [] } });
+      },
+    };
+    const body = JSON.stringify({ topology: "build", after: 3, wait: 50_000 });
+
+    const answer = await answerOf(
+      await callObject({ request: receiveRequest({ body }), url: URL_TO_OBJECT, stub: () => older, now: still }),
+    );
+
+    expect(answer).toEqual({ status: 200, retryAfter: null, body: { result: { messages: [] } } });
+    expect(seen).toEqual([
+      { method: "GET", marked: true, body: "" },
+      { method: "POST", marked: false, body },
+    ]);
+  });
+
+  it("sends a 405 to an ask it did not mark as it is, asking once", async () => {
+    let made = 0;
+    const refusing: ObjectStub = {
+      fetch: async () => {
+        made += 1;
+        return Response.json({ error: { code: "method_not_allowed" } }, { status: 405 });
+      },
+    };
+
+    const answer = await callObject({
+      request: new Request(`${ORIGIN}/w/reset-alpha/v1/receive`, { method: "PUT", body: "{}" }),
+      url: URL_TO_OBJECT,
+      stub: () => refusing,
+      now: still,
+    });
+
+    expect([answer.status, made]).toEqual([405, 1]);
   });
 
   it("asks once only when nothing throws", async () => {
