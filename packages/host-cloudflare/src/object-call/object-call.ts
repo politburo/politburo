@@ -3,6 +3,7 @@ import {
   HOLD_BODY_HEADER,
   HOLD_FOR_HEADER,
   HOLD_HEADER,
+  type HoldEnd,
   holdFor,
   markForHold,
   waitOnSocket,
@@ -160,8 +161,21 @@ export async function callObject(given: {
     }
     const socket = response.status === 101 ? response.webSocket : null;
     if (socket === null) return response;
-    const end = await waitOnSocket(socket, { limit: holdFor(response.headers), signal });
+    // A throw here is a bug in the object's answer or the platform's socket,
+    // answered as any other fault, with JSON and a line in the log (#481).
+    let end: HoldEnd;
+    try {
+      end = await waitOnSocket(socket, { limit: holdFor(response.headers), signal });
+    } catch (error) {
+      logFault("the Worker", error);
+      return faultResponse();
+    }
     if (end === "abandoned") return unavailableResponse();
+    // Asked again no more than an `overloaded` throw is, which adds to the load (#481).
+    if (end === "overloaded") {
+      logFault("the Worker", new Error("the held receive's socket was closed as overloaded"));
+      return faultResponse();
+    }
     if (end === "cut_off") {
       const answer = afterCutOff(new Error("the held receive's socket was closed from the object's side"));
       if (answer !== undefined) return answer;

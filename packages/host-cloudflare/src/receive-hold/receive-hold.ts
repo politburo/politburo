@@ -323,16 +323,26 @@ export function holdFor(headers: Headers): number {
 
 /**
  * What ended a hold the Worker kept on a socket: the object's notice, the
- * time named, the caller going away, or the socket closed or broken from the
- * object's side, as a reset does.
+ * time named, the caller going away, the socket closed or broken from the
+ * object's side, as a reset does, or closed from there as overloaded.
  */
-export type HoldEnd = "notice" | "limit" | "abandoned" | "cut_off";
+export type HoldEnd = "notice" | "limit" | "abandoned" | "cut_off" | "overloaded";
+
+/**
+ * The close code that says the far end is overloaded: 1013, "try again
+ * later", as RFC 6455's registry has it. The platform documents no code of
+ * its own for a socket it closes for an overloaded object, so a close with
+ * this code is taken as the `overloaded` mark on a throw is, and a close
+ * with any other as a cut-off (#481).
+ */
+export const OVERLOADED_CLOSE = 1013;
 
 /**
  * The Worker's side of a hold: accepts its end of the socket and waits for
  * the first of the notice, `limit` milliseconds, `signal` aborting, or the
- * socket closing from the object's side. It closes the socket itself for any
- * end but a cut-off, and leaves no timer and no listener on the signal.
+ * socket closing from the object's side, `overloaded` when its close code is
+ * {@link OVERLOADED_CLOSE}. It closes the socket itself for any end but a
+ * close from the far side, and leaves no timer and no listener on the signal.
  */
 export async function waitOnSocket(
   socket: WebSocket,
@@ -345,14 +355,14 @@ export async function waitOnSocket(
   try {
     const end = await new Promise<HoldEnd>((resolve) => {
       socket.addEventListener("message", () => resolve("notice"));
-      socket.addEventListener("close", () => resolve("cut_off"));
+      socket.addEventListener("close", ({ code }) => resolve(code === OVERLOADED_CLOSE ? "overloaded" : "cut_off"));
       socket.addEventListener("error", () => resolve("cut_off"));
       timer = setTimeout(() => resolve("limit"), limit);
       abandon = () => resolve("abandoned");
       if (signal.aborted) abandon();
       else signal.addEventListener("abort", abandon);
     });
-    if (end !== "cut_off") socket.close(1000, end);
+    if (end !== "cut_off" && end !== "overloaded") socket.close(1000, end);
     return end;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
