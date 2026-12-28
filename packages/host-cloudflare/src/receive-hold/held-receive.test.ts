@@ -309,6 +309,32 @@ describe("a waiting receive through the Worker", () => {
     expect(await holdsOf(workspace)).toBe(0);
   }, 20_000);
 
+  it("answers a send once and stores it once when its notice throws on the held socket (#481)", async () => {
+    const workspace = "held-notice-throws";
+    const { listen, send } = await world(workspace);
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+    const listening = listen({ wait: RECEIVE_WAIT_MAX });
+    await held(workspace, 1);
+    await runInDurableObject(stubOf(workspace), (_object: WorkspaceObject, state) => {
+      for (const socket of state.getWebSockets()) {
+        socket.send = () => {
+          throw new Error("the platform refused the send");
+        };
+      }
+    });
+
+    const sent = await send();
+
+    // The closed socket ends the Worker's hold, whose final ask finds the mail.
+    const received = receivedAnswer.parse(resultOf(await listening));
+    expect(received.notices.map(({ message }) => message)).toEqual([sent.message]);
+    const stored = (await log(workspace)).filter(({ type }) => type === "MessageStored");
+    expect(stored).toHaveLength(1);
+    expect(notices.mock.calls.map(([text]) => String(text))).toContainEqual(
+      expect.stringContaining("refused its notice"),
+    );
+  }, 20_000);
+
   it("ends every hold on the position at one notice", async () => {
     const workspace = "held-beta";
     const { listen, send } = await world(workspace);

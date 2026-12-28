@@ -1,4 +1,5 @@
 import type { Notify, Served } from "@politburo/core";
+import { logNotice } from "../host-answer/host-answer.ts";
 
 /**
  * The most receives one workspace object holds at once: one listener for
@@ -122,8 +123,38 @@ export class SocketHolds implements Notify {
     this.#sockets = sockets;
   }
 
+  /**
+   * Sends the notice on each open socket of `position`. A socket whose send
+   * throws is closed, so its Worker asks again at once, and the throw is
+   * logged as a notice and goes no further: a notice is sent after the
+   * command that called for it is stored, so a throw here would answer a
+   * stored send with a fault, and its retry would store it again (#481).
+   */
   mailWaiting(position: string): Promise<void> {
-    for (const socket of this.#open(position)) socket.send(NOTICE_WORD);
+    for (const socket of this.#open(position)) {
+      try {
+        socket.send(NOTICE_WORD);
+      } catch (error) {
+        logNotice({
+          where: "the workspace object",
+          what: "a held receive's socket refused its notice, so it was closed",
+          error,
+          ending: "plain",
+        });
+        try {
+          socket.close(1011, "the notice could not be sent");
+        } catch (closing) {
+          // A socket whose send threw may refuse its close too; the Worker's
+          // hold then ends at its limit, and the final ask finds the mail.
+          logNotice({
+            where: "the workspace object",
+            what: "a held receive's socket refused its close after its notice",
+            error: closing,
+            ending: "plain",
+          });
+        }
+      }
+    }
     return Promise.resolve();
   }
 

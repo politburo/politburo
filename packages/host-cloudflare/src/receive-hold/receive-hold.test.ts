@@ -88,6 +88,55 @@ describe("the holds", () => {
     expect([first, second, other]).toEqual([[NOTICE_WORD], [NOTICE_WORD], []]);
   });
 
+  it("close a socket whose notice throws, log it as a notice, and still send the notice on the others", async () => {
+    const sockets = heldSockets();
+    const holds = new SocketHolds(sockets);
+    const before = heard(take(holds, POSITION));
+    const refusing = take(holds, POSITION);
+    const after = heard(take(holds, POSITION));
+    const closes: number[] = [];
+    refusing.addEventListener("close", ({ code }) => {
+      closes.push(code);
+    });
+    const objectEnd = sockets.getWebSockets(POSITION)[1];
+    if (objectEnd === undefined) throw new Error("The test took no second hold");
+    objectEnd.send = () => {
+      throw new Error("the platform refused the send");
+    };
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    await holds.mailWaiting(POSITION);
+    await events();
+
+    expect([before, after]).toEqual([[NOTICE_WORD], [NOTICE_WORD]]);
+    expect(closes).toEqual([1011]);
+    expect(holds.open(POSITION)).toBe(2);
+    expect(notices).toHaveBeenCalledTimes(1);
+    expect(String(notices.mock.calls[0]?.[0])).toContain("refused its notice");
+  });
+
+  it("log a socket that refuses its close after its notice threw, and go on", async () => {
+    const sockets = heldSockets();
+    const holds = new SocketHolds(sockets);
+    take(holds, POSITION);
+    const objectEnd = sockets.getWebSockets(POSITION)[0];
+    if (objectEnd === undefined) throw new Error("The test took no hold");
+    objectEnd.send = () => {
+      throw new Error("the platform refused the send");
+    };
+    objectEnd.close = () => {
+      throw new Error("the platform refused the close");
+    };
+    const notices = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    await expect(holds.mailWaiting(POSITION)).resolves.toBeUndefined();
+
+    expect(notices.mock.calls.map(([text]) => String(text))).toEqual([
+      expect.stringContaining("refused its notice"),
+      expect.stringContaining("refused its close"),
+    ]);
+  });
+
   it("count the open sockets, in all and for one position", () => {
     const holds = new SocketHolds(heldSockets());
     take(holds, POSITION);
