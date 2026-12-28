@@ -343,10 +343,9 @@ async function toldRetired(home: string, server: Server): Promise<readonly strin
 /**
  * Keeps a position beside the report-in's id after the session is kept, or
  * says it could not: the session stands either way, but a position not kept
- * is not cleared here once it retires. Answers the id `keep` answered, which
- * is another run's where that one kept its own since, for the run to go on
- * with: a later `keep` with this run's older id would write it over that
- * one's. Answers nothing where it could not keep.
+ * is not cleared here once it retires. Answers whether it went on: where the
+ * keeping holds another run's id since, `keepAnswered` leaves it with what is
+ * beside it, which this run would write over (second review).
  */
 async function keepingReportIn(
   io: PrintingIo,
@@ -357,10 +356,11 @@ async function keepingReportIn(
     readonly commandId: string;
     readonly kept: Exclude<KeptBeside, { readonly position?: never }>;
   },
-): Promise<string | undefined> {
+): Promise<boolean> {
   const { home, json, keeping, commandId, kept } = given;
   try {
-    return await keeping.keep(commandId, kept);
+    await keeping.keepAnswered(commandId, kept);
+    return true;
   } catch (error) {
     if (!isFileSystemError(error) && !isClaimWaitEnded(error)) throw error;
     io.stderr(
@@ -368,7 +368,7 @@ async function keepingReportIn(
         ? `${JSON.stringify({ warning: { code: "report_in_position_not_kept", reason: errorCode(error) } })}\n`
         : `politburo: the position could not be kept beside the report-in's command id in ${home} (${errorCode(error)}), so once it retires its state is not taken away here: remove it then.\n`,
     );
-    return undefined;
+    return false;
   }
 }
 
@@ -701,18 +701,17 @@ export async function redeem(
   let cleared = true;
   for (const position of earlier) {
     if (command.position !== position) {
-      const named = await keepingReportIn(io, {
+      const kept = await keepingReportIn(io, {
         home,
         json,
         keeping: reportIn,
         commandId: command.commandId,
         kept: clearsTold ? { afterRetired: true, position, clearsTold: true } : { afterRetired: true, position },
       });
-      if (named === undefined) {
+      if (!kept) {
         cleared = false;
         break;
       }
-      command = { ...command, commandId: named };
     }
     if (!(await dropRetired(io, { home, server, position, json }))) {
       cleared = false;

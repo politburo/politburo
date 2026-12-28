@@ -354,6 +354,22 @@ describe("join --standing", () => {
     },
   );
 
+  it("takes away whatever id is kept under the invite's own topology when it keeps the session there, so no replay of it binds a seat older than this one (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    expect((await cli(["join", "--standing"], settings)).exit).toBe(EXIT.ok);
+    // An id sent under another topology, kept there by a run that ended before its answer.
+    const own = standingFileFor("build");
+    const kept: { join: Record<string, unknown> } = JSON.parse(readFileSync(own, "utf8"));
+    writeFileSync(own, JSON.stringify({ ...kept, join: { ...kept.join, commandId: "cli-elsewhere" } }));
+
+    const ran = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    const after: { join: Record<string, unknown> } = JSON.parse(readFileSync(own, "utf8"));
+    expect(after.join.session).toEqual({ position: expect.any(String), generation: expect.any(Number) });
+    expect(after.join).not.toHaveProperty("commandId");
+  });
+
   it("keeps the command id until the session is kept under the invite's topology too, so a run again after a failed write still finds it there (issue #516)", async () => {
     const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
     // A folder in the place of the record under the invite's own topology, so that write alone fails.
@@ -616,7 +632,7 @@ describe("join --standing", () => {
     expect(reportIns().map((seen) => bodyOf(seen).commandId)[1]).toBe("cli-other-run");
   });
 
-  it("goes on with the id another run kept first while it clears a retired state, so its next keep does not write its own over it (lead's ruling on PR #519)", async () => {
+  it("keeps nothing more beside its id once another run kept its own while it clears a retired state (lead's ruling on PR #519)", async () => {
     const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
     const first = await cli(["join", "--standing"], settings);
     expect(first.exit, first.stderr).toBe(EXIT.ok);
@@ -652,6 +668,57 @@ describe("join --standing", () => {
     expect(ran.exit).toBe(EXIT.fault);
     expect(bodyOf(reportIns().slice(-1)[0]).commandId).toBe("cli-old");
     expect(JSON.parse(readFileSync(ops, "utf8")).join).toMatchObject({ commandId: "cli-other-run" });
+  });
+
+  it("leaves another run's id with what that run kept beside it when its clean-up of two retired states succeeds (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(3) };
+    expect((await cli(["join", "--standing"], settings)).exit).toBe(EXIT.ok);
+    expect((await cli(["join", "--standing"], { ...settings, CLAUDE_CODE_SESSION_ID: "conversation-2" })).exit).toBe(
+      EXIT.ok,
+    );
+    // Both positions retired, which this home was told, so a replay after a retired one clears the two.
+    const sessions = join(home, "sessions", "acme");
+    const positions = readdirSync(sessions)
+      .filter((name) => /^[^.]+\.json$/u.test(name))
+      .map((name) => name.replace(/\.json$/u, ""));
+    expect(positions).toHaveLength(2);
+    for (const position of positions) {
+      const state = await findState({ home, workspace: "acme", position });
+      if (!state.ok) throw new Error("Each join kept its state");
+      await keepStop({ home, session: state.value, code: "session_position_retired" });
+    }
+    // Under the variable's topology, an id kept after a retired replay by a CLI before #258, with no position beside it.
+    const ops = standingFileFor("ops");
+    const kept: { format: number; join: Record<string, unknown> } = JSON.parse(
+      readFileSync(standingFileFor("build"), "utf8"),
+    );
+    delete kept.join.session;
+    writeFileSync(
+      ops,
+      JSON.stringify({ ...kept, join: { ...kept.join, topology: "ops", commandId: "cli-old", afterRetired: true } }),
+    );
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/v1/report_in")) return undefined;
+      // Another run of the conversation kept its own id meanwhile, with the retired position it is to clear.
+      const found: { join: Record<string, unknown> } = JSON.parse(readFileSync(ops, "utf8"));
+      writeFileSync(
+        ops,
+        JSON.stringify({
+          ...found,
+          join: { ...found.join, commandId: "cli-other-run", afterRetired: true, position: "position-b" },
+        }),
+      );
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(ops, "utf8")).join).toMatchObject({
+      commandId: "cli-other-run",
+      afterRetired: true,
+      position: "position-b",
+    });
   });
 
   it("sends one command id for four joins of one conversation that start together on a claim a run left, round after round (second review)", async () => {

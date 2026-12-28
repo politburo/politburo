@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Secret } from "@politburo/core";
@@ -352,6 +352,24 @@ describe("a standing join's file", () => {
 
   // An exclusive copy makes the claim empty and then fills it, so another run can see it empty while its holder goes
   // on: removed then as one a run left, the claim would let two runs hold it and send two ids (second review).
+  // Held only while it is a plain file with no text: the take-over cannot remove a folder or a file it cannot read, so a
+  // claim like that, which no run makes, is removed at once, as it was before an empty claim was held (second review).
+  it("removes a claim that is a folder at its first try, so the next takes the claim, rather than waiting on it", async () => {
+    const file = standingFile(home, standingFor());
+    mkdirSync(join(`${file}.claim`, "in-the-way"), { recursive: true });
+    let paused = 0;
+    const kept = await keeping({
+      now: () => 10_000,
+      sleep: () => {
+        paused += 1;
+        return Promise.resolve();
+      },
+    });
+
+    expect(await kept.commandId("cli-1")).toEqual({ commandId: "cli-1", earlier: false });
+    expect(paused).toBe(1);
+  });
+
   it("waits on a claim that holds no time yet, where the file system makes no hard links, rather than removing it (second review)", async () => {
     await (await keeping(free)).commandId("cli-1");
     const file = standingFile(home, standingFor());

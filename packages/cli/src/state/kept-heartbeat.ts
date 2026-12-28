@@ -146,7 +146,10 @@ export async function keepHeartbeatWindow(given: {
  * makes, is broken too. A claim is removed by name, so two hooks that break
  * one left behind may, rarely, both decide, which costs a heartbeat more. Its
  * holder lets go of it only while it is still its own, so a holder that stalled
- * past a break leaves the claim made in its place.
+ * past a break leaves the claim made in its place. With an endless interval,
+ * as the standing join's claim passes, an empty claim is held instead, left
+ * for the caller to judge by what it watched: an exclusive copy, where the
+ * file system makes no links, shows a claim empty before it is filled.
  * Where the file system makes no links, `decide` runs with no claim: two
  * hooks at once may then both start a heartbeat, which costs one more, where
  * refusing would send none.
@@ -196,9 +199,11 @@ export async function withFileClaim<T>(given: {
       if (!isCode(error, "EEXIST")) throw error;
       const since = await claimedAt(claim);
       if (since === "gone") return { kind: "held" };
-      // With an endless interval the caller judges a claim by what it watched, so one that holds no time is held: an
-      // exclusive copy, where the file system makes no hard links, shows the claim empty until it is filled.
-      const left = since === undefined ? Number.isFinite(interval) : Math.abs(now - since) >= interval;
+      // With an endless interval the caller judges a claim by what it watched, so an empty one is held: an exclusive
+      // copy, where the file system makes no hard links, shows the claim empty until it is filled. Any other claim
+      // that holds no time, which no run makes, is removed, since the caller's take-over would not remove it.
+      const left =
+        since === "empty" ? Number.isFinite(interval) : since === undefined || Math.abs(now - since) >= interval;
       if (left) await rm(claim, { force: true, recursive: true });
       return { kind: "held" };
     }
@@ -239,9 +244,10 @@ export function makesNoLinks(error: unknown): boolean {
 
 /**
  * The time a claim holds: `undefined` when it holds none, cannot be read or
- * is not a plain file, or `gone` when its holder removed it.
+ * is not a plain file, `empty` when it is a plain file with no text yet, or
+ * `gone` when its holder removed it.
  */
-async function claimedAt(claim: string): Promise<number | undefined | "gone"> {
+async function claimedAt(claim: string): Promise<number | undefined | "empty" | "gone"> {
   let text: string;
   try {
     // Read through no link: a link to nothing would read as gone for ever.
@@ -251,6 +257,7 @@ async function claimedAt(claim: string): Promise<number | undefined | "gone"> {
     if (isCode(error, "ENOENT")) return "gone";
     return undefined;
   }
+  if (text === "") return "empty";
   return /^\d{1,16}\n$/.test(text) ? Number(text.slice(0, -1)) : undefined;
 }
 

@@ -96,6 +96,13 @@ export interface ReportInKeeping {
    * run then sends too, so the two send one id (second review).
    */
   readonly keep: (commandId: string, kept: KeptBeside) => Promise<string>;
+  /**
+   * Keeps `kept` beside `commandId`, the id this run sent, once its answer was
+   * read: only while the keeping still holds that id, since this run sends
+   * nothing more, and another run's id kept since is that run's to keep beside
+   * and to take away: this run takes up nothing from it.
+   */
+  readonly keepAnswered: (commandId: string, kept: KeptBeside) => Promise<void>;
   /** Forgets the id, which the server refused: the next is a new command. */
   readonly forget: () => Promise<void>;
   /** The report-in's body under `commandId`, the one place its credential is revealed. */
@@ -109,6 +116,9 @@ export function keptByCode(home: string, given: ReportInFor): ReportInKeeping {
     keep: async (commandId, kept) => {
       await keepReportIn(home, { ...given, commandId, kept });
       return commandId;
+    },
+    keepAnswered: async (commandId, kept) => {
+      await keepReportIn(home, { ...given, commandId, kept });
     },
     forget: async () => await forgetReportIn(home, given),
     body: (commandId) => ({ commandId, code: given.code.reveal() }),

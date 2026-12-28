@@ -355,6 +355,16 @@ export async function keptByHarness(
           return commandId;
         },
       }),
+    keepAnswered: async (commandId, kept: KeptBeside) =>
+      await underClaim(home, {
+        ...given,
+        decide: async () => {
+          // Not `own`: the answer was read, so the session this run sent is the one it names, whatever another run
+          // keeps since.
+          if (!ownId(await readKept(home, given))) return;
+          await write((was) => ({ ...keyOf(given), commandId, ...kept, ...withSession(was) }));
+        },
+      }),
     forget: async () =>
       await underClaim(home, {
         ...given,
@@ -388,6 +398,10 @@ export function keptInCommand(invite: Secret<string>): StandingKeeping {
       kept = { commandId, earlier: false, ...beside };
       return await Promise.resolve(commandId);
     },
+    keepAnswered: async (commandId, beside) => {
+      kept = { commandId, earlier: false, ...beside };
+      await Promise.resolve();
+    },
     forget: async () => {
       kept = undefined;
       await Promise.resolve();
@@ -406,13 +420,17 @@ export function keptInCommand(invite: Secret<string>): StandingKeeping {
  * reading over this (issue #516). The command id goes only while the file
  * holds `sent`, the one this run sent, or none: another run's, kept since,
  * stays with what is beside it for that run's answer, as `keep` and `forget`
- * leave it.
+ * leave it. With `takes: "any id"` it goes whichever it is: the file under the
+ * invite's own topology, where the variable names another, never holds this
+ * run's, and an id there, sent under the other, would replay a binding older
+ * than the session this run just got, which may be a second seat (second review).
  */
 export async function keepStandingSession(
   home: string,
   given: StandingFor & {
     readonly session: OwnSession;
     readonly sent: string | undefined;
+    readonly takes?: "any id";
     readonly claiming: Claiming;
   },
 ): Promise<void> {
@@ -422,7 +440,7 @@ export async function keepStandingSession(
       const found = await readKept(home, given);
       const { commandId, position, afterRetired, clearsTold } = found ?? {};
       const another =
-        commandId === undefined || commandId === given.sent
+        commandId === undefined || commandId === given.sent || given.takes === "any id"
           ? {}
           : {
               commandId,
