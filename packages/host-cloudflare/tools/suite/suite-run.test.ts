@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SmokeFetch } from "../smoke/smoke-run.ts";
 import { credentialsIn, setClock, slices } from "../smoke/smoke-test-support.ts";
 import { burstWait, CHECKS, type CheckName, runSuite } from "./suite-run.ts";
@@ -22,6 +22,16 @@ const OWNER_TOKEN = setting(env.OWNER_TOKEN, "OWNER_TOKEN");
 // The older-sessions check runs CLIs as programs, which the Workers runtime cannot: `older.test.ts` runs it in Node.
 const IN_WORKERS: readonly CheckName[] = CHECKS.filter((name) => name !== "older");
 
+// The limit counts the server's clock minute, so its check waits for times of
+// that minute: up to a minute and more of a real clock. The Worker runs in
+// this runtime and reads the same `Date`, so a faked one moved by the check's
+// waits stands in for both clocks, and the check runs in moments.
+const FAKE_MINUTE = Date.UTC(2030, 0, 1, 0, 0);
+
+async function moveClock(milliseconds: number): Promise<void> {
+  vi.setSystemTime(Date.now() + milliseconds);
+}
+
 /** Changes the Worker's answer to one request, or passes it on. */
 type Break = (operation: string, request: Request, answer: Response) => Promise<Response>;
 /** Answers one request in the Worker's place, before it is sent, or leaves it to the Worker. */
@@ -33,6 +43,8 @@ async function suite(
     readonly broken?: Break;
     readonly instead?: Stand;
     readonly clock?: () => number;
+    /** How far into a clock minute of a faked clock the run starts; the clock is this runner's own when absent. */
+    readonly minuteAt?: number;
   } = {},
 ): Promise<{
   readonly outcome: string;
@@ -55,6 +67,7 @@ async function suite(
   // The smoke run's clock, as its own tests set it, so its round trip is not this runner's speed with four checks beside it.
   const clock = setClock(0);
   const smoke = clock.fetch(worker);
+  if (options.minuteAt !== undefined) vi.useFakeTimers({ toFake: ["Date"], now: FAKE_MINUTE + options.minuteAt });
   const outcome = await runSuite({
     fetch: (url, init) => (new URL(url).pathname.includes("-smoke/") ? smoke(url, init) : worker(url, init)),
     now: clock.now,
@@ -64,7 +77,8 @@ async function suite(
     tellOwner: (line) => told.push(line),
     checks: options.checks ?? IN_WORKERS,
     ...(options.clock === undefined ? {} : { clock: options.clock }),
-  });
+    ...(options.minuteAt === undefined ? {} : { minuteWait: moveClock }),
+  }).finally(() => vi.useRealTimers());
   return { outcome, out: lines.join("\n"), told, answers };
 }
 
@@ -94,25 +108,40 @@ function failedAt(out: string): string {
 }
 
 describe("the release suite", () => {
-  it("passes every check against the Worker, and prints no secret", async () => {
-    const { outcome, out, told, answers } = await suite();
-    expect(outcome, out).toBe("passed");
-    expect(out).toContain(`All ${IN_WORKERS.length} checks passed.`);
-    expect(out.match(/^\| [^|]+ \| pass \| \d+ s \|$/gm)?.length).toBe(IN_WORKERS.length);
-    expect(out).not.toContain(ORIGIN);
-    // The search finds what it looks for: from each team check's two report-ins, a code, a session token and a mailbox token,
-    // and the people check's two tokens, the first and its renewal; the smoke run's are found too, but not counted.
-    const credentials = credentialsIn(answers.filter((text) => text.startsWith("{"))).filter(
-      (value) => value.length >= 32,
-    );
-    expect(credentials.length).toBeGreaterThanOrEqual(3 * 2 * (IN_WORKERS.length - 2) + 2);
-    for (const secret of [OWNER_TOKEN, ...credentials]) {
-      for (const part of slices(secret)) {
-        expect(out).not.toContain(part);
-        for (const line of told) expect(line).not.toContain(part);
+  // Every check but the limit runs side by side on this runner's clock, as a release runs them: a faked clock
+  // moved for the limit's minute failed the session and close checks. The limit check passes on its own.
+  const passing: readonly { readonly checks: readonly CheckName[]; readonly minuteAt?: number; readonly on: string }[] =
+    [
+      { checks: IN_WORKERS.filter((name) => name !== "limit"), on: "every check but the limit, side by side" },
+      { checks: ["limit"], minuteAt: 30_000, on: "the limit check, on a faked minute" },
+    ];
+  it.each(passing)(
+    "passes $on against the Worker, and prints no secret",
+    { timeout: 180_000 },
+    async ({ checks, minuteAt }) => {
+      const { outcome, out, told, answers } = await suite({
+        checks,
+        ...(minuteAt === undefined ? {} : { minuteAt }),
+      });
+      expect(outcome, out).toBe("passed");
+      expect(out).toContain(`All ${checks.length} checks passed.`);
+      expect(out.match(/^\| [^|]+ \| pass \| \d+ s \|$/gm)?.length).toBe(checks.length);
+      expect(out).not.toContain(ORIGIN);
+      // The search finds what it looks for: from each team check's two report-ins, a code, a session token and a mailbox token,
+      // and the people check's two tokens, the first and its renewal; the smoke run's are found too, but not counted.
+      const credentials = credentialsIn(answers.filter((text) => text.startsWith("{"))).filter(
+        (value) => value.length >= 32,
+      );
+      const teams = checks.filter((name) => name !== "smoke" && name !== "people").length;
+      expect(credentials.length).toBeGreaterThanOrEqual(3 * 2 * teams + (checks.includes("people") ? 2 : 0));
+      for (const secret of [OWNER_TOKEN, ...credentials]) {
+        for (const part of slices(secret)) {
+          expect(out).not.toContain(part);
+          for (const line of told) expect(line).not.toContain(part);
+        }
       }
-    }
-  }, 180_000);
+    },
+  );
 
   it("fails the session check when the sent mail names another state", async () => {
     const { outcome, out } = await suite({
@@ -244,6 +273,7 @@ describe("the release suite", () => {
     let sends = 0;
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       broken: async (operation, _request, answer) => {
         if (operation !== "send") return answer;
         sends += 1;
@@ -263,6 +293,7 @@ describe("the release suite", () => {
   it("fails the limit check when the refusal names another limit", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       broken: async (operation, _request, answer) =>
         operation === "send" && answer.status === 429
           ? rewritten(answer, (body) => {
@@ -277,6 +308,7 @@ describe("the release suite", () => {
   it("says a burst that ran into the server's next minute shows nothing, and does not blame the limit", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       // The server's minute turned as the 31st send was answered: its refusal names the minute after the next.
       broken: async (operation, _request, answer) =>
         operation === "send" && answer.status === 429
@@ -295,6 +327,7 @@ describe("the release suite", () => {
     let stored = "";
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       // The commoner crossing: the minute turned before the 31st send, so it is stored, dated a minute on.
       broken: async (operation, _request, answer) => {
         if (operation !== "send") return answer;
@@ -314,6 +347,7 @@ describe("the release suite", () => {
   it("fails the limit check as a broken limit when the refusal names another limit, with its own time", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       broken: async (operation, _request, answer) =>
         operation === "send" && answer.status === 429
           ? rewritten(answer, (body) => {
@@ -332,6 +366,7 @@ describe("the release suite", () => {
     let refused = false;
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       broken: async (operation, _request, answer) => {
         if (operation !== "send") return answer;
         if (answer.status === 429) refused = true;
@@ -349,6 +384,7 @@ describe("the release suite", () => {
   it("fails the limit check when the refusal names a time other than the next minute's start", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       broken: async (operation, _request, answer) =>
         operation === "send" && answer.status === 429
           ? rewritten(answer, (body) => {
@@ -365,6 +401,7 @@ describe("the release suite", () => {
   it("passes the limit check with this machine's clock 3 seconds ahead of the server's, read from its Date header", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
+      minuteAt: 30_000,
       clock: () => Date.now() + 3_000,
       // As Cloudflare's edge sends it, with the server's time, where the Workers runtime alone sends none.
       broken: async (_operation, _request, answer) => {
