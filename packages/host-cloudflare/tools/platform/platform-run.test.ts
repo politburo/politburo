@@ -20,8 +20,10 @@ import {
   type PlatformSettings,
   runOnPlatform,
   SERVER_PREFIX,
+  SERVING_ASK_MS,
   SERVING_PAUSE_MS,
   SERVING_TRIES,
+  SERVING_WAIT_MS,
   type Suite,
   type Told,
   withoutAccount,
@@ -104,6 +106,8 @@ function world(
     readonly silentAsks?: number;
     /** The update's server goes on telling the version before. */
     readonly updateUntold?: true;
+    /** The update's server never tells the version before, as its first deploy's address may not answer. */
+    readonly previousUntold?: true;
   } = {},
 ) {
   const held = new Set(options.held ?? []);
@@ -138,10 +142,14 @@ function world(
       return options.nameRefused === true ? undefined : ACCOUNT_NAME;
     },
   };
-  const told: Told = async ({ baseUrl, ownerToken }) => {
+  /** The limit each ask was given. */
+  const askLimits: number[] = [];
+  const told: Told = async ({ baseUrl, ownerToken, limitMs }) => {
     const name = new URL(baseUrl).hostname.split(".")[0] ?? "";
     asked.push(`told ${name}`);
+    askLimits.push(limitMs);
     const left = silent.get(name) ?? 0;
+    if (options.previousUntold === true && versions.get(name) === PUBLISHED) return undefined;
     if (left > 0 || ownerToken !== tokens.get(name)) {
       silent.set(name, left - 1);
       return undefined;
@@ -182,14 +190,14 @@ function world(
     if (ownerToken !== tokens.get(name)) return "failed";
     return options.suiteFails !== undefined && checks.includes(options.suiteFails) ? "failed" : "passed";
   };
-  return { platform, deploy, suite, told, asked, held, suites, folderAtRemoval };
+  return { platform, deploy, suite, told, asked, held, suites, folderAtRemoval, askLimits };
 }
 
 async function runWith(
   version: string,
   given: ReturnType<typeof world>,
   change: Partial<PlatformSettings> = {},
-): Promise<{ readonly outcome: string; readonly record: string }> {
+): Promise<{ readonly outcome: string; readonly record: string; readonly lines: readonly string[] }> {
   const lines: string[] = [];
   const tarball = tarballs.get(`@politburo/host-cloudflare@${version}`) ?? "";
   const outcome = await runOnPlatform({
@@ -201,6 +209,8 @@ async function runWith(
     deploy: given.deploy,
     suite: given.suite,
     told: given.told,
+    interrupts: () => () => {},
+    exit: () => {},
     pause: async (ms) => {
       given.asked.push(`pause ${ms}`);
     },
@@ -209,7 +219,8 @@ async function runWith(
     print: (line) => lines.push(line),
     ...change,
   });
-  return { outcome, record: lines.join("\n") };
+  // `lines` goes on filling after the run returns, as an interrupt's handler may still print.
+  return { outcome, record: lines.join("\n"), lines };
 }
 
 const NEW = `${SERVER_PREFIX}1234-1-new`;
@@ -263,6 +274,8 @@ describe("the release suite on the platform", () => {
     expect((await runWith("9.9.1", atBound)).outcome).toBe("passed");
     const asks = atBound.asked.filter((step) => step === `told ${NEW}`);
     expect(asks).toHaveLength(SERVING_TRIES);
+    // Each ask ends at its limit, so the wait is bounded by time as well as by asks.
+    expect(new Set(atBound.askLimits)).toEqual(new Set([SERVING_ASK_MS]));
     // Each server's suite starts after the ask its version answered.
     expect(atBound.asked.indexOf(`told ${NEW}`)).toBeLessThan(atBound.asked.lastIndexOf(`pause ${SERVING_PAUSE_MS}`));
 
@@ -270,9 +283,7 @@ describe("the release suite on the platform", () => {
     const { outcome, record } = await runWith("9.9.1", past);
     expect(outcome).toBe("failed");
     expect(past.suites.map(({ checks }) => checks)).not.toContainEqual(CHECKS);
-    expect(record).toContain(
-      `did not tell its owner it runs 9.9.1 within ${(SERVING_TRIES * SERVING_PAUSE_MS) / 1_000} s`,
-    );
+    expect(record).toContain(`did not tell its owner it runs 9.9.1 within ${SERVING_WAIT_MS / 1_000} s`);
     expect(past.held.size).toBe(0);
   });
 
@@ -295,6 +306,111 @@ describe("the release suite on the platform", () => {
     const failed = await runWith("9.9.1", untold);
     expect(failed.outcome).toBe("failed");
     expect(failed.record).toContain("did not tell its owner it runs 9.9.1");
+  });
+
+  test("waits at most four minutes for a server, every ask taking its whole limit", () => {
+    expect(SERVING_WAIT_MS).toBe(SERVING_TRIES * SERVING_ASK_MS + (SERVING_TRIES - 1) * SERVING_PAUSE_MS);
+    expect(SERVING_WAIT_MS).toBeLessThanOrEqual(4 * 60_000);
+    // Fast answers, such as a new address's 404, still leave two minutes of asks.
+    expect((SERVING_TRIES - 1) * SERVING_PAUSE_MS).toBeGreaterThanOrEqual(2 * 60_000 - SERVING_PAUSE_MS);
+  });
+
+  test("runs the update's suite only once its server tells the version before", async () => {
+    const given = world({ previousUntold: true });
+    const { outcome, record } = await runWith("9.9.1", given);
+    expect(outcome).toBe("failed");
+    expect(record).toContain(`did not tell its owner it runs ${PUBLISHED}`);
+    expect(given.suites.map(({ checks }) => checks)).not.toContainEqual([UPDATE_CHECK]);
+    expect(given.held.size).toBe(0);
+  });
+
+  test("hides an address whole when a value it hides is part of the subdomain", async () => {
+    const given = world();
+    const { record } = await runWith("9.9.1", given, { hidden: [ACCOUNT, SUBDOMAIN.slice(5)] });
+    expect(record).toContain("<hidden>");
+    expect(record).not.toContain("workers.dev");
+    expect(record).not.toContain(SUBDOMAIN.slice(0, 5));
+  });
+
+  test("at an interrupt during a deploy, ends it, waits for it, takes the folder away, says so and exits 143", async () => {
+    const given = world();
+    let interrupt: ((code: number) => Promise<void>) | undefined;
+    let handled: Promise<void> | undefined;
+    let fired = false;
+    let stopped = 0;
+    const seen: { aborted?: boolean; exitsWhileDeploying?: number } = {};
+    const exits: { readonly code: number; readonly folderThere: boolean }[] = [];
+    let folder = "";
+    const { lines } = await runWith("9.9.1", given, {
+      interrupts: (handle) => {
+        interrupt = handle;
+        return () => {
+          stopped += 1;
+        };
+      },
+      exit: (code) => exits.push({ code, folderThere: existsSync(folder) }),
+      deploy: async (deploying) => {
+        folder = dirname(deploying.config);
+        if (!fired) {
+          fired = true;
+          // A signal comes in a later turn of the event loop, never while the deploy is being started.
+          await new Promise((done) => setTimeout(done, 0));
+          handled = interrupt?.(143);
+          seen.aborted = deploying.signal.aborted;
+          await new Promise((done) => setTimeout(done, 50));
+          seen.exitsWhileDeploying = exits.length;
+        }
+        return { code: 137, out: "" };
+      },
+    });
+    await handled;
+    const record = lines.join("\n");
+    expect(seen).toEqual({ aborted: true, exitsWhileDeploying: 0 });
+    expect(exits).toEqual([{ code: 143, folderThere: false }]);
+    expect(record).toContain("Interrupted: the run's servers may still be on the account, which the next run deletes.");
+    expect(record).not.toContain("could not be taken away");
+    expect(stopped).toBe(1);
+  });
+
+  test("at an interrupt during an install, ends npm and takes the folder away though npm was writing", async () => {
+    const given = world();
+    let interrupt: ((code: number) => Promise<void>) | undefined;
+    let handled: Promise<void> | undefined;
+    const exits: { readonly code: number; readonly folderThere: boolean }[] = [];
+    let folder = "";
+    const { outcome, lines } = await runWith("9.9.1", given, {
+      interrupts: (handle) => {
+        interrupt = handle;
+        return () => {};
+      },
+      exit: (code) => exits.push({ code, folderThere: existsSync(folder) }),
+      // A stand-in npm, a process of its own that writes files until it is ended, and for a moment after, as npm
+      // may on SIGTERM.
+      install: async ({ folder: into, signal }) => {
+        folder = dirname(into);
+        const writing = run(
+          process.execPath,
+          [
+            "-e",
+            // Fifty files rewritten over and over, so a failed run cannot fill the disk, for 20 s at most.
+            "const fs=require('fs');let i=0;setInterval(()=>{for(let j=0;j<50;j++)fs.writeFileSync(process.argv[1]+'/f'+(i++%50),'x')},1);process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),300));setTimeout(()=>process.exit(0),20000)",
+            into,
+          ],
+          signal === undefined ? {} : { signal },
+        );
+        while (!existsSync(join(into, "f49"))) await new Promise((done) => setTimeout(done, 5));
+        handled = interrupt?.(130);
+        // Ended, it rejects, as npm's install does.
+        await writing;
+      },
+    });
+    await handled;
+    const record = lines.join("\n");
+    expect(exits).toEqual([{ code: 130, folderThere: false }]);
+    expect(record).toContain("Interrupted:");
+    expect(record).not.toContain("could not be taken away");
+    expect(outcome).toBe("failed");
+    expect(given.asked).not.toContain("workers");
   });
 
   test("prints no address, account or owner token", async () => {

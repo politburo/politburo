@@ -4,21 +4,27 @@ import type { Platform } from "./platform-run.ts";
 // lists and deletes with. A delete is the call the Wrangler the host pins
 // sends for `delete --force`, `/workers/services/<name>` with `force`; the
 // list is the API's list of an account's Workers, `/workers/scripts`, which
-// that Wrangler has no command for. Both answer in the shape that Wrangler
-// reads, `success`, `result` and `errors`, and the token's one permission,
-// Workers Scripts Edit, covers both. Neither has been called from here: the
-// first run on the account is the first, as the decision file for #502 says.
-// The token goes in the header alone and is never printed, nor is the
-// account's id.
-// The account's name, which Wrangler prints and the record must not, is
-// read from `/accounts/<id>` so the run can hide it. A token with that one
-// permission may be refused it; the run then drops the lines of a deploy's
-// output that name it, as platform-run's withoutAccount says.
+// that Wrangler has no command for. The third is the account's details,
+// `/accounts/<id>`, read for the account's name, which Wrangler prints and
+// the record must not, so the run can hide it. All three answer in the shape
+// that Wrangler reads, `success`, `result` and `errors`. The token's one
+// permission, Workers Scripts Edit, covers the first two, and may be refused
+// the third; the run then drops the lines of a deploy's output that name the
+// account, as platform-run's withoutAccount says. None has been called from
+// here: the first run on the account is the first, as the design's page on
+// runtime and deployment says. The token goes in the header alone and is
+// never printed, nor is the account's id.
 
 const API = "https://api.cloudflare.com/client/v4";
 
 /** What the platform run needs of `fetch`, so a test gives its own. */
-export type ApiFetch = (url: string, init: { readonly method: string; readonly headers: Headers }) => Promise<Response>;
+export type ApiFetch = (
+  url: string,
+  init: { readonly method: string; readonly headers: Headers; readonly signal: AbortSignal },
+) => Promise<Response>;
+
+/** The longest one call may take, answer read included, so a call that hangs cannot keep the deletes past the job's limit. */
+export const API_CALL_MS = 15_000;
 
 /** The account's Workers, reached with an API token of the account's. */
 export function cloudflareWorkers({
@@ -32,7 +38,8 @@ export function cloudflareWorkers({
 }): Platform {
   const call = async (method: string, path: string): Promise<{ readonly status: number; readonly body: unknown }> => {
     const headers = new Headers({ authorization: `Bearer ${token}` });
-    const answer = await fetch(`${API}/accounts/${encodeURIComponent(account)}${path}`, { method, headers });
+    const signal = AbortSignal.timeout(API_CALL_MS);
+    const answer = await fetch(`${API}/accounts/${encodeURIComponent(account)}${path}`, { method, headers, signal });
     const text = await answer.text();
     let body: unknown;
     try {

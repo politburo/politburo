@@ -56,18 +56,43 @@ export type Deploy = (given: {
   readonly signal: AbortSignal;
 }) => Promise<{ readonly code: number; readonly out: string }>;
 
-/** The version a server tells its owner at its root, or nothing while it does not answer so, as a new address may not yet. */
-export type Told = (given: { readonly baseUrl: string; readonly ownerToken: string }) => Promise<string | undefined>;
+/**
+ * The version a server tells its owner at its root, or nothing while it does
+ * not answer so, as a new address may not yet. An ask that has no answer by
+ * `limitMs` ends as nothing.
+ */
+export type Told = (given: {
+  readonly baseUrl: string;
+  readonly ownerToken: string;
+  readonly limitMs: number;
+}) => Promise<string | undefined>;
+
+/**
+ * Listens for SIGINT and SIGTERM, passing on the exit code each calls for, 130
+ * or 143; the function it returns stops listening.
+ */
+export type Interrupts = (handle: (code: number) => Promise<void>) => () => void;
+
+/** The longest an interrupt waits for the deploys it ended to end. */
+export const STOP_WAIT_MS = 10_000;
+/** How many times, {@link REMOVAL_PAUSE_MS} apart, the run's folder is removed before the run says it is kept. */
+export const REMOVAL_TRIES = 20;
+export const REMOVAL_PAUSE_MS = 250;
 
 /** The longest a deploy may take; a first deploy of the host takes about a minute. Well inside the job's limit. */
 export const DEPLOY_LIMIT_MS: number = 10 * 60_000;
 /**
  * How many times, {@link SERVING_PAUSE_MS} apart, a server is asked its
  * version after its deploy before the run gives up: a new workers.dev address
- * is reported to answer 404 for a minute or two after its first deploy.
+ * is reported to answer 404 for a minute or two after its first deploy, which
+ * fast answers leave two minutes for.
  */
-export const SERVING_TRIES = 36;
+export const SERVING_TRIES = 24;
 export const SERVING_PAUSE_MS = 5_000;
+/** The longest one ask may take: an address that takes the call and then hangs is given up on then. */
+export const SERVING_ASK_MS = 5_000;
+/** The longest the wait for a server may take, every ask taking its whole limit: under four minutes. */
+export const SERVING_WAIT_MS: number = SERVING_TRIES * SERVING_ASK_MS + (SERVING_TRIES - 1) * SERVING_PAUSE_MS;
 /**
  * The wait after the update's deploy before the check goes on: the platform
  * defers a Durable Object's code update by up to 300 seconds, so before this
@@ -76,7 +101,14 @@ export const SERVING_PAUSE_MS = 5_000;
  */
 export const CODE_UPDATE_WAIT_MS = 330_000;
 /** The longest the update may take, which the suite's listener is given beside its own steps. */
-export const LONGEST_UPDATE_MS: number = DEPLOY_LIMIT_MS + SERVING_TRIES * SERVING_PAUSE_MS + CODE_UPDATE_WAIT_MS;
+export const LONGEST_UPDATE_MS: number = DEPLOY_LIMIT_MS + SERVING_WAIT_MS + CODE_UPDATE_WAIT_MS;
+/**
+ * The longest the update's side may take, which is the longer: two deploys, a
+ * wait for each, and the deferral. The job's limit leaves room past it for
+ * the suite's steps and the deletes; the installs come before any server is
+ * set up, so a job ended during them leaves none.
+ */
+export const LONGEST_WAITS_MS: number = 2 * (DEPLOY_LIMIT_MS + SERVING_WAIT_MS) + CODE_UPDATE_WAIT_MS;
 
 /** Runs the suite's checks against a server, printing its record through `print`. */
 export type Suite = (given: {
@@ -101,6 +133,9 @@ export type PlatformSettings = {
   readonly deploy: Deploy;
   readonly suite: Suite;
   readonly told: Told;
+  readonly interrupts: Interrupts;
+  /** Ends the process with the code given, as an interrupt calls for. */
+  readonly exit: (code: number) => void;
   /** Waits the time given, between two reads of the account's list or two asks of a server. */
   readonly pause: (ms: number) => Promise<void>;
   /** The run's id, which names its servers. */
@@ -162,6 +197,28 @@ export function withoutAccount(printed: string): string {
     .join("\n");
 }
 
+/** A wait that keeps no process alive. */
+function ended(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms).unref());
+}
+
+/**
+ * Takes the folder away, starting again while a process just ended, such as
+ * npm, still writes there, as a removal that finds a file added under it
+ * fails; whether it is still there after {@link REMOVAL_TRIES} tries.
+ */
+async function removeFolder(folder: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      rmSync(folder, { recursive: true, force: true });
+      return false;
+    } catch {
+      if (attempt === REMOVAL_TRIES) return true;
+      await ended(REMOVAL_PAUSE_MS);
+    }
+  }
+}
+
 function versionOf(installed: string): string {
   const manifest: unknown = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
   return String(Reflect.get(Object(manifest), "version"));
@@ -199,8 +256,9 @@ function kept(config: string, name: string): { readonly baseUrl: string; readonl
 export async function runOnPlatform(settings: PlatformSettings): Promise<PlatformOutcome> {
   const { print, platform } = settings;
   const secret: string[] = settings.hidden.filter((value) => value !== "");
+  // The address first, whole, as a value hidden inside its subdomain would break it up before it was found.
   const hide = (text: string): string =>
-    secret.reduce((said, value) => said.split(value).join("<hidden>"), text).replace(WORKERS_DEV, "<hidden>");
+    secret.reduce((said, value) => said.split(value).join("<hidden>"), text.replace(WORKERS_DEV, "<hidden>"));
   const out = (line: string): void => print(hide(line));
   const fail = (reason: string): PlatformOutcome => {
     out("");
@@ -214,18 +272,24 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     updated: `${SERVER_PREFIX}${settings.run}-update`,
   } as const;
   const folder = mkdtempSync(join(tmpdir(), "politburo-platform-"));
-  // An interrupt ends the deploys' process groups and takes the folder, with the owner tokens in it, away at
-  // once; the servers are left for the next run to delete, as the waits to delete them could be long.
-  const deploying = new AbortController();
-  const onInterrupt = (signal: NodeJS.Signals): void => {
-    deploying.abort();
-    rmSync(folder, { recursive: true, force: true });
+  // An interrupt ends the installs and the deploys' process groups, waits for the deploys to end, and takes the
+  // folder, with the owner tokens in it, away, trying again while an ended npm still writes there; the servers
+  // are left for the next run to delete, as the waits to delete them could be long.
+  const stopping = new AbortController();
+  const running = new Set<Promise<unknown>>();
+  const tracked = <T>(step: Promise<T>): Promise<T> => {
+    running.add(step);
+    return step.finally(() => running.delete(step));
+  };
+  const stopListening = settings.interrupts(async (code) => {
+    stopping.abort();
+    await Promise.race([Promise.allSettled(running), ended(STOP_WAIT_MS)]);
+    const kept = await removeFolder(folder);
     out("");
     out("Interrupted: the run's servers may still be on the account, which the next run deletes.");
-    process.exit(signal === "SIGINT" ? 130 : 143);
-  };
-  process.once("SIGINT", onInterrupt);
-  process.once("SIGTERM", onInterrupt);
+    if (kept) out("Its folder could not be taken away, as something still wrote to it.");
+    settings.exit(code);
+  });
   const home = join(folder, "home");
   const before = join(folder, "before");
   const after = join(folder, "after");
@@ -241,9 +305,8 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       // Before the folder, whose removal throws while anything still writes there.
       if (!(await removeServers({ platform, names: [...started], pause: settings.pause, out }))) outcome = "failed";
     } finally {
-      rmSync(folder, { recursive: true, force: true });
-      process.off("SIGINT", onInterrupt);
-      process.off("SIGTERM", onInterrupt);
+      stopListening();
+      if (await removeFolder(folder)) out("The run's folder could not be taken away, as something still wrote to it.");
     }
   }
   return outcome;
@@ -266,7 +329,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         [`${PACKAGE}@${previous}`, before],
         [settings.tarball, after],
       ] as const) {
-        await settings.install({ from, folder: into, home }).catch((error: unknown) => {
+        await settings.install({ from, folder: into, home, signal: stopping.signal }).catch((error: unknown) => {
           throw new NotRunFurther(`npm could not install ${from}: ${reasonIn(error)}`);
         });
       }
@@ -314,7 +377,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         readonly config: string;
       }): Promise<void> => {
         started.add(name);
-        const deployed = await settings.deploy({ installed, name, config, signal: deploying.signal });
+        const deployed = await tracked(settings.deploy({ installed, name, config, signal: stopping.signal }));
         if (deployed.code !== 0)
           throw new Error(
             `the deploy of ${versionOf(installed)} exited ${deployed.code}, and printed:\n${withoutAccount(deployed.out)}`,
@@ -329,10 +392,10 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         readonly version: string;
       }): Promise<void> => {
         for (let ask = 1; ; ask += 1) {
-          if ((await settings.told(server)) === deployed) return;
+          if ((await settings.told({ ...server, limitMs: SERVING_ASK_MS })) === deployed) return;
           if (ask === SERVING_TRIES)
             throw new Error(
-              `the server did not tell its owner it runs ${deployed} within ${(SERVING_TRIES * SERVING_PAUSE_MS) / 1_000} s of its deploy`,
+              `the server did not tell its owner it runs ${deployed} within ${SERVING_WAIT_MS / 1_000} s of its deploy`,
             );
           await settings.pause(SERVING_PAUSE_MS);
         }

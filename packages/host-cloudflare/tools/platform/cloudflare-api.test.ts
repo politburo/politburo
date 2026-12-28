@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { type ApiFetch, cloudflareWorkers } from "./cloudflare-api.ts";
+import { API_CALL_MS, type ApiFetch, cloudflareWorkers } from "./cloudflare-api.ts";
 
 // The platform's API with a fetch of the test's own, whose answers are in the
 // shape the pinned Wrangler reads (`success`, `result`, `errors`). No answer
@@ -19,6 +19,26 @@ function answering(status: number, body: unknown) {
 }
 
 describe("the account's Workers through the platform's API", () => {
+  test(
+    `gives each call ${API_CALL_MS} ms, so one that hangs ends`,
+    async () => {
+      const signals: AbortSignal[] = [];
+      const fetch: ApiFetch = async (_url, { signal }) => {
+        signals.push(signal);
+        return new Response(JSON.stringify({ success: true, errors: [], result: [] }), { status: 200 });
+      };
+      const started = Date.now();
+      await cloudflareWorkers({ fetch, account: ACCOUNT, token: TOKEN }).workers();
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(false);
+      // A timeout signal: it ends on its own, which a signal of no limit never does.
+      await new Promise((done) => signals[0]?.addEventListener("abort", done));
+      expect(Date.now() - started).toBeGreaterThanOrEqual(API_CALL_MS - 50);
+      expect(Date.now() - started).toBeLessThan(API_CALL_MS + 2_000);
+    },
+    API_CALL_MS + 5_000,
+  );
+
   test("lists them by name, with the token in the header alone", async () => {
     const { workers, asked } = answering(200, { success: true, errors: [], result: [{ id: "one" }, { id: "two" }] });
     expect(await workers.workers()).toEqual(["one", "two"]);

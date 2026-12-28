@@ -61,16 +61,19 @@ export async function npmInstall({
   folder,
   home,
   scripts,
+  signal,
 }: {
   readonly from: string;
   readonly folder: string;
   readonly home: string;
   readonly scripts: "run" | "ignored";
+  readonly signal?: AbortSignal;
 }): Promise<void> {
   const ignore = scripts === "ignored" ? ["--ignore-scripts"] : [];
   await run(process.execPath, [join(NPM_BIN, "npm-cli.js"), "install", "--no-audit", "--no-fund", ...ignore, from], {
     cwd: folder,
     env: npmEnvironment(home),
+    ...(signal === undefined ? {} : { signal }),
   });
 }
 

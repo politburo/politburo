@@ -27,7 +27,7 @@ import { npmClis } from "../suite/clis.ts";
 import { runSuite } from "../suite/suite-run.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
 import { runGroup } from "./deploy-process.ts";
-import { DEPLOY_LIMIT_MS, type Deploy, runOnPlatform, type Suite, type Told } from "./platform-run.ts";
+import { DEPLOY_LIMIT_MS, type Deploy, type Interrupts, runOnPlatform, type Suite, type Told } from "./platform-run.ts";
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
@@ -68,11 +68,27 @@ const deploy: Deploy = async ({ installed, name, config, signal }) => {
   };
 };
 
+/** SIGINT and SIGTERM, each once, as 130 and 143. */
+const interrupts: Interrupts = (handle) => {
+  // The handler ends the process itself; a fault in it is a bug, which the rejection crashes on.
+  const on = (signal: NodeJS.Signals): void => {
+    handle(signal === "SIGINT" ? 130 : 143).catch((error: unknown) => {
+      throw error;
+    });
+  };
+  process.once("SIGINT", on);
+  process.once("SIGTERM", on);
+  return () => {
+    process.off("SIGINT", on);
+    process.off("SIGTERM", on);
+  };
+};
+
 /** The version the server tells its owner at its root, as the host's own deploy reads it; nothing while it does not answer so. */
-const told: Told = async ({ baseUrl, ownerToken }) => {
+const told: Told = async ({ baseUrl, ownerToken, limitMs }) => {
   const answer = await fetch(`${baseUrl}/`, {
     headers: { authorization: `Owner ${ownerToken}` },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(limitMs),
   }).catch(() => undefined);
   // A new address may not resolve or answer yet, which the run asks again about.
   if (answer === undefined) return undefined;
@@ -128,6 +144,8 @@ if (
     deploy,
     suite,
     told,
+    interrupts,
+    exit: (code) => process.exit(code),
     pause: (ms) => new Promise((done) => setTimeout(done, ms)),
     run: run ?? "",
     hidden: [account ?? "", token ?? ""],

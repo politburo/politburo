@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
+import { API_CALL_MS } from "./cloudflare-api.ts";
+import { LIST_PAUSE_MS, LIST_TRIES, LONGEST_WAITS_MS } from "./platform-run.ts";
 
 // The publish workflow's platform-suite job (#502), read as GitHub parses it:
 // the one job that holds the account's token, under an environment of its
@@ -97,6 +99,15 @@ describe("the release suite on the platform, in the publish workflow", () => {
     expect(published).toBeGreaterThan(checked);
     const check = steps("publish").find((step) => String(at(step, "run")).endsWith("| sha256sum --check --strict"));
     expect(at(check, "env", "DIGEST")).toBe(DIGEST);
+  });
+
+  test("ends the job only past every wait and call the run bounds, seven minutes to spare for what it does not", () => {
+    // The account's name and the first list; two deletes and every list read, at the start and at the end.
+    const deletes = 2 * API_CALL_MS + LIST_TRIES * API_CALL_MS + (LIST_TRIES - 1) * LIST_PAUSE_MS;
+    const bounded = 2 * API_CALL_MS + 2 * deletes + LONGEST_WAITS_MS;
+    expect(bounded).toBeLessThanOrEqual(38 * 60_000);
+    // The installs and the suite's own steps, which the run does not bound, have the rest.
+    expect(Number(at(PUBLISH, "jobs", SUITE, "timeout-minutes")) * 60_000 - bounded).toBeGreaterThanOrEqual(7 * 60_000);
   });
 
   test("lets no step of the suite fail and carry on, nor skips it, so publish never runs past a failed one", () => {
