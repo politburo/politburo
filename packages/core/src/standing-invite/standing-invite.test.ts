@@ -393,7 +393,7 @@ describe("revoking a standing invite", () => {
 describe("the fold over a standing invite's events", () => {
   it("is absent with no events, and issued with no joins after its issue", () => {
     expect(StandingInvite.fromEvents([]).state).toEqual({ status: "absent" });
-    expect(issued().state).toMatchObject({ status: "issued", id: "standing-1", joins: [] });
+    expect(issued().state).toMatchObject({ status: "issued", id: "standing-1", lastJoins: {} });
   });
 
   it("throws for a join of a position the invite does not cover", () => {
@@ -500,7 +500,8 @@ function foldedWith(model: StandingInvite, event: StandingInviteEvent): Standing
 function history(model: StandingInvite): Parameters<typeof StandingInvite.fromEvents>[0] {
   const state = model.state;
   if (state.status === "absent") return [];
-  const { status: _status, id: _id, joins, revoked, ...payload } = state;
+  const { status: _status, id: _id, lastJoins, revoked, ...payload } = state;
+  const joins = Object.values(lastJoins).filter((each) => each !== undefined);
   const stream = StandingInvite.stream(INVITE);
   const events: StandingInviteEvent[] = [
     {

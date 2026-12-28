@@ -846,7 +846,7 @@ describe("a retry of a join", () => {
   it("stands while the position's session is the one the join bound, by this invite", () => {
     expect(
       invite(covering(), joined("position-3", 1, 1_000)).retryStands(
-        { joined: payload, position: bound() },
+        { topology: BUILD, joined: payload, position: bound() },
         context(NOW),
       ),
     ).toEqual({
@@ -858,8 +858,12 @@ describe("a retry of a join", () => {
   it("has lapsed once another generation holds the position or another credential bound it", () => {
     const model = invite(covering(), joined("position-3", 1, 1_000));
     const lapsed = { ok: false, error: { code: "standing_invite_join_lapsed", invite: "standing-1" } };
-    expect(model.retryStands({ joined: payload, position: bound(BY_INVITE, 2) }, context(NOW))).toEqual(lapsed);
-    expect(model.retryStands({ joined: payload, position: bound(BY_CODE) }, context(NOW))).toEqual(lapsed);
+    expect(
+      model.retryStands({ topology: BUILD, joined: payload, position: bound(BY_INVITE, 2) }, context(NOW)),
+    ).toEqual(lapsed);
+    expect(model.retryStands({ topology: BUILD, joined: payload, position: bound(BY_CODE) }, context(NOW))).toEqual(
+      lapsed,
+    );
   });
 
   it("stands while the session it bound drains, to its drain's limit, so the session learns of its drain", () => {
@@ -872,16 +876,18 @@ describe("a retry of a join", () => {
         { kind: "draining", generation: 1, ...(endsBy === undefined ? {} : { endsBy }) },
       );
     const lapsed = { ok: false, error: { code: "standing_invite_join_lapsed", invite: "standing-1" } };
-    expect(model.retryStands({ joined: payload, position: draining() }, context(NOW))).toEqual({
+    expect(model.retryStands({ topology: BUILD, joined: payload, position: draining() }, context(NOW))).toEqual({
       ok: true,
       value: undefined,
     });
     // The drain's end is due one millisecond after its limit: until then the seat is still the join's.
-    expect(model.retryStands({ joined: payload, position: draining(NOW) }, context(NOW))).toEqual({
+    expect(model.retryStands({ topology: BUILD, joined: payload, position: draining(NOW) }, context(NOW))).toEqual({
       ok: true,
       value: undefined,
     });
-    expect(model.retryStands({ joined: payload, position: draining(NOW - 1) }, context(NOW))).toEqual(lapsed);
+    expect(model.retryStands({ topology: BUILD, joined: payload, position: draining(NOW - 1) }, context(NOW))).toEqual(
+      lapsed,
+    );
     // A draining generation that is not the join's has lapsed as a bound one would.
     const other = position(
       given,
@@ -890,23 +896,36 @@ describe("a retry of a join", () => {
       { kind: "bound", generation: 2, by: BY_INVITE, at: 2_000 },
       { kind: "draining", generation: 2 },
     );
-    expect(model.retryStands({ joined: payload, position: other }, context(NOW))).toEqual(lapsed);
+    expect(model.retryStands({ topology: BUILD, joined: payload, position: other }, context(NOW))).toEqual(lapsed);
   });
 
   it("has lapsed once another standing invite bound the generation the join bound", () => {
     const other = { kind: "standing_invite", id: made(standingInviteId("standing-2")) } as const;
     expect(
       invite(covering(), joined("position-3", 1, 1_000)).retryStands(
-        { joined: payload, position: bound(other) },
+        { topology: BUILD, joined: payload, position: bound(other) },
         context(NOW),
       ),
     ).toEqual({ ok: false, error: { code: "standing_invite_join_lapsed", invite: "standing-1" } });
   });
 
+  it("is refused as invalid when it names another topology than the invite's, before it is judged revoked", () => {
+    const other = made(topologyName("other"));
+    for (const model of [
+      invite(covering(), joined("position-3", 1, 1_000)),
+      invite(covering(), joined("position-3", 1, 1_000), REVOKED),
+    ]) {
+      expect(model.retryStands({ topology: other, joined: payload, position: bound() }, context(NOW))).toEqual({
+        ok: false,
+        error: { code: "standing_invite_invalid", invite: "standing-1" },
+      });
+    }
+  });
+
   it("is refused as revoked, then as expired, before the position is looked at", () => {
     expect(
       invite(covering(), joined("position-3", 1, 1_000), REVOKED).retryStands(
-        { joined: payload, position: bound() },
+        { topology: BUILD, joined: payload, position: bound() },
         context(NOW + HOUR),
       ),
     ).toMatchObject({
@@ -914,7 +933,7 @@ describe("a retry of a join", () => {
     });
     expect(
       invite(covering(), joined("position-3", 1, 1_000)).retryStands(
-        { joined: payload, position: bound() },
+        { topology: BUILD, joined: payload, position: bound() },
         context(NOW + HOUR),
       ),
     ).toMatchObject({
@@ -1066,8 +1085,11 @@ describe("the join's rules, over every mix of seats", () => {
           recordedAt: decided.occurredAt,
           payload: decided.payload,
         });
-        const joins = (invited: StandingInvite) => (invited.state.status === "issued" ? invited.state.joins : []);
-        expect(joins(next)).toEqual([...joins(model), { ...decided.payload, at: decided.occurredAt }]);
+        const joins = (invited: StandingInvite) => (invited.state.status === "issued" ? invited.state.lastJoins : {});
+        expect(joins(next)).toEqual({
+          ...joins(model),
+          [decided.payload.position]: { ...decided.payload, at: decided.occurredAt },
+        });
       }),
     );
   });
@@ -1145,6 +1167,43 @@ describe("the join's rules, over every mix of seats", () => {
           retryAt: Math.ceil(Math.min(...frees) / MINUTE) * MINUTE,
         });
       }),
+    );
+  });
+});
+
+describe("the fold over a long life of joins", () => {
+  it("keeps, at each position, the last join a list of every join would give", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.tuple(fc.constantFrom(...SEATS), fc.integer({ min: 1, max: 3 })), { maxLength: 40 }),
+        (steps) => {
+          // Each join binds a generation past its position's last, by a step of 1 to 3, a minute after the one before.
+          const generations = new Map<string, number>();
+          const every = steps.map(([seat, step], index) => {
+            const generation = (generations.get(seat) ?? 0) + step;
+            generations.set(seat, generation);
+            return { seat, generation, milliseconds: 1_000 + index * MINUTE };
+          });
+          const events = every.map((each) => joined(each.seat, each.generation, each.milliseconds));
+          const expected = Object.fromEntries(
+            SEATS.flatMap((seat) => {
+              const last = every.findLast((each) => each.seat === seat);
+              return last === undefined
+                ? []
+                : [[seat, { position: id(seat), generation: last.generation, at: at(last.milliseconds) }]];
+            }),
+          );
+          const state = invite(covering(), ...events).state;
+          expect(state.status === "issued" ? state.lastJoins : undefined).toEqual(expected);
+        },
+      ),
+    );
+  });
+
+  it("throws for a seat whose session is older than this invite's last join there", () => {
+    const model = invite(covering(), joined("position-3", 1, 1_000), joined("position-3", 2, 2_000));
+    expect(() => joining(model, { ...ALL_FREE, "position-3": ours(1, 1_000) }, { harness: CLAUDE })).toThrow(
+      /older than invite standing-1's join of 2/,
     );
   });
 });

@@ -83,8 +83,12 @@ export async function readStandingInviteText(
 export type StandingJoin = StandingInviteRedeemedPayload & { readonly at: Instant };
 
 /**
- * Each status carries only what exists in it. `joins` lists every join, in
- * order; `revoked` is there once an owner revoked the invite, or a
+ * Each status carries only what exists in it. `lastJoins` keeps the last
+ * join at each position, which is all a decision or the fold reads: a
+ * session this invite bound is the last join's, since a position's
+ * generations only grow, and the list of every join would make a rebuild
+ * copy it at each join, quadratic over an invite that lives for months.
+ * `revoked` is there once an owner revoked the invite, or a
  * replacement did. Expiry is a conclusion from `expiresAt`, judged at each
  * join, and no state.
  */
@@ -92,7 +96,7 @@ export type StandingInviteState =
   | { readonly status: "absent" }
   | ({ readonly status: "issued" } & StandingInviteIssuedPayload & {
         readonly id: StandingInviteId;
-        readonly joins: readonly StandingJoin[];
+        readonly lastJoins: Readonly<Partial<Record<PositionId, StandingJoin>>>;
         readonly revoked?: { readonly by: string; readonly at: Instant };
       });
 
@@ -163,9 +167,8 @@ export const issueStandingInviteRefusal: z.ZodType<IssueStandingInviteRefusal> =
   z.strictObject({ code: z.literal("standing_invite_direct_not_allowed"), issuer: refusedIssuer }),
 ]);
 
-/** Revoke the invite `invite` for new joins. */
 /**
- * Revoke the invite `invite` of `topology`, whose role bindings judge who
+ * Revoke the invite `invite` of `topology` for new joins. Its role bindings judge who
  * may: the handler declares the bindings' stream from it before anything is
  * loaded, so the decision checks it against the invite's own.
  */
@@ -176,7 +179,7 @@ export type RevokeStandingInvite = Command & {
 };
 
 export type RevokeStandingInviteError =
-  /** No invite of that id was issued. */
+  /** No invite of that id was issued, or the invite is another topology's, which the answer does not tell apart. */
   | { readonly code: "standing_invite_invalid" }
   /** The person revoking is not an owner of the invite's topology now. */
   | { readonly code: "standing_invite_not_owner" }
@@ -235,7 +238,7 @@ export type StandingJoinReads = {
 };
 
 export type JoinStandingInviteError =
-  /** No invite of that id was issued. */
+  /** No invite of that id was issued, or the invite is another topology's, which the answer does not tell apart. */
   | { readonly code: "standing_invite_invalid" }
   /** An owner revoked the invite, or a replacement did: it admits nobody new. */
   | { readonly code: "standing_invite_revoked" }
@@ -422,7 +425,7 @@ export class StandingInvite {
 
   /**
    * Join by this invite at the call's time, by the design's rules. Judged in
-   * this order: an invite never issued, then revoked, then expired, then an
+   * this order: an invite never issued or another topology's, then revoked, then expired, then an
    * issuer who no longer owns the topology or cannot sign in, so a credential
    * that admits nobody tells nothing of the seats; then the kept session,
    * which binds nothing when it is still this invite's current session of
@@ -564,21 +567,28 @@ export class StandingInvite {
   }
 
   /**
-   * Whether a retry of a join that got `joined` still stands: the invite is
-   * neither revoked nor expired, and `position`'s current session is still
+   * Whether a retry of a join that got `joined` still stands: the retry names
+   * the invite's own topology, as the join did, the invite is neither revoked
+   * nor expired, and `position`'s current session is still
    * the one that join bound, by this invite, draining or not, until its
    * drain's limit has passed, as report-in's retry gives a draining session
    * back (#257), so that a session whose answer was lost learns of its drain
    * and hands over. Anything else is
-   * `standing_invite_revoked`, `standing_invite_expired` or
+   * `standing_invite_invalid`, `standing_invite_revoked`, `standing_invite_expired` or
    * `standing_invite_join_lapsed`, and the next join is a new one.
    */
   retryStands(
-    { joined, position }: { readonly joined: StandingInviteRedeemedPayload; readonly position: Position },
+    {
+      topology,
+      joined,
+      position,
+    }: { readonly topology: TopologyName; readonly joined: StandingInviteRedeemedPayload; readonly position: Position },
     context: CallContext,
   ): Result<void, JoinStandingInviteRefusal> {
     if (this.state.status !== "issued") throw new Error("A join was stored for an invite never issued");
     const invite = this.state.id;
+    // As for a join: another topology's invite is not one its owners judge, and the answer does not say it exists.
+    if (this.state.topology !== topology) return err({ code: "standing_invite_invalid", invite });
     if (this.state.revoked !== undefined) return err({ code: "standing_invite_revoked", invite });
     if (context.now >= this.state.expiresAt) return err({ code: "standing_invite_expired", invite });
     const held = position.state;
@@ -663,7 +673,13 @@ export class StandingInvite {
   // the join is what makes the session this invite's.
   #joinOf(id: PositionId, session: BoundSession): StandingJoin | undefined {
     if (this.state.status !== "issued") throw new Error("A seat was read for an invite never issued");
-    const join = this.state.joins.findLast((each) => each.position === id && each.generation === session.generation);
+    const last = this.state.lastJoins[id];
+    if (last !== undefined && last.generation > session.generation) {
+      throw new Error(
+        `Position ${id}'s session is generation ${session.generation}, older than invite ${this.state.id}'s join of ${last.generation}`,
+      );
+    }
+    const join = last?.generation === session.generation ? last : undefined;
     const byThis = session.boundBy.kind === "standing_invite" && session.boundBy.id === this.state.id;
     if (join === undefined) {
       if (byThis) {
@@ -717,7 +733,7 @@ export class StandingInvite {
           const id = standingInviteId(event.stream.id);
           if (!id.ok)
             throw new Error(`StandingInviteIssued is in a stream whose id does not parse: ${id.error.code}, ${at}`);
-          return new StandingInvite({ status: "issued", ...event.payload, id: id.value, joins: [] });
+          return new StandingInvite({ status: "issued", ...event.payload, id: id.value, lastJoins: {} });
         }
       case "StandingInviteRedeemed": {
         if (this.state.status === "absent") {
@@ -730,7 +746,7 @@ export class StandingInvite {
         if (this.state.revoked !== undefined || event.occurredAt >= this.state.expiresAt) {
           throw new Error(`StandingInviteRedeemed follows an invite that admits nobody new, ${at}`);
         }
-        const earlier = this.state.joins.findLast((each) => each.position === position);
+        const earlier = this.state.lastJoins[position];
         if (earlier !== undefined && generation <= earlier.generation) {
           throw new Error(
             `StandingInviteRedeemed binds generation ${generation} of ${position}, not past its join of ${earlier.generation}, ${at}`,
@@ -738,7 +754,7 @@ export class StandingInvite {
         }
         return new StandingInvite({
           ...this.state,
-          joins: [...this.state.joins, { ...event.payload, at: event.occurredAt }],
+          lastJoins: { ...this.state.lastJoins, [position]: { ...event.payload, at: event.occurredAt } },
         });
       }
       case "StandingInviteRevoked":
