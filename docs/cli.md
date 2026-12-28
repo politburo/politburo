@@ -56,7 +56,7 @@ A position an apply no longer holds while a session is bound to it drains: its s
 Use the deployment owner's token and select the workspace with `POLITBURO_WORKSPACE` or `--workspace <id>`. These commands affect every topology in that workspace.
 
 - `politburo workspace close` lists the sessions it will stop. Type `yes` at the terminal to confirm, or supply `--yes` to skip the question. The server refuses sessions and tells them to stop until the workspace reopens. It keeps bindings, codes and mail.
-- `politburo workspace open` lets sessions return. It names each topology you take over because no owner can sign in. It wakes no session. A stopped session runs `politburo join --again` to come back.
+- `politburo workspace open` lets sessions return. It names each topology you take over because no owner can sign in. It wakes no session. With CLI 0.22.0 or later, `politburo join --again` clears the stop. With 0.21.0 or earlier, issue a fresh code for the same position with `politburo issue-code <position id>`.
 
 ### The deployment owner: manage people
 
