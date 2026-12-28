@@ -11,9 +11,9 @@ import type { RoleName, TeamPath, TopologyName } from "../topology-document/topo
 
 // The events of a standing invite, in the stream kind `standing-invite` whose
 // id is the invite's id (#483, docs/design/standing-invites.md, "Events and
-// who asserts them"). They come before the model that decides them, so
-// nothing writes them yet: the model, `StandingInvite`, takes `events` from
-// `standingInviteEvents` and its fold from the union below.
+// who asserts them"). The model, `StandingInvite` (#489), decides them,
+// takes `events` from `standingInviteEvents` and its fold from the union
+// below; no route runs its decisions yet (#490).
 
 /**
  * What an invite admits to: one position, or any of a role's positions in a

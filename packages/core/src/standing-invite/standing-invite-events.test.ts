@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { Position } from "../position/position.ts";
 import { HARNESS_ID_MAX_LENGTH, HARNESS_VARIABLE_MAX_LENGTH, standingInviteEvents } from "./standing-invite-events.ts";
 
-// The schemas of the standing invite's events, which nothing writes yet
-// (#487): what each refuses, so that the model built on them (#489) can only
-// append what a load reads back.
+// The schemas of the standing invite's events (#487): what each refuses, so
+// that the model that decides them (#489) can only append what a load reads
+// back.
 
 const DAY = 24 * 3_600_000;
 

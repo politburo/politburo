@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
+import { standingInviteId } from "../../src/standing-invite-id/standing-invite-id.ts";
 import { duration, instant } from "../../src/time/time.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import {
@@ -18,7 +19,9 @@ import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 // upcasters, and so is version 3 since version 4 (#487) let a binding name a
 // standing invite. Version 4 is what the code writes: by the policy that follows a
 // code's redemption at report-in, binding the first session of a position its
-// topology's first apply created.
+// topology's first apply created. Beside it is kept the variant
+// `standing-invite`, a binding by a standing invite's join (#489), written by
+// the position's own decision since no route redeems one yet (#490).
 
 const ISSUED_AT = 1_797_379_200_000;
 
@@ -49,6 +52,27 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   const bound = (await world.log()).filter((event) => event.type === "SessionBound");
   const [event, ...rest] = bound;
   if (event === undefined || rest.length > 0) throw new Error("Expected the report-in to bind one session");
+  return event;
+}
+
+/** A binding by a standing invite's join, decided by the position model as the join's policy will ask it. */
+async function boundByStandingInviteByThisVersion(): Promise<StoredEvent> {
+  await world.given(topologyApplied(), positionCreated("position-1"), firstOwnerBound("ada"));
+  const { model } = await world.loadPosition(made(positionId("position-1")));
+  const now = made(instant(ISSUED_AT + 10 * 60_000));
+  const decided = model.bind(
+    {
+      commandId: command("join"),
+      position: made(positionId("position-1")),
+      boundBy: { kind: "standing_invite", id: made(standingInviteId("standing-1")) },
+    },
+    { now, newId: () => "unused" },
+  );
+  if (!decided.ok) throw new Error(`Expected a binding, got ${decided.error.code}`);
+  await world.record(decided.value, now);
+  const bound = (await world.log()).filter((event) => event.type === "SessionBound");
+  const [event, ...rest] = bound;
+  if (event === undefined || rest.length > 0) throw new Error("Expected the join to bind one session");
   return event;
 }
 
@@ -189,6 +213,35 @@ describe("the stored SessionBound v4", () => {
     expect(fixture.payload).toEqual({
       generation: 1,
       boundBy: { kind: "enrolment_code", id: "code-1" },
+      charterVersion: 1,
+    });
+  });
+});
+
+describe("the stored SessionBound v4 of a standing invite's join", () => {
+  it("is what the code writes now, field for field", async () => {
+    const written = await boundByStandingInviteByThisVersion();
+
+    expect(eventFixture(written, "standing-invite")).toEqual(written);
+  });
+
+  it("reopens after the creation it follows and loads as bound by the standing invite", async () => {
+    const created = readEventFixture("PositionCreated", 1);
+    const fixture = readEventFixture("SessionBound", 4, "standing-invite");
+
+    expect(await reopen(created, fixture)).toEqual([
+      { ...created, sequence: 1 },
+      { ...fixture, sequence: 2 },
+    ]);
+    const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
+    expect(state).toEqual({
+      status: "bound",
+      ...created.payload,
+      session: { ...fixture.payload, boundAt: fixture.occurredAt },
+    });
+    expect(fixture.payload).toEqual({
+      generation: 1,
+      boundBy: { kind: "standing_invite", id: "standing-1" },
       charterVersion: 1,
     });
   });
