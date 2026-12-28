@@ -23,6 +23,12 @@ import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
 import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
 import { bindRole, ROLE_OPTIONS, unbindRole } from "../person/role.ts";
+import {
+  REVOKE_INVITE_OPTIONS,
+  revokeInvite,
+  STANDING_INVITES_OPTIONS,
+  standingInvites,
+} from "../person/standing-invite.ts";
 import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
@@ -496,6 +502,45 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["issue-code"],
+    text: `  issue-code --standing <position> | --standing --team <team> --role <role>
+            Issue a standing invite instead, for an environment whose
+            sessions join at the start of each conversation: it counts
+            no uses, gives a session that comes back its own seat, and
+            lasts until it expires or is revoked. Prints the four
+            settings to give the environment, the invite among them as
+            its one secret, and the command a prompt tells a session to
+            run. Takes the options above but --uses.
+              --seats <n>          With --team and --role, how many of
+                                   the role's positions it covers.
+                                   Default 1.
+              --days <n>           Its lifetime, 1 to 365. Default 90.
+              --replaces <id>      The standing invite it replaces,
+                                   which then admits no one new.
+              --allow-direct       Allow a role that may direct, for one
+                                   position only.
+`,
+  },
+  {
+    commands: ["standing-invites"],
+    text: `  standing-invites
+            List a topology's standing invites: what each covers, its
+            positions, its expiry or revoke, its last use, the invite it
+            replaced and any reason joins by it are refused. Never their
+            text.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+`,
+  },
+  {
+    commands: ["revoke-invite"],
+    text: `  revoke-invite <id>
+            Revoke a standing invite, named by its id: it admits no new
+            session, and the sessions that joined by it stay until they
+            leave.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+`,
+  },
+  {
     commands: ["bind-role", "unbind-role"],
     text: `  bind-role, unbind-role
             Bind a person to a role in a topology, or unbind them.
@@ -852,6 +897,13 @@ const COMMANDS: { readonly [command: string]: Command } = {
   positions: { calls: "server", run: positions, options: POSITIONS_OPTIONS, caller: "session" },
   "hand-over": { calls: "server", run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
   "end-drain": { calls: "server", run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
+  "standing-invites": {
+    calls: "server",
+    run: standingInvites,
+    options: STANDING_INVITES_OPTIONS,
+    caller: "person",
+  },
+  "revoke-invite": { calls: "server", run: revokeInvite, options: REVOKE_INVITE_OPTIONS, caller: "person" },
   workspace: { calls: "server", run: workspace, options: WORKSPACE_OPTIONS, caller: "person" },
   hook: { calls: "nothing", run: hook, options: HOOK_OPTIONS, caller: "harness" },
   // init writes an allow rule for each session command, and names the person's it never allows, so it is given both from this table.

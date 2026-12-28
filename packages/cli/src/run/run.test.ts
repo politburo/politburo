@@ -24,6 +24,7 @@ import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
 import { PERSON_OPTIONS } from "../person/people.ts";
 import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
+import { REVOKE_INVITE_OPTIONS, STANDING_INVITES_OPTIONS } from "../person/standing-invite.ts";
 import { WORKSPACE_OPTIONS } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
@@ -99,6 +100,8 @@ const COMMANDS = [
   "unbind-role",
   "person",
   "end-drain",
+  "standing-invites",
+  "revoke-invite",
   "workspace",
   "version",
   "help",
@@ -154,6 +157,8 @@ describe("help", () => {
     "unbind-role": ROLE_OPTIONS,
     person: PERSON_OPTIONS,
     "end-drain": END_DRAIN_OPTIONS,
+    "standing-invites": STANDING_INVITES_OPTIONS,
+    "revoke-invite": REVOKE_INVITE_OPTIONS,
     workspace: WORKSPACE_OPTIONS,
     version: {},
     help: {},
@@ -194,6 +199,8 @@ describe("help", () => {
       "unbind-role",
       "person",
       "end-drain",
+      "standing-invites",
+      "revoke-invite",
       "workspace",
       "init",
     ]);

@@ -125,9 +125,15 @@ const STORED_NOTHING_TAIL = "; this answer stored nothing, and asking again shor
  * POSTs one call, as JSON, to `{base}/w/{workspace}/v1/{operation}`, or to
  * `{base}/d/v1/{operation}` for one of the deployment's own, and reads its answer.
  */
+/**
+ * The standing invite's operations, which the CLI sends before the core names
+ * them (#491): their routes are #490's. This goes once the core's list holds them.
+ */
+export type StandingOperationName = "issue_standing_invite" | "list_standing_invites" | "revoke_standing_invite";
+
 export async function call<T>(request: {
   readonly server: Server;
-  readonly operation: OperationName | DeploymentOperationName;
+  readonly operation: OperationName | DeploymentOperationName | StandingOperationName;
   readonly body: object;
   readonly credential: Credential;
   /** The schema the answer's `result` is read by: one of the core's exported answer schemas. */

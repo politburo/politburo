@@ -21,7 +21,8 @@ import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { when } from "../time-text/time-text.ts";
 import { visibleJson } from "../visible/visible.ts";
-import { givenCommandId, openOwner, topologyFrom } from "./owner.ts";
+import { givenCommandId, type Owner, openOwner, topologyFrom } from "./owner.ts";
+import { issueStanding, type StandingGiven, type StandingPlace, standingUsage } from "./standing-invite.ts";
 
 // `politburo issue-code <position>`: issues an enrolment code for a position
 // of a topology, and prints on standard output the prompt to paste into the
@@ -56,6 +57,11 @@ const OPTIONS = {
   team: { type: "string" },
   role: { type: "string" },
   uses: { type: "string" },
+  standing: { type: "boolean" },
+  seats: { type: "string" },
+  days: { type: "string" },
+  replaces: { type: "string" },
+  "allow-direct": { type: "boolean" },
 } as const;
 
 /** The options the command parses, which its help is made from. */
@@ -153,8 +159,30 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument } = options.value;
 
+  const standing: StandingGiven | undefined =
+    values.standing === true
+      ? {
+          seats: values.seats,
+          days: values.days,
+          replaces: values.replaces,
+          allowDirect: values["allow-direct"] === true,
+        }
+      : undefined;
+  if (standing === undefined && STANDING_ONLY.some((name) => values[name] !== undefined)) {
+    return failUsage(io, { json, message: "--seats, --days, --replaces and --allow-direct go with --standing." });
+  }
+  if (standing !== undefined && values.uses !== undefined) {
+    return failUsage(io, {
+      json,
+      message: "A standing invite counts no uses: give --seats for the positions it covers.",
+    });
+  }
   const target = targetFrom({ argument, team: values.team, role: values.role, uses: values.uses });
   if (!target.ok) return failUsage(io, { json, message: target.message });
+  if (standing !== undefined) {
+    const usage = standingUsage({ ...standing, forRole: target.value.kind === "role" });
+    if (usage !== undefined) return failUsage(io, { json, message: usage });
+  }
   const topology = topologyFrom(io, values.topology);
   if (!topology.ok) return failUsage(io, { json, message: topology.error.message });
   const given = givenCommandId(values["command-id"]);
@@ -167,6 +195,14 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
 
   const commandId = given.value ?? io.newCommandId();
   const call = { io, json, server: owner.value.server, credential: owner.value.credential, topology: topology.value };
+  if (standing !== undefined) {
+    const place = await standingPlace(call, { owner: owner.value, target: target.value, seats: standing.seats });
+    if (place.kind === "ended") return place.exit;
+    return await issueStanding(
+      { ...call, version: named.kind === "text" ? named.version : undefined },
+      { commandId, place: place.place, ...standing },
+    );
+  }
   let handed: Handed;
   if (target.value.kind === "role") {
     handed = await issueForRole(call, { commandId, ...target.value });
@@ -216,6 +252,47 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
   }
   if (!json) io.stderr(`${handed.expiry}${SAY_IT_YOURSELF}`);
   return EXIT.ok;
+}
+
+/** The options only a standing invite takes. */
+const STANDING_ONLY = ["seats", "days", "replaces", "allow-direct"] as const;
+
+/** The places a standing invite is to admit, a key looked up first, as for a code. */
+async function standingPlace(
+  call: Call,
+  given: {
+    readonly owner: Owner;
+    readonly target: Target;
+    readonly seats: string | undefined;
+  },
+): Promise<
+  { readonly kind: "place"; readonly place: StandingPlace } | { readonly kind: "ended"; readonly exit: ExitCode }
+> {
+  const { io, json, topology } = call;
+  const target = given.target;
+  if (target.kind === "role") {
+    const seats = given.seats === undefined ? undefined : Number(given.seats);
+    return { kind: "place", place: { kind: "role", team: target.team, role: target.role, seats } };
+  }
+  if (target.kind === "position") {
+    return { kind: "place", place: { kind: "position", position: target.position, named: target.position } };
+  }
+  const looked = await lookUpKeys(io, { ...given.owner, topology, keys: [target.key], caller: "person" });
+  if (looked.kind === "failed") {
+    return {
+      kind: "ended",
+      exit: failCall(io, { json, failure: looked.failure, caller: "person", sentences: ISSUE_CODE_SENTENCES }),
+    };
+  }
+  if (looked.kind === "refused") {
+    return { kind: "ended", exit: failKey(io, { json, code: looked.code, message: looked.message }) };
+  }
+  const id = looked.ids.get(target.key);
+  if (id === undefined) throw new Error("a lookup that found its keys gave no id for one");
+  return {
+    kind: "place",
+    place: { kind: "position", position: id, named: positionName({ position: id, key: target.key }) },
+  };
 }
 
 /** What a call to issue needs, whichever it issues. */
