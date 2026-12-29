@@ -33,6 +33,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$POLITBURO_URL\" ] || exit 0; [ -d \"${POLITBURO_HOME:-$HOME/.politburo}/sessions\" ] || exit 0; [ -d \"$CLAUDE_PROJECT_DIR/node_modules\" ] && command -v node >/dev/null 2>&1 || exit 0; node \"$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts\" hook stop --hook-input; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "permissions": {
