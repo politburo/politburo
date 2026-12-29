@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { SmokeFetch } from "../smoke/smoke-run.ts";
 import { credentialsIn, setClock, slices } from "../smoke/smoke-test-support.ts";
-import { burstWait, CHECKS, type CheckName, runSuite } from "./suite-run.ts";
+import { burstWait, CHECKS, type CheckName, holdNeedMs, runSuite, WAKE_BOUND_MS, wokenBySend } from "./suite-run.ts";
 
 // The release suite run against the Worker in the Workers runtime, through
 // its own fetch, with no account, no network and no secret but the test
@@ -299,6 +299,27 @@ describe("the release suite", () => {
     expect(failedAt(out)).toContain("expected 429 send_limit_reached, got 200");
   }, 10_000);
 
+  it("fails the limit's burst at its own step when one of its sends is refused, once every send has ended", async () => {
+    let sends = 0;
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      minuteAt: 30_000,
+      broken: async (operation, _request, answer) => {
+        if (operation !== "send") return answer;
+        sends += 1;
+        return sends === 3
+          ? new Response(JSON.stringify({ error: "fault" }), {
+              status: 500,
+              headers: { "content-type": "application/json" },
+            })
+          : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(sends).toBe(30);
+    expect(failedAt(out)).toContain("The lead sends 30 messages, each stored");
+  }, 10_000);
+
   it("fails the limit check when the refusal names another limit", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
@@ -429,6 +450,74 @@ describe("the release suite", () => {
     expect(burstWait(10_000)).toBe(0);
     expect(burstWait(10_001)).toBe(51_999);
   });
+
+  it("takes a listener answered within the wake bound as woken, at the platform's longer bound and one past it (#549)", () => {
+    expect(wokenBySend({ answeredAfterMs: 5_000, wakeBoundMs: 5_000 })).toBe(true);
+    expect(wokenBySend({ answeredAfterMs: 5_001, wakeBoundMs: 5_000 })).toBe(false);
+    // Every run but the platform's keeps a second.
+    expect(wokenBySend({ answeredAfterMs: WAKE_BOUND_MS, wakeBoundMs: WAKE_BOUND_MS })).toBe(true);
+    expect(wokenBySend({ answeredAfterMs: WAKE_BOUND_MS + 1, wakeBoundMs: WAKE_BOUND_MS })).toBe(false);
+  });
+
+  it("asks a hold to last past the wake bound it is judged by, and its margin", () => {
+    expect(holdNeedMs({ heldAtSendMs: 6_500, wakeBoundMs: 5_000 })).toBe(12_500);
+    expect(holdNeedMs({ heldAtSendMs: 6_500, wakeBoundMs: WAKE_BOUND_MS })).toBe(8_500);
+  });
+
+  it("sends the limit's burst side by side, so slow answers do not carry it into the next minute (#549)", async () => {
+    // Each of the burst's sends waits before it reaches the Worker until all thirty have been made, so no answer's
+    // speed enters the count. Sends made one after another leave the first waiting with one made, and the test's
+    // timeout fails it.
+    let arrived = 0;
+    let all: () => void = () => {};
+    const allArrived = new Promise<void>((resolve) => {
+      all = resolve;
+    });
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      minuteAt: 30_000,
+      instead: async (operation) => {
+        if (operation === "send" && arrived < 30) {
+          arrived += 1;
+          if (arrived === 30) all();
+          await allArrived;
+        }
+        return undefined;
+      },
+    });
+    expect(outcome, out).toBe("passed");
+    expect(arrived).toBe(30);
+  }, 30_000);
+
+  it("fails the session check where the hold lasts past the wake only when timed from the server's record of the ask", async () => {
+    // The first look that finds the ask is answered late, while the receive already holds: timed from that answer,
+    // the hold's need is three seconds, inside the test Worker's five; timed from the receive, it is past five.
+    let receiving = false;
+    let delayed = false;
+    const { outcome, out } = await suite({
+      checks: ["session"],
+      // A receive that waits is answered only once its hold ends, so it is marked as it is asked.
+      instead: async (operation) => {
+        if (operation === "receive") receiving = true;
+        return undefined;
+      },
+      broken: async (operation, _request, answer) => {
+        if (
+          operation === "list_positions" &&
+          receiving &&
+          !delayed &&
+          (await answer.clone().text()).includes("lastAskedAt")
+        ) {
+          delayed = true;
+          await new Promise((resolve) => setTimeout(resolve, 2_500));
+        }
+        return answer;
+      },
+    });
+    expect(delayed).toBe(true);
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("A hold with nothing to answer lasts past the time the wake took");
+  }, 30_000);
 
   it("fails a check, and runs the others on, when an apply's answer lacks a position", async () => {
     const { outcome, out } = await suite({

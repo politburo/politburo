@@ -16,6 +16,8 @@ import {
   LIST_PAUSE_MS,
   LIST_TRIES,
   LONGEST_UPDATE_MS,
+  PLATFORM_PAUSE_MS,
+  PLATFORM_WAKE_BOUND_MS,
   type Platform,
   type PlatformSettings,
   runOnPlatform,
@@ -88,6 +90,8 @@ type Given = {
   readonly baseUrl: string;
   readonly ownerToken: string;
   readonly checks: readonly RunName[];
+  readonly pauseMs: number;
+  readonly wakeBoundMs: number;
   readonly longestUpdateMs: number;
 };
 
@@ -195,8 +199,17 @@ function world(
     writeFileSync(join(folder, "owner-token"), `${token}\n`);
     return { code: 0, out: `Deployed to ${address}.` };
   };
-  const suite: Suite = async ({ baseUrl, ownerToken, checks, update, longestUpdateMs, print }) => {
-    suites.push({ baseUrl, ownerToken, checks, longestUpdateMs });
+  const suite: Suite = async ({
+    baseUrl,
+    ownerToken,
+    checks,
+    pauseMs,
+    wakeBoundMs,
+    update,
+    longestUpdateMs,
+    print,
+  }) => {
+    suites.push({ baseUrl, ownerToken, checks, pauseMs, wakeBoundMs, longestUpdateMs });
     asked.push(`suite ${new URL(baseUrl).hostname.split(".")[0] ?? ""}`);
     // A suite that printed what it was given, which the real one never does, is hidden all the same.
     // Naming the account too, where the token may read its name: where it may not, only Wrangler's lines are dropped.
@@ -492,6 +505,11 @@ describe("the release suite on the platform", () => {
     expect(record).toContain(`steadily, and the check waited ${CODE_UPDATE_WAIT_MS / 1_000} s more`);
     // The suite's listener is given the longest update the run allows, deferral and waits included.
     expect(given.suites.map(({ longestUpdateMs }) => longestUpdateMs)).toEqual([LONGEST_UPDATE_MS, LONGEST_UPDATE_MS]);
+    // Both servers are new on the platform, so both runs get its longer limits (#549).
+    expect(given.suites.map(({ checks, pauseMs, wakeBoundMs }) => ({ checks, pauseMs, wakeBoundMs }))).toEqual([
+      { checks: CHECKS, pauseMs: PLATFORM_PAUSE_MS, wakeBoundMs: PLATFORM_WAKE_BOUND_MS },
+      { checks: [UPDATE_CHECK], pauseMs: PLATFORM_PAUSE_MS, wakeBoundMs: PLATFORM_WAKE_BOUND_MS },
+    ]);
 
     const untold = world({ updateUntold: true });
     const failed = await runWith("9.9.1", untold);

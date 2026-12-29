@@ -65,7 +65,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/package"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/package"
-      # v7.0.2. Kept 30 days, as long as a deployment may wait for the environment's approval, so a publish approved late still finds it.
+      # v7.0.2. Kept 30 days, so a publish job run again within the 30 days in which GitHub lets a run be run again still finds it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: package

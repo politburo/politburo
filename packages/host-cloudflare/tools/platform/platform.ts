@@ -24,10 +24,10 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { BUILT_COMMAND } from "../build/build.ts";
 import { npmDeprecated, npmInstall, npmVersions } from "../npm-install/npm-install.ts";
 import { npmClis } from "../suite/clis.ts";
-import { runSuite } from "../suite/suite-run.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
 import { runGroup } from "./deploy-process.ts";
-import { DEPLOY_LIMIT_MS, type Deploy, processInterrupts, runOnPlatform, type Suite } from "./platform-run.ts";
+import { DEPLOY_LIMIT_MS, type Deploy, processInterrupts, runOnPlatform } from "./platform-run.ts";
+import { platformSuite } from "./platform-suite.ts";
 import { told } from "./settle-probe.ts";
 
 function print(line: string): void {
@@ -87,26 +87,7 @@ if (
   const clis = npmClis();
   // At exit, so an interrupt takes the CLIs' folders away too.
   process.once("exit", () => clis.dispose());
-  const suite: Suite = async ({ baseUrl, ownerToken, checks, update, longestUpdateMs, print: line }) => {
-    const tellings: string[] = [];
-    const outcome = await runSuite({
-      fetch,
-      baseUrl,
-      ownerToken,
-      print: line,
-      tellOwner: (said) => tellings.push(said),
-      checks,
-      clis,
-      longestUpdateMs,
-      ...(update === undefined ? {} : { update }),
-    });
-    // What the Worker told its owner may name the deployment, so only that it told is said; no package that passes tells.
-    if (tellings.length > 0)
-      line(
-        `The Worker told its owner ${tellings.length} thing${tellings.length === 1 ? "" : "s"}, which no package that passes does.`,
-      );
-    return tellings.length === 0 ? outcome : "failed";
-  };
+  const suite = platformSuite({ fetch, clis });
   const outcome = await runOnPlatform({
     tarball: resolve(tarball),
     digest,

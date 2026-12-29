@@ -357,8 +357,8 @@ it("packs and hands the tarball on before the check command runs, and publishes 
     name: "package",
     path: `$\{{ runner.temp }}/package`,
     "if-no-files-found": "error",
-    // As long as a deployment may wait for the environment's approval, so a
-    // publish approved late still finds it.
+    // So a publish job run again within the 30 days in which GitHub lets a run
+    // be run again still finds it.
     "retention-days": 30,
   });
   // The check runs after the tarball is handed on, so no test or dev dependency
