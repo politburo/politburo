@@ -3,7 +3,15 @@ import { link, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { makesNoLinks } from "./kept-heartbeat.ts";
-import { isAbsent, keepFile, readKeptJson, readStateAt, type SessionState, workspaceFolder } from "./state.ts";
+import {
+  isAbsent,
+  keepFile,
+  readKeptFile,
+  readKeptJson,
+  readStateAt,
+  type SessionState,
+  workspaceFolder,
+} from "./state.ts";
 
 // What the session kit keeps beside a session's state so the tool-use hook can
 // tell an agent its listener is gone (#255): `listen` keeps the time by which
@@ -256,6 +264,23 @@ export function listenerConfirmMs(listener: Pick<KeptListener, "state" | "within
 export async function readListener(home: string, session: Session): Promise<KeptListener | undefined> {
   const read = await readKeptJson(listenerFile(home, session), listenerSchema);
   return read !== undefined && sameSession(read, session) ? read : undefined;
+}
+
+/**
+ * What the home keeps of this session's listener, telling no file apart from
+ * one that does not read: `none` when no file is kept or the one kept is
+ * another session's, such as an earlier generation's, and `unreadable` when a
+ * file is there that cannot be read or that the schema refuses, as one a
+ * different version of the CLI wrote may be, which may be a running
+ * listener's (#538).
+ */
+export async function readListenerKept(
+  home: string,
+  session: Session,
+): Promise<{ readonly kind: "none" | "unreadable" } | { readonly kind: "kept"; readonly listener: KeptListener }> {
+  const read = await readKeptFile(listenerFile(home, session), listenerSchema);
+  if (read.kind !== "kept") return read;
+  return sameSession(read.value, session) ? { kind: "kept", listener: read.value } : { kind: "none" };
 }
 
 /**

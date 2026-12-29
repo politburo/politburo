@@ -321,7 +321,7 @@ const SESSION_SECTIONS: readonly Section[] = [
   },
   {
     commands: ["hook"],
-    text: `  hook session-start, hook tool-use, hook prompt-submit
+    text: `  hook session-start, hook tool-use, hook prompt-submit, hook stop
             The session kit's hooks, for a project's Claude Code settings.
             session-start prints the charter kept, the standing
             instructions and the listener to arm, or how to report in;
@@ -333,10 +333,13 @@ const SESSION_SECTIONS: readonly Section[] = [
             it so, then again each ten minutes, when its listener has
             not written when it said it would; prompt-submit tells only that
             the listener stopped, in one short line, and prints nothing
-            else. They do nothing when POLITBURO_URL is unset and
-            no session joined here, and end with 0 whatever goes wrong,
+            else; stop, as a turn ends, holds it once with a block
+            decision on standard output when the position certainly has
+            no listener, so the agent arms one. They do nothing when
+            POLITBURO_URL is unset and no session joined here, and end
+            with 0 whatever goes wrong,
             but tool-use telling the agent, with 2, as Claude Code reads
-            a hook's exit; prompt-submit always ends with 0. Given
+            a hook's exit; prompt-submit and stop always end with 0. Given
             --hook-input whose input names the session, a state bound to
             another session gets one line from session-start or tool-use
             in place of the charter, instructions and heartbeat (tool-use

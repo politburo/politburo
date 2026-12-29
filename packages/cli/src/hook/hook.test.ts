@@ -388,7 +388,7 @@ const beforeCharter = (position: string): string =>
   [
     `Politburo: this session is enrolled in workspace acme at ${server.url}.`,
     sharedHomeLine(namedPosition(position)),
-    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool.`,
+    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`,
     "",
     standingInstructions(CLI, position),
     reportInMailLine((text) => sessionCommand(CLI, text, position)),
@@ -503,7 +503,7 @@ describe("hook session-start", () => {
 
     expect(again).toEqual(first);
     expect(again.stdout).toContain(
-      `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool.`,
+      `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`,
     );
   });
 
@@ -697,7 +697,7 @@ describe("hook session-start", () => {
     // A compaction whose listener still runs is told it is armed in place of the line that says to arm it (#348),
     // a longer line, which must stay under the bound too; the tests of that case pin its words.
     const command = listenerCommand(cliRun, DEPLOYED_ID);
-    const arm = `Now arm the listener: run \`${command}\` under the Monitor tool.`;
+    const arm = `Now arm the listener: run \`${command}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`;
     const armed = `Your listener is armed already: \`${command}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`;
     expect(before).toContain(arm);
     expect(before.replace(arm, armed).length).toBeLessThanOrEqual(BEFORE_CHARTER_MAX);
@@ -1177,7 +1177,7 @@ describe("hook", () => {
       expect([ran.exit, ran.stdout, ran.calls, ran.started]).toEqual([EXIT.usage, "", 0, []]);
       expect(ran.stderr).toBe(
         // Each hook is named as the CLI is run (#373).
-        `politburo: Name the hook: ${cliRun} hook session-start, ${cliRun} hook tool-use, or ${cliRun} hook prompt-submit.\n`,
+        `politburo: Name the hook: ${cliRun} hook session-start, ${cliRun} hook tool-use, ${cliRun} hook prompt-submit, or ${cliRun} hook stop.\n`,
       );
     }
   });
@@ -1204,6 +1204,8 @@ describe("the standing instructions", () => {
       "Deal with each line it prints as below.",
       `hand over as \`${CLI} hand-over --help\` says`,
       "Mail enrol or join listed is read the same way, once",
+      // A listener armed before that mail is acked prints it again, and one run with `--once` ends on it (#538).
+      "once, before you arm the listener, which prints again at its start what is not yet acked.",
       `read it once with \`${CLI} fetch-return <delivery>\`, which says why it came back, never ack it`,
       "arm it again each time that monitor ends, whatever ended it",
       "until it lists, empty or not, as `inbox --help` says",
@@ -2375,7 +2377,7 @@ describe("telling a session its listener is gone (#255)", () => {
   };
 
   const armLine = (position: string): string =>
-    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool.`;
+    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`;
   const armedLine = (position: string): string =>
     `Your listener is armed already: \`${listenerCommand(CLI, position)}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`;
 
@@ -3770,6 +3772,252 @@ describe("telling a session its listener is gone (#255)", () => {
 
       expect(ran).toEqual(ran.map(([name]) => [name, { exit: EXIT.ok, stdout: "", stderr: "" }]));
       expect([told.exit, told.stdout, told.stderr]).toEqual([EXIT.ok, promptLine(position), ""]);
+    });
+  });
+  describe("as a turn ends (#538)", () => {
+    const stopAs = (home: string, input: unknown): Promise<Ran> =>
+      cli(home, ["hook", "stop", "--hook-input"], {}, input);
+    /** Claude Code's input to a Stop hook, with `stop_hook_active` as the harness gives it. */
+    const stopOf = (session: string, continuing: unknown = false): Readonly<Record<string, unknown>> => ({
+      session_id: session,
+      transcript_path: "/transcripts/t.jsonl",
+      cwd: "/checkout",
+      hook_event_name: "Stop",
+      stop_hook_active: continuing,
+    });
+    /** The answer that holds the turn: a block decision whose reason names the position and the command to run. */
+    const held = (position: string): string =>
+      `${JSON.stringify({ decision: "block", reason: `politburo: no listener runs for position ${nameOf(position)}, so its mail would wait unread while this session is idle. Before ending the turn, run \`${listenerCommand(CLI, position)}\` under the Monitor tool, as the standing instructions say, once you have read and acked any mail enrol or join listed that is not acked yet; if this session cannot listen, end the turn and say why.` })}\n`;
+    /** A process id that ran and ended: one the operating system says is gone. */
+    const gonePid = (): number => {
+      const { pid } = spawnSync(process.execPath, ["-e", ""]);
+      if (pid === undefined) throw new Error("No process was started");
+      return pid;
+    };
+    const silent = (ran: Ran, why: string): void => {
+      expect({ exit: ran.exit, stdout: ran.stdout, stderr: ran.stderr }, why).toEqual({
+        exit: EXIT.ok,
+        stdout: "",
+        stderr: "",
+      });
+    };
+
+    it("holds the turn of a bound session with no listener kept, with exit 0, and calls nothing and starts nothing", async () => {
+      const { home, position } = await bound();
+
+      const ran = await stopAs(home, stopOf("session-a"));
+
+      expect(ran).toEqual({ exit: EXIT.ok, stdout: held(position), stderr: "", calls: 0, started: [] });
+    });
+
+    it("holds the turn when the listener ended, is of another generation or its process on this machine is gone", async () => {
+      const { home, position } = await bound();
+      const cases: readonly (readonly [string, () => void])[] = [
+        ["ended", () => keepListener(home, position, now + 60_000, undefined, { state: "ended" })],
+        ["no process", () => keepListener(home, position, now + 60_000, undefined, { process: gonePid() })],
+        ["another generation", () => keepListener(home, position, now + 60_000, 99)],
+      ];
+      for (const [why, keep] of cases) {
+        keep();
+        expect((await stopAs(home, stopOf("session-a"))).stdout, why).toBe(held(position));
+      }
+    });
+
+    it("lets the turn end for a listener judged by its promise: running, lapsed with its process running, elsewhere or on a machine with no name", async () => {
+      const { home, position } = await bound();
+      const cases: readonly (readonly [string, () => void])[] = [
+        ["running", () => keepListener(home, position, now + 60_000)],
+        ["running to its very time", () => keepListener(home, position, now)],
+        // A listener woken from sleep writes again only once its held receive ends.
+        ["lapsed, its process running", () => keepListener(home, position, now - 1)],
+        ["another machine, lapsed", () => keepListener(home, position, now - 1, undefined, { machine: "elsewhere" })],
+        [
+          "no machine name, its process gone",
+          () => keepListener(home, position, now - 1, undefined, { machine: "", process: gonePid() }),
+        ],
+      ];
+      for (const [why, keep] of cases) {
+        keep();
+        silent(await stopAs(home, stopOf("session-a")), why);
+      }
+    });
+
+    it("lets the turn end for a listener file that does not read, which may be a running listener's of another version", async () => {
+      const { home, position } = await bound();
+      const file = join(home, "sessions", "acme", `${position}.listener.json`);
+      keepListener(home, position, now + 60_000);
+      const kept = JSON.parse(readFileSync(file, "utf8"));
+      const cases: readonly (readonly [string, string])[] = [
+        ["not JSON", "{"],
+        ["a key the schema does not know", JSON.stringify({ ...kept, added: true })],
+      ];
+      for (const [why, text] of cases) {
+        writeFileSync(file, text);
+        silent(await stopAs(home, stopOf("session-a")), why);
+      }
+      rmSync(file);
+      mkdirSync(file);
+      silent(await stopAs(home, stopOf("session-a")), "a folder in its place, which does not read");
+    });
+
+    it("lets the turn end on a machine the operating system gives no name, whose listener's process is gone", async () => {
+      const { home, position } = await bound();
+      machine = { ...thisMachine(), name: "" };
+      keepListener(home, position, now - 1, undefined, { machine: "", process: gonePid() });
+
+      silent(await stopAs(home, stopOf("session-a")), "no machine name here either");
+    });
+
+    it("waits up to the arming wait, by the clock, for a listener the agent has just armed, then holds", async () => {
+      const { home, position } = await bound();
+
+      const before = now;
+      const ran = await stopAs(home, stopOf("session-a"));
+      const waited = now - before;
+      atSleep = () => keepListener(home, position, now + 60_000);
+      const armed = await stopAs(home, { ...stopOf("session-a") });
+      rmSync(join(home, "sessions", "acme", `${position}.listener.json`));
+      sleepSteps = [LISTENER_ARMING_WAIT_MS - LISTENER_ARMING_LOOK_MS, LISTENER_ARMING_LOOK_MS - 1, 1];
+      const atBound = sleepsMade;
+      const bounded = await stopAs(home, stopOf("session-a"));
+
+      expect(ran.stdout).toBe(held(position));
+      expect(waited).toBeGreaterThanOrEqual(LISTENER_ARMING_WAIT_MS);
+      expect(waited).toBeLessThan(LISTENER_ARMING_WAIT_MS + 1_000);
+      silent(armed, "armed during the wait");
+      // Held at the wait's very end, after the look one step short of it.
+      expect([bounded.stdout, sleepsMade - atBound]).toEqual([held(position), 3]);
+    });
+
+    it("reads again after the wait, and holds nothing once a stop, another session's binding, a new generation or server, or no state came meanwhile", async () => {
+      const quiet: Pick<Io, "stderr"> = {
+        stderr: (text) => {
+          throw new Error(`Nothing should be told: ${text}`);
+        },
+      };
+      const { home, position } = await bound();
+      const at = { workspace: "acme", position };
+      const binding = join(home, "sessions", "acme", `${position}.binding-${generationIn(home, position)}.json`);
+      const keptBinding = readFileSync(binding, "utf8");
+      const keptState = readFileSync(stateFile(home, at), "utf8");
+
+      const session = await sessionIn(home, position);
+      atSleep = () => {
+        sleepAwaits = keepStopTold(quiet, { home, session, code: "session_replaced", json: false });
+      };
+      const stopped = await stopAs(home, stopOf("session-a"));
+      rmSync(join(home, "sessions", "acme", `${position}.stop.json`));
+      atSleep = () => writeFileSync(binding, JSON.stringify({ ...JSON.parse(keptBinding), session: "session-b" }));
+      const taken = await stopAs(home, stopOf("session-a"));
+      writeFileSync(binding, keptBinding);
+      atSleep = () => writeFileSync(stateFile(home, at), JSON.stringify({ ...JSON.parse(keptState), generation: 99 }));
+      const again = await stopAs(home, stopOf("session-a"));
+      writeFileSync(stateFile(home, at), keptState);
+      atSleep = () =>
+        writeFileSync(
+          stateFile(home, at),
+          JSON.stringify({ ...JSON.parse(keptState), server: "https://other.example" }),
+        );
+      const moved = await stopAs(home, stopOf("session-a"));
+      writeFileSync(stateFile(home, at), keptState);
+      atSleep = () => rmSync(stateFile(home, at));
+      const cleared = await stopAs(home, stopOf("session-a"));
+      writeFileSync(stateFile(home, at), keptState);
+      const unchanged = await stopAs(home, stopOf("session-a"));
+
+      silent(stopped, "a stop kept during the wait");
+      silent(taken, "another session took the binding");
+      silent(again, "the position reported in again");
+      silent(moved, "the position reported in to another server");
+      silent(cleared, "the state was cleared");
+      expect(unchanged.stdout, "nothing changed").toBe(held(position));
+    });
+
+    it("lets the turn end when the clock jumps during the wait, back or forward by a whole wait", async () => {
+      const { home } = await bound();
+      for (const step of [-1, LISTENER_ARMING_WAIT_MS]) {
+        sleepStep = step;
+        silent(await stopAs(home, stopOf("session-a")), String(step));
+      }
+      sleepStep = LISTENER_ARMING_WAIT_MS - 1;
+      expect((await stopAs(home, stopOf("session-a"))).stdout, "a step short of a whole wait").not.toBe("");
+    });
+
+    it("holds a turn once and not twice: only false is a first stop, so a held turn, a changed type and a missing key end", async () => {
+      const { home, position } = await bound();
+
+      const first = await stopAs(home, stopOf("session-a", false));
+      const second = await stopAs(home, stopOf("session-a", true));
+
+      expect(first.stdout).toBe(held(position));
+      silent(second, "held already");
+      for (const value of ["true", 1, {}])
+        silent(await stopAs(home, stopOf("session-a", value)), JSON.stringify(value));
+      silent(await stopAs(home, { ...stopOf("session-a"), stop_hook_active: undefined }), "no key");
+    });
+
+    it("says nothing for a session bound to no position, or a home with no session kept", async () => {
+      const { enrol } = await workspace();
+      const home = join(root, "unbound");
+      await enrol("payments/lead", home);
+
+      silent(await stopAs(home, stopOf("session-a")), "unbound");
+      silent(await stopAs(join(root, "empty"), stopOf("session-a")), "no state");
+    });
+
+    it("says nothing for another session than the one bound, or no session id", async () => {
+      const { home } = await bound();
+
+      silent(await stopAs(home, stopOf("session-b")), "another session");
+      silent(await stopAs(home, { hook_event_name: "Stop", stop_hook_active: false }), "no session id");
+    });
+
+    it("says nothing for a subagent", async () => {
+      const { home } = await bound();
+
+      silent(await stopAs(home, { ...stopOf("session-a"), agent_id: "agent-1" }), "subagent");
+    });
+
+    it.each(["session_replaced", "session_position_retired", "workspace_closed"])(
+      "says nothing for a session kept told to stop with %s",
+      async (code) => {
+        const quiet: Pick<Io, "stderr"> = {
+          stderr: (text) => {
+            throw new Error(`Nothing should be told: ${text}`);
+          },
+        };
+        const { home, position } = await bound();
+        await keepStopTold(quiet, { home, session: await sessionIn(home, position), code, json: false });
+
+        silent(await stopAs(home, stopOf("session-a")), code);
+      },
+    );
+
+    it("says nothing to a session whose charter does not read", async () => {
+      const { home, position } = await bound();
+      writeFileSync(join(home, "sessions", "acme", `${position}.charter.json`), "not a charter");
+
+      silent(await stopAs(home, stopOf("session-a")), "charter");
+    });
+
+    it("lets the turn end, saying nothing, at a fault", async () => {
+      const { home, position } = await bound();
+      keepListener(home, position, now + 60_000);
+      machine = {
+        ...thisMachine(),
+        running: () => {
+          throw new TypeError("a bug");
+        },
+      };
+
+      silent(await stopAs(home, stopOf("session-a")), "fault");
+    });
+
+    it("reads no standard input without --hook-input, and then holds nothing, as when run by hand", async () => {
+      const { home } = await bound();
+
+      // Given an input it would hold for, so a hook that read it anyway fails here.
+      silent(await cli(home, ["hook", "stop"], {}, stopOf("session-a")), "by hand");
     });
   });
 

@@ -222,7 +222,7 @@ The session runs the command in the prompt. When it worked, it prints, first:
 Politburo: binding claim 6d734c7f245e3f302b0ad78b9600680e, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `politburo status --position f9bbedc2-4934-4657-8486-20979874d256` says whether it is bound to a session.
 Politburo: joined workspace my-team at https://politburo.example.com.
 It is position app/lead (id f9bbedc2-4934-4657-8486-20979874d256): role lead in team app of topology my-team, generation 1.
-Now arm the listener: run `politburo listen --position f9bbedc2-4934-4657-8486-20979874d256` under the Monitor tool.
+Now arm the listener: run `politburo listen --position f9bbedc2-4934-4657-8486-20979874d256` under the Monitor tool, once you have read and acked any mail listed below.
 ```
 
 then its standing instructions, the mail waiting for it and its role charter, which says whom it may direct and who may direct it. Each command is named as `politburo`, since step 2's install puts it on the session's `PATH`; where nothing is installed, each reads `npx -y @politburo/cli@0.20.0` in its place, as step 4 says. It then starts its listener under Claude Code's Monitor tool, which prints nothing until mail comes. That silence is on purpose, as every line a listener prints costs its session a turn: to see that a listener is armed, look at your list below, which says `listening`. Once all three have joined, your list shows them present and listening:
@@ -318,7 +318,7 @@ politburo join --again --position app/workers-2
 Politburo: binding claim 0c3e8a91d2b47f5e6a1c9d08b3f27e64, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` says whether it is bound to a session.
 Politburo: this session joined workspace my-team at https://politburo.example.com.
 It is position app/workers-2 (id 49da4e17-4d26-4d86-8254-aa3739fa9b93): role worker in team app of topology my-team, generation 1.
-Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
+Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool, once you have read and acked any mail listed below.
 ```
 
 Without the kit's hooks nothing takes the binding claim the join kept, so it waits five minutes and then lapses. Run within those five minutes, the command binds nothing, since the claim waits for the tool call that printed it, and prints this paragraph, a blank line and the lines above but the first, the binding claim's:

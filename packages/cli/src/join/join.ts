@@ -683,7 +683,7 @@ async function joinedText(
     visibleLine(
       `It is position ${positionName(state)}: role ${state.role} in team ${state.team} of topology ${state.topology}, generation ${state.generation}.`,
     ),
-    `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool.`,
+    `Now arm the listener: run \`${listenerCommand(cli, state.position)}\` under the Monitor tool, once you have read and acked any mail listed below.`,
     "",
     // The mail comes after the standing instructions: up to a page of notices
     // could otherwise push them past what an agent's tool shows.

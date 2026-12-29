@@ -24,7 +24,9 @@ To test:
 - [ ] Whether the status line script runs in a cloud session and receives `rate_limits`. If it does not, usage falls back to estimates from reported consumption.
 
   First run (5 Dec 2026): the script did not run when added mid-session. Still to test with the setting committed to the repository before the session starts.
-- [ ] Whether a Stop hook in a cloud session can check the mailbox and keep the session working when mail is waiting.
+- [x] Whether a Stop hook in a cloud session can check the mailbox and keep the session working when mail is waiting.
+
+  Answered (run in a cloud session, 29 Dec 2026, #538). The hook runs as each turn ends, a hook added mid-session included. Its block decision keeps the session working once, and the next stop comes with `stop_hook_active` set to `true`. The kit uses it to keep a session from going idle with no listener running, not to check the mailbox, as "Delivery and wake" says.
 - [ ] Not needed for the first version, since the monitor test passed. For a later push method: can a throwaway headless Claude Code session, signed in with a long-lived token for the account, message a running cloud session through cross-session messaging, and does that restart a stopped VM? Three parts to confirm: the feature works in headless mode, the long-lived token is allowed to use it, and a stopped target wakes. The third part was seen once on 11 Dec 2026, when a message from a signed-in local session restarted a VM that had been stopped for 98 minutes.
 
 ## Decisions

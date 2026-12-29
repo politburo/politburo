@@ -125,7 +125,7 @@ Decided 11 Dec 2026. The control plane always holds routine tokens. Whether it a
 2. **Fire a routine.** If the position has no present session, a fresh one starts and resumes from its unacked mail and the system of record.
 3. **Ask a person.** If neither works, the web view shows the position as stuck, with a link to its session, and the person nudges it using their own login.
 
-A Stop hook that checks the mailbox before a session goes idle would narrow the gap between the first two. Hooks run in cloud sessions, but this use is untested.
+A Stop hook narrows the gap between the first two (29 Dec 2026, #538). In a cloud session a Stop hook runs as each turn ends, and its block decision keeps the session working; the harness marks the next stop as one after a hold (`stop_hook_active`), and the kit's hook lets that one through. The kit's `politburo hook stop` does not check the mailbox: it holds a turn once when the position bound to the session certainly has no listener, judged from what the listener keeps after a wait of up to four seconds for one just armed, with no call to the server, so the agent arms one before it goes idle. The listener then notices the mail, and nothing else needs to.
 
 The push is a fourth method. It is not built in the first version, because the monitor test passed. When added, it is tried after notifying the listener and before firing a routine.
 
