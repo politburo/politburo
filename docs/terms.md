@@ -1,6 +1,6 @@
 # Politburo terms
 
-A **session** is one run of an **agent** bound to a **position**. For example, a coding agent can join as the team's reviewer. If another session takes over that position, it finds the mail left in the position's mailbox.
+A **session** is one run of an **agent** bound to a **position**. For example, a coding agent can join as the team's reviewer. A replacement finds unfinished mail addressed to the position. Unfinished mail addressed to the previous session goes back to its sender.
 
 ## The server and its people
 
