@@ -7,7 +7,7 @@ name: publish-host
 # The package is published with provenance, which links the tarball to the
 # commit and this workflow. The npm side, the package's trusted publisher, is
 # set up by a maintainer and names this file and the environment below.
-# A repository ruleset lets only the release key push a host-v tag.
+# A repository ruleset lets only the deploy key push a host-v tag.
 # The lead who releases uses that key to push the tag.
 
 on:

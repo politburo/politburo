@@ -9,7 +9,7 @@ How Politburo is built, step by step, by a maintainer, a lead session, builder s
 - **Builders** are sessions that each take one issue from `ready` to a converged pull request.
 - **The reviewer**, where the topology has one, is a session that reviews pull requests it did not write, posting COMMENT reviews and mailing the lead each review's head or range, tool, level and counts. The team's lead assigns it the second review whenever one is due (step 4, and the rule "The topology's reviewer or another builder gives a second review" below); where the topology has none, or it is busy or not staffed, the team's lead assigns another builder instead.
 
-When the team works through Politburo itself, the lead directs a team lead position by mail, and that position briefs and supervises the builders. The lead keeps its own effort for decisions, reported departures, merges and deploys, and leaves briefing, review loops and waiting on checks to the team. Below, the team's lead is that team lead position, or the lead where the team has none, and the lead who merges is the lead.
+When the team works through Politburo itself, the lead directs a team lead position by mail, and that position briefs and supervises the builders. The lead keeps its own effort for decisions, reported departures, merges and deploys, and leaves briefing, review loops and waiting on checks to the team. Below, the team's lead is that team lead position, or the lead where the team has none, and the lead who merges is the lead. The lead who releases is the session responsible for pushing release tags.
 
 ## One step
 
@@ -56,13 +56,11 @@ When the team works through Politburo itself, the lead directs a team lead posit
 
 ## Who can push release tags and change main
 
-The lead who releases pushes each release tag over SSH, authenticating the push with a deploy key held only by that lead. A repository ruleset lets only that key create, move or delete tags matching `cli-v*` or `host-v*`. No account or role has an exception.
+The lead who releases uses a deploy key to push release tags. A repository ruleset lets only that key create, move or delete tags matching `cli-v*` or `host-v*`. No account or role has an exception because it would extend to every session pushing through that account. See [the deploy key decision](decisions/502-release-key.md).
 
 A second ruleset allows changes to `main` only through a pull request whose `check` passes. It blocks force pushes and deletion, with no exception for anyone. In an emergency a maintainer edits the ruleset.
 
-**Only the lead who merges, or the maintainer, may merge.** The team enforces this by instruction. Any session using an account with merge permission can still merge a pull request once its check passes.
-
-An administrator bypass extends to every session pushing through that account. Before the maintainer removed it, GitHub accepted a Codex session's test tag and reported “Bypassed rule violations”. A Claude cloud session received a bare HTTP 403 before any ruleset message, so its refusal tells us nothing about how GitHub would have applied the ruleset. See [the release key decision](decisions/502-release-key.md).
+**Only the lead who merges, or the maintainer, may merge.** The ruleset cannot enforce this team instruction. A session using an account with merge permission can still merge a pull request once its check passes.
 
 ## When the control plane is down
 
