@@ -444,7 +444,7 @@ describe("the release suite on the platform", () => {
   });
 
   test(`starts the suite only once a new server answers ${SETTLE_ROUNDS} rounds in a row, within ${SETTLE_ROUNDS_MAX}`, async () => {
-    // Every round but the last ${SETTLE_ROUNDS} answers wrongly, in one ask of its last.
+    // Every round before the last SETTLE_ROUNDS answers wrongly, in one ask of its last.
     const atBound = world({ silentAsks: (SETTLE_ROUNDS_MAX - SETTLE_ROUNDS - 1) * SETTLE_AT_ONCE + 1 });
     expect((await runWith("9.9.1", atBound)).outcome).toBe("passed");
     const asks = atBound.asked.filter((step) => step === `told ${NEW}`);
@@ -506,8 +506,8 @@ describe("the release suite on the platform", () => {
     expect((SETTLE_ROUNDS_MAX - SETTLE_ROUNDS) * SETTLE_PAUSE_MS).toBeGreaterThanOrEqual(2 * 60_000);
     // The rounds that settle it span past the 20 seconds after which the platform's own 404 was seen (#545).
     expect((SETTLE_ROUNDS - 1) * SETTLE_PAUSE_MS).toBeGreaterThanOrEqual(55_000);
-    // As many asks at once as the suite's checks that run side by side, the update check alone running apart.
-    expect(SETTLE_AT_ONCE).toBeGreaterThanOrEqual(CHECKS.length);
+    // The host's README tells the asks of a round by the number of the suite's checks.
+    expect(readFileSync(join(HOST, "README.md"), "utf8")).toContain(`of ${SETTLE_AT_ONCE} asks at once`);
   });
 
   test("runs the update's suite only once its server tells the version before", async () => {

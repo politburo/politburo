@@ -1,6 +1,6 @@
 import http from "node:http";
 import { afterEach, describe, expect, test } from "vitest";
-import { PROBE_PATH, told } from "./settle-probe.ts";
+import { probePath, told } from "./settle-probe.ts";
 
 // The ask the platform run makes of a server, against one on this machine
 // that answers as the host does, as the platform did in run 52597464079
@@ -9,6 +9,7 @@ import { PROBE_PATH, told } from "./settle-probe.ts";
 const TOKEN = "owner-token-for-the-probe";
 const ROUTE_UNKNOWN = JSON.stringify({ error: { code: "route_unknown" } });
 const JSON_TYPE = { "content-type": "application/json" };
+const isProbe = (path: string): boolean => /^\/w\/settle-probe-[^/]+\/v1\/settle_probe$/.test(path);
 
 type Answering = (
   path: string,
@@ -67,9 +68,14 @@ describe("the platform run's ask of a server", () => {
     for (let ask = 0; ask < 3; ask += 1)
       expect(await told({ baseUrl: server.baseUrl, ownerToken: TOKEN, limitMs: 2_000 })).toBe("9.9.1");
     expect(server.connections()).toBe(6);
-    expect(new Set(server.asked)).toEqual(new Set([`GET / Owner ${TOKEN}`, `GET ${PROBE_PATH} with no credential`]));
-    // A path the Worker passes to a workspace's object.
-    expect(PROBE_PATH).toMatch(/^\/w\/[a-z0-9-]+\/v1\/[a-z_]+$/);
+    expect(server.asked.filter((asked) => asked === `GET / Owner ${TOKEN}`)).toHaveLength(3);
+    const probes = server.asked.filter((asked) => asked.startsWith("GET /w/"));
+    // Each ask a workspace of its own, which no object before it started.
+    expect(new Set(probes).size).toBe(3);
+    for (const probe of probes)
+      expect(probe).toMatch(/^GET \/w\/settle-probe-[0-9a-f-]{36}\/v1\/settle_probe with no credential$/);
+    // A workspace's id is 64 characters at the most.
+    expect(probePath().split("/")[2]?.length).toBeLessThanOrEqual(64);
   });
 
   test.each([
@@ -81,7 +87,7 @@ describe("the platform run's ask of a server", () => {
       { status: 401, headers: JSON_TYPE, body: '{"error":{"code":"caller_unidentified"}}' },
     ],
   ] as const)("tells nothing where the root tells its version and the object answers %s", async (_, answer) => {
-    const server = await serving((path, authorization) => (path === PROBE_PATH ? answer : host(path, authorization)));
+    const server = await serving((path, authorization) => (isProbe(path) ? answer : host(path, authorization)));
     expect(await told({ baseUrl: server.baseUrl, ownerToken: TOKEN, limitMs: 2_000 })).toBeUndefined();
   });
 
@@ -95,7 +101,7 @@ describe("the platform run's ask of a server", () => {
   });
 
   test("tells nothing at its limit where the object takes the call and does not answer", async () => {
-    const server = await serving((path, authorization) => (path === PROBE_PATH ? "hang" : host(path, authorization)));
+    const server = await serving((path, authorization) => (isProbe(path) ? "hang" : host(path, authorization)));
     const started = Date.now();
     expect(await told({ baseUrl: server.baseUrl, ownerToken: TOKEN, limitMs: 500 })).toBeUndefined();
     expect(Date.now() - started).toBeGreaterThanOrEqual(450);

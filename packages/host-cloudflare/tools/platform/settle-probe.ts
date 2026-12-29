@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import type { Told } from "./platform-run.ts";
@@ -8,11 +9,16 @@ import type { Told } from "./platform-run.ts";
 // platform's own 404 and with `500 fault` after its root had told the
 // version. So each ask also calls a workspace's object as a stranger: an
 // object answers a stranger's call to a workspace never opened `404
-// route_unknown`, in every release, and writes nothing for it. Each call is on a
+// route_unknown`, in every release, and writes nothing for it. Each ask calls
+// a workspace of its own, so each starts an object that was not running, as
+// each of the suite's checks does for the workspace it makes; one workspace
+// for every ask would meet an object the first had started. Each call is on a
 // new connection, as each of the suite's checks makes its own.
 
-/** A workspace no check uses, called on a route the host does not have. */
-export const PROBE_PATH = "/w/settle-probe/v1/settle_probe";
+/** A path to a workspace no check uses and no ask before, on a route the host does not have. */
+export function probePath(): string {
+  return `/w/settle-probe-${randomUUID()}/v1/settle_probe`;
+}
 /** The most of an answer's body read, more than the host's refusal holds. */
 const BODY_MAX = 4_096;
 
@@ -59,7 +65,7 @@ function routeUnknown(answer: Answer | undefined): boolean {
 export const told: Told = async ({ baseUrl, ownerToken, limitMs }) => {
   const [root, object] = await Promise.all([
     askOnce(new URL(`${baseUrl}/`), { authorization: `Owner ${ownerToken}` }, limitMs),
-    askOnce(new URL(`${baseUrl}${PROBE_PATH}`), {}, limitMs),
+    askOnce(new URL(`${baseUrl}${probePath()}`), {}, limitMs),
   ]);
   // Only the host tells its version, so the root's answer needs no more check.
   return routeUnknown(object) ? root?.version : undefined;
