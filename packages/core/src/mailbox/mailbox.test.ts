@@ -239,11 +239,17 @@ describe("receiving", () => {
   });
 
   describe("with 101 deliveries in the mailbox", () => {
-    // From the owner, whose sends no limit counts: one position may leave no
-    // more than 50 of its own untaken with another (#381).
+    // Given as events in one call, not sent one by one: 101 sends are 101
+    // calls, each loading the core afresh, which passed the hook's time limit
+    // on a busy runner (#542). Sending is tested above; these tests read.
     beforeEach(async () => {
-      for (let index = 0; index < 101; index += 1)
-        await sent(send({ commandId: command(`s${index}`), sender: { kind: "person", person: "ada" } }), `s${index}`);
+      await world.given(
+        ...Array.from({ length: 101 }, (_, index) =>
+          deliveryCreated(`s${index}`, { kind: "position", position: WORKER }),
+        ),
+      );
+      // Given events reach no projector, so the inbox is rebuilt from the log on the next call.
+      await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
     });
 
     it("returns at most 100 and hands over those alone, and the next receive returns the 101st", async () => {
@@ -254,9 +260,9 @@ describe("receiving", () => {
       expect(first.next).toBe(first.notices.at(-1)?.cursor);
 
       const rest = received(await world.receive(receiving(THE_WORKER, first.next), sendingAt(7_000, "again")));
-      expect(deliveries(rest)).toEqual(["s100-2"]);
+      expect(deliveries(rest)).toEqual(["s100"]);
       expect(await handovers()).toHaveLength(101);
-    }, 30_000);
+    });
   });
 });
 
