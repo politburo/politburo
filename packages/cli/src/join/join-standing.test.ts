@@ -721,7 +721,7 @@ describe("join --standing", () => {
     });
   });
 
-  it("sends one command id for four joins of one conversation that start together on a claim a run left, round after round (second review)", async () => {
+  it("sends one fresh command id, and takes one seat, for four joins of one conversation that start together on a claim a run left, round after round (second review)", async () => {
     const rounds = 40;
     const settings = { POLITBURO_STANDING_INVITE: await realInvite(rounds) };
     const parsed = serverFrom({

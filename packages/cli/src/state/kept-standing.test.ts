@@ -352,8 +352,8 @@ describe("a standing join's file", () => {
 
   // An exclusive copy makes the claim empty and then fills it, so another run can see it empty while its holder goes
   // on: removed then as one a run left, the claim would let two runs hold it and send two ids (second review).
-  // Held only while it is a plain file with no text: the take-over cannot remove a folder or a file it cannot read, so a
-  // claim like that, which no run makes, is removed at once, as it was before an empty claim was held (second review).
+  // Held only while it is a plain file holding no time: the take-over cannot remove a folder or a file it cannot read,
+  // so a claim like that, which no run makes, is removed at once, as it was before such a claim was held (second review).
   it("removes a claim that is a folder at its first try, so the next takes the claim, rather than waiting on it", async () => {
     const file = standingFile(home, standingFor());
     mkdirSync(join(`${file}.claim`, "in-the-way"), { recursive: true });
