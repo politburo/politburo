@@ -1226,6 +1226,42 @@ describe("init and the stop hook (#538)", () => {
     }
   });
 
+  it("names a spare copy of init's stop hook, and one for another version beside the version given, for a person to take away", async () => {
+    const both = [{ hooks: [mine, kitHooks(VERSION).Stop[0].hooks[0], kitHooks("0.26.0").Stop[0].hooks[0]] }];
+    write({ ...promptKit(VERSION), Stop: both });
+    expect((await cli(["init", "--write"])).stdout).toBe(
+      current(
+        VERSION,
+        ` Its Stop hooks are a person's own, with init's stop hook to run @politburo/cli@${VERSION} joined among them, so init leaves them as they are, its stop hook to run @politburo/cli@0.26.0 joined among them too: take that one away by hand, since each holds the turn.`,
+      ),
+    );
+
+    const twice = [
+      { hooks: [kitHooks(VERSION).Stop[0].hooks[0], mine] },
+      { hooks: [kitHooks(VERSION).Stop[0].hooks[0]] },
+    ];
+    const text = write({ ...promptKit(VERSION), Stop: twice });
+    expect((await cli(["init", "--write", "--replace"])).stdout).toBe(
+      current(
+        VERSION,
+        ` Its Stop hooks are a person's own, with init's stop hook to run @politburo/cli@${VERSION} joined among them 2 times, so init leaves them as they are: take away the other by hand, since each holds the turn.`,
+      ),
+    );
+    expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+  });
+
+  it("takes a stop line written out for a CLI without the hook for a person's own, since no init wrote one", async () => {
+    write(kitHooks("0.20.0"));
+
+    const ran = await cli(["init", "--write", "--replace", "--cli-version", "0.20.0"]);
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      " Its Stop hooks are a person's own, which init leaves as they are: @politburo/cli@0.20.0 has no stop hook to join to them.",
+    );
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks("0.20.0"));
+  });
+
   it("for a CLI without the hook, keeps a person's own Stop hooks and other events' hooks, init's joined among them", async () => {
     const other = [{ hooks: [{ type: "command", command: "true" }] }];
     write({ ...kitHooks(VERSION), Notification: other });
