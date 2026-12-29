@@ -315,10 +315,15 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     running.add(step);
     return step.finally(() => running.delete(step));
   };
-  let interrupted = false;
+  // Set at the first interrupt, whose handler ends the process: the run waits for it before it stops listening, as
+  // a Ctrl-C again with no listener would end the process at once, the handler's exit and words not yet given.
+  let interrupted: Promise<void> | undefined;
   const stopListening = settings.interrupts(async (code) => {
-    if (interrupted) return;
-    interrupted = true;
+    if (interrupted !== undefined) return;
+    interrupted = handleInterrupt(code);
+    await interrupted;
+  });
+  async function handleInterrupt(code: number): Promise<void> {
     out("");
     out("Interrupted: ending the run and taking its folder away.");
     stopping.abort();
@@ -327,7 +332,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     out("The run's servers may still be on the account, which the next run deletes.");
     if (kept) out("Its folder could not be taken away, as something still wrote to it.");
     settings.exit(code);
-  });
+  }
   const home = join(folder, "home");
   const before = join(folder, "before");
   const after = join(folder, "after");
@@ -345,6 +350,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     } finally {
       // Listening until the folder is gone, so an interrupt during its removal still takes it away.
       if (await removeFolder(folder)) out("The run's folder could not be taken away, as something still wrote to it.");
+      await interrupted;
       stopListening();
     }
   }
