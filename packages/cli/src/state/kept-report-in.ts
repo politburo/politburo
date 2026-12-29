@@ -89,8 +89,22 @@ export type KeptBeside =
 export interface ReportInKeeping {
   /** The id kept, or `made` kept in its place. */
   readonly commandId: (made: string) => Promise<ReportInCommand>;
-  /** Keeps `commandId` in place of any kept, with what is kept beside it. */
-  readonly keep: (commandId: string, kept: KeptBeside) => Promise<void>;
+  /**
+   * Keeps `commandId` in place of the id this run sent, with what is kept
+   * beside it, and answers the id now kept: `commandId`, or, where runs share
+   * the keeping, the one another run kept in place of this run's, which this
+   * run then sends too, so the two send one id (second review).
+   */
+  readonly keep: (commandId: string, kept: KeptBeside) => Promise<string>;
+  /**
+   * Keeps `kept` beside `commandId`, the id this run sent, once its answer was
+   * read, taking up no id, since this run sends nothing more. The standing
+   * keeping writes only while its file holds that id or none, writing it back
+   * where none is, as `keep` does: another run's id kept since is that run's to
+   * keep beside and to take away. The keeping by code writes whatever id it
+   * holds.
+   */
+  readonly keepAnswered: (commandId: string, kept: KeptBeside) => Promise<void>;
   /** Forgets the id, which the server refused: the next is a new command. */
   readonly forget: () => Promise<void>;
   /** The report-in's body under `commandId`, the one place its credential is revealed. */
@@ -101,7 +115,13 @@ export interface ReportInKeeping {
 export function keptByCode(home: string, given: ReportInFor): ReportInKeeping {
   return {
     commandId: async (made) => await reportInCommandId(home, { ...given, made }),
-    keep: async (commandId, kept) => await keepReportIn(home, { ...given, commandId, kept }),
+    keep: async (commandId, kept) => {
+      await keepReportIn(home, { ...given, commandId, kept });
+      return commandId;
+    },
+    keepAnswered: async (commandId, kept) => {
+      await keepReportIn(home, { ...given, commandId, kept });
+    },
     forget: async () => await forgetReportIn(home, given),
     body: (commandId) => ({ commandId, code: given.code.reveal() }),
   };

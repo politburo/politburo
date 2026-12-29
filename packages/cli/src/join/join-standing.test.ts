@@ -9,12 +9,16 @@ import {
   type SeenRequest,
 } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { serverFrom } from "../configuration/configuration.ts";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
-import { STANDING_SENTENCES } from "../standing/standing.ts";
-import { standingFolder } from "../state/kept-standing.ts";
+import { harnessFrom, STANDING_SENTENCES } from "../standing/standing.ts";
+import { keepStop } from "../state/kept-heartbeat.ts";
+import { joinedFile } from "../state/kept-join.ts";
+import { standingFile, standingFolder } from "../state/kept-standing.ts";
+import { findState } from "../state/state.ts";
 
 // `politburo join --standing` run in-process against the core over real HTTP
 // on the loopback (#491). Each test answers report-in at the boundary, so it
@@ -119,6 +123,28 @@ async function realInvite(seats: number): Promise<string> {
   return issuedStandingInviteAnswer.parse(resultOf(issued)).code;
 }
 
+/** The file this home keeps conversation-1's standing join under, for `topology`. */
+// A file's text, or absent when there is none: a run may take the claim away between a look and a read.
+function textOf(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function standingFileFor(topology: string): string {
+  const parsed = serverFrom({
+    env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" },
+    url: undefined,
+    workspace: undefined,
+  });
+  const harness = harnessFrom({ CLAUDE_CODE_SESSION_ID: "conversation-1" });
+  if (!parsed.ok || harness === undefined) throw new Error("The test's server and harness id parse");
+  return standingFile(home, { server: parsed.value, topology, harness });
+}
+
 /** The position a join printed it holds, by the name a run prints. */
 const joinedAs = (ran: Ran): string | undefined => /payments\/worker-\d/u.exec(ran.stdout)?.[0];
 
@@ -143,7 +169,11 @@ type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: st
 async function cli(
   argv: readonly string[],
   env: Readonly<Record<string, string>> = {},
-  given: { readonly outputClosed?: true } = {},
+  given: {
+    readonly outputClosed?: true;
+    readonly sleep?: () => void | Promise<void>;
+    readonly now?: () => number;
+  } = {},
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
@@ -173,8 +203,10 @@ async function cli(
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => Promise.resolve(),
-    now: () => 10_000,
+    sleep: async () => {
+      await given.sleep?.();
+    },
+    now: given.now ?? (() => 10_000),
     interrupt: new AbortController().signal,
     cli: "politburo",
     machine: thisMachine(),
@@ -321,6 +353,496 @@ describe("join --standing", () => {
       expect(joinedAs(again)).toBe(joinedAs(first));
     },
   );
+
+  it("takes away whatever id is kept under the invite's own topology when it keeps the session there, so no replay of it binds a seat older than this one (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    expect((await cli(["join", "--standing"], settings)).exit).toBe(EXIT.ok);
+    // An id sent under another topology, kept there by a run that ended before its answer.
+    const own = standingFileFor("build");
+    const kept: { join: Record<string, unknown> } = JSON.parse(readFileSync(own, "utf8"));
+    writeFileSync(own, JSON.stringify({ ...kept, join: { ...kept.join, commandId: "cli-elsewhere" } }));
+
+    const ran = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    const after: { join: Record<string, unknown> } = JSON.parse(readFileSync(own, "utf8"));
+    expect(after.join.session).toEqual({ position: expect.any(String), generation: expect.any(Number) });
+    expect(after.join).not.toHaveProperty("commandId");
+  });
+
+  it("keeps the command id until the session is kept under the invite's topology too, so a run again after a failed write still finds it there (issue #516)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    // A folder in the place of the record under the invite's own topology, so that write alone fails.
+    const blocked = standingFileFor("build");
+    mkdirSync(join(blocked, "in-the-way"), { recursive: true });
+    const failed = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+    expect(failed.exit).toBe(EXIT.fault);
+    rmSync(blocked, { recursive: true });
+
+    const again = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+    const set = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "build" });
+
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(set.exit, set.stderr).toBe(EXIT.ok);
+    expect(joinedAs(again)).toBeDefined();
+    expect(joinedAs(set)).toBe(joinedAs(again));
+    expect(bodyOf(reportIns().slice(-1)[0]).session).toEqual({ position: expect.any(String), generation: 1 });
+  });
+
+  it("sends one command id for two joins of one conversation that overlap (issue #516)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    const before = reportIns().length;
+
+    const both = await Promise.all([cli(["join", "--standing"], settings), cli(["join", "--standing"], settings)]);
+
+    const sent = new Set(
+      reportIns()
+        .slice(before)
+        .map((seen) => bodyOf(seen).commandId),
+    );
+    expect(sent.size, both.map((ran) => ran.stderr).join("\n")).toBe(1);
+    expect(both.map(joinedAs)[0]).toBeDefined();
+    expect(new Set(both.map(joinedAs)).size).toBe(1);
+  });
+
+  it("reads the session again once it holds the claim, so a run that waited on another sends what that one kept (issue #516)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    const first = await cli(["join", "--standing"], settings);
+    expect(first.exit, first.stderr).toBe(EXIT.ok);
+    // The record as the first join left it is put aside, and the claim held, so the next run starts reading neither.
+    const file = standingFileFor("build");
+    const kept = readFileSync(file, "utf8");
+    rmSync(file);
+    writeFileSync(`${file}.claim`, "10000\n");
+    let waited = false;
+
+    const again = await cli(["join", "--standing"], settings, {
+      // While it waits on the claim, the other run keeps its session and lets the claim go.
+      sleep: () => {
+        if (waited) return;
+        waited = true;
+        writeFileSync(file, kept);
+        rmSync(`${file}.claim`);
+      },
+    });
+
+    expect(waited).toBe(true);
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(bodyOf(reportIns().slice(-1)[0]).session).toEqual({ position: expect.any(String), generation: 1 });
+    expect(joinedAs(again)).toBe(joinedAs(first));
+  });
+
+  // Each pause moves the run's clock by the steps given, the last repeated. The step to the first pause comes before the
+  // run has seen the claim, so it never counts. A claim the run does not take over is let go by its holder at the 20th.
+  it.each([
+    { name: "10 seconds of steps of 1000", steps: [1_000], pauses: 11 },
+    { name: "9999 milliseconds at the 11th pause, then more", steps: [1_000, 999, 1_000], pauses: 12 },
+    { name: "steps of 1999, the longest that count", steps: [1_999], pauses: 7 },
+    { name: "steps of 2000, which count for nothing", steps: [2_000], pauses: 20 },
+    { name: "a jump of an hour, then steps of 1", steps: [1, 3_600_000, 1], pauses: 20 },
+    {
+      name: "a step back of 9 seconds, which counts for nothing, then steps of 1000",
+      steps: [1, -9_000, 1_000],
+      pauses: 12,
+    },
+  ])(
+    "takes a claim over once it has watched it in place for 10 seconds of its own ordinary steps, whatever the claim's time says: $name (issue #516, second review)",
+    async ({ steps, pauses }) => {
+      const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+      const claim = `${standingFileFor("build")}.claim`;
+      mkdirSync(standingFolder(home), { recursive: true });
+      // Written at 0, so a run that judged a claim by its time would take it over at once at its clock of 10000.
+      writeFileSync(claim, "0\n");
+      let paused = 0;
+      let now = 10_000;
+      let calledWhileHeld = 0;
+
+      const ran = await cli(["join", "--standing"], settings, {
+        sleep: () => {
+          paused += 1;
+          now += steps[Math.min(paused, steps.length) - 1] ?? 0;
+          if (paused === 20 && existsSync(claim)) {
+            calledWhileHeld = reportIns().length;
+            rmSync(claim);
+          }
+        },
+        now: () => now,
+      });
+
+      expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+      expect(paused).toBe(pauses);
+      expect(calledWhileHeld).toBe(0);
+    },
+  );
+
+  it("takes over the claim to take a claim over, when a run that ended while taking one left it (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    mkdirSync(standingFolder(home), { recursive: true });
+    writeFileSync(claim, "0\n");
+    writeFileSync(`${claim}.taking`, "0\n");
+    let paused = 0;
+    let now = 10_000;
+
+    const ran = await cli(["join", "--standing"], settings, {
+      sleep: () => {
+        paused += 1;
+        now += 1_000;
+      },
+      now: () => now,
+    });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    // 10 seconds watching the claim, from the 1st pause to the 11th, then 10 watching the claim left to take it, from
+    // the 11th to the 21st; the 22nd's try takes the claim over and the one after holds it.
+    expect(paused).toBe(22);
+    expect(existsSync(`${claim}.taking`)).toBe(false);
+  });
+
+  it("tells the session its position when its claim's wait ends after the server answered (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    // The claim is free while the command id is taken, and held once the server has the report-in, by a run whose
+    // tries all come too slow to count: the 31st ends the wait, and the claim is gone for whatever comes after.
+    let held = false;
+    let slow = 0;
+    let now = 10_000;
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/v1/report_in") && !held) {
+        held = true;
+        writeFileSync(claim, "0\n");
+      }
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], settings, {
+      sleep: () => {
+        if (!held) return;
+        slow += 1;
+        if (slow === 31) rmSync(claim);
+      },
+      now: () => {
+        if (held && slow <= 31) now += 10_000;
+        return now;
+      },
+    });
+
+    expect([ran.exit, joinedAs(ran)], ran.stderr).toEqual([EXIT.ok, "payments/worker-1"]);
+    expect([slow, ran.stderr]).toEqual([31, expect.stringContaining("standing_claim_held")]);
+  });
+
+  it("sends nothing and says to let the other run end when the claim stays held before the call (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    mkdirSync(standingFolder(home), { recursive: true });
+    writeFileSync(`${standingFileFor("build")}.claim`, "0\n");
+    let now = 10_000;
+
+    const ran = await cli(["join", "--standing"], settings, {
+      now: () => {
+        now += 10_000;
+        return now;
+      },
+    });
+
+    expect([ran.exit, reportIns().length]).toEqual([EXIT.fault, 0]);
+    expect(ran.stderr).toContain(
+      "(standing_claim_held), so nothing was sent. Let the other run of this conversation end and run",
+    );
+  });
+
+  it("names the position the session joined when the claim stays held through every keeping after the answer (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    let held = false;
+    let now = 10_000;
+    interceptions.push((seen) => {
+      if (seen.path.endsWith("/v1/report_in") && !held) {
+        held = true;
+        writeFileSync(claim, "0\n");
+      }
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], settings, {
+      now: () => {
+        if (held) now += 10_000;
+        return now;
+      },
+    });
+
+    const position = /reported in as position (\S+),/u.exec(ran.stderr)?.[1];
+    expect([ran.exit, position !== undefined], ran.stderr).toEqual([EXIT.fault, true]);
+    expect(ran.stderr).toContain("(standing_claim_held). Let the other run of this conversation end and run");
+    expect(ran.stderr).not.toContain("Make the folder writable");
+  });
+
+  it("tells the refusal when its claim's wait ends after the server refused (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const claim = `${standingFileFor("build")}.claim`;
+    let held = false;
+    let slow = 0;
+    let now = 10_000;
+    const refused = refusing("invite_exhausted");
+    interceptions.push((seen) => {
+      const answer = refused(seen);
+      if (answer !== undefined && !held) {
+        held = true;
+        writeFileSync(claim, "0\n");
+      }
+      return answer;
+    });
+
+    const ran = await cli(["join", "--standing"], settings, {
+      sleep: () => {
+        if (!held) return;
+        slow += 1;
+        if (slow === 31) rmSync(claim);
+      },
+      now: () => {
+        if (held && slow <= 31) now += 10_000;
+        return now;
+      },
+    });
+
+    expect(ran.exit).not.toBe(EXIT.ok);
+    expect(ran.stderr).toContain("could not be taken away");
+    expect(ran.stderr).toContain("invite_exhausted");
+  });
+
+  it("sends the command id another run kept first after a retired replay, which keep answers (lead's ruling on round two)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(1) };
+    const file = standingFileFor("build");
+    let first = true;
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/v1/report_in") || !first) return undefined;
+      first = false;
+      // Another run of the conversation replayed the same retired session and kept its new id first.
+      const kept: { join: Record<string, unknown> } = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...kept, join: { ...kept.join, commandId: "cli-other-run" } }));
+      return {
+        kind: "answer",
+        status: 409,
+        body: JSON.stringify({ error: { code: "session_position_retired", stop: true } }),
+      } as const;
+    });
+
+    const ran = await cli(["join", "--standing"], settings);
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(reportIns().map((seen) => bodyOf(seen).commandId)[1]).toBe("cli-other-run");
+  });
+
+  it("keeps nothing more beside its id once another run kept its own while it clears a retired state (lead's ruling on PR #519)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    const first = await cli(["join", "--standing"], settings);
+    expect(first.exit, first.stderr).toBe(EXIT.ok);
+    // The first join's position retired, which this home was told.
+    const retired = await findState({ home, workspace: "acme", position: undefined });
+    if (!retired.ok) throw new Error("The first join kept its state");
+    await keepStop({ home, session: retired.value, code: "session_position_retired" });
+    // Under the variable's topology, an id kept after a retired replay by a CLI before #258, with no position beside it,
+    // so the clean-up keeps each state told retired beside it in turn.
+    const build = standingFileFor("build");
+    const ops = standingFileFor("ops");
+    const kept: { format: number; join: Record<string, unknown> } = JSON.parse(readFileSync(build, "utf8"));
+    // Without the session, which the next run would send and be told was retired.
+    delete kept.join.session;
+    writeFileSync(
+      ops,
+      JSON.stringify({ ...kept, join: { ...kept.join, topology: "ops", commandId: "cli-old", afterRetired: true } }),
+    );
+    // A folder in the place of the record under the invite's own topology, so the run ends before the session is kept,
+    // with the record under the variable's as the clean-up left it.
+    rmSync(build);
+    mkdirSync(join(build, "in-the-way"), { recursive: true });
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/v1/report_in")) return undefined;
+      // Another run of the conversation kept its own id meanwhile, which the clean-up's first keep answers.
+      const found: { join: Record<string, unknown> } = JSON.parse(readFileSync(ops, "utf8"));
+      writeFileSync(ops, JSON.stringify({ ...found, join: { ...found.join, commandId: "cli-other-run" } }));
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+
+    expect(ran.exit).toBe(EXIT.fault);
+    expect(bodyOf(reportIns().slice(-1)[0]).commandId).toBe("cli-old");
+    expect(JSON.parse(readFileSync(ops, "utf8")).join).toMatchObject({ commandId: "cli-other-run" });
+  });
+
+  it("leaves another run's id with what that run kept beside it when its clean-up of two retired states succeeds (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(3) };
+    expect((await cli(["join", "--standing"], settings)).exit).toBe(EXIT.ok);
+    expect((await cli(["join", "--standing"], { ...settings, CLAUDE_CODE_SESSION_ID: "conversation-2" })).exit).toBe(
+      EXIT.ok,
+    );
+    // Both positions retired, which this home was told, so a replay after a retired one clears the two.
+    const sessions = join(home, "sessions", "acme");
+    const positions = readdirSync(sessions)
+      .filter((name) => /^[^.]+\.json$/u.test(name))
+      .map((name) => name.replace(/\.json$/u, ""));
+    expect(positions).toHaveLength(2);
+    for (const position of positions) {
+      const state = await findState({ home, workspace: "acme", position });
+      if (!state.ok) throw new Error("Each join kept its state");
+      await keepStop({ home, session: state.value, code: "session_position_retired" });
+    }
+    // Under the variable's topology, an id kept after a retired replay by a CLI before #258, with no position beside it.
+    const ops = standingFileFor("ops");
+    const kept: { format: number; join: Record<string, unknown> } = JSON.parse(
+      readFileSync(standingFileFor("build"), "utf8"),
+    );
+    delete kept.join.session;
+    writeFileSync(
+      ops,
+      JSON.stringify({ ...kept, join: { ...kept.join, topology: "ops", commandId: "cli-old", afterRetired: true } }),
+    );
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/v1/report_in")) return undefined;
+      // Another run of the conversation kept its own id meanwhile, with the retired position it is to clear.
+      const found: { join: Record<string, unknown> } = JSON.parse(readFileSync(ops, "utf8"));
+      writeFileSync(
+        ops,
+        JSON.stringify({
+          ...found,
+          join: { ...found.join, commandId: "cli-other-run", afterRetired: true, position: "position-b" },
+        }),
+      );
+      return undefined;
+    });
+
+    const ran = await cli(["join", "--standing"], { ...settings, POLITBURO_TOPOLOGY: "ops" });
+
+    expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(ops, "utf8")).join).toMatchObject({
+      commandId: "cli-other-run",
+      afterRetired: true,
+      position: "position-b",
+    });
+  });
+
+  it("sends one fresh command id, and takes one seat, for four joins of one conversation that start together on a claim a run left, round after round (second review)", async () => {
+    const rounds = 40;
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(rounds) };
+    const parsed = serverFrom({
+      env: { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" },
+      url: undefined,
+      workspace: undefined,
+    });
+    if (!parsed.ok) throw new Error("The test's server parses");
+    mkdirSync(standingFolder(home), { recursive: true });
+
+    for (let round = 1; round <= rounds; round += 1) {
+      const conversation = `conversation-round-${round}`;
+      const harness = harnessFrom({ CLAUDE_CODE_SESSION_ID: conversation });
+      if (harness === undefined) throw new Error("The test's harness id parses");
+      const claim = `${standingFile(home, { server: parsed.value, topology: "build", harness })}.claim`;
+      writeFileSync(claim, "0\n");
+      // One clock for the four, moved on by a pause only while the claim in place is the one a run left and no run
+      // is taking it over: four pauses between one run's two readings stay an ordinary step, so each watches the
+      // left claim for 10 seconds and would take it. While a run holds a claim of its own, a pause takes a real
+      // millisecond and the clock stands, so that claim never looks left, however long a busy machine takes over
+      // it (second review: a clock moved on by every pause let a live claim pass 10 seconds while no time passed,
+      // and failed 5 of 84 runs with six copies on four cores).
+      let now = 10_000;
+      const left = (): boolean => !existsSync(`${claim}.taking`) && textOf(claim) === "0\n";
+      const timed = {
+        sleep: async () => {
+          if (left()) now += 250;
+          else await new Promise((resolve) => setTimeout(resolve, 1));
+        },
+        now: () => now,
+      };
+      const before = reportIns().length;
+
+      const four = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          cli(["join", "--standing"], { ...settings, CLAUDE_CODE_SESSION_ID: conversation }, timed),
+        ),
+      );
+
+      // A run that takes the claim only once another kept its session finds the id taken away, and sends a new one
+      // with that session, which gives the same seat back: only ids sent with no session could each take a seat.
+      const sent = reportIns().slice(before).map(bodyOf);
+      const fresh = new Set(sent.filter((body) => body.session === undefined).map((body) => body.commandId));
+      expect(fresh.size, `round ${round}: ${four.map((ran) => ran.stderr).join("\n")}`).toBe(1);
+      expect(new Set(four.map(joinedAs)).size, `round ${round}`).toBe(1);
+    }
+    // Forty rounds of four joins take seconds; a race the claim lets through showed in one round of twenty or so.
+  }, 60_000);
+
+  it("prints, without a harness id, a line after a failed joined.json write that gives the first seat back and takes no second (issue #516)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2), CLAUDE_CODE_SESSION_ID: "" };
+    mkdirSync(join(joinedFile(home), "in-the-way"), { recursive: true });
+
+    const failed = await cli(["join", "--standing"], settings);
+    const command = /run `(politburo [^`]+)`/u.exec(failed.stderr)?.[1];
+    if (command === undefined) throw new Error(`No command in: ${failed.stderr}`);
+    const seated = readdirSync(join(home, "sessions", "acme")).filter((file) => /^[^.]+\.json$/u.test(file));
+    const again = await cli(command.split(" ").slice(1), settings);
+
+    expect(failed.exit).toBe(EXIT.fault);
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(seated).toHaveLength(1);
+    expect(joinedAs(again)).toBeDefined();
+    expect(again.stdout).toContain(seated[0]?.slice(0, -".json".length));
+    expect(readdirSync(join(home, "sessions", "acme")).filter((file) => /^[^.]+\.json$/u.test(file))).toEqual(seated);
+  });
+
+  it("keeps the take option in that line, so a run that took the seat from a session at work prints it whatever listener runs (issue #516)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2), CLAUDE_CODE_SESSION_ID: "" };
+    mkdirSync(join(joinedFile(home), "in-the-way"), { recursive: true });
+
+    const failed = await cli(["join", "--standing", "--take-from-session-at-work"], settings);
+    const command = /run `(politburo [^`]+)`/u.exec(failed.stderr)?.[1];
+    if (command === undefined) throw new Error(`No command in: ${failed.stderr}`);
+    const [name] = readdirSync(join(home, "sessions", "acme")).filter((file) => /^[^.]+\.json$/u.test(file));
+    if (name === undefined) throw new Error("The join kept a state");
+    const kept: unknown = JSON.parse(readFileSync(join(home, "sessions", "acme", name), "utf8"));
+    if (typeof kept !== "object" || kept === null || !("generation" in kept) || !("server" in kept)) {
+      throw new Error("A state names its server and generation");
+    }
+    const position = name.slice(0, -".json".length);
+    // The listener of the session the run took the seat from, which has not yet heard that it was taken.
+    writeFileSync(
+      join(home, "sessions", "acme", `${position}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+    const again = await cli(command.split(" ").slice(1), settings);
+
+    expect(failed.exit).toBe(EXIT.fault);
+    expect(command).toBe(`politburo join --again --position ${position} --take-from-session-at-work`);
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(again.stdout).toContain(position);
+  });
+
+  it("keeps the take option in the line a harness id's join prints after a failed joined.json write (second review)", async () => {
+    const settings = { POLITBURO_STANDING_INVITE: await realInvite(2) };
+    mkdirSync(join(joinedFile(home), "in-the-way"), { recursive: true });
+
+    const failed = await cli(["join", "--standing", "--take-from-session-at-work"], settings);
+    const command = /run `(politburo [^`]+)`/u.exec(failed.stderr)?.[1];
+    if (command === undefined) throw new Error(`No command in: ${failed.stderr}`);
+    const [name] = readdirSync(join(home, "sessions", "acme")).filter((file) => /^[^.]+\.json$/u.test(file));
+    if (name === undefined) throw new Error("The join kept a state");
+    const kept: unknown = JSON.parse(readFileSync(join(home, "sessions", "acme", name), "utf8"));
+    if (typeof kept !== "object" || kept === null || !("generation" in kept) || !("server" in kept)) {
+      throw new Error("A state names its server and generation");
+    }
+    const position = name.slice(0, -".json".length);
+    // The listener of the session the run took the seat from, which has not yet heard that it was taken.
+    writeFileSync(
+      join(home, "sessions", "acme", `${position}.listener.json`),
+      `${JSON.stringify({ format: 1, server: kept.server, workspace: "acme", position, generation: kept.generation, id: "run", until: 10_000 + 60_000, machine: thisMachine().name, process: process.pid, state: "listening" })}\n`,
+    );
+    rmSync(joinedFile(home), { recursive: true });
+    const again = await cli(command.split(" ").slice(1), settings);
+
+    expect(failed.exit).toBe(EXIT.fault);
+    expect(command).toBe("politburo join --standing --take-from-session-at-work");
+    expect(again.exit, again.stderr).toBe(EXIT.ok);
+    expect(again.stdout).toContain(position);
+  });
 
   it("tells a conversation whose listener runs that it is joined, and to carry on, when it joins again", async () => {
     const invite = await realInvite(1);
