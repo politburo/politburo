@@ -81,7 +81,7 @@ jobs:
           digest=$(sha256sum < "politburo-host-cloudflare-${TAG#host-v}.tgz" | cut -d ' ' -f 1)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "The packed tarball's sha256: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
-      # v7.0.2. Kept 30 days, as long as a deployment may wait for the environment's approval, so a publish approved late still finds it.
+      # v7.0.2. Kept 30 days, so a publish job run again within the 30 days in which GitHub lets a run be run again still finds it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: package
@@ -159,7 +159,7 @@ jobs:
   publish:
     needs: [build, platform-suite]
     runs-on: ubuntu-latest
-    # The CLI's environment, so one set of reviewers approves every publish.
+    # The CLI's environment, which asks no one's approval: it only limits which tags may use it.
     environment: npm
     permissions:
       contents: read
