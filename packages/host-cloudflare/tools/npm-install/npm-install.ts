@@ -111,7 +111,7 @@ export async function npmVersions({
  * `<name>@*` as no range, so it names only the version `latest` tags, and with
  * a wider range it decides from the first version alone whether to print the
  * others' deprecation (second review of PR #537). `registry` is a test's own,
- * in place of npm's.
+ * in place of npm's, reached with no proxy.
  */
 export async function npmDeprecated({
   name,
@@ -129,7 +129,13 @@ export async function npmDeprecated({
     [join(NPM_BIN, "npm-cli.js"), "view", `${name}@${version}`, "deprecated", "--json"],
     {
       cwd: home,
-      env: { ...npmEnvironment(home), ...(registry === undefined ? {} : { npm_config_registry: registry }) },
+      env: {
+        ...npmEnvironment(home),
+        // A test's registry is reached directly, since a proxy kept for npm's own may not pass on to the loopback.
+        ...(registry === undefined
+          ? {}
+          : { npm_config_registry: registry, npm_config_noproxy: new URL(registry).hostname }),
+      },
     },
   );
   return deprecationPrinted(stdout) !== undefined;
