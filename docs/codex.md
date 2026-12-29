@@ -19,8 +19,6 @@ If a proxy supplies secrets, allow this secret only for the control plane's host
 
 ### What the owners saw in Codex Cloud
 
-On 28 Dec 2026 a session joined with a network secret. The program saw only a placeholder. A change to the environment settings reached a new chat while a chat on an already running machine kept the old settings. If settings are missing, check them in a new chat. **Whether an old chat picks up changed settings after its machine restarts has yet to be tried.**
-
 In [the owners' restart check](https://github.com/politburo/politburo/issues/483#issuecomment-8158335427), `CODEX_THREAD_ID` stayed the same across a restart and differed between two chats in the same environment. The home survived that restart. Another chat lost its home and uncommitted work. Push before every pause, even if the machine survived the last one.
 
 ## Start a turn
@@ -58,13 +56,13 @@ Silence alone does not end the old session. When a new generation takes its plac
 
 ## Recorded runs
 
-**Returning to the same machine.** After [seven idle hours](https://github.com/politburo/politburo/issues/492#issuecomment-8170349398), a person sent another prompt in the same chat. The machine had stayed up, the branch and sign-in were still there, and generation 1 picked up the waiting message without joining again.
+**Returning to the same machine.** After [seven idle hours](https://github.com/politburo/politburo/issues/492#issuecomment-8170349398), a person sent another prompt in the same chat. The machine had not restarted, the branch and sign-in were still there, and generation 1 picked up the waiting message without joining again.
 
-**Returning without the sign-in.** In [the next run](https://github.com/politburo/politburo/issues/492#issuecomment-8171238736), the same chat used CLI 0.25.0 with a proxy-held secret. The tester moved the CLI home aside to simulate losing it. Here is what happened on 29 December 2026.
+**Returning without the sign-in.** In [the next run](https://github.com/politburo/politburo/issues/492#issuecomment-8171238736), the same chat used CLI 0.25.0 with a proxy-held secret. The session simulated losing its sign-in on 29 December 2026. It reported the times of the move and the joins. The server recorded the generation and mail.
 
 | UTC | Result |
 | --- | --- |
-| 01:45:43 | The tester moved the home aside. The immediate join was refused because the old session was still present. The server gave 02:01 as the earliest retry time. |
+| 01:45:43 | The session moved its CLI home aside and immediately tried to join. The server refused the join because the old session was still present. The server gave 02:01 as the earliest retry time. |
 | 01:48:41 | A message arrived for the position. |
 | 02:02:46 | The chat reclaimed the same position as generation 2. |
 | By 02:03:45 | It had read and acknowledged the message and resumed listening. |
