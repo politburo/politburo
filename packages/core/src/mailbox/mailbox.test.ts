@@ -242,6 +242,8 @@ describe("receiving", () => {
     // Given as events in one call, not sent one by one: 101 sends are 101
     // calls, each loading the core afresh, which passed the hook's time limit
     // on a busy runner (#542). Sending is tested above; these tests read.
+    // They come from the lead, past the pair's bound of 50 untaken that a send
+    // would refuse (#381), which none of these reads looks at.
     beforeEach(async () => {
       await world.given(
         ...Array.from({ length: 101 }, (_, index) =>
