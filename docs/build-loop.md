@@ -56,9 +56,11 @@ When the team works through Politburo itself, the lead directs a team lead posit
 
 ## Who can push release tags and change main
 
-Only the lead who releases holds the deploy key used to push `host-v*` and `cli-v*` tags. That key is the tag ruleset's only bypass. No personal account can push a release tag, including an administrator's.
+The lead who releases pushes each release tag over SSH, authenticating the push with a deploy key held only by that lead. A repository ruleset lets only that key create, move or delete tags matching `cli-v*` or `host-v*`. No account or role has an exception.
 
-The ruleset for `main` requires a pull request whose `check` passes. Nobody can bypass it. In an emergency the maintainer must edit the ruleset. **Only the lead who merges may merge.** The team enforces this last rule by instruction. Any session using an account with merge permission can still merge a pull request once its check passes.
+A second ruleset allows changes to `main` only through a pull request whose `check` passes. It blocks force pushes and deletion, with no exception for anyone. In an emergency a maintainer edits the ruleset.
+
+**Only the lead who merges, or the maintainer, may merge.** The team enforces this by instruction. Any session using an account with merge permission can still merge a pull request once its check passes.
 
 An administrator bypass extends to every session pushing through that account. Before the maintainer removed it, GitHub accepted a Codex session's test tag and reported “Bypassed rule violations”. A Claude cloud session received a bare HTTP 403 before any ruleset message, so its refusal tells us nothing about how GitHub would have applied the ruleset. See [the release key decision](decisions/502-release-key.md).
 
