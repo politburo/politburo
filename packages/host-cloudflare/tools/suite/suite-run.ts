@@ -63,9 +63,10 @@ const LISTEN_WAIT_MS = 30_000;
  * How long after a send's answer a waiting listener may be answered, when
  * the run gives no {@link SuiteSettings.wakeBoundMs}. A send wakes the hold
  * at once; a listener that missed it is still answered, by the hold's last
- * look at its end, so only a bound well under the shortest hold the suite
- * meets, five seconds in the tests, tells a wake from no wake, and
- * {@link holdsPastTheWake} checks that the hold lasts past the bound.
+ * look at its end, so a bound tells a wake from no wake only where the hold
+ * lasts past it: {@link holdsPastTheWake} checks that it lasts the time
+ * {@link holdNeedMs} gives for the bound, so the bound may be any length and
+ * a longer one asks a longer hold.
  */
 export const WAKE_BOUND_MS = 1_000;
 /** How many messages the update check leaves unread across the update. */
@@ -1123,7 +1124,8 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
     // Side by side, so the burst's length is about one answer's, not the sum of them: one after another, thirty
     // answers of two seconds each, from a server slow with nothing wrong, would run into the next minute (#549).
     await t.step(`The lead sends ${bound} messages, each stored`, async () => {
-      await Promise.all(
+      // Every send ends before the step does, so none lands after its row is written.
+      const settled = await Promise.allSettled(
         Array.from({ length: bound }, (_, index) =>
           sent(t, lead, {
             to: worker.position,
@@ -1133,6 +1135,8 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
           }),
         ),
       );
+      const refused = settled.find((outcome) => outcome.status === "rejected");
+      if (refused !== undefined) throw refused.reason;
     });
     const nextAt = await t.step("The next is refused at the minute's limit, which the refusal names", async () => {
       const answer = await send(t, lead, { to: worker.position, kind: "direct", body: "One too many.", key: "over" });

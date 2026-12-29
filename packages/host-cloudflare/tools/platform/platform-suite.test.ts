@@ -46,9 +46,10 @@ function started(holdLimitMs: number): Promise<Worker> {
 }
 
 beforeAll(async () => {
-  // The first holds past the platform's pause and a send, short of the wake
-  // bound past them; the second past both and three pauses, as a deployment's does.
-  [short, long] = await Promise.all([started(10_000), started(20_000)]);
+  // The first holds past the platform's pause and a send, with five seconds to
+  // spare, and short of the twelve and more the wake bound and its margin ask
+  // past them; the second past both and three pauses, as a deployment's does.
+  [short, long] = await Promise.all([started(11_000), started(20_000)]);
   shortBase = (await short.url).origin;
   longBase = (await long.url).origin;
 }, 60_000);

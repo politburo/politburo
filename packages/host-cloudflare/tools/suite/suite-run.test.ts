@@ -299,6 +299,27 @@ describe("the release suite", () => {
     expect(failedAt(out)).toContain("expected 429 send_limit_reached, got 200");
   }, 10_000);
 
+  it("fails the limit's burst at its own step when one of its sends is refused, once every send has ended", async () => {
+    let sends = 0;
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      minuteAt: 30_000,
+      broken: async (operation, _request, answer) => {
+        if (operation !== "send") return answer;
+        sends += 1;
+        return sends === 3
+          ? new Response(JSON.stringify({ error: "fault" }), {
+              status: 500,
+              headers: { "content-type": "application/json" },
+            })
+          : answer;
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(sends).toBe(30);
+    expect(failedAt(out)).toContain("The lead sends 30 messages, each stored");
+  }, 10_000);
+
   it("fails the limit check when the refusal names another limit", async () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
