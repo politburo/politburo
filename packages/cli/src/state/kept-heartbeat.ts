@@ -412,9 +412,14 @@ const handOverSchema: z.ZodType<Kept> = z.strictObject(kept);
  * which the standing instructions forbid once `hand-over` has run. It is not
  * a stop: the server has said nothing yet, so the commands and the other
  * hooks go on as they would, and only the stop hook reads it. It names the
- * session, so a later session of the position is not held by it, and a
- * hand-over refused takes it away again. A mark that cannot be kept is said
- * in one line, and the hand-over is still sent.
+ * generation, not the harness's session: a session that reports in again
+ * comes with a new generation and is held as before, but a cleared session
+ * the session-start hook binds to the same generation, after a hand-over that
+ * never reached the server, is not held at a turn's end. That cost is in the
+ * safe direction, as the hook only goes quiet and the session-start hook
+ * still says to arm the listener. A hand-over refused takes the mark away
+ * again. A mark that cannot be kept is said in one line, and the hand-over is
+ * still sent.
  */
 export async function keepHandOverSent(
   io: Pick<PrintingIo, "stderr">,
