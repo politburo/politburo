@@ -27,14 +27,30 @@ import {
 
 /**
  * How long the run waits for a hold to be taken, or for a hold that should be
- * gone to act, before its next request. A receive with no mail first asks to
- * wait twice this long, which shows the deployment holds at all and measures
- * the round trip; a round trip longer than half the pause fails the run, as
- * its pauses could not then be trusted to cover a request reaching its hold.
+ * gone to act, before its next request, against a deployed server. A receive
+ * with no mail first asks to wait twice this long, which shows the deployment
+ * holds at all and measures the round trip; a round trip longer than half the
+ * pause fails the run, as its pauses could not then be trusted to cover a
+ * request reaching its hold. Half a second is a true bound on a deployment
+ * (issue #170), so it stays.
  */
-const PAUSE_MS = 1_000;
+export const DEPLOYED_PAUSE_MS = 1_000;
+/**
+ * The pause against a local server on CI, which shares its runner with the
+ * suite's other checks, started beside the smoke run: there an empty
+ * receive's round trip was under 150 ms in nine runs of ten, but reached
+ * 2133 ms, a stall of the runner and not of the code (issue #540). Six
+ * seconds allows three, half again the worst seen, and adds about 30 seconds
+ * to a run, as six pauses' worth of waiting rests on it.
+ */
+export const LOCAL_PAUSE_MS = 6_000;
 /** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
 const LISTEN_WAIT_MS = 30_000;
+
+/** Whether a round trip leaves the run's pauses to be trusted: it is at most half the pause. */
+export function roundTripFits(roundTrip: number, pauseMs: number): boolean {
+  return 2 * roundTrip <= pauseMs;
+}
 
 /** The header through which the Worker tells the owner its configuration has no directory, as `directory-told.ts` names it. */
 export const DIRECTORY_HEADER_READ = "politburo-directory";
@@ -58,7 +74,11 @@ export type SmokeSettings = {
    * pasting into a pull request, and the repository is public.
    */
   readonly tellOwner: (line: string) => void;
-  /** The pause between requests that must not overlap, in milliseconds; {@link PAUSE_MS} when absent. Tests shorten it. */
+  /**
+   * The pause between requests that must not overlap, in milliseconds;
+   * {@link DEPLOYED_PAUSE_MS} when absent. A run against a local server on CI
+   * gives {@link LOCAL_PAUSE_MS}, and tests shorten it.
+   */
   readonly pauseMs?: number;
   /**
    * The clock the run measures with, in milliseconds; `performance.now` when
@@ -84,7 +104,7 @@ class RunStopped extends Error {}
  */
 export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
   const { workspace, ownerToken, print, tellOwner } = settings;
-  const pauseMs = settings.pauseMs ?? PAUSE_MS;
+  const pauseMs = settings.pauseMs ?? DEPLOYED_PAUSE_MS;
   const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, pauseMs));
   const now = settings.now ?? ((): number => performance.now());
   const base = new URL(settings.baseUrl);
@@ -265,7 +285,7 @@ export async function runSmoke(settings: SmokeSettings): Promise<SmokeOutcome> {
       const roundTrip = took - wait;
       answers.push(`held ${Math.round(took)} ms`);
       check(
-        2 * roundTrip <= pauseMs,
+        roundTripFits(roundTrip, pauseMs),
         `the round trip, ${Math.round(roundTrip)} ms, is more than half the run's pause of ${pauseMs} ms`,
       );
     });

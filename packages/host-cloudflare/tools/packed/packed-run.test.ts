@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, buildHostPackage, COMMAND_NAME } from "../build/build.ts";
+import { LOCAL_PAUSE_MS } from "../smoke/smoke-run.ts";
 import {
   filesUnder,
   type Install,
@@ -96,9 +97,12 @@ describe("the packed package", () => {
     expect(record).toContain("Its command's dry run printed what docs/your-own.md shows.");
     expect(record).toContain("Its Worker is served on the local runtime by the Wrangler it installed.");
     expect(record).toContain("All 1 checks passed.");
+    // The smoke run is given the local server's pause: its first receive asks to be held twice as long.
+    const held = /\| 200, held (\d+) ms \|$/m.exec(record);
+    expect(Number(held?.[1])).toBeGreaterThanOrEqual(2 * LOCAL_PAUSE_MS);
     expect(outcome).toBe("passed");
     expect(lines.at(-1)).toBe("The packed package passed.");
-  }, 180_000);
+  }, 240_000);
 
   test("a tarball with a file left out fails before anything is served", async () => {
     const lines: string[] = [];

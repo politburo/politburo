@@ -5,7 +5,15 @@ import { describe, expect, it } from "vitest";
 import { DIRECTORY_HEADER, DIRECTORY_MISSING } from "../../src/directory-told/directory-told.ts";
 import { ObjectWake } from "../../src/object-wake/object-wake.ts";
 import { worker } from "../../src/worker/worker.ts";
-import { DIRECTORY_HEADER_READ, DIRECTORY_MISSING_NOTE, runSmoke, type SmokeFetch } from "./smoke-run.ts";
+import {
+  DEPLOYED_PAUSE_MS,
+  DIRECTORY_HEADER_READ,
+  DIRECTORY_MISSING_NOTE,
+  LOCAL_PAUSE_MS,
+  roundTripFits,
+  runSmoke,
+  type SmokeFetch,
+} from "./smoke-run.ts";
 import { credentialsIn, type SetClock, setClock, slices } from "./smoke-test-support.ts";
 
 // The smoke run's steps in the Workers runtime, against a real Durable Object:
@@ -346,6 +354,15 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     );
   }, 30_000);
 
+  it("keeps a deployed server's bound: with no pause given, a round trip one past half a second fails step 6", async () => {
+    const { outcome, out } = await smoke("smoke-deployed-bound", { clock: setClock(501) });
+
+    expect(outcome).toBe("failed");
+    expect(out).toContain(
+      `Failed at step 6, "A receive with no mail is held for the wait it asked, then answered empty": the round trip, 501 ms, is more than half the run's pause of 1000 ms.`,
+    );
+  }, 30_000);
+
   it("fails at step 6 when the receive is answered before its wait", async () => {
     const { outcome, out } = await smoke("smoke-unheld", {
       pauseMs: QUICK_PAUSE_MS,
@@ -448,4 +465,18 @@ describe("the smoke run's steps, through the Worker in the Workers runtime", () 
     },
     30_000,
   );
+});
+
+describe("the round trip step 6 allows", () => {
+  it("is half a second for a deployed server, and no more", () => {
+    expect(DEPLOYED_PAUSE_MS).toBe(1_000);
+    expect(roundTripFits(500, DEPLOYED_PAUSE_MS)).toBe(true);
+    expect(roundTripFits(501, DEPLOYED_PAUSE_MS)).toBe(false);
+  });
+
+  it("is three seconds for a local server on CI, and no more", () => {
+    expect(LOCAL_PAUSE_MS).toBe(6_000);
+    expect(roundTripFits(3_000, LOCAL_PAUSE_MS)).toBe(true);
+    expect(roundTripFits(3_001, LOCAL_PAUSE_MS)).toBe(false);
+  });
 });

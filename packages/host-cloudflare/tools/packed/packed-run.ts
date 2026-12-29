@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
 import { freePort, type LocalServer, serveInstalled } from "../local-server/local-server.ts";
-import { runSmoke } from "../smoke/smoke-run.ts";
+import { LOCAL_PAUSE_MS, runSmoke } from "../smoke/smoke-run.ts";
 import { CHECKS, type Clis, runSuite } from "../suite/suite-run.ts";
 import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
 
@@ -212,6 +212,8 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
         ownerToken,
         print: (said) => smokeLines.push(said),
         tellOwner,
+        // The runner is shared with the suite's checks, started beside it, so a round trip here measures the runner.
+        pauseMs: LOCAL_PAUSE_MS,
       }),
       runSuite({
         fetch,
