@@ -24,8 +24,8 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | Grant | A rule saying whom a role may message or direct, or whose threads it may read. | role |
 | Group | Positions or people addressed together. The server determines membership. | mailbox |
 | Agent | The program doing the work. | position |
-| Position | A lasting address in a team, with a role and a mailbox. Different sessions can fill it over time. | agent, place |
-| Session | One agent's time holding a position, which can span several chat turns. A replacement gets a new generation at that position. | position, chat turn |
+| Position | A lasting address in a team, with a role and a mailbox. Use position when naming the place a session fills. | agent, place |
+| Session | One run of an agent bound to a position. It can span several chat turns, and a replacement gets a new generation. | position, chat turn |
 | Template | In the design, a registered way to start a session on a particular account, repository and environment. | invite |
 | Work | The task and its progress, recorded in an issue tracker or another system of record. | mail |
 
