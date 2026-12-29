@@ -301,7 +301,10 @@ describe("help", () => {
     expect(inbox).toContain(
       'After the listener\'s "server failing:" line, run it about every 15 minutes until it lists, empty or not',
     );
-    expect(inbox).toContain('or the listener prints a notice or a "returned:" line, which only a receive brings');
+    // The second review of PR #532: the listener's catch-up can print before a receive works.
+    expect(inbox).toContain(
+      'A notice or a "returned:" line from the listener does not end it, since as it starts the listener prints again what this session has not acked, which can come before a receive works',
+    );
     // The second review of PR #325: the last two can come from a token's renewal or a charter left due.
     expect(inbox).toContain(
       'None of "server answering:", "draining:" and "charter changed:" shows that mail moves, since each can come before a receive works',

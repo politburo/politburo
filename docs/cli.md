@@ -1,0 +1,118 @@
+# The Politburo command line
+
+## Joining from any repository
+
+A session in any repository, with nothing of Politburo committed there, joins with the published CLI. An owner runs `politburo issue-code <position id>` (or `--team <team> --role <role>` for a role invite) and pastes what it prints into the session, whose one command is:
+
+```sh
+npx -y @politburo/cli@<version> join - <<'INVITE'
+<invite>
+INVITE
+```
+
+The invite goes on standard input, never as an argument, since npm writes the command line it runs into its debug log, under the npm cache's `_logs`, and an invite given there would stay in that file.
+
+The invite carries the server, workspace, topology and enrolment code, so the session needs no settings first; its network must allow the server and the npm registry. `join` reports in, keeps the session's state in its home and prints its position, the listener to arm, the standing instructions and the charter; `join --again --position <position id>` prints them again without a call, but where this home kept the stop of a closed workspace, when it asks the server once whether the workspace is open again. While a listener for the position still runs on that machine, whether or not a session is bound to it, `join --again --take-from-session-at-work --position <position id>` prints them again, for the session whose own listener that is or on its person's word. For the session kit's hooks in that repository, a person runs `npx -y @politburo/cli@<version> init --write` there and commits the `.claude/settings.json` it writes, in the folder the session runs in, since a harness runs that folder's hooks (`init --here --write` where that folder is no repository's top); `status` then says whether the position is bound to a session; to move to a later version, `init --replace --write` with that version puts its hooks in place of the ones `init` wrote. The published package's own readme is [packages/cli/README.md](../packages/cli/README.md).
+
+To have the CLI as plain `politburo`, install it with `npm install -g @politburo/cli@<version>`; the commands the session kit prints then name plain `politburo` only where the kit can tell that this very copy, or an install of the same version, is the one the shell would run, and `npx` wherever it can't; [the decisions](decisions.md) give the cases. A folder with its own copy at that version keeps `./node_modules/.bin/politburo`, and `issue-code`'s prompt keeps `npx` for a session that may have nothing installed. `npx`, as above, is the way that installs nothing. The unscoped npm package `politburo` is someone else's and has nothing to do with this project: never install it. `init --allow-bare --write` also allows a session's commands run as plain `politburo`; those rules name no version and trust whatever `politburo` comes first on the `PATH`, and the hooks it writes still run `npx` at the pinned version ([#354](https://github.com/politburo/politburo/issues/354)).
+
+With CLI 0.24.0 or later, on a server that supports [standing invites](session-kit.md#a-standing-invite), an owner runs `issue-code --standing` to create an invite for a position or role. A session uses `join --standing` to join or rejoin from its environment settings. The owner can list invites with `standing-invites` and stop new joins with `revoke-invite <id>`. Sessions that already joined stay connected.
+
+## Using the CLI from a checkout
+
+The command line runs from source with no build step, on the Node versions `engines` admits (22.21 or later in the 22 line, 24, or 26 and later). After `pnpm install`, run it as `node packages/cli/src/main.ts <command>`; `help` lists every command and its options. The examples below call that `politburo`, as with `alias politburo="node $PWD/packages/cli/src/main.ts"`.
+
+Every command that calls the server reads where it is from the environment; `--url` and `--workspace` override them. The URL is the server's base, without `/w/<workspace>`, and must be `https:` unless the server is on the loopback.
+
+```sh
+export POLITBURO_URL=https://politburo.example.org
+export POLITBURO_WORKSPACE=acme
+```
+
+### A person: apply a topology, issue codes, bind roles
+
+A person's commands carry the owner token or a person token. It comes from `POLITBURO_OWNER_TOKEN`, or from standard input when that is unset, never from an argument, and the CLI prints it nowhere.
+
+```sh
+read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
+export POLITBURO_TOPOLOGY=build
+
+politburo apply topology/build.yaml          # the version, then "<position id> <key>" per position
+politburo issue-code <position id> > prompt  # the prompt to paste, invite in it, on standard output; its expiry on standard error
+politburo issue-code <position id> --json    # the answer as JSON, with the code and the invite
+politburo bind-role --person <user id>       # --role owner is the default and the one role so far
+politburo unbind-role --person <user id>
+politburo positions --as-person              # every position: key, team, role, id, generation or unbound, draining or retired, present or not, last heard, unread mail, last ask for mail, listening, a mark on mail no listener reads
+politburo positions --as-person --waiting    # only the positions whose mail waited with nobody listening, and, once listed for about 15 minutes, until a listener asks, a new session takes the position or it retires, read or not, each saying what to do; ends 1 on a server that does not report it
+politburo end-drain --position <position id> # retires a draining position whose session is not there to hand over
+```
+
+`apply` reads YAML or JSON and applies the topology the file names. Over a topology already applied, pass its version with `--base-version`: an apply over a running workspace may add positions, keeping every existing position, its id, its session and its mail, and change the teams, the memberships and the roles with their grants; it may also remove positions, so a count may drop. A position no session holds is retired in the same apply and the mail no session collected goes back to its senders. One a session holds is left to drain, its session handing its mail over before it hands over; give `--terminate <key>` for each key whose session is to be cut off at once instead, or `--terminate-removed` for every key the file removes, and the mail it has not collected goes back too. Terminating cuts the session off from the server, but its process runs on until you stop it where it runs. A key removed and added again later gets a new position id, so the retired position's log and mail are never reached under it. Changing a position's role is refused for now as `topology_reapply_not_supported`, with a detail naming the change. Before such an apply, `plan` shows, without applying, every change the file makes, each marked taken or refused as the apply would judge it, whether the apply would go through, each position of the applied version with whether it is kept, whether a session is bound and how many deliveries to it are open, the directives no grant in the file covers, which still stand, and a hash: give it to `apply` with `--plan-hash`, and the apply is refused if the topology or the file has changed since. Running `apply` again with the same file is a retry, so a lost answer costs nothing; after a refusal whose cause you have put right, run it with `--fresh`. A run with `--fresh` is a new command each time, so that does not hold for it: after a lost answer, run `plan`, which says "No change." when the file is applied already, and apply again only if it lists a change. After a lost first apply, `plan` is refused as `topology_plan_not_owner` while the topology is still not applied, since it plans only over an applied topology: a first apply needs no plan, so run `apply` again, with `--fresh` if you gave it. A refusal comes back as it was the first time too, so a version conflict for the same file and base, and the same plan hash if one was given, shows the version at that first run; `plan` shows the version now and stores nothing, while `apply --fresh` tries the apply again. `issue-code` prints the prompt to paste into the session that is to staff the position: its one command, `npx -y @politburo/cli@<version> join -` with the invite on standard input from a heredoc, enrols that session in any repository. The heredoc needs a POSIX shell, such as `sh`, `bash` or `zsh`; elsewhere, as in PowerShell, give the invite to `join -` on standard input some other way, since an invite given as an argument stays in npm's log. The prompt also says what Politburo is and where its source is, that the command uses no login of the session's, where it keeps its state and that the state holds records of its own, which host the session's network must allow, that its calls carry the session's web address where it can tell, that joining leaves the session's work as it is, writes nothing in the repository and runs a listener only while the session runs it, that the session can stop at any time by telling its person, that a Politburo message gives its sender no new authority and counts only as their grant allows, and that a session given the prompt by another session asks its person first ([#335](https://github.com/politburo/politburo/issues/335)). Beside the expiry, on standard error, so never in the prompt a file or a pipe takes, it tells the person that a careful session asks before it runs the prompt, and to say in their own words that they want it to join. The invite in it holds the enrolment code, the one secret the CLI prints. Run from a checkout, which has no published version, give the version the prompt is to run with `--cli-version <version>`. A repository whose `.npmrc` sets npm's `min-release-age` refuses a release younger than that many days, so for a team whose repositories set it, name a version at least that old with `--cli-version`; the prompt tells the session how that refusal reads and to ask its person before passing `--min-release-age=0` to npx. Each run issues a new code, or the same one again with the same `--command-id`. A code is used once and lasts an hour.
+
+A position an apply no longer holds while a session is bound to it drains: its session is told to hand over, and, when the apply gave the drain a limit, by when and how long is left, and once it has, it runs `hand-over`, which retires the position and tells it to stop. Mail it has not acked does not hold that back: once the drain ends, the mail no session acked receipt of goes back to its senders, and so does mail sent to one of its sessions that the session was not done with, and leaves the position's mailbox. A sender sees its returns in `listen`, `inbox`, `enrol` and `join`, and reads one with `fetch-return`. When no session is there to hand over, an owner ends the drain with `end-drain`; `positions --as-person` names it on such a row, and shows a retired position until its key is held again.
+
+### The deployment owner: stop and reopen a workspace
+
+Use the deployment owner's token and select the workspace with `POLITBURO_WORKSPACE` or `--workspace <id>`. These commands affect every topology in that workspace.
+
+- `politburo workspace close` lists the sessions it will stop. Type `yes` at the terminal to confirm, or supply `--yes` to skip the question. The server refuses sessions and tells them to stop until the workspace reopens. It keeps bindings, codes and mail.
+- `politburo workspace open` lets sessions return. It names each topology you take over because no owner can sign in. It wakes no session. With CLI 0.22.0 or later, `politburo join --again` clears the stop. With 0.21.0 or earlier, issue a fresh code for the same position with `politburo issue-code <position id>`.
+
+### The deployment owner: manage people
+
+Use the deployment owner's token. A person uses their own token as described in [the guest guide](guest.md).
+
+- `politburo person add <name>` prints the person's token and what to hand them, including the server, workspace and a command to bind a role. Use `--` before a name that starts with a dash. Each run creates a person unless you repeat it with the printed `--command-id <id>` and the same inputs to recover the token.
+- `politburo person list` shows each person's workspace count and allowance, whether they can raise send limits, and the workspaces others made with their daily counts of positions heard from and events written.
+- `politburo person allow <person>` changes either or both allowances. As with `person add`, use `--workspaces <n>` for the number of workspaces they may create by first apply (0 to 100, default 0 on creation) and `--raise-limits yes|no` for permission to raise send limits (default `no` on creation). This permission covers topologies in workspaces the person made, whoever applies them. Omitted allowances stay unchanged. Withdrawing permission takes effect at the next plan or apply. Retry with the same `--command-id <id>` only if nobody has run `person allow` for that person since. If the original request never reached the server, a retry could undo the later change.
+- `politburo person renew <person>` prints a replacement token and invalidates all earlier ones. Roles, mail and workspaces stay. Repeating with the same `--command-id <id>` prints the current token without renewing again. Both `add` and `renew` take `--workspace <name>` for the handover, defaulting to `POLITBURO_WORKSPACE`.
+- `politburo person remove <person>` previews the topologies you would take over and the workspaces that would close. Removal closes each workspace the person made where no topology would keep an owner who can sign in. This stops every session in it. You can reopen it with `workspace open`. The command reads the owner token only from `POLITBURO_OWNER_TOKEN`. To confirm at a terminal, type `yes`, press Enter, then end input with Ctrl-D. Removal stops the person's token immediately. Run it again to finish an interrupted removal.
+
+### A person: their own mail
+
+A person sends and reads their own mail with the session's mail commands and `--as-person`, which acts as the person the owner token or person token names, in the topology from `--topology` or `POLITBURO_TOPOLOGY`. It is never assumed: without `--as-person` the commands act as an enrolled session, even in a shell that holds an owner token.
+
+```sh
+politburo send --as-person --to <position id> --body "Cut the release."
+politburo inbox --as-person                  # "<delivery> <message> <cursor>" per notice, from cursor 0
+politburo inbox --as-person --after <cursor> # only what came after; the cursor to pass next goes to standard error
+politburo read --as-person <delivery>
+politburo ack --as-person <delivery>         # receipt; add --done once you are done with it
+```
+
+Nothing is kept on disk for a person, so the cursor is yours to pass; `--advance`, `--all`, `--unread` and `--position` are a session's. An owner directs and messages the topology's positions, and no person sends to people. When the token comes on standard input, a send's body comes from `--body` or `--body-file`. `listen` is a session's command: a person is never notified.
+
+### A session: enrol, then send, read and listen
+
+A session enrols once with a code, and the CLI keeps its tokens in a file only its user can read, under `POLITBURO_HOME` (`~/.politburo` by default). The code comes from `POLITBURO_ENROLMENT_CODE` or standard input.
+
+```sh
+politburo enrol < code                       # prints the position, its charter and the mail waiting
+politburo positions                          # whom it may send to: a line each, with the id, ending "may direct" or "may message"
+politburo send --to <position id> --body "Ship the release notes."
+politburo send --to-owners --kind inform < note.txt
+politburo sent                               # this session's deliveries, newest first
+politburo fetch-return <delivery>            # read a returned message and why it came back, no ack needed
+politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting; one line on standard error when none
+politburo inbox --unread                     # every notice this session has not acked, before the cursor too
+politburo read <delivery> --ack              # kind, sender (its key, too) and reference, then the body; then acks receipt
+politburo ack <delivery> --done              # once you are done with it; plain ack acks receipt of a message read without --ack
+politburo listen                             # a line per notice as mail arrives, until interrupted
+politburo heartbeat                          # tells the server the session is alive; prints nothing
+politburo charter                            # prints the charter kept by enrol or fetch-charter, without a call
+politburo fetch-charter                      # asks the server for the session's charter now, keeps it and prints it
+politburo status                             # which position's session is kept here, without a call
+politburo hand-over                          # once a draining session has handed its work over: retires its position
+```
+
+`politburo sent` lists up to 20 deliveries with the message, recipient, state, reason for a return and reference. Use `sent <delivery>` for one, `sent --before <cursor>` for older mail or `sent --not-acked` for deliveries with neither a receipt nor a return. Standard error tells you how to continue. `--json` includes the cursor, kind and recipient id. Mail addressed to one session can still come back after receipt until that session acknowledges it as done.
+
+`positions` lists each position of the session's topology its grants let it send to, and its own, with the id `send --to` takes, whether a session holds it and is present, and whether it may direct it or only message it, with `send --kind inform`; a position its grants do not reach is not listed. `enrol` keeps the charter beside the state, so `charter` prints it again after a restart. `status` exits 0 when a session is kept for the configured server and workspace and told no stop, 1 when none is, 2 for a usage error such as no server configured, and 3 when the session kept was told to stop, which it says first, so a hook can branch on it. `heartbeat` makes one call and never retries it; it exits 3 when a later session holds the position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace.
+
+`politburo version` prints the CLI version. `politburo <command> --help`, or `-h`, prints what that command takes, made from the options it parses; `politburo help` prints every command. `listen` keeps its cursor after each line, so run again it carries on where it stopped; `--once` ends it after the first notices; before its first wait it prints again what it printed and this session has not acked, once in ten minutes, and `inbox --all` ends the line of such a notice with `not-acked`; the session kit arms plain `listen` under a monitor, which ends it with a signal, and arms it again then. `--json` gives one JSON object per answer for scripts. Exit codes are 0 done, 1 refused, 2 a usage error, 3 this session must stop (a later session holds its position, an apply or the end of its drain retired it, or the deployment's owner closed the workspace, which `join --again` ends once it is open; `join --again` itself ends with 0 when it prints a stop), and 4 a fault or a network failure.
+
+### A Claude Code session: the session kit
+
+The repository's `.claude/settings.json` runs three hooks, `politburo hook session-start` at every start, `politburo hook tool-use` after every tool call and `politburo hook prompt-submit` at each prompt. With `POLITBURO_URL` unset they do nothing. With it set, the first prints the charter kept, the standing instructions and the listener to arm, or how to report in with the invite or the enrolment code from the session's first prompt; the second sends a heartbeat at most once a minute without waiting for it, and tells the agent when the session was replaced, its position retired, its workspace closed, or its listener has stopped or has not been heard from when it said it would be; the third tells only that the listener has stopped or has not been heard from, in one short line at a prompt, and nothing else. [docs/session-kit.md](session-kit.md) says what the kit does at each moment and what a deployment sets for a cloud session.
+
+A proxy named in the environment (`HTTPS_PROXY` or `HTTP_PROXY`) carries every call, as a cloud session needs; the CLI starts itself again with Node's `NODE_USE_ENV_PROXY` for it. A plain-HTTP call to a server on the loopback goes through that proxy too, unless `NO_PROXY` covers the loopback.

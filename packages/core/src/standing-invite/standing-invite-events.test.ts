@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Position } from "../position/position.ts";
-import { HARNESS_ID_MAX_LENGTH, HARNESS_VARIABLE_MAX_LENGTH, standingInviteEvents } from "./standing-invite-events.ts";
+import {
+  HARNESS_ID_MAX_LENGTH,
+  HARNESS_VARIABLE_MAX_LENGTH,
+  isHarnessId,
+  standingInviteEvents,
+} from "./standing-invite-events.ts";
 
 // The schemas of the standing invite's events (#487): what each refuses, so
 // that the model that decides them (#489) can only append what a load reads
@@ -114,6 +119,15 @@ describe("StandingInviteRedeemed v1", () => {
     expect(at(HARNESS_ID_MAX_LENGTH).success).toBe(true);
     expect(at(HARNESS_ID_MAX_LENGTH + 1).success).toBe(false);
     expect(at(0).success).toBe(false);
+  });
+
+  it("tells a client the harness ids report_in takes, by the event's own test (issue #521)", () => {
+    for (const text of ["a", "a".repeat(HARNESS_ID_MAX_LENGTH), "a!~b"]) {
+      expect(isHarnessId(text)).toBe(true);
+    }
+    for (const text of ["", "a".repeat(HARNESS_ID_MAX_LENGTH + 1), "a b", "a\tb", "ab\u00e9"]) {
+      expect(isHarnessId(text)).toBe(false);
+    }
   });
 
   it("refuses a harness id with a space or a character that is not visible", () => {

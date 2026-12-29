@@ -40,6 +40,7 @@ const TAKES_PERSON: Readonly<Record<OperationName, "takes_person" | "takes_no_pe
   fetch_return: "takes_person",
   list_returns: "takes_person",
   list_sent: "takes_no_person",
+  list_unacked: "takes_no_person",
   ack_receipt: "takes_person",
   ack_processing: "takes_person",
   issue_mailbox_token: "takes_no_person",

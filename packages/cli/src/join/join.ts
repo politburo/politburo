@@ -1,7 +1,14 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { type ParseArgsConfig, parseArgs } from "node:util";
-import { heartbeatAnswer, Secret, topologyName, unreachable } from "@politburo/core";
+import {
+  HARNESS_ID_MAX_LENGTH,
+  heartbeatAnswer,
+  isHarnessId,
+  Secret,
+  topologyName,
+  unreachable,
+} from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
 import { call } from "../client/client.ts";
 import { ENV, linked, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
@@ -36,6 +43,8 @@ import { joinedHomeKept, openSession, type Session } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
 import {
+  HARNESS_ID_VARIABLES,
+  type HarnessIdVariable,
   harnessFrom,
   missingSettings,
   STANDING_ALREADY_JOINED,
@@ -159,10 +168,18 @@ async function joinStanding(io: PrintingIo, given: { readonly take: boolean }): 
   if (!server.ok) return failUsage(io, { json: false, message: server.error.message });
   const topology = topologyName(io.env[ENV.topology] ?? "");
   if (!topology.ok) return failUsage(io, { json: false, message: `${ENV.topology} is not a topology's name.` });
+  // Checked before any call: the server refuses such an id on every run, and its refusal names a path, not the
+  // variable a person or a harness can change (issue #521).
+  const harness = harnessFrom(io.env);
+  if (harness !== undefined && !isHarnessId(harness.id)) {
+    return failUsage(io, {
+      json: false,
+      message: `${harness.variable} holds no harness id a standing join can send: one is 1 to ${HARNESS_ID_MAX_LENGTH} printable ASCII characters, with no space. ${unsetting(harness.variable)}; an id set by hand must be new in each conversation.`,
+    });
+  }
   const occupied = await joinedElsewhere(io, server.value);
   if (occupied !== undefined) return failUsage(io, { json: false, message: occupied });
   const home = stateHome({ env: io.env, home: io.home });
-  const harness = harnessFrom(io.env);
   const keyed = harness === undefined ? undefined : { server: server.value, topology: topology.value, harness };
   let keeping: StandingKeeping;
   try {
@@ -694,4 +711,13 @@ async function joinedElsewhere(io: PrintingIo, server: Server): Promise<string |
   if (joined.value.server === server.base && joined.value.workspace === server.workspace) return undefined;
   // The same words as the advice a session command gives such a home, so the two never disagree (#240).
   return (await joinedHomeKept({ home, joined: joined.value }))?.line;
+}
+
+/** What unsetting the variable does: the join reads the next of {@link HARNESS_ID_VARIABLES} that is set, which a bad id never falls back to by itself (issue #521). */
+function unsetting(variable: HarnessIdVariable): string {
+  const later = HARNESS_ID_VARIABLES.slice(HARNESS_ID_VARIABLES.indexOf(variable) + 1);
+  const [only, ...more] = later;
+  if (only === undefined) return "Unset it to join without one";
+  if (more.length === 0) return `Unset it to send ${only} instead, if it is set, or no id if it is not`;
+  return `Unset it to send the first of ${later.join(" and ")} that is set instead, or no id if neither is`;
 }

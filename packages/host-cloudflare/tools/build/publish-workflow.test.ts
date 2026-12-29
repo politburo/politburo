@@ -34,7 +34,7 @@ function at(value: unknown, ...path: readonly (string | number)[]): unknown {
   return current;
 }
 
-const JOBS = ["build", "publish", "run-published"] as const;
+const JOBS = ["build", "platform-suite", "publish", "run-published"] as const;
 type Job = (typeof JOBS)[number];
 
 const steps = (job: string): readonly unknown[] => {
@@ -59,7 +59,7 @@ const runs = (job: Job): readonly string[] =>
  * reviewer reads as one.
  */
 const TOKEN_JOB = {
-  needs: "build",
+  needs: ["build", "platform-suite"],
   "runs-on": "ubuntu-latest",
   environment: "npm",
   permissions: { contents: "read", "id-token": "write" },
@@ -70,6 +70,12 @@ const TOKEN_JOB = {
     {
       uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
       with: { name: "package", path: `$\{{ runner.temp }}/package` },
+    },
+    {
+      name: "Check the tarball is the one the platform suite ran",
+      env: { TAG: `$\{{ github.ref_name }}`, DIGEST: `$\{{ needs.build.outputs.digest }}` },
+      "working-directory": `$\{{ runner.temp }}/package`,
+      run: `printf '%s  %s\\n' "$DIGEST" "politburo-host-cloudflare-$\{TAG#host-v}.tgz" | sha256sum --check --strict`,
     },
     {
       name: "Publish with provenance",
@@ -128,7 +134,7 @@ it("builds in one job and publishes from another, in the CLI's environment npm, 
   expect(at(WORKFLOW, "jobs", "build", "permissions")).toEqual({ contents: "read" });
   expect(at(WORKFLOW, "jobs", "publish", "permissions")).toEqual({ contents: "read", "id-token": "write" });
   expect(at(WORKFLOW, "jobs", "publish", "environment")).toBe("npm");
-  expect(at(WORKFLOW, "jobs", "publish", "needs")).toBe("build");
+  expect(at(WORKFLOW, "jobs", "publish", "needs")).toEqual(["build", "platform-suite"]);
 });
 
 it("gives the OIDC token to one job alone, which runs exactly what it is written to run", () => {
@@ -208,8 +214,9 @@ it("runs each tag in a concurrency group of its own, apart from the CLI's, never
   });
 });
 
-it("names no secret and no token: npm's trusted publishing needs none", () => {
-  expect(TEXT).not.toMatch(/secrets\./);
+it("names no npm secret or token, which npm's trusted publishing needs none of, and no secret but the platform suite's", () => {
+  // The platform suite's two, in its run step alone, which its own test pins (#502).
+  expect(TEXT.match(/secrets\.[A-Z_]+/g)).toEqual(["secrets.CLOUDFLARE_ACCOUNT_ID", "secrets.CLOUDFLARE_API_TOKEN"]);
   expect(TEXT).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|_authToken|registry-url/);
   // The search above finds what it looks for, so a token added would fail it.
   expect(`env:\n  NODE_AUTH_TOKEN: $\{{ secrets.NPM_TOKEN }}`).toMatch(/secrets\./);
@@ -229,6 +236,7 @@ it("names no secret and no token: npm's trusted publishing needs none", () => {
 const BUILD_JOB = {
   "runs-on": "ubuntu-latest",
   permissions: { contents: "read" },
+  outputs: { digest: `$\{{ steps.digest.outputs.digest }}` },
   steps: [
     {
       uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -252,6 +260,18 @@ const BUILD_JOB = {
       name: "Pack the package",
       "working-directory": `$\{{ runner.temp }}/host`,
       run: 'mkdir "$RUNNER_TEMP/package"\nnpm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/package"\n',
+    },
+    {
+      name: "Record the tarball's digest",
+      id: "digest",
+      env: { TAG: `$\{{ github.ref_name }}` },
+      "working-directory": `$\{{ runner.temp }}/package`,
+      run: [
+        `digest=$(sha256sum < "politburo-host-cloudflare-$\{TAG#host-v}.tgz" | cut -d ' ' -f 1)`,
+        'echo "digest=$digest" >> "$GITHUB_OUTPUT"',
+        'echo "The packed tarball\'s sha256: \\`$digest\\`" >> "$GITHUB_STEP_SUMMARY"',
+        "",
+      ].join("\n"),
     },
     {
       uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
@@ -452,7 +472,12 @@ it("uses the actions the CLI's workflow uses, at the same commits", () => {
       return typeof uses === "string" ? [uses] : [];
     });
   };
-  for (const job of JOBS) expect(usedIn(WORKFLOW, job)).toEqual(usedIn(cli, job));
+  const shared = JOBS.filter((job) => job !== "platform-suite");
+  for (const job of shared) expect(usedIn(WORKFLOW, job)).toEqual(usedIn(cli, job));
+  // The CLI has no platform suite: its job takes each action at the commit the CLI's workflow uses it at.
+  const pinned = new Set(Object.keys(Object(at(cli, "jobs"))).flatMap((job) => usedIn(cli, job)));
+  expect(usedIn(WORKFLOW, "platform-suite").filter((uses) => !pinned.has(uses))).toEqual([]);
+  expect(usedIn(WORKFLOW, "platform-suite").length).toBeGreaterThan(0);
 });
 
 it("gives the tag to the shell as an environment variable, never as text in the script", () => {

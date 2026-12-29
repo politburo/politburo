@@ -537,4 +537,16 @@ END`,
       "ALTER TABLE standing_invites ADD COLUMN replaced_by TEXT",
     ],
   },
+  {
+    step: 27,
+    name: "inbox_unacked",
+    statements: [
+      // The two parts of a session's unread mail, each in the order a page
+      // of its unacked notices reads it: the deliveries no receipt was acked
+      // for, and those acked, by the generation whose receipt it is, so a
+      // page passes over none of the session's own receipts (#523).
+      "CREATE INDEX inbox_unreceipted ON inbox (mailbox, sequence) WHERE state IN ('created', 'handed_over')",
+      "CREATE INDEX inbox_receipted ON inbox (mailbox, receipt_generation, sequence) WHERE state = 'receipt_acked'",
+    ],
+  },
 ];

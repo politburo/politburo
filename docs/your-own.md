@@ -29,7 +29,7 @@ You need a Cloudflare account, Node 22.21 or later in the 22 line, 24, or 26 and
 
 Rows first. By the numbers in [the host's README](../packages/host-cloudflare/README.md#the-platforms-daily-limits), a session's listener writes at most one row a minute, about 1 100 a day as [the design measures it](design/runtime-and-deployment.md#deploying-the-cloudflare-host), and each call of a working session writes about five, more for a send or an apply. Three sessions that listen all day and each make a call a minute for eight hours write about 10 000 rows a day, a tenth of the allowance of 100 000. A larger team, or sessions that call far more often, can spend it: one deployment of 14 sessions did, before the listener wrote as little as it does now.
 
-Rows read and rows written are the allowances a growing team meets first, and running time is far from its limit. Each workspace is one Durable Object, billed in GB-seconds, the memory it is billed for times the seconds it runs. A listener waiting for mail no longer keeps it running: the object holds the waiting receive over a hibernatable WebSocket and sleeps until mail comes or the hold ends. On 27 Dec 2026 the project measured one workspace with five listeners at 1.7 GB-s an hour with no mail and 2.9 with a message about every minute, where before the object was billed for every second, 460.8 GB-s an hour. On [Cloudflare's Durable Objects pricing page](https://developers.cloudflare.com/durable-objects/platform/pricing/), read 28 Dec 2026, the free plan allows in a day 100 000 requests, 13 000 GB-s, 5 million rows read and 100 000 rows written. A day with a message about every minute uses about 52% of the rows read, 51% of the rows written, 28% of the requests and under 1% of the running time; a day with no mail, 33%, 5%, 19% and under 1%. So a second workspace as busy as this one spends both kinds of rows with little more than half the requests used. Beside the object that kept running, the hold makes about twice the requests with no mail and more than half as many again with mail, and reads 57% and 37% more rows. The requests counted are calls to the object; the messages it sends over a held socket are counted apart and cost little. The platform changes such numbers, so check them on its page and do the sum for each of the four again with what it says.
+Rows read and rows written are the allowances a growing team meets first, and running time is far from its limit. Each workspace is one Durable Object, billed in GB-seconds, the memory it is billed for times the seconds it runs. A listener waiting for mail no longer keeps it running: the object holds the waiting receive over a hibernatable WebSocket and sleeps until mail comes or the hold ends. On 27 Dec 2026 the project measured one workspace with five listeners at 1.7 GB-s an hour with no mail and 2.9 with a message about every minute, where before the object was billed for every second, 460.8 GB-s an hour. On [Cloudflare's Durable Objects pricing page](https://developers.cloudflare.com/durable-objects/platform/pricing/), read 28 Dec 2026, the free plan allows in a day 100 000 requests, 13 000 GB-s, 5 million rows read and 100 000 rows written. A day with a message about every minute uses about 52% of the rows read, 55% of the rows written, 28% of the requests and under 1% of the running time; a day with no mail, 33%, 5%, 19% and under 1%. The rows written count three more for each message than were measured, for the indexes of what a session has not acked (#523), one at its send, its handover and its first receipt ack. So a second workspace as busy as this one spends both kinds of rows with little more than half the requests used. Beside the object that kept running, the hold makes about twice the requests with no mail and more than half as many again with mail, and reads 57% and 37% more rows. The requests counted are calls to the object; the messages it sends over a held socket are counted apart and cost little. The platform changes such numbers, so check them on its page and do the sum for each of the four again with what it says.
 
 If the dashboard shows you near any of these allowances, move to the paid plan and set a spending limit. [When every call fails](../README.md#when-every-call-fails) says what you see when a limit is reached.
 
@@ -43,36 +43,36 @@ If the dashboard shows you near any of these allowances, move to the paid plan a
 | Each invite | `issue-code` | In the prompt you paste. It works once, for an hour |
 | Each session's tokens | `join` | In that session's state folder, `~/.politburo` by default, readable only by its user |
 
-Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The deploy command writes the token to a file, `~/.config/politburo/my-team/owner-token`, readable only by you, so keep this order: copy the token from that file into your password manager, and then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied is lost: then delete the secret from the Worker with the Wrangler the package brings, `npx --package @politburo/host-cloudflare@0.1.1 wrangler secret delete OWNER_TOKEN --name my-team`, from a folder outside any other project, since Wrangler reads a `wrangler.json` in the folder it runs in or in any folder above it, and a `.env` in the folder it runs in, and could take another project's account from either, and run the deploy of step 1 again, which makes a new token and sets it.
+Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The deploy command writes the token to a file, `~/.config/politburo/my-team/owner-token`, readable only by you, so keep this order: copy the token from that file into your password manager, and then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied is lost: then delete the secret from the Worker with the Wrangler the package brings, `npx --package @politburo/host-cloudflare@0.2.0 wrangler secret delete OWNER_TOKEN --name my-team`, from a folder outside any other project, since Wrangler reads a `wrangler.json` in the folder it runs in or in any folder above it, and a `.env` in the folder it runs in, and could take another project's account from either, and run the deploy of step 1 again, which makes a new token and sets it.
 
 ## 1. Deploy the server
 
-The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.1.1, so run that one. Try it first with a dry run, which builds the Worker and needs no account:
+The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.2.0, so run that one. Try it first with a dry run, which builds the Worker and needs no account:
 
 ```bash
-npx @politburo/host-cloudflare@0.1.1 deploy --name my-team --dry-run
+npx @politburo/host-cloudflare@0.2.0 deploy --name my-team --dry-run
 ```
 
 ```text
-Building @politburo/host-cloudflare 0.1.1 as my-team with Wrangler, without deploying it.
-Built @politburo/host-cloudflare 0.1.1 as my-team, without deploying it.
+Building @politburo/host-cloudflare 0.2.0 as my-team with Wrangler, without deploying it.
+Built @politburo/host-cloudflare 0.2.0 as my-team, without deploying it.
 ```
 
 `--name` is the Worker's name in your account. The first run installs about 200 megabytes, most of it the Workers runtime that Wrangler brings, and npx's cache, which keeps the downloads as well, can grow by more than twice that; npx prints nothing while it downloads, so on a slow line give it some minutes; npx may first ask whether to install the package, and the answer is yes. Then sign Wrangler in to your account, with the Wrangler the package brings, which opens a page in your browser:
 
 ```bash
-npx --package @politburo/host-cloudflare@0.1.1 wrangler login
+npx --package @politburo/host-cloudflare@0.2.0 wrangler login
 ```
 
 and deploy. With a domain of your own, a zone in the same account:
 
 ```bash
-npx @politburo/host-cloudflare@0.1.1 deploy --name my-team --domain politburo.example.com
+npx @politburo/host-cloudflare@0.2.0 deploy --name my-team --domain politburo.example.com
 ```
 
 ```text
-Deploying @politburo/host-cloudflare 0.1.1 as my-team: Wrangler is asked for the Worker's secrets first.
-Deployed @politburo/host-cloudflare 0.1.1 as my-team, at https://politburo.example.com.
+Deploying @politburo/host-cloudflare 0.2.0 as my-team: Wrangler is asked for the Worker's secrets first.
+Deployed @politburo/host-cloudflare 0.2.0 as my-team, at https://politburo.example.com.
 Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
 Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://politburo.example.com and POLITBURO_OWNER_TOKEN holding the token in that file.
 A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.
@@ -81,13 +81,13 @@ A person can be told in a chat channel of mail that waits with no session asking
 Or, without a domain, on the account's `workers.dev` address:
 
 ```bash
-npx @politburo/host-cloudflare@0.1.1 deploy --name my-team
+npx @politburo/host-cloudflare@0.2.0 deploy --name my-team
 ```
 
 ```text
-Deploying @politburo/host-cloudflare 0.1.1 as my-team: Wrangler is asked for the Worker's secrets first.
+Deploying @politburo/host-cloudflare 0.2.0 as my-team: Wrangler is asked for the Worker's secrets first.
 Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.
-Deployed @politburo/host-cloudflare 0.1.1 as my-team, at https://my-team.example-account.workers.dev.
+Deployed @politburo/host-cloudflare 0.2.0 as my-team, at https://my-team.example-account.workers.dev.
 Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
 Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://my-team.example-account.workers.dev and POLITBURO_OWNER_TOKEN holding the token in that file.
 A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.
@@ -99,7 +99,7 @@ Run one of the two, not both, and choose the address you mean to keep: it is par
 
 **What the command does.** It keeps the deployment's settings in `~/.config/politburo/my-team`, a folder only you can read, which holds no secret but the owner token's file. It deploys the Worker with Wrangler, run from an empty folder of its own, so no `wrangler.json` or `.env` near you changes it. It sets `DEPLOYMENT_SECRET` from 32 random bytes that nobody sees, and makes the owner token, writes it to its file and sets `OWNER_TOKEN` to it, each sent to Wrangler on its standard input, so neither is ever in a command line or the output. A secret already set is left as it is. [The package's readme](../packages/host-cloudflare/tools/build/package-readme.md) has the rest, every option included. [The host's README](../packages/host-cloudflare/README.md#deploying-from-a-checkout) keeps the way from a checkout of Politburo, for someone who changes the host.
 
-**To be told in a chat channel.** The server can post to a chat webhook when a position's mail has waited with no session asking for it, and when a send is refused at a limit on sending. Put the webhook's `https://` address on one line of a file only you can read, such as `~/my-team-webhook`, and run the deploy again with it: `npx @politburo/host-cloudflare@0.1.1 deploy --name my-team --tell-webhook-file ~/my-team-webhook`. The address is a credential, so the command sends it to Wrangler on standard input and keeps neither it nor the file's path, and its last line then says `TELL_WEBHOOK_URL is set`. Each run that gives the option sets it again; one without it leaves it as it is. Until you set it, step 8's list is where such positions show.
+**To be told in a chat channel.** The server can post to a chat webhook when a position's mail has waited with no session asking for it, and when a send is refused at a limit on sending. Put the webhook's `https://` address on one line of a file only you can read, such as `~/my-team-webhook`, and run the deploy again with it: `npx @politburo/host-cloudflare@0.2.0 deploy --name my-team --tell-webhook-file ~/my-team-webhook`. The address is a credential, so the command sends it to Wrangler on standard input and keeps neither it nor the file's path, and its last line then says `TELL_WEBHOOK_URL is set`. Each run that gives the option sets it again; one without it leaves it as it is. Until you set it, step 8's list is where such positions show.
 
 **Upgrading.** Run the same command with a later version, `npx @politburo/host-cloudflare@<version> deploy --name my-team`, from the same machine and the same Cloudflare login. It uses again the settings it kept, a domain among them, and leaves both secrets as they are, so every session and invite keeps working. A server goes forward only: the command refuses a version older than the one it last deployed, since an earlier release cannot open what a later one wrote. With the owner token's file deleted, as above, each later run says that file holds no copy of the token, which is as it should be, and it then checks the version against what it last deployed from this machine alone, not against what the Worker says it runs.
 
@@ -115,7 +115,7 @@ export POLITBURO_TOPOLOGY=my-team
 read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
 ```
 
-npm says what it added, and `politburo --version` then prints `politburo 0.20.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.20.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `POLITBURO_URL` is the address step 1's deploy printed. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The README's person's commands](../README.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
+npm says what it added, and `politburo --version` then prints `politburo 0.20.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.20.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `POLITBURO_URL` is the address step 1's deploy printed. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The commands for a person](cli.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
 
 **What goes wrong.** These variables are for your own shell. Leave them out of the environment your sessions start in. The owner token above all: a session whose environment holds it can act as you, and the allow rules of step 4 let its commands run without anyone asking. A session needs none of them, since it joins from its invite, and a `POLITBURO_URL` that names another server makes `join` refuse.
 
@@ -364,7 +364,7 @@ A position is listed once its mail has waited about 16 minutes and no listener h
 
 ## Where to read more
 
-- [The README](../README.md): every person's and session's command, and joining from any repository.
+- [The command line](cli.md): every person's and session's command, and joining from any repository.
 - [The host package's readme](../packages/host-cloudflare/tools/build/package-readme.md): the deploy command, each of its options, and upgrading.
 - [The host's README](../packages/host-cloudflare/README.md): deploying from a checkout, the secrets, the smoke run and the daily limits.
 - [The session kit](session-kit.md): what the hooks do at each moment, and what a cloud session's environment needs.

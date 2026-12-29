@@ -586,6 +586,8 @@ describe("a workspace written before the ask was kept", () => {
     // As a workspace stood before step 10: no column for the ask, nor the step after it.
     await world.core((_core, host) =>
       host.storage.transaction(async (tx) => {
+        // Step 27's indexes, the parts of a session's unread mail.
+        for (const index of ["inbox_unreceipted", "inbox_receipted"]) await tx.exec(`DROP INDEX ${index}`, []);
         await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
         // Step 12's and 13's columns too, step 13's index, and the list's version, which their open rebuilds.

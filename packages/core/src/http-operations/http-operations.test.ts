@@ -52,6 +52,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   fetch: "fetchMessage",
   fetch_return: "fetchReturn",
   list_returns: "listReturns",
+  list_unacked: "listUnacked",
   list_sent: "listSent",
   ack_receipt: "ackReceipt",
   ack_processing: "ackProcessing",
@@ -82,6 +83,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "holdsStandingInvite",
   "idConstructor",
   "instant",
+  "isHarnessId",
   "isMessageReference",
   "isPersonId",
   "isPersonName",
@@ -219,6 +221,7 @@ describe("every route in the table", () => {
       session: { authorization: `Bearer ${token}` },
       person_or_session: ada,
       receiver: ada,
+      session_or_listener: { authorization: `Bearer ${token}` },
       credential_in_body: {},
     };
   });

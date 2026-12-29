@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   issuedMailboxTokenAnswer,
+  listedUnackedAnswer,
   ok,
   RECEIVE_WAIT_MAX,
   type Result,
@@ -20,10 +21,13 @@ import {
   charterStandingLine,
   charterUnreadLine,
   cursorOf,
+  deliveryOf,
   drainingLine,
   type Mail,
   mailInOrder,
+  type Notice,
   noticeLine,
+  type Returned,
   returnedLine,
   SERVER_ANSWERING_LINE,
   serverFailingLine,
@@ -41,15 +45,18 @@ import {
   readListener,
   removeListener,
 } from "../state/kept-listener.ts";
+import { changeShown, printedReturn, readShown } from "../state/kept-shown.ts";
 import { errorCode, keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
 import { visibleJson } from "../visible/visible.ts";
 import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 
 // `politburo listen`: a loop of waiting receives with the session's mailbox
 // token, one at a time, that prints a line for each notice as mail arrives
-// and keeps the cursor after each line, so a stop and a start again neither
-// lose a notice nor print one twice, unless the stop falls between printing a
-// line and keeping its cursor, when that one line is printed again. It gets a
+// and keeps the cursor after each line, so a stop and a start again lose no
+// notice. A start prints again what this session has not acked, and returns not yet
+// fetched, but for those it printed again within ten minutes, and a run
+// prints none twice (#523); past that a line is printed again only when the
+// stop falls between printing it and keeping its cursor. It gets a
 // new mailbox token with the session token when its own runs out, ends with
 // the stop code when told to stop, and waits longer each time after a failure
 // or an empty answer that did not hold. Once every call has failed for ten
@@ -198,6 +205,15 @@ class Listener {
   // Whether this outage's line was printed, which makes the wait between asks
   // the outage's own, and is told again once the server answers.
   #failingTold = false;
+  // Whether this run has printed again what was printed before and not acked or fetched, which it does before its
+  // first receive (#523), and again once a window that held a line back has passed.
+  #caughtUp = false;
+  // Whether a receive comes before the catch-up is tried again: a catch-up that failed must not keep mail waiting.
+  #receiveBeforeCatchUp = false;
+  // When the earliest window that held a line back ends, after which the run catches up again; absent when none did.
+  #catchUpAgainAt: number | undefined = undefined;
+  // The deliveries this run printed, notices and returns, none of which it prints again.
+  #printed: ReadonlySet<string> = new Set();
 
   constructor(
     io: PrintingIo,
@@ -371,7 +387,16 @@ class Listener {
         if (!this.#charterDue && this.#once) return EXIT.ok;
         continue;
       }
-      const turn = this.#needsToken() ? await this.#renew() : await this.#receive();
+      // A line held back by its window is printed once the window has passed, however long the run has gone on.
+      if (this.#caughtUp && this.#catchUpAgainAt !== undefined && this.#io.now() >= this.#catchUpAgainAt) {
+        this.#caughtUp = false;
+        this.#catchUpAgainAt = undefined;
+      }
+      const turn = this.#needsToken()
+        ? await this.#renew()
+        : this.#caughtUp || this.#receiveBeforeCatchUp
+          ? await this.#receive()
+          : await this.#catchUp();
       if (turn.kind === "end") return turn.exit;
     }
   }
@@ -423,6 +448,7 @@ class Listener {
   async #receive(): Promise<Turn> {
     const { server } = this.#session;
     this.#receiveOwed = false;
+    this.#receiveBeforeCatchUp = false;
     // The call lasts as long as its hold, and then as long as any other call; its failure counts no more.
     const limit = this.#wait + CALL_TIMEOUT_DEFAULT;
     if (await this.#promise(limit)) return TAKEN_OVER;
@@ -474,8 +500,17 @@ class Listener {
     // Notices and returns in the mailbox's order, each cursor kept once its line is printed.
     const mail = mailInOrder(notices, returns);
     for (const each of mail) {
-      const printed = await this.#print(each);
-      if (printed !== "written") return this.#unwritten(printed.unwritten);
+      // One this run printed at its catch-up, a return kept past the cursor kept, is not printed again, though its cursor is kept.
+      if (!this.#printed.has(deliveryOf(each))) {
+        const printed = await this.#print(each);
+        if (printed !== "written") return this.#unwritten(printed.unwritten);
+        this.#printed = new Set([...this.#printed, deliveryOf(each)]);
+        // Kept for the next run to print again until it is fetched, since a return has no ack (#523).
+        if (each.kind === "returned") {
+          const shown = await this.#keepReturnShown(each.returned);
+          if (shown.kind !== "kept") return this.#notKept(shown, "a return printed");
+        }
+      }
       const kept = await this.#keepCursor(cursorOf(each));
       if (kept.kind === "end") return kept;
     }
@@ -496,6 +531,142 @@ class Listener {
       line: "the server answered at once with no mail, which a busy host does",
       timing,
       counter: "receive",
+    });
+  }
+
+  /**
+   * Prints again, once a run and before its first receive, each notice
+   * through the cursor that this session has not acked, as the server lists them, and
+   * each return printed and not yet fetched, but for those printed again
+   * within {@link LISTENER_REARM_MS} (#523): a notice printed as a run
+   * stopped, or lost behind a filter, reached nobody, and the cursor kept
+   * past it meant no receive gave it again. Only a showing again starts the
+   * window, so a notice printed just before its run stopped comes back at
+   * once, and an agent that arms its listener after each `--once` is not shown
+   * the same one at every arming. What was shown again is kept after its line
+   * is written; one that cannot be kept costs only a line shown again sooner.
+   * A server from before #523 has no route for the list, and nothing is
+   * listed. A run made to end at its first line ends once this printed one.
+   * A run that goes on catches up again once the earliest window that held a
+   * line back has passed, at its next turn, and prints no line it printed
+   * already; a catch-up that fails gives way to a receive and is tried again
+   * after it.
+   */
+  async #catchUp(): Promise<Turn> {
+    const { server, home } = this.#session;
+    const limit = CALL_TIMEOUT_DEFAULT;
+    const through = this.#state.cursor;
+    const listed: Notice[] = [];
+    // A server from before #523 lists nothing, which says nothing of what was acked.
+    let listing: "listed" | "no_route" = "listed";
+    for (let after = 0; after < through; ) {
+      if (await this.#promise(limit)) return TAKEN_OVER;
+      const started = this.#io.now();
+      const result = await call({
+        server,
+        operation: "list_unacked",
+        body: { topology: this.#state.topology, after, through },
+        credential: { kind: "bearer", token: this.#state.mailboxToken.text },
+        answer: listedUnackedAnswer,
+        timeout: limit,
+        signal: this.#io.interrupt,
+      });
+      const timing = this.#timing(started);
+      const fresh = this.#fresh;
+      this.#fresh = false;
+      if (result.kind !== "ok") {
+        if (result.kind === "refused" && result.code === "route_unknown") {
+          listing = "no_route";
+          break;
+        }
+        if (result.kind === "refused" && result.code === "mailbox_token_invalid" && !fresh) {
+          this.#refused = true;
+          return (await this.#answered()) ?? AGAIN;
+        }
+        // Shown, and a receive made before it is tried again, so a list that keeps failing holds back no new mail.
+        this.#receiveBeforeCatchUp = true;
+        return this.#failed(result, { timing, counter: "receive", limit });
+      }
+      if (await this.#takenOver()) return TAKEN_OVER;
+      const answered = await this.#answered();
+      if (answered !== undefined) return answered;
+      if (result.drainTold === true) {
+        const closed = await this.#drain(result.drainDeadline);
+        if (closed !== undefined) return closed;
+      }
+      listed.push(...result.value.notices);
+      if (!result.value.more) break;
+      after = result.value.next;
+    }
+    const now = this.#io.now();
+    // What is kept holds only the notices this list gave, so an acked one's time goes with it.
+    const given = new Set(listed.map((notice) => notice.delivery));
+    if (listing === "listed") {
+      await changeShown({
+        home,
+        session: this.#state,
+        change: (shown) => {
+          const kept = Object.entries(shown.notices).filter(([delivery]) => given.has(delivery));
+          return kept.length === Object.keys(shown.notices).length
+            ? shown
+            : { ...shown, notices: Object.fromEntries(kept) };
+        },
+      });
+    }
+    const before = await readShown(home, this.#state);
+    // A clock gone back past a showing counts as the window passed, so it holds nothing back for ever.
+    const due = (at: number | undefined): boolean => at === undefined || now < at || now - at >= LISTENER_REARM_MS;
+    const notPrinted = (delivery: string): boolean => !this.#printed.has(delivery);
+    const notices = listed.filter((notice) => notPrinted(notice.delivery));
+    const returns = before.returns.filter((returned) => notPrinted(returned.delivery));
+    // The earliest a line held back by its window may be printed, when the run catches up again.
+    const heldUntil = [
+      ...notices.map((notice) => before.notices[notice.delivery]),
+      ...returns.map((returned) => returned.shownAgain),
+    ]
+      .filter((at): at is number => at !== undefined && !due(at))
+      .map((at) => at + LISTENER_REARM_MS);
+    this.#catchUpAgainAt = heldUntil.length === 0 ? undefined : Math.min(...heldUntil);
+    const mail = mailInOrder(
+      notices.filter((notice) => due(before.notices[notice.delivery])),
+      returns
+        .filter((returned) => due(returned.shownAgain))
+        .map(({ delivery, message, cursor }): Returned => ({ delivery, message, cursor })),
+    );
+    for (const each of mail) {
+      const printed = await this.#print(each);
+      if (printed !== "written") return this.#unwritten(printed.unwritten);
+      const delivery = deliveryOf(each);
+      this.#printed = new Set([...this.#printed, delivery]);
+      // Read again before each write, and only this line's entry changed, so a fetch-return meanwhile is not undone.
+      await changeShown({
+        home,
+        session: this.#state,
+        change: (shown) =>
+          each.kind === "notice"
+            ? { ...shown, notices: { ...shown.notices, [delivery]: now } }
+            : {
+                ...shown,
+                returns: shown.returns.map((kept) =>
+                  kept.delivery === delivery ? { ...kept, shownAgain: now } : kept,
+                ),
+              },
+      });
+    }
+    this.#caughtUp = true;
+    if (mail.length === 0) return AGAIN;
+    this.#failures = 0;
+    return this.#once ? { kind: "end", exit: EXIT.ok } : AGAIN;
+  }
+
+  // A return printed is kept until fetch-return fetches it, so the next run prints it again (#523).
+  // One not kept ends the run before its cursor is, so the next receive gives it again.
+  async #keepReturnShown(returned: Returned): Promise<StateKept> {
+    const { delivery, message, cursor } = returned;
+    return changeShown({
+      home: this.#session.home,
+      session: this.#state,
+      change: (shown) => printedReturn(shown, { delivery, message, cursor }),
     });
   }
 

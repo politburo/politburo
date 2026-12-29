@@ -46,6 +46,7 @@ import { REFUSAL_SENTENCES } from "../refusal/refusal.ts";
 import { run } from "../run/run.ts";
 import { BINDING_CLAIM_LIFETIME_MS } from "../state/kept-binding.ts";
 import { readJoined } from "../state/kept-join.ts";
+import { LISTENER_REARM_MS } from "../state/kept-listener.ts";
 
 // `politburo join` run in-process against the core over real HTTP on the
 // loopback, with the fake host behind it. Each test issues codes through the
@@ -1840,9 +1841,10 @@ describe("join", () => {
       expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
       const printed = mailPrinted(ran.stdout);
       expect(printed[0]).toBe(
-        "2 deliveries are waiting. Report-in handed them over, so the listener will not print them; one line each, as the listener prints a notice (<delivery> <message> <cursor>):",
+        "2 deliveries are waiting. Report-in handed them over, so the listener prints again when it starts those still not acked; one line each, as the listener prints a notice (<delivery> <message> <cursor>):",
       );
-      expect(printed.slice(1, -1)).toEqual(all.stdout.trimEnd().split("\n"));
+      // inbox --all marks them, since this session has not acked them yet (#523); join prints the notice alone.
+      expect(printed.slice(1, -1).map((line) => `${line} not-acked`)).toEqual(all.stdout.trimEnd().split("\n"));
       expect(printed.slice(1, -1).every((line) => NOTICE.test(line))).toBe(true);
       expect(printed.at(-1)).toBe(
         `Read and ack receipt of each of those deliveries with \`${CLI} read <delivery> --ack --position ${lead}\`, as the standing instructions say; \`${CLI} inbox --all --position ${lead}\` lists them again, among every delivery from the start.`,
@@ -1890,7 +1892,7 @@ describe("join", () => {
       expect(again.stdout).toContain(
         "Report-in handed it over, and the listener may print it too, since this session's listener had not passed it: handle it once;",
       );
-      expect(again.stdout).not.toContain("so the listener will not print");
+      expect(again.stdout).not.toContain("prints again when it starts");
       // The listener's cursor stays, so it prints the delivery join named.
       expect(after).toBe(before);
       const named = NOTICE.exec(mailPrinted(again.stdout)[1] ?? "")?.[1];
@@ -1898,7 +1900,7 @@ describe("join", () => {
       expect(listened.stdout.startsWith(`${named} `)).toBe(true);
     });
 
-    it("leaves the cursor past them, so the listener prints only mail that came after", async () => {
+    it("leaves the cursor past them, so the listener receives only mail that came after", async () => {
       const { world, positionOf, invite } = await workspaceWithTopology();
       const lead = positionOf("payments/lead");
       await sendTo(world, lead, "Before.");
@@ -1906,9 +1908,14 @@ describe("join", () => {
       const handedOver = NOTICE.exec(mailPrinted(joined.stdout)[1] ?? "")?.[1];
       await sendTo(world, lead, "After.");
 
+      // The first run prints join's mail again, as it is not acked (#523), and ends there;
+      // the next receives from the cursor join kept.
+      const caughtUp = await cli(["listen", "--once"]);
       const listened = await cli(["listen", "--once"]);
       const inbox = await cli(["inbox"]);
 
+      expect([caughtUp.exit, caughtUp.stderr]).toEqual([EXIT.ok, ""]);
+      expect(caughtUp.stdout.startsWith(`${handedOver} `)).toBe(true);
       expect([listened.exit, listened.stderr]).toEqual([EXIT.ok, ""]);
       expect(handedOver).toEqual(expect.any(String));
       const notices = listened.stdout.trimEnd().split("\n");
@@ -1918,6 +1925,33 @@ describe("join", () => {
       const read = await cli(["read", notices[0]?.split(" ")[0] ?? ""]);
       expect(read.stdout).toContain("After.");
       expect(inbox.stdout).toBe("");
+    });
+
+    it("are printed again by the listener's first start, then not again within its window (#523)", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      await sendTo(world, lead, "Before.");
+      const joined = await cli(["join", await invite("payments/lead")]);
+      const handedOver = NOTICE.exec(mailPrinted(joined.stdout)[1] ?? "")?.[1];
+      const delivered = (text: string) =>
+        text
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.split(" ")[0]);
+
+      // Join's print is a first print, which starts no window: a session that lost that output,
+      // as after a compaction, sees the mail from its listener a second later.
+      const first = await cli(["listen", "--once"], { now: 11_000 });
+      await sendTo(world, lead, "After.");
+      // That showing again starts the window, so a listener within it passes over the mail.
+      const second = await cli(["listen", "--once"], { now: 11_000 + LISTENER_REARM_MS - 1 });
+
+      expect(handedOver).toEqual(expect.any(String));
+      expect(first.exit).toBe(EXIT.ok);
+      expect(delivered(first.stdout)).toEqual([handedOver]);
+      expect(second.exit).toBe(EXIT.ok);
+      expect(delivered(second.stdout)).toHaveLength(1);
+      expect(delivered(second.stdout)).not.toContain(handedOver);
     });
 
     it("says no mail was waiting when none was", async () => {

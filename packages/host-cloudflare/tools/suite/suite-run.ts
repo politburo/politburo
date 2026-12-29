@@ -126,13 +126,15 @@ export function namedWithinBound({
 /**
  * How long the update check's listener is given in all, from its start to
  * the mail after the update, made of its parts (#515): its first ask, the
- * longest update the run allows ({@link LONGEST_RESTART_MS}, the old
- * server's end and the new one's start), the wait the bound allows the mail
- * after an update that long, and the steps between. So a sound release whose
- * update takes as long as the run allows is named before this ends it.
+ * longest update the run allows, the wait the bound allows the mail after an
+ * update that long, and the steps between. So a sound release whose update
+ * takes as long as the run allows is named before this ends it.
  */
-export const UPDATE_LISTEN_MS: number =
-  LISTEN_ASK_BOUND_MS + LONGEST_RESTART_MS + updateWaitBoundMs(LONGEST_RESTART_MS) + UPDATE_STEPS_MS;
+export function updateListenMs(longestUpdateMs: number): number {
+  return LISTEN_ASK_BOUND_MS + longestUpdateMs + updateWaitBoundMs(longestUpdateMs) + UPDATE_STEPS_MS;
+}
+/** {@link updateListenMs} for a run that serves its own server, whose update is at most {@link LONGEST_RESTART_MS}: the old server's end and the new one's start. */
+export const UPDATE_LISTEN_MS: number = updateListenMs(LONGEST_RESTART_MS);
 /**
  * Where in the server's clock minute the limit's burst may start. The limit
  * counts the server's clock minute, not the last sixty seconds, so a burst
@@ -207,8 +209,9 @@ export type CheckName = (typeof CHECKS)[number];
 
 /**
  * The update check (#501), apart from {@link CHECKS} and run only when asked
- * for by name: it needs a server the run can update in place, which only a
- * run that serves its own server has, never one against a deployment.
+ * for by name: it needs a server the run can update in place, which a run
+ * that serves its own server has, or one that deployed its own on the
+ * platform (#502), never one against a deployment it did not make.
  */
 export const UPDATE_CHECK = "update";
 
@@ -218,9 +221,11 @@ export type RunName = CheckName | typeof UPDATE_CHECK;
 const EVERY_CHECK: readonly RunName[] = [...CHECKS, UPDATE_CHECK];
 
 /**
- * Ends the server the run serves and serves the new package in its place, on
- * the same storage and at the same address, resolving once it answers; it
- * throws, with a reason that names no credential, when it cannot.
+ * Puts the new package in place of the server's, on the same storage and at
+ * the same address, resolving once the server answers as the new package:
+ * a run that serves its own server ends it and serves the new one, and the
+ * platform run deploys the new package over its own. It throws, with a
+ * reason that names no credential, when it cannot.
  */
 export type Update = () => Promise<void>;
 
@@ -242,6 +247,12 @@ export type SuiteSettings = {
    */
   readonly clock?: () => number;
   /**
+   * How the limit check waits for a time of the server's clock minute, a
+   * timer when absent. Tests move a fake clock that the Worker reads too,
+   * so no test waits a real minute.
+   */
+  readonly minuteWait?: (milliseconds: number) => Promise<void>;
+  /**
    * The clock the smoke run measures with, passed to it as its `now`;
    * `performance.now` when absent. Tests set it, as the smoke run's own do,
    * so no test of the run hangs on the runner's speed.
@@ -253,6 +264,8 @@ export type SuiteSettings = {
   readonly clis?: Clis;
   /** How the update check updates the server; without it that check fails at its first step. */
   readonly update?: Update;
+  /** The longest the update may take, which the update check's listener is given beside its steps; {@link LONGEST_RESTART_MS} when absent. */
+  readonly longestUpdateMs?: number;
 };
 
 /** Whether every check passed. The record says which step of which check failed, and why. */
@@ -268,11 +281,15 @@ type Steps = {
   readonly post: (authorization: string | undefined, sent: Sent) => Promise<Answer>;
   readonly pause: () => Promise<void>;
   readonly sleep: (milliseconds: number) => Promise<void>;
+  /** The wait for a time of the server's clock minute, as {@link SuiteSettings.minuteWait}. */
+  readonly minuteWait: (milliseconds: number) => Promise<void>;
   readonly clock: () => number;
   /** The base URL's origin, as an invite names the server. */
   readonly origin: string;
   readonly clis: Clis | undefined;
   readonly update: Update | undefined;
+  /** {@link updateListenMs} for the run's longest update. */
+  readonly updateListenMs: number;
 };
 
 type Sent = {
@@ -459,10 +476,12 @@ async function runCheck({
     post,
     pause: () => sleep(pauseMs),
     sleep,
+    minuteWait: settings.minuteWait ?? sleep,
     clock: settings.clock ?? ((): number => Date.now()),
     origin: base.origin,
     clis: settings.clis,
     update: settings.update,
+    updateListenMs: updateListenMs(settings.longestUpdateMs ?? LONGEST_RESTART_MS),
   };
 
   lines.push("| # | Step | Result | Took | Answers |");
@@ -1052,7 +1071,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
       check(answer.status === 200, `expected 200, got ${describe(answer)}`);
       const offset = serverTime(answer, t.clock) - t.clock();
       const now = (): number => t.clock() + offset;
-      await t.sleep(burstWait(now() % MINUTE_MS));
+      await t.minuteWait(burstWait(now() % MINUTE_MS));
       return now;
     });
     const minute = Math.floor(serverNow() / MINUTE_MS);
@@ -1099,7 +1118,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
       return next;
     });
     await t.step("After the time the refusal names, the lead sends again", async () => {
-      await t.sleep(Math.max(0, nextAt - serverNow()));
+      await t.minuteWait(Math.max(0, nextAt - serverNow()));
       // Tried again while the server still refuses for this minute, so the clocks need not agree to the second.
       for (let tries = 1; ; tries += 1) {
         const answer = await send(t, lead, {
@@ -1118,7 +1137,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
           answer.status === 429 && refusedFor === nextAt && tries < NEXT_MINUTE_TRIES,
           `expected 200 with a result, got ${describe(answer)}`,
         );
-        await t.sleep(NEXT_MINUTE_RETRY_MS);
+        await t.minuteWait(NEXT_MINUTE_RETRY_MS);
       }
     });
     await t.step("The worker acks the receipt of all it was sent, so no mail is left unread", async () => {
@@ -1477,7 +1496,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
 
     const listening = new AbortController();
     const waiting = run(["listen", "--once"], {
-      signal: AbortSignal.any([listening.signal, AbortSignal.timeout(UPDATE_LISTEN_MS)]),
+      signal: AbortSignal.any([listening.signal, AbortSignal.timeout(t.updateListenMs)]),
     }).then(
       (ran) => ({ ...ran, at: performance.now() }),
       (error: unknown) => ({ code: -1, out: reasonOf(error), at: performance.now() }),

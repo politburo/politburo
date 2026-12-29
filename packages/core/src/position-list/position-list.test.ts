@@ -530,6 +530,8 @@ describe("rebuilding the position list", () => {
     // and the list at version 1. The next open runs the step, which adds the columns empty, and then rebuilds.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        // Step 27's indexes, the parts of a session's unread mail.
+        for (const index of ["inbox_unreceipted", "inbox_receipted"]) await tx.exec(`DROP INDEX ${index}`, []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN topology_version", []);
         await tx.exec("ALTER TABLE position_list DROP COLUMN draining_since", []);
         // Step 13's column and index too, which a workspace before step 12 lacks as well.

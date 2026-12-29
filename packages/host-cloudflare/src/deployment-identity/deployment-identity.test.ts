@@ -424,6 +424,7 @@ const OWNER_ASKS: Readonly<Record<OperationName, "asks_and_notes" | "asks" | "as
   fetch_return: "asks_nothing",
   list_returns: "asks_nothing",
   list_sent: "asks_nothing",
+  list_unacked: "asks_nothing",
   ack_receipt: "asks_nothing",
   ack_processing: "asks_nothing",
   issue_mailbox_token: "asks_nothing",

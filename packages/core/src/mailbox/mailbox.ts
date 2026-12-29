@@ -32,6 +32,7 @@ import {
   readReturns,
   readSent,
   readSentDelivery,
+  readUnacked,
   SENT_PAGE_MAX,
   type SentEntry,
   type SentFilter,
@@ -886,6 +887,71 @@ export async function listReturns(
     const beyond = await readReturns(tx, { mailbox, after: page.next, limit: 1 });
     return ok({
       returns: page.entries.map(({ delivery, message, cursor }) => ({ delivery, message, cursor })),
+      next: page.next,
+      more: beyond.entries.length > 0,
+    });
+  });
+}
+
+/**
+ * List the notices a session was given and has not acked receipt of, as its
+ * listener or the session itself: the cursors after `after` and no later
+ * than `through`, the cursor the listener had reached.
+ */
+export type ListUnacked = {
+  readonly topology: TopologyName;
+  readonly caller: Extract<MailboxCaller, { readonly kind: "position" }>;
+  readonly after: number;
+  readonly through: number;
+};
+
+/** A notice a session was given and has not acked receipt of, as its listener printed it. */
+export type UnackedNotice = {
+  readonly delivery: DeliveryId;
+  readonly message: MessageId;
+  /** The cursor after this delivery: a receive from it returns what follows. */
+  readonly cursor: number;
+};
+
+/**
+ * A page of a session's unacked notices, oldest first, at most
+ * {@link INBOX_PAGE_MAX}; `next` is the cursor of the last notice listed, or
+ * the cursor given when none is, and `more` says whether one more follows
+ * the page, no later than `through`.
+ */
+export type UnackedPage = {
+  readonly notices: readonly UnackedNotice[];
+  readonly next: number;
+  readonly more: boolean;
+};
+
+/**
+ * Lists what a session's listener printed that the session has not acked
+ * receipt of (#523), so a session that lost its listener's lines finds the
+ * mail it did not see: the deliveries in its mailbox with cursors in
+ * (`after`, `through`] that it has not read, as the owner's count of unread
+ * mail counts. A receipt an earlier session of the position acked lists as
+ * not acked, since the session bound now has not seen it, and a notice of
+ * mail never handed over lists as it stands. A read: it stores nothing,
+ * takes no command id and hands nothing over, so a drained session may ask.
+ * The caller is judged as a receive judges it.
+ */
+export async function listUnacked(
+  host: MailboxHost,
+  call: { readonly request: ListUnacked },
+): Promise<Result<UnackedPage, ReceiveError>> {
+  const { topology, caller, after, through } = call.request;
+  if (!Number.isSafeInteger(after) || after < 0) return err({ code: "receive_cursor_invalid" });
+  if (!Number.isSafeInteger(through) || through < after) return err({ code: "receive_cursor_invalid" });
+  return host.storage.transaction(async (tx) => {
+    const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
+    const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
+    if (!judged.ok) return judged;
+    const read = { position: caller.position, generation: caller.generation, through };
+    const page = await readUnacked(tx, { ...read, after, limit: INBOX_PAGE_MAX });
+    const beyond = await readUnacked(tx, { ...read, after: page.next, limit: 1 });
+    return ok({
+      notices: page.entries.map(({ delivery, message, cursor }) => ({ delivery, message, cursor })),
       next: page.next,
       more: beyond.entries.length > 0,
     });

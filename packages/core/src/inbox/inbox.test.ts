@@ -42,8 +42,10 @@ import {
   readOpenDirectives,
   readReturns,
   readSent,
+  readUnacked,
   readUnread,
   type SentPage,
+  type UnackedRead,
   type Unread,
 } from "./inbox.ts";
 
@@ -469,6 +471,17 @@ describe("a session's own mail (#360)", () => {
     expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: undefined }))).toEqual({ kind: "none" });
   });
 
+  it("is listed among that session's unacked notices with its position's mail, and not among another session's", async () => {
+    await givenMail(["p1", POSITION], ["s1", FIRST], ["s2", SECOND], ["p2", POSITION]);
+
+    const read = (generation: number) =>
+      inTx((tx) =>
+        readUnacked(tx, { position: WORKER, generation, after: 0, through: Number.MAX_SAFE_INTEGER, limit: 100 }),
+      );
+    expect(ids(await read(1))).toEqual(["p1", "s1", "p2"]);
+    expect(ids(await read(2))).toEqual(["p1", "s2", "p2"]);
+  });
+
   it("goes back when the position ends, whichever session it is for, beside the position's own (#360, part 4)", async () => {
     await givenMail(["s1", FIRST], ["p1", POSITION], ["s2", SECOND]);
     const ended = { kind: "position_ended", position: WORKER } as const;
@@ -765,6 +778,31 @@ function processedEvents(id: string): readonly DeliveryEvent[] {
   ];
 }
 
+/** The events of `id` handed over to and receipt acked by the worker's session of `generation`. */
+function receiptBy(id: string, generation: number): readonly DeliveryEvent[] {
+  const envelope = (step: string) => ({
+    stream: { kind: "delivery", id },
+    occurredAt: made(instant(6_000)),
+    commandId: command(`${step}-${id}`),
+  });
+  return [
+    {
+      ...envelope("fetch"),
+      type: "DeliveryHandedOver",
+      v: 1,
+      assertedBy: { kind: "control_plane" },
+      payload: { route: "fetch", generation },
+    },
+    {
+      ...envelope("receipt"),
+      type: "ReceiptAcked",
+      v: 1,
+      assertedBy: { kind: "position", id: WORKER },
+      payload: { generation },
+    },
+  ];
+}
+
 describe("a returned delivery", () => {
   /** The return of `id`, which the worker's session was handed, with the reason `reason`, at 9 000. */
   async function returnOf(id: string): Promise<DeliveryEvent> {
@@ -882,6 +920,165 @@ describe("a position's unread mail", () => {
 
     await workedOn(oldest ?? fail(), "receipt");
     expect(await unread()).toEqual({ kind: "waiting", count: 2, oldestAt: made(instant(6_000)) });
+  });
+});
+
+describe("a session's unacked notices (#523)", () => {
+  const unacked = (read: Partial<UnackedRead> = {}): Promise<InboxPage> =>
+    world.inTransaction((_core, tx) =>
+      readUnacked(tx, {
+        position: WORKER,
+        generation: 1,
+        after: 0,
+        through: Number.MAX_SAFE_INTEGER,
+        limit: 100,
+        ...read,
+      }),
+    );
+
+  it("lists the deliveries created or handed over, oldest first, and none acked by the session or done", async () => {
+    const delivered: string[] = [];
+    for (const id of ["a", "b", "c", "d"]) {
+      const [each] = await sent(send({ commandId: command(id) }), id, 5_000 + delivered.length);
+      delivered.push(each ?? fail());
+    }
+    const [untouched, fetched, acked, done] = delivered;
+    await workedOn(fetched ?? fail(), "fetched");
+    await workedOn(acked ?? fail(), "receipt");
+    await workedOn(done ?? fail(), "processed");
+
+    const page = await unacked();
+    expect(ids(page)).toEqual([untouched, fetched]);
+    expect(page.entries.map((entry) => entry.state)).toEqual(["created", "handed_over"]);
+    expect(page.next).toBe(await cursorOf(fetched ?? fail()));
+  });
+
+  it("lists a receipt an earlier session acked as not acked by the session bound now", async () => {
+    const [acked] = await sent(send({ commandId: command("a") }), "a");
+    await workedOn(acked ?? fail(), "receipt");
+
+    expect(ids(await unacked({ generation: 1 }))).toEqual([]);
+    expect(ids(await unacked({ generation: 2 }))).toEqual([acked]);
+  });
+
+  it("lists the cursors after `after` and through `through`, each bound its own", async () => {
+    const delivered: string[] = [];
+    for (const id of ["a", "b", "c"]) {
+      const [each] = await sent(send({ commandId: command(id) }), id);
+      delivered.push(each ?? fail());
+    }
+    const cursors: number[] = [];
+    for (const id of delivered) cursors.push(await cursorOf(id));
+    const [first, second, third] = cursors;
+
+    expect(ids(await unacked({ after: first ?? fail(), through: third ?? fail() }))).toEqual(delivered.slice(1));
+    expect(ids(await unacked({ after: (first ?? fail()) - 1, through: second ?? fail() }))).toEqual(
+      delivered.slice(0, 2),
+    );
+    expect(ids(await unacked({ through: (second ?? fail()) - 1 }))).toEqual(delivered.slice(0, 1));
+    expect(await unacked({ after: second ?? fail(), through: second ?? fail() })).toEqual({
+      entries: [],
+      next: second,
+    });
+  });
+
+  it("pages at the limit, with the next page after the last listed", async () => {
+    for (const id of ["a", "b", "c"]) await sent(send({ commandId: command(id) }), id);
+
+    const first = await unacked({ limit: 2 });
+    expect(first.entries).toHaveLength(2);
+    const second = await unacked({ after: first.next, limit: 2 });
+    expect(second.entries).toHaveLength(1);
+    expect([...ids(first), ...ids(second)]).toEqual(ids(await unacked()));
+  });
+
+  it("refuses a `through` before `after` or past a safe integer, and a page out of range", async () => {
+    await expect(unacked({ after: 5, through: 4 })).rejects.toThrow(RangeError);
+    await expect(unacked({ through: Number.MAX_SAFE_INTEGER + 1 })).rejects.toThrow(RangeError);
+    await expect(unacked({ through: 1.5 })).rejects.toThrow(RangeError);
+    await expect(unacked({ limit: 101 })).rejects.toThrow(RangeError);
+    expect(await unacked({ after: 5, through: 5 })).toEqual({ entries: [], next: 5 });
+  });
+});
+
+describe("a page of a session's unacked notices (#523)", () => {
+  it("reads each part through its own partial index, never the index of all open mail", async () => {
+    // Receipts of generations 1 and 3 not done, read as generation 2: a part for each.
+    await world.given(
+      ...[1, 3].flatMap((generation) => [
+        deliveryCreated(`g-${generation}`, { kind: "position", position: WORKER }),
+        ...receiptBy(`g-${generation}`, generation),
+      ]),
+      deliveryCreated("open", { kind: "position", position: WORKER }),
+    );
+    await rebuildOnNextOpen();
+    await world.open(WORKERS);
+    const plans = await world.inTransaction(async (_core, tx) => {
+      const ran: { sql: string; params: readonly SqlValue[] }[] = [];
+      const watched: StorageTransaction = {
+        exec: (sql, params) => tx.exec(sql, params),
+        query: (sql, params) => {
+          ran.push({ sql, params });
+          return tx.query(sql, params);
+        },
+      };
+      const page = await readUnacked(watched, {
+        position: WORKER,
+        generation: 2,
+        after: 0,
+        through: Number.MAX_SAFE_INTEGER,
+        limit: 100,
+      });
+      expect(ids(page)).toEqual(["g-1", "g-3", "open"]);
+      const explained: string[][] = [];
+      for (const { sql, params } of ran) {
+        const plan = await tx.query(`EXPLAIN QUERY PLAN ${sql}`, params);
+        explained.push(plan.map((row) => String(row.detail)).filter((detail) => /^(SEARCH|SCAN)/.test(detail)));
+      }
+      return explained;
+    });
+    const part = (index: string, seek: string) => [
+      expect.stringMatching(
+        new RegExp(`^SEARCH inbox USING INDEX ${index} \\(mailbox=\\?${seek} AND sequence>\\? AND sequence<\\?\\)$`),
+      ),
+    ];
+    expect(plans).toEqual([
+      // The generations with receipts not done, one seek each.
+      [
+        expect.stringMatching(
+          /^SEARCH inbox USING COVERING INDEX inbox_receipted \(mailbox=\? AND receipt_generation>\?\)$/,
+        ),
+        expect.stringMatching(/^SCAN generations$/),
+        expect.stringMatching(
+          /^SEARCH inbox USING COVERING INDEX inbox_receipted \(mailbox=\? AND receipt_generation>\?\)$/,
+        ),
+        expect.stringMatching(/^SCAN generations$/),
+      ],
+      part("inbox_unreceipted", ""),
+      part("inbox_receipted", " AND receipt_generation=\\?"),
+      part("inbox_receipted", " AND receipt_generation=\\?"),
+    ]);
+  });
+
+  // 1,501 events given and rebuilt, which a slow runner may take past five seconds to do.
+  it("lists the one notice not acked behind a long run its session acked receipt of and is not done with", {
+    timeout: 60_000,
+  }, async () => {
+    // The run is given, not sent, so no limit on sending stands in its way.
+    await world.given(
+      ...Array.from({ length: 500 }, (_, index) => [
+        deliveryCreated(`r-${index}`, { kind: "position", position: WORKER }),
+        ...receiptBy(`r-${index}`, 1),
+      ]).flat(),
+      deliveryCreated("last", { kind: "position", position: WORKER }),
+    );
+    await rebuildOnNextOpen();
+    const last = "last";
+
+    const page = await world.inTransaction((_core, tx) =>
+      readUnacked(tx, { position: WORKER, generation: 1, after: 0, through: Number.MAX_SAFE_INTEGER, limit: 1 }),
+    );
+    expect(ids(page)).toEqual([last]);
   });
 });
 
@@ -1204,6 +1401,32 @@ function expectedUnread(
   events: readonly StoredEvent[],
   read: { readonly position: PositionId; readonly generation: number | undefined },
 ): Unread {
+  const unread = unreadDeliveries(events, read);
+  const oldest = Math.min(...unread.map((event) => event.occurredAt));
+  return unread.length === 0
+    ? { kind: "none" }
+    : { kind: "waiting", count: unread.length, oldestAt: made(instant(oldest)) };
+}
+
+/**
+ * The deliveries a session has not acked, read from the events alone, as
+ * `readUnacked` should list them: those {@link expectedUnread} counts, in the
+ * order of their `DeliveryCreated`, which is their cursor's.
+ */
+function expectedUnacked(
+  events: readonly StoredEvent[],
+  read: { readonly position: PositionId; readonly generation: number },
+): readonly string[] {
+  return unreadDeliveries(events, read)
+    .toSorted((one, other) => one.sequence - other.sequence)
+    .map((event) => event.stream.id);
+}
+
+/** The `DeliveryCreated` events of the mail {@link expectedUnread} counts. */
+function unreadDeliveries(
+  events: readonly StoredEvent[],
+  read: { readonly position: PositionId; readonly generation: number | undefined },
+): readonly StoredEvent[] {
   const processed = having(events, "ProcessingAcked");
   const returned = having(events, "DeliveryReturned");
   const receiptOf = new Map(
@@ -1224,10 +1447,7 @@ function expectedUnread(
       !returned.has(event.stream.id) &&
       !(receiptOf.has(event.stream.id) && receiptOf.get(event.stream.id) === read.generation),
   );
-  const oldest = Math.min(...unread.map((event) => event.occurredAt));
-  return unread.length === 0
-    ? { kind: "none" }
-    : { kind: "waiting", count: unread.length, oldestAt: made(instant(oldest)) };
+  return unread;
 }
 
 /** The generation a receipt ack records, absent for a person's. */
@@ -1277,6 +1497,7 @@ describe("the inbox's projector", () => {
         readonly pages: readonly InboxPage[];
         readonly directives: readonly OpenDirective[][];
         readonly unread: readonly Unread[];
+        readonly unacked: readonly (readonly InboxEntry[])[];
         readonly returns: readonly ReturnPage[];
         readonly sent: readonly SendersList[];
       }> {
@@ -1295,11 +1516,29 @@ describe("the inbox's projector", () => {
         for (const position of [LEAD, WORKER]) {
           for (const generation of [undefined, 1, 2]) unread.push(await readUnread(tx, { position, generation }));
         }
+        // Each session's unacked notices through its last cursor, in pages of two, are as many as its unread mail.
+        const unacked: (readonly InboxEntry[])[] = [];
+        for (const position of [LEAD, WORKER]) {
+          for (const generation of [1, 2]) {
+            const through = await lastCursor(tx, { kind: "position", position, session: generation });
+            const listed: InboxEntry[] = [];
+            let after = 0;
+            for (;;) {
+              const page = await readUnacked(tx, { position, generation, after, through, limit: 2 });
+              listed.push(...page.entries);
+              if (page.entries.length < 2) break;
+              after = page.next;
+            }
+            const counted = await readUnread(tx, { position, generation });
+            expect(listed.length).toBe(counted.kind === "none" ? 0 : counted.count);
+            unacked.push(listed);
+          }
+        }
         const returns: ReturnPage[] = [];
         for (const mailbox of MAILBOXES) returns.push(await readReturns(tx, { mailbox, after: 0, limit: 100 }));
         // The sender's columns are in no inbox answer, so each sender's list is compared too.
         const sent = await everySendersList(tx);
-        return { pages, directives, unread, returns, sent };
+        return { pages, directives, unread, unacked, returns, sent };
       }
       await fc.assert(
         fc.asyncProperty(
@@ -1351,6 +1590,12 @@ describe("the inbox's projector", () => {
             expect(first.unread).toEqual(
               [LEAD, WORKER].flatMap((position) =>
                 [undefined, 1, 2].map((generation) => expectedUnread(events, { position, generation })),
+              ),
+            );
+            // The deliveries each session's pages list are those the events leave it unacked, in cursor order.
+            expect(first.unacked.map((listed) => listed.map((entry) => entry.delivery))).toEqual(
+              [LEAD, WORKER].flatMap((position) =>
+                [1, 2].map((generation) => expectedUnacked(events, { position, generation })),
               ),
             );
             // A plan reads every session's directives with the position's, so the worker's
@@ -1723,6 +1968,8 @@ describe("the directives a plan reads", () => {
     // generation, and the inbox at version 2.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        // Step 27's indexes, the parts of a session's unread mail.
+        for (const index of ["inbox_unreceipted", "inbox_receipted"]) await tx.exec(`DROP INDEX ${index}`, []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
         // Step 12's and 13's columns too, step 13's index, and the list's version, which their open rebuilds.
         await tx.exec("ALTER TABLE position_list DROP COLUMN topology_version", []);
@@ -1776,6 +2023,8 @@ describe("the directives a plan reads", () => {
     // index, and the inbox at version 4.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        // Step 27's indexes, the parts of a session's unread mail.
+        for (const index of ["inbox_unreceipted", "inbox_receipted"]) await tx.exec(`DROP INDEX ${index}`, []);
         await tx.exec("UPDATE inbox SET state = 'processing_acked' WHERE state = 'done'", []);
         await tx.exec(UNDO_INBOX_OPEN[0], []);
         await tx.exec(UNDO_INBOX_OPEN[1], []);
@@ -1823,6 +2072,8 @@ describe("the directives a plan reads", () => {
     // steps after it, and the inbox at version 1.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        // Step 27's indexes, the parts of a session's unread mail.
+        for (const index of ["inbox_unreceipted", "inbox_receipted"]) await tx.exec(`DROP INDEX ${index}`, []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN relied", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN receipt_generation", []);
         await tx.exec("ALTER TABLE last_heard DROP COLUMN asked_at", []);

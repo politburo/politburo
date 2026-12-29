@@ -233,18 +233,22 @@ export {
   type ListedSentAnswer,
   type ListedStandingInviteAnswer,
   type ListedStandingInvitesAnswer,
+  type ListedUnackedAnswer,
   type ListPositionsRequest,
   type ListReturnsRequest,
   type ListSentRequest,
   type ListStandingInvitesRequest,
+  type ListUnackedRequest,
   listedPositionsAnswer,
   listedReturnsAnswer,
   listedSentAnswer,
   listedStandingInvitesAnswer,
+  listedUnackedAnswer,
   listPositionsRequest,
   listReturnsRequest,
   listSentRequest,
   listStandingInvitesRequest,
+  listUnackedRequest,
   type MailWatchAnswer,
   type MessageSenderEarlierSession,
   type OperationName,
@@ -370,8 +374,10 @@ export {
   type ListReturns,
   type ListSent,
   type ListSentError,
+  type ListUnacked,
   listReturns,
   listSent,
+  listUnacked,
   type MailboxHost,
   type MailNotice,
   type ReceivedMail,
@@ -382,6 +388,8 @@ export {
   type ReturnsPage,
   type ReturnsRead,
   receiveMail,
+  type UnackedNotice,
+  type UnackedPage,
   type WaitingMail,
 } from "./mailbox/mailbox.ts";
 export type {
@@ -576,7 +584,12 @@ export type {
   RevokeStandingInviteError,
   StandingInviteIssueError,
 } from "./standing-invite/standing-invite.ts";
-export type { StandingInviteCovers, StandingJoinHarness } from "./standing-invite/standing-invite-events.ts";
+export {
+  HARNESS_ID_MAX_LENGTH,
+  isHarnessId,
+  type StandingInviteCovers,
+  type StandingJoinHarness,
+} from "./standing-invite/standing-invite-events.ts";
 export {
   type IssuedStandingInvite,
   issueStandingInvite,

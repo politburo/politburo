@@ -454,21 +454,125 @@ export async function readUnread(
   tx: StorageTransaction,
   read: { readonly position: PositionId; readonly generation: number | undefined },
 ): Promise<Unread> {
-  // The states are constants of the code written into the text, with the
-  // partial index's own condition, so the index serves the read. `IS NOT`
-  // compares with NULL as with a number, so an unbound position's bound
-  // NULL counts every receipt.
   const mailbox: Mailbox = {
     kind: "position",
     position: read.position,
     ...(read.generation === undefined ? {} : { session: read.generation }),
   };
   const session = sessionCondition(mailbox);
+  const unread = unreadCondition(read.generation);
   const rows = await tx.query(
-    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ?${session.sql} AND state <> '${INBOX_STATES.done}' AND (state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}') OR (state = '${INBOX_STATES.receipt_acked}' AND receipt_generation IS NOT ?))`,
-    [mailboxKey(mailbox), ...session.params, read.generation ?? null],
+    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ?${session.sql}${unread.sql}`,
+    [mailboxKey(mailbox), ...session.params, ...unread.params],
   );
   return unreadRow.parse(rows[0]);
+}
+
+/**
+ * The mail the session of `generation` has not read, as {@link readUnread}
+ * counts it: not yet done, and either
+ * no receipt was acked for it or another session acked the receipt, since a
+ * receipt an earlier session of the position acked is not this one's. The
+ * states are constants of the code written into the text, as each partial
+ * index's condition is. With no session bound, every receipt is another's.
+ * `state <> 'done'` comes first so the index of open mail serves a count.
+ * {@link readUnacked} lists the same mail from the same two states, by parts
+ * rather than by this condition, so the two agree only while every receipt
+ * names its generation, which a row acked with none would break: this
+ * counts it and no part lists it (#523).
+ */
+function unreadCondition(generation: number | undefined): {
+  readonly sql: string;
+  readonly params: readonly SqlValue[];
+} {
+  return {
+    sql: ` AND state <> '${INBOX_STATES.done}' AND (${UNRECEIPTED} OR (${RECEIPTED} AND receipt_generation IS NOT ?))`,
+    params: [generation ?? null],
+  };
+}
+
+/**
+ * A read of the notices a session was given and has not acked receipt of:
+ * the session's position and generation, and the cursors (`after`,
+ * `through`] it covers, at most `limit` of them.
+ */
+export type UnackedRead = {
+  readonly position: PositionId;
+  readonly generation: number;
+  readonly after: number;
+  readonly through: number;
+  readonly limit: number;
+};
+
+/**
+ * The deliveries in the mailbox of `position`'s session of `generation`,
+ * the position's mail and that session's own, whose cursors are after
+ * `after` and no later than `through`, that the session has not read as
+ * {@link readUnread} counts: still created or handed over, or acked by
+ * another session, so a receipt an earlier session of the position acked is
+ * not this one's (#523). Oldest first, at most `limit`, paged as
+ * {@link readInbox} pages. It records nothing: a delivery never handed over
+ * is listed as it stands, and listing it hands nothing over.
+ *
+ * Each part of the mail is read through its own partial index, and the
+ * parts merged, so the read never passes over mail the session acked receipt
+ * of, however much of it waits to be done (the owners' comment on #523): the
+ * mail no receipt was acked for, and the receipts of each other generation,
+ * one part each, found by {@link receiptGenerations}. A receipt in a
+ * position's mailbox always names the generation of the session that acked
+ * it, since step 11's rebuild, so none is left out for naming none. Each
+ * part reads at most `limit` rows, besides any of the session's own mail
+ * between them for another session, so a page reads at most `limit` rows
+ * for each generation besides this one with a receipt not done, and one more
+ * part's worth: an earlier session's run of receipts left open costs no more
+ * than one page of it.
+ *
+ * Throws as {@link readInbox} does, and on a `through` before `after` or not
+ * a safe integer.
+ */
+export async function readUnacked(tx: StorageTransaction, read: UnackedRead): Promise<InboxPage> {
+  const { after, through, limit } = read;
+  checkPage({ after, limit });
+  if (!Number.isSafeInteger(through) || through < after) {
+    throw new RangeError(`Inbox cursor out of range: through ${through}, after ${after}`);
+  }
+  const mailbox: Mailbox = { kind: "position", position: read.position, session: read.generation };
+  const key = mailboxKey(mailbox);
+  const session = sessionCondition(mailbox);
+  // `INDEXED BY` holds each part to its index: with no statistics the
+  // planner reads a part through the mailbox's whole index instead.
+  const part = async (index: "inbox_unreceipted" | "inbox_receipted", condition: string, params: readonly SqlValue[]) =>
+    (
+      await tx.query(
+        `SELECT ${COLUMNS.join(", ")} FROM inbox INDEXED BY ${index} WHERE mailbox = ? AND ${condition}${session.sql} AND sequence > ? AND sequence <= ? ORDER BY sequence LIMIT ?`,
+        [key, ...params, ...session.params, after, through, limit],
+      )
+    ).map(parseRow);
+  const others = (await receiptGenerations(tx, key)).filter((generation) => generation !== read.generation);
+  const parts = [await part("inbox_unreceipted", UNRECEIPTED, [])];
+  for (const generation of others) {
+    parts.push(await part("inbox_receipted", `${RECEIPTED} AND receipt_generation = ?`, [generation]));
+  }
+  const entries = parts
+    .flat()
+    .sort((one, other) => one.cursor - other.cursor)
+    .slice(0, limit);
+  return { entries, next: entries.at(-1)?.cursor ?? after };
+}
+
+/**
+ * The generations of the sessions whose acked receipts in mailbox `key` are
+ * not yet done, smallest first: one seek of `inbox_receipted` for each, so
+ * finding them reads no receipt but the first of each generation.
+ */
+async function receiptGenerations(tx: StorageTransaction, key: string): Promise<readonly number[]> {
+  const next = (bound: string) =>
+    `SELECT MIN(receipt_generation) FROM inbox INDEXED BY inbox_receipted WHERE mailbox = ? AND ${RECEIPTED} AND receipt_generation ${bound}`;
+  const rows = await tx.query(
+    `WITH RECURSIVE generations(generation) AS (${next("IS NOT NULL")} UNION ALL SELECT (${next("> generations.generation")}) FROM generations WHERE generation IS NOT NULL) SELECT generation FROM generations WHERE generation IS NOT NULL`,
+    [key, key],
+  );
+  return rows.map((row) => z.int().parse(row.generation));
 }
 
 const unreadRow = z
@@ -904,6 +1008,12 @@ const INBOX_STATES: { readonly [State in InboxState]: State } = {
   receipt_acked: "receipt_acked",
   done: "done",
 };
+
+/** Mail no receipt was acked for: the condition of the partial index `inbox_unreceipted`. */
+const UNRECEIPTED = `state IN ('${INBOX_STATES.created}', '${INBOX_STATES.handed_over}')`;
+
+/** Mail whose receipt was acked and is not done: the condition of the partial index `inbox_receipted`. */
+const RECEIPTED = `state = '${INBOX_STATES.receipt_acked}'`;
 
 const STORED_STATES: { readonly [State in StoredState]: State } = { ...INBOX_STATES, returned: "returned" };
 

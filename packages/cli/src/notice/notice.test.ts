@@ -82,10 +82,12 @@ describe("the listener's server failing: line and the standing instructions", ()
       .find((line) => line.startsWith("- Lines that begin `server failing:`"));
 
     expect(bullet).toContain(
-      "Once you have seen `server failing:`, also run `politburo inbox --position p-1` about every 15 minutes, whatever `server answering:` says, until it lists, empty or not, or the listener prints a notice or a `returned:` line",
+      "Once you have seen `server failing:`, also run `politburo inbox --position p-1` about every 15 minutes, whatever `server answering:` says, until it lists, empty or not, as `inbox --help` says",
     );
     // `draining:` and `charter changed:` can come from a token's renewal or a charter left due, before any receive
-    // has worked, so only the lines a receive alone brings end the probe (the second review of PR #325).
+    // has worked (the second review of PR #325), and a notice or a return the listener's catch-up prints again
+    // (the second review of PR #532), so only inbox listing ends the probe.
+    expect(bullet).not.toContain("or the listener prints");
     expect(bullet).not.toContain("a line of another kind");
     expect(bullet).toContain("as `inbox --help` says");
     expect(bullet).not.toContain("no `server answering:` since");

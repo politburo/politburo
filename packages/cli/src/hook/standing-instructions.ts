@@ -208,15 +208,17 @@ export function claimedHomeLine(cli: string, named: NamedPosition): string {
 /**
  * The line that tells a session, from its state alone, of the mail report-in
  * handed over: enrol or join listed it. A new session's cursor is kept past
- * it, so the listener and `inbox` never print it; the same session given back
- * keeps its listener's cursor, and they print what that had not passed.
- * `inbox --all` lists it again, among every delivery from the start, handled
- * or not, and shows no state. An ack is no way to find out: a refused
+ * it, so a receive never gives it again, though the listener prints again, as
+ * it starts, each notice this session has not acked receipt of (#523); the same session
+ * given back keeps its listener's cursor, and they print what that had not
+ * passed. `inbox --unread` lists the notices this session has not acked receipt of, and
+ * `inbox --all` every delivery from the start, marking those, but neither
+ * shows which the session acked as done. An ack is no way to find out: a refused
  * receipt ack says receipt was acked, not that the session is done with the
  * message, and one that is accepted acks a delivery unread.
  */
 export function reportInMailLine(command: (text: string) => string): string {
-  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints only those its cursor had not passed. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, and shows no state: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
+  return `Mail waiting when this session reported in was listed by enrol or join; the listener prints those its cursor had not passed, and when it starts prints again any this session has not acked receipt of, then not again for 10 minutes. \`${command("inbox --all")}\` lists it again, among every delivery from the start, handled ones too, marking only receipt: take up only the deliveries this session has not yet acked as done, and read each return once, as the standing instructions say.`;
 }
 
 /** The standing instructions, their commands naming `position` when one is given. */
@@ -224,13 +226,13 @@ export function standingInstructions(cli: string, position?: string): string {
   const command = (text: string): string => sessionCommand(cli, text, position);
   return [
     "Standing instructions for this Politburo session:",
-    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, or another that passes on each line as the command prints it and ends it with a signal, and arm it again each time that monitor ends, whatever ended it, but for a stop, a line that begins \`taken over:\`, or once you have run \`hand-over\`. Deal with each line it prints as below.`,
+    `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, or another that passes on each line as the command prints it and ends it with a signal, and arm it again each time that monitor ends, whatever ended it, but for a stop, a line that begins \`taken over:\`, or once you have run \`hand-over\`. Give the monitor that command itself, with nothing piped after it: a filter such as grep can hold its lines back or drop them, and a notice it drops reaches no one. Deal with each line it prints as below.`,
     `- A line \`<delivery> <message> <cursor>\` is a notice: read it and ack receipt with \`${command("read <delivery> --ack")}\`. Mail enrol or join listed is read the same way, once.`,
     `- When you are done with a message, whether you did what it asks, declined it or are blocked, ack it as done with \`${command("ack <delivery> --done")}\`. The ack says nothing of the work: write where it stands in the system of record, such as the issue or pull request it is about, and message whoever directs you with a pointer to that.`,
     `- A line that begins \`charter changed:\` says your role charter changed, and needs no ack. When the line says this session's state can no longer be read, no command runs, the listener included, until you report in again as the line says; then, as for any other line, read it with \`${command("charter")}\`, or with \`${command("fetch-charter")}\` when the line names that command, and take direction by it from then on.`,
     `- A line that begins \`draining:\` says an apply no longer holds your position: hand over as \`${command("hand-over --help")}\` says, then run \`${command("hand-over")}\` and stop working as the position for good, whatever a hook says later.`,
     `- A line that begins \`returned:\`, or one \`inbox\` lists ending in \`returned\`, is mail your position sent that came back: read it once with \`${command("fetch-return <delivery>")}\`, which says why it came back, never ack it, and decide whether to send it again or to someone else.`,
-    `- Lines that begin \`server failing:\` or \`server answering:\` need no ack and do not end the listener: keep the listener armed and carry on. Once you have seen \`server failing:\`, also run \`${command("inbox")}\` about every 15 minutes, whatever \`server answering:\` says, until it lists, empty or not, or the listener prints a notice or a \`returned:\` line, as \`inbox --help\` says.`,
+    `- Lines that begin \`server failing:\` or \`server answering:\` need no ack and do not end the listener: keep the listener armed and carry on. Once you have seen \`server failing:\`, also run \`${command("inbox")}\` about every 15 minutes, whatever \`server answering:\` says, until it lists, empty or not, as \`inbox --help\` says.`,
     `- Find whom you may send to with \`${command("positions")}\`; send to one by its key with \`${command("send --to <key>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
     `- To escalate to a person, message the owners with \`${command("send --to-owners --kind inform")}\`: a message to the owners is always an inform, and a directive to them is refused.`,
     ...(cli === INSTALLED_CLI
