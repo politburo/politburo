@@ -59,9 +59,11 @@ export type Deploy = (given: {
 }) => Promise<{ readonly code: number; readonly out: string }>;
 
 /**
- * The version a server tells its owner at its root, or nothing while it does
- * not answer so, as a new address may not yet. An ask that has no answer by
- * `limitMs` ends as nothing.
+ * One ask of a server: the version it tells its owner at its root, given
+ * only where a workspace's object answers too, as the host does a stranger,
+ * and nothing otherwise, as a new address may answer the platform's own 404
+ * or an object not yet able to start a `500 fault` (#545). An ask that has
+ * no answer by `limitMs` ends as nothing.
  */
 export type Told = (given: {
   readonly baseUrl: string;
@@ -84,17 +86,23 @@ export const REMOVAL_PAUSE_MS = 250;
 /** The longest a deploy may take; a first deploy of the host takes about a minute. Well inside the job's limit. */
 export const DEPLOY_LIMIT_MS: number = 10 * 60_000;
 /**
- * How many times, {@link SERVING_PAUSE_MS} apart, a server is asked its
- * version after its deploy before the run gives up: a new workers.dev address
- * is reported to answer 404 for a minute or two after its first deploy, which
- * fast answers leave two minutes for.
+ * A server is taken as settled once {@link SETTLE_ROUNDS} rounds in a row,
+ * {@link SETTLE_PAUSE_MS} apart, each of {@link SETTLE_AT_ONCE} asks at once,
+ * all told the version deployed (#545). Any other answer starts the count
+ * again, since a new workers.dev address was seen to answer once and then
+ * 404 for the platform itself some 20 seconds later; 12 rounds span 55
+ * seconds at the least. The run gives up after {@link SETTLE_ROUNDS_MAX} rounds.
  */
-export const SERVING_TRIES = 24;
-export const SERVING_PAUSE_MS = 5_000;
+export const SETTLE_ROUNDS = 12;
+/** As many asks at once as the suite's checks run side by side. */
+export const SETTLE_AT_ONCE: number = CHECKS.length;
+export const SETTLE_PAUSE_MS = 5_000;
+/** Rounds that fail fast, such as a new address's 404, leave two minutes before the count needed. */
+export const SETTLE_ROUNDS_MAX = 36;
 /** The longest one ask may take: an address that takes the call and then hangs is given up on then. */
-export const SERVING_ASK_MS = 5_000;
-/** The longest the wait for a server may take, every ask taking its whole limit: under four minutes. */
-export const SERVING_WAIT_MS: number = SERVING_TRIES * SERVING_ASK_MS + (SERVING_TRIES - 1) * SERVING_PAUSE_MS;
+export const SETTLE_ASK_MS = 5_000;
+/** The longest the wait for a server may take, every round taking its asks' whole limit: under six minutes. */
+export const SETTLE_WAIT_MS: number = SETTLE_ROUNDS_MAX * SETTLE_ASK_MS + (SETTLE_ROUNDS_MAX - 1) * SETTLE_PAUSE_MS;
 /**
  * The wait after the update's deploy before the check goes on: the platform
  * defers a Durable Object's code update by up to 300 seconds, so before this
@@ -103,14 +111,14 @@ export const SERVING_WAIT_MS: number = SERVING_TRIES * SERVING_ASK_MS + (SERVING
  */
 export const CODE_UPDATE_WAIT_MS = 330_000;
 /** The longest the update may take, which the suite's listener is given beside its own steps. */
-export const LONGEST_UPDATE_MS: number = DEPLOY_LIMIT_MS + SERVING_WAIT_MS + CODE_UPDATE_WAIT_MS;
+export const LONGEST_UPDATE_MS: number = DEPLOY_LIMIT_MS + SETTLE_WAIT_MS + CODE_UPDATE_WAIT_MS;
 /**
  * The longest the update's side may take, which is the longer: two deploys, a
  * wait for each, and the deferral. The job's limit leaves room past it for
  * the suite's steps and the deletes; the installs come before any server is
  * set up, so a job ended during them leaves none.
  */
-export const LONGEST_WAITS_MS: number = 2 * (DEPLOY_LIMIT_MS + SERVING_WAIT_MS) + CODE_UPDATE_WAIT_MS;
+export const LONGEST_WAITS_MS: number = 2 * (DEPLOY_LIMIT_MS + SETTLE_WAIT_MS) + CODE_UPDATE_WAIT_MS;
 
 /** Runs the suite's checks against a server, printing its record through `print`. */
 export type Suite = (given: {
@@ -452,7 +460,8 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
             `the deploy of ${versionOf(installed)} exited ${deployed.code}, and printed:\n${withoutAccount(deployed.out)}`,
           );
       };
-      // The suite starts only once the address answers as the version deployed, which a new address may not at once.
+      // The suite starts only once the address answers steadily as the version deployed, which a new address may not
+      // at once; no check asks again after, so a settled server that then answers wrongly fails the run (#545).
       const serving = async ({
         server,
         version: deployed,
@@ -460,13 +469,18 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         readonly server: { readonly baseUrl: string; readonly ownerToken: string };
         readonly version: string;
       }): Promise<void> => {
-        for (let ask = 1; ; ask += 1) {
-          if ((await settings.told({ ...server, limitMs: SERVING_ASK_MS })) === deployed) return;
-          if (ask === SERVING_TRIES)
+        let inARow = 0;
+        for (let round = 1; ; round += 1) {
+          const answers = await Promise.all(
+            Array.from({ length: SETTLE_AT_ONCE }, () => settings.told({ ...server, limitMs: SETTLE_ASK_MS })),
+          );
+          inARow = answers.every((answer) => answer === deployed) ? inARow + 1 : 0;
+          if (inARow === SETTLE_ROUNDS) return;
+          if (round === SETTLE_ROUNDS_MAX)
             throw new Error(
-              `the server did not tell its owner it runs ${deployed} within ${SERVING_WAIT_MS / 1_000} s of its deploy`,
+              `the server did not settle: it did not tell its owner it runs ${deployed}, with a workspace's object answering, in ${SETTLE_ROUNDS} rounds in a row of ${SETTLE_AT_ONCE} asks at once within ${SETTLE_WAIT_MS / 1_000} s of its deploy`,
             );
-          await settings.pause(SERVING_PAUSE_MS);
+          await settings.pause(SETTLE_PAUSE_MS);
         }
       };
 
@@ -478,7 +492,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         secret.push(server.baseUrl, server.ownerToken);
         await serving({ server, version });
         lines.push(
-          `Set up a new server from ${version} with its own deploy command, which tells its owner ${version}.`,
+          `Set up a new server from ${version} with its own deploy command, which tells its owner ${version} steadily.`,
         );
         const onPurpose = failsOnPurpose(version);
         if (onPurpose)
@@ -513,7 +527,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
             // The Worker tells the new version at once; the workspace's object may run the old one until this has passed.
             await settings.pause(CODE_UPDATE_WAIT_MS);
             lines.push(
-              `The update's server told its owner ${version}, and the check waited ${CODE_UPDATE_WAIT_MS / 1_000} s more, past the platform's deferral of the workspace's code update, before going on.`,
+              `The update's server told its owner ${version} steadily, and the check waited ${CODE_UPDATE_WAIT_MS / 1_000} s more, past the platform's deferral of the workspace's code update, before going on.`,
             );
           },
           longestUpdateMs: LONGEST_UPDATE_MS,

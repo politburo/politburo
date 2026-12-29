@@ -20,10 +20,12 @@ import {
   type PlatformSettings,
   runOnPlatform,
   SERVER_PREFIX,
-  SERVING_ASK_MS,
-  SERVING_PAUSE_MS,
-  SERVING_TRIES,
-  SERVING_WAIT_MS,
+  SETTLE_ASK_MS,
+  SETTLE_AT_ONCE,
+  SETTLE_PAUSE_MS,
+  SETTLE_ROUNDS,
+  SETTLE_ROUNDS_MAX,
+  SETTLE_WAIT_MS,
   type Suite,
   type Told,
   withoutAccount,
@@ -104,6 +106,8 @@ function world(
     readonly nameRefused?: true;
     /** How many asks a server answers without its version after each deploy, as a new address may. */
     readonly silentAsks?: number;
+    /** The one ask, counted from 1 after each deploy, that a server answers without its version once it had answered. */
+    readonly slipAt?: number;
     /** The update's server goes on telling the version before. */
     readonly updateUntold?: true;
     /** The update's server never tells the version before, as its first deploy's address may not answer. */
@@ -117,6 +121,11 @@ function world(
   const suites: Given[] = [];
   const versions = new Map<string, string>();
   const silent = new Map<string, number>();
+  /** How many asks each server was asked since its last deploy. */
+  const sinceDeploy = new Map<string, number>();
+  let inFlight = 0;
+  /** The most asks that were in flight at once. */
+  const most = { atOnce: 0 };
   /** Whether the run's folder was still there at each delete of a server it made. */
   const folderAtRemoval: boolean[] = [];
   let runFolder: string | undefined;
@@ -148,6 +157,13 @@ function world(
     const name = new URL(baseUrl).hostname.split(".")[0] ?? "";
     asked.push(`told ${name}`);
     askLimits.push(limitMs);
+    const ask = (sinceDeploy.get(name) ?? 0) + 1;
+    sinceDeploy.set(name, ask);
+    inFlight += 1;
+    most.atOnce = Math.max(most.atOnce, inFlight);
+    await new Promise((settled) => setImmediate(settled));
+    inFlight -= 1;
+    if (ask === options.slipAt) return undefined;
     const left = silent.get(name) ?? 0;
     if (options.previousUntold === true && versions.get(name) === PUBLISHED) return undefined;
     if (left > 0 || ownerToken !== tokens.get(name)) {
@@ -163,6 +179,7 @@ function world(
     held.add(name);
     runFolder = dirname(config);
     silent.set(name, options.silentAsks ?? 0);
+    sinceDeploy.set(name, 0);
     if (!(options.updateUntold === true && versions.has(name))) versions.set(name, version);
     const address = `https://${name}.${SUBDOMAIN}.workers.dev`;
     if (name === options.deployFails)
@@ -180,6 +197,7 @@ function world(
   };
   const suite: Suite = async ({ baseUrl, ownerToken, checks, update, longestUpdateMs, print }) => {
     suites.push({ baseUrl, ownerToken, checks, longestUpdateMs });
+    asked.push(`suite ${new URL(baseUrl).hostname.split(".")[0] ?? ""}`);
     // A suite that printed what it was given, which the real one never does, is hidden all the same.
     // Naming the account too, where the token may read its name: where it may not, only Wrangler's lines are dropped.
     print(
@@ -190,7 +208,7 @@ function world(
     if (ownerToken !== tokens.get(name)) return "failed";
     return options.suiteFails !== undefined && checks.includes(options.suiteFails) ? "failed" : "passed";
   };
-  return { platform, deploy, suite, told, asked, held, suites, folderAtRemoval, askLimits };
+  return { platform, deploy, suite, told, asked, held, suites, folderAtRemoval, askLimits, most };
 }
 
 async function runWith(
@@ -425,36 +443,53 @@ describe("the release suite on the platform", () => {
     );
   });
 
-  test(`starts the suite only once a new server tells its version, asking ${SERVING_TRIES} times ${SERVING_PAUSE_MS} ms apart`, async () => {
-    const atBound = world({ silentAsks: SERVING_TRIES - 1 });
+  test(`starts the suite only once a new server answers ${SETTLE_ROUNDS} rounds in a row, within ${SETTLE_ROUNDS_MAX}`, async () => {
+    // Every round before the last SETTLE_ROUNDS answers wrongly, in one ask of its last.
+    const atBound = world({ silentAsks: (SETTLE_ROUNDS_MAX - SETTLE_ROUNDS - 1) * SETTLE_AT_ONCE + 1 });
     expect((await runWith("9.9.1", atBound)).outcome).toBe("passed");
     const asks = atBound.asked.filter((step) => step === `told ${NEW}`);
-    expect(asks).toHaveLength(SERVING_TRIES);
+    expect(asks).toHaveLength(SETTLE_ROUNDS_MAX * SETTLE_AT_ONCE);
     // Each ask ends at its limit, so the wait is bounded by time as well as by asks.
-    expect(new Set(atBound.askLimits)).toEqual(new Set([SERVING_ASK_MS]));
-    // Each server's suite starts after the ask its version answered.
-    expect(atBound.asked.indexOf(`told ${NEW}`)).toBeLessThan(atBound.asked.lastIndexOf(`pause ${SERVING_PAUSE_MS}`));
+    expect(new Set(atBound.askLimits)).toEqual(new Set([SETTLE_ASK_MS]));
+    // The asks of a round are made at once, as the suite's checks call side by side.
+    expect(atBound.most.atOnce).toBeGreaterThanOrEqual(SETTLE_AT_ONCE);
+    expect(atBound.asked.lastIndexOf(`told ${NEW}`)).toBeLessThan(atBound.asked.indexOf(`suite ${NEW}`));
 
-    const past = world({ silentAsks: SERVING_TRIES });
+    const past = world({ silentAsks: (SETTLE_ROUNDS_MAX - SETTLE_ROUNDS) * SETTLE_AT_ONCE + 1 });
     const { outcome, record } = await runWith("9.9.1", past);
     expect(outcome).toBe("failed");
     expect(past.suites.map(({ checks }) => checks)).not.toContainEqual(CHECKS);
-    expect(record).toContain(`did not tell its owner it runs 9.9.1 within ${SERVING_WAIT_MS / 1_000} s`);
+    expect(record).toContain(
+      `the server did not settle: it did not tell its owner it runs 9.9.1, with a workspace's object answering, in ${SETTLE_ROUNDS} rounds in a row of ${SETTLE_AT_ONCE} asks at once within ${SETTLE_WAIT_MS / 1_000} s`,
+    );
     expect(past.held.size).toBe(0);
   });
 
-  test("goes on after the update only once its server tells the new version and the platform's deferral has passed", async () => {
-    const given = world();
+  test("counts the rounds again from one wrong answer, and asks no more once the count is reached", async () => {
+    // The last ask of the round that would have settled it.
+    const slipped = world({ slipAt: SETTLE_ROUNDS * SETTLE_AT_ONCE });
+    expect((await runWith("9.9.1", slipped)).outcome).toBe("passed");
+    expect(slipped.asked.filter((step) => step === `told ${NEW}`)).toHaveLength(2 * SETTLE_ROUNDS * SETTLE_AT_ONCE);
+
+    // The first ask past the count is never made.
+    const settled = world({ slipAt: SETTLE_ROUNDS * SETTLE_AT_ONCE + 1 });
+    expect((await runWith("9.9.1", settled)).outcome).toBe("passed");
+    expect(settled.asked.filter((step) => step === `told ${NEW}`)).toHaveLength(SETTLE_ROUNDS * SETTLE_AT_ONCE);
+  });
+
+  test("goes on after the update only once its server answers the new version steadily and the platform's deferral has passed", async () => {
+    const given = world({ slipAt: 1 });
     const { outcome, record } = await runWith("9.9.1", given);
     expect(outcome).toBe("passed");
     const after = given.asked.slice(given.asked.indexOf(`deploy 9.9.1 as ${UPDATED}`));
-    expect(after.slice(0, 3)).toEqual([
-      `deploy 9.9.1 as ${UPDATED}`,
-      `told ${UPDATED}`,
-      `pause ${CODE_UPDATE_WAIT_MS}`,
-    ]);
+    const deferral = after.indexOf(`pause ${CODE_UPDATE_WAIT_MS}`);
+    // One wrong answer after the update's deploy counts again from it, as after the first.
+    expect(after.slice(0, deferral).filter((step) => step === `told ${UPDATED}`)).toHaveLength(
+      (SETTLE_ROUNDS + 1) * SETTLE_AT_ONCE,
+    );
+    expect(after.slice(0, deferral).filter((step) => step === `pause ${SETTLE_PAUSE_MS}`)).toHaveLength(SETTLE_ROUNDS);
     expect(CODE_UPDATE_WAIT_MS).toBeGreaterThan(300_000);
-    expect(record).toContain(`waited ${CODE_UPDATE_WAIT_MS / 1_000} s more`);
+    expect(record).toContain(`steadily, and the check waited ${CODE_UPDATE_WAIT_MS / 1_000} s more`);
     // The suite's listener is given the longest update the run allows, deferral and waits included.
     expect(given.suites.map(({ longestUpdateMs }) => longestUpdateMs)).toEqual([LONGEST_UPDATE_MS, LONGEST_UPDATE_MS]);
 
@@ -464,11 +499,15 @@ describe("the release suite on the platform", () => {
     expect(failed.record).toContain("did not tell its owner it runs 9.9.1");
   });
 
-  test("waits at most four minutes for a server, every ask taking its whole limit", () => {
-    expect(SERVING_WAIT_MS).toBe(SERVING_TRIES * SERVING_ASK_MS + (SERVING_TRIES - 1) * SERVING_PAUSE_MS);
-    expect(SERVING_WAIT_MS).toBeLessThanOrEqual(4 * 60_000);
-    // Fast answers, such as a new address's 404, still leave two minutes of asks.
-    expect((SERVING_TRIES - 1) * SERVING_PAUSE_MS).toBeGreaterThanOrEqual(2 * 60_000 - SERVING_PAUSE_MS);
+  test("waits at most six minutes for a server, every ask taking its whole limit, and 55 seconds at the least", () => {
+    expect(SETTLE_WAIT_MS).toBe(SETTLE_ROUNDS_MAX * SETTLE_ASK_MS + (SETTLE_ROUNDS_MAX - 1) * SETTLE_PAUSE_MS);
+    expect(SETTLE_WAIT_MS).toBeLessThanOrEqual(6 * 60_000);
+    // Fast wrong answers, such as a new address's 404, still leave two minutes before the rounds that settle it.
+    expect((SETTLE_ROUNDS_MAX - SETTLE_ROUNDS) * SETTLE_PAUSE_MS).toBeGreaterThanOrEqual(2 * 60_000);
+    // The rounds that settle it span past the 20 seconds after which the platform's own 404 was seen (#545).
+    expect((SETTLE_ROUNDS - 1) * SETTLE_PAUSE_MS).toBeGreaterThanOrEqual(55_000);
+    // The host's README tells the asks of a round by the number of the suite's checks.
+    expect(readFileSync(join(HOST, "README.md"), "utf8")).toContain(`of ${SETTLE_AT_ONCE} asks at once`);
   });
 
   test("runs the update's suite only once its server tells the version before", async () => {

@@ -101,11 +101,11 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: host-suite
-    # The update's side is the longer: two deploys of ten minutes at most, a wait of under four for each address
-    # and one of five and a half past the platform's deferral of the object's code. With the platform's calls at
-    # the start and the deletes at the end, under 38 minutes at the worst, leaving 7 for the installs and the
-    # suite's own steps.
-    timeout-minutes: 45
+    # The update's side is the longer: two deploys of ten minutes at most, a wait of under six for each address
+    # to answer steadily (#545) and one of five and a half past the platform's deferral of the object's code.
+    # With the platform's calls at the start and the deletes at the end, under 42 minutes at the worst, leaving
+    # 8 for the installs and the suite's own steps.
+    timeout-minutes: 50
     permissions:
       contents: read
     # One run on the account at a time, whatever the tag: a run deletes every
