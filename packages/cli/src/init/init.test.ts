@@ -23,10 +23,12 @@ import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 import {
   hasPromptHook,
+  hasStopHook,
   hookCommands,
   kitHooks,
   PROMPT_SUBMIT_TIMEOUT,
   SESSION_START_TIMEOUT,
+  STOP_TIMEOUT,
   TOOL_USE_TIMEOUT,
 } from "./init.ts";
 
@@ -111,6 +113,17 @@ const olderKit = (version: string) => {
   const { SessionStart, PostToolUse } = kitHooks(version);
   return { SessionStart, PostToolUse };
 };
+/** The three events init writes for a CLI older than the stop hook, the first release after 0.25.0's (#538). */
+const promptKit = (version: string) => {
+  const { SessionStart, PostToolUse, UserPromptSubmit } = kitHooks(version);
+  return { SessionStart, PostToolUse, UserPromptSubmit };
+};
+/** What a refusal of an earlier init's hooks adds for a CLI that has the stop hook, which they lack (#538). */
+const ADDS_STOP =
+  " That also adds the stop hook, which holds a session's turn once while its listener is not running, and which those hooks lack.";
+/** What every ending that reports on the hooks says beside a person's own Stop hooks, none of init's joined (#538). */
+const stopByHand = (version: string, here: "here" | "repository" = "repository"): string =>
+  ` Its Stop hooks are a person's own, so init leaves them as they are: for a session to be held once at a turn's end while its listener is not running, join init's stop hook to them by hand, from the hooks init${here === "here" ? " --here" : ""} --cli-version ${version} prints in a new folder${here === "here" ? "" : " after git init there"}.`;
 
 /** The line init adds where package.json pins no copy of the CLI, so it writes no allow rules. */
 function noRules(version: string): string {
@@ -333,14 +346,19 @@ describe("init", () => {
         { matcher: "*", hooks: [{ type: "command", command: hookCommands(VERSION).toolUse, timeout: 30 }] },
       ],
       UserPromptSubmit: [{ hooks: [{ type: "command", command: hookCommands(VERSION).promptSubmit, timeout: 30 }] }],
+      Stop: [{ hooks: [{ type: "command", command: hookCommands(VERSION).stop, timeout: 30 }] }],
     });
-    expect([SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT, PROMPT_SUBMIT_TIMEOUT]).toEqual([120, 30, 30]);
+    expect([SESSION_START_TIMEOUT, TOOL_USE_TIMEOUT, PROMPT_SUBMIT_TIMEOUT, STOP_TIMEOUT]).toEqual([120, 30, 30, 30]);
     expect(hookCommands(VERSION).sessionStart).toContain(
       "npx --prefer-offline -y @politburo/cli@1.4.2 hook session-start",
     );
     expect(hookCommands(VERSION).toolUse).toContain("npx --prefer-offline -y @politburo/cli@1.4.2 hook tool-use");
     expect(hookCommands(VERSION).promptSubmit).toContain(
       "npx --prefer-offline -y @politburo/cli@1.4.2 hook prompt-submit --hook-input",
+    );
+    // Always 0 at its end, as the repository's own line: a stop hook's exit 2 holds the turn with no answer (#538).
+    expect(hookCommands(VERSION).stop).toBe(
+      `[ -d "\${POLITBURO_HOME:-$HOME/.politburo}/sessions" ] || exit 0; command -v npx >/dev/null 2>&1 || exit 0; npx --prefer-offline -y @politburo/cli@1.4.2 hook stop --hook-input; exit 0`,
     );
   });
 
@@ -356,9 +374,14 @@ describe("init", () => {
 
     const ran = await cli(["init", "--write"]);
 
-    expect(ran.exit).toBe(EXIT.ok);
+    // A person's own Stop hooks are left as they are, as their prompt-submit hooks are (#538).
+    expect(ran).toEqual({
+      exit: EXIT.ok,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.${stopByHand(VERSION)}${noRules(VERSION)}\n`,
+      stderr: "",
+    });
     const after = z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(settingsFile(), "utf8")));
-    expect(after).toEqual({ ...before, hooks: { ...before.hooks, ...kitHooks(VERSION) } });
+    expect(after).toEqual({ ...before, hooks: { ...before.hooks, ...promptKit(VERSION) } });
     expect(Object.keys(after)).toEqual(["permissions", "hooks", "env"]);
     expect(readFileSync(join(repository, ".claude", "settings.local.json"), "utf8")).toBe("local, not read");
     expect(readdirSync(join(repository, ".claude")).sort()).toEqual(["settings.json", "settings.local.json"]);
@@ -426,6 +449,7 @@ describe("init", () => {
         UserPromptSubmit: own,
         SessionStart: kitHooks(VERSION).SessionStart,
         PostToolUse: kitHooks(VERSION).PostToolUse,
+        Stop: kitHooks(VERSION).Stop,
       },
     };
 
@@ -769,11 +793,11 @@ describe("init --replace", () => {
 
       expect(ran).toEqual({
         exit: EXIT.ok,
-        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, ${replaced(published)}. Review it, and commit it so every session that runs at the repository's top runs them.${noRules(VERSION)}\n`,
+        stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, ${replaced(published)}. Review it, and commit it so every session that runs at the repository's top runs them.${stopByHand(VERSION)}${noRules(VERSION)}\n`,
         stderr: "",
       });
       const after = z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(settingsFile(), "utf8")));
-      expect(after).toEqual({ ...before, hooks: { Stop: before.hooks.Stop, ...kitHooks(VERSION) } });
+      expect(after).toEqual({ ...before, hooks: { Stop: before.hooks.Stop, ...promptKit(VERSION) } });
       expect(Object.keys(after)).toEqual(["permissions", "hooks", "env"]);
     });
   }
@@ -798,7 +822,7 @@ describe("init --replace", () => {
     expect(ran).toEqual({
       exit: EXIT.ok,
       // The file's order of events is kept, so PostToolUse stays first, and the event 0.2.0 did not write follows.
-      stdout: `${JSON.stringify({ hooks: { PostToolUse: kitHooks(VERSION).PostToolUse, SessionStart: kitHooks(VERSION).SessionStart, UserPromptSubmit: kitHooks(VERSION).UserPromptSubmit } }, null, 2)}\n`,
+      stdout: `${JSON.stringify({ hooks: { PostToolUse: kitHooks(VERSION).PostToolUse, SessionStart: kitHooks(VERSION).SessionStart, UserPromptSubmit: kitHooks(VERSION).UserPromptSubmit, Stop: kitHooks(VERSION).Stop } }, null, 2)}\n`,
       stderr: `politburo: this is what init --write --replace --cli-version ${VERSION} would write to ${settingsFile()}, ${replaced("0.2.0")}. Nothing was written.${noRules(VERSION)}\n`,
     });
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
@@ -829,7 +853,7 @@ describe("init --replace", () => {
       expect(ran).toEqual({
         exit: EXIT.usage,
         stdout: "",
-        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.1.0. Run init --replace --cli-version ${VERSION} to see the hooks for @politburo/cli@${VERSION} it would put in their place, keeping every other setting, then the same with --write to write them.\n`,
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.1.0. Run init --replace --cli-version ${VERSION} to see the hooks for @politburo/cli@${VERSION} it would put in their place, keeping every other setting, then the same with --write to write them.${ADDS_STOP}\n`,
       });
       expect(readFileSync(settingsFile(), "utf8")).toBe(WRITTEN_BY_0_1_0);
     }
@@ -906,6 +930,7 @@ describe("init --replace", () => {
       SessionStart: kitHooks(VERSION).SessionStart,
       PostToolUse: kitHooks(VERSION).PostToolUse,
       UserPromptSubmit: own,
+      Stop: kitHooks(VERSION).Stop,
     });
   });
 
@@ -963,7 +988,7 @@ describe("init --replace", () => {
       expect(ran).toEqual({
         exit: EXIT.usage,
         stdout: "",
-        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace --cli-version 0.4.1 to see the hooks for @politburo/cli@0.4.1 it would put in their place, keeping every other setting, then the same with --write to write them. @politburo/cli@0.4.1 has no prompt-submit hook, so that takes away the one init wrote.${belowTopSentence("0.4.1")}\n`,
+        stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace --cli-version 0.4.1 to see the hooks for @politburo/cli@0.4.1 it would put in their place, keeping every other setting, then the same with --write to write them. @politburo/cli@0.4.1 has neither a prompt-submit hook nor a stop hook, so that takes away the ones init wrote.${belowTopSentence("0.4.1")}\n`,
       });
     }
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
@@ -1056,6 +1081,180 @@ describe("init --replace", () => {
   });
 });
 
+describe("init and the stop hook (#538)", () => {
+  const mine = { type: "command", command: "echo mine" };
+  /** A person's own stop hooks, with init's for the version given joined among them by hand. */
+  const joinedStop = (version: string) => [{ hooks: [mine, kitHooks(version).Stop[0].hooks[0]] }];
+  const write = (hooks: unknown): string => {
+    mkdirSync(join(repository, ".claude"), { recursive: true });
+    const text = JSON.stringify({ hooks });
+    writeFileSync(settingsFile(), text);
+    return text;
+  };
+  const current = (version: string, sentence: string): string =>
+    `politburo: ${settingsFile()} already has the hooks init writes to run @politburo/cli@${version}. Nothing was written.${sentence}${noRules(version)}\n`;
+
+  it("counts any release after 0.25.0 as having the hook, and a pre-release of 0.25.1 as before it", () => {
+    for (const [version, has] of [
+      ["0.25.0", false],
+      ["0.25.1-rc.1", false],
+      ["0.7.0", false],
+      ["0.25.1", true],
+      ["0.26.0", true],
+      ["1.0.0", true],
+    ] as const) {
+      expect({ version, has: hasStopHook(version) }).toEqual({ version, has });
+    }
+  });
+
+  it("writes the other three events for a CLI without it, and all four from the first release with it", async () => {
+    for (const version of ["0.25.0", "0.25.1-rc.1"]) {
+      expect((await cli(["init", "--cli-version", version])).stdout).toBe(
+        `${JSON.stringify({ hooks: promptKit(version) }, null, 2)}\n`,
+      );
+    }
+    expect((await cli(["init", "--cli-version", "0.25.1"])).stdout).toBe(kitText("0.25.1"));
+  });
+
+  it("tells a kit an earlier init wrote that --replace adds the stop hook, and adds it", async () => {
+    write(hooksIn(WRITTEN_BY_0_14_0));
+
+    const refused = await cli(["init", "--write"]);
+
+    expect(refused).toEqual({
+      exit: EXIT.usage,
+      stdout: "",
+      stderr: `politburo: ${settingsFile()} already has the hooks init writes, to run @politburo/cli@0.14.0. Run init --replace --cli-version ${VERSION} to see the hooks for @politburo/cli@${VERSION} it would put in their place, keeping every other setting, then the same with --write to write them.${ADDS_STOP}\n`,
+    });
+    expect(await cli(["init", "--write", "--replace"])).toEqual({
+      exit: EXIT.ok,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}, in place of the hooks it wrote to run @politburo/cli@0.14.0. Review it, and commit it so every session that runs at the repository's top runs them.${noRules(VERSION)}\n`,
+      stderr: "",
+    });
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));
+    expect((await cli(["init", "--write"])).stdout).toBe(current(VERSION, ""));
+  });
+
+  it("tells three events written for the version given that --replace adds the stop hook, naming no version replaced", async () => {
+    write(promptKit(VERSION));
+
+    const refused = await cli(["init", "--write"]);
+
+    expect(refused.exit).toBe(EXIT.usage);
+    expect(refused.stderr).toContain(
+      `already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace`,
+    );
+    expect(refused.stderr).toContain(ADDS_STOP);
+    expect((await cli(["init", "--write", "--replace"])).stdout).toBe(
+      `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.${noRules(VERSION)}\n`,
+    );
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(kitHooks(VERSION));
+  });
+
+  it("says nothing of adding the stop hook for a CLI without it, or where a person's own Stop hooks are", async () => {
+    write(hooksIn(WRITTEN_BY_0_10_0));
+    const older = await cli(["init", "--write", "--cli-version", "0.20.0"]);
+    expect(older.exit).toBe(EXIT.usage);
+    expect(older.stderr).toContain("Run init --replace --cli-version 0.20.0");
+    expect(older.stderr).not.toContain("stop hook");
+
+    write({ ...hooksIn(WRITTEN_BY_0_10_0), Stop: [{ hooks: [mine] }] });
+    const own = await cli(["init", "--write"]);
+    expect(own.exit).toBe(EXIT.usage);
+    expect(own.stderr).toContain(`Run init --replace --cli-version ${VERSION}`);
+    expect(own.stderr).not.toContain("adds the stop hook");
+  });
+
+  it("leaves a person's own Stop hooks as they are, writes the other three events and says to join init's by hand", async () => {
+    const own = [{ hooks: [mine] }];
+    write({ Stop: own });
+
+    const previewed = await cli(["init"]);
+    expect(previewed).toEqual({
+      exit: EXIT.ok,
+      stdout: `${JSON.stringify({ hooks: { Stop: own, ...promptKit(VERSION) } }, null, 2)}\n`,
+      stderr: `politburo: this is what init --write --cli-version ${VERSION} would write to ${settingsFile()}. Nothing was written.${stopByHand(VERSION)}${noRules(VERSION)}\n`,
+    });
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+    const text = readFileSync(settingsFile(), "utf8");
+
+    for (const args of [
+      ["init", "--write"],
+      ["init", "--write", "--replace"],
+    ]) {
+      expect(await cli(args)).toEqual({ exit: EXIT.ok, stdout: current(VERSION, stopByHand(VERSION)), stderr: "" });
+      expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+    }
+  });
+
+  it("names --here in the command that prints the hook to join, for a folder that is no repository", async () => {
+    const outside = join(root, "outside");
+    mkdirSync(join(outside, ".claude"), { recursive: true });
+    writeFileSync(join(outside, ".claude", "settings.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [mine] }] } }));
+
+    const ran = await cli(["init", "--write", "--here"], { cwd: outside });
+
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(stopByHand(VERSION, "here"));
+  });
+
+  it("says init's stop hook joined by hand for the version given is in place, and names one of another version without moving it", async () => {
+    write({ ...promptKit(VERSION), Stop: joinedStop(VERSION) });
+    expect(await cli(["init", "--write"])).toEqual({
+      exit: EXIT.ok,
+      stdout: current(
+        VERSION,
+        ` Its Stop hooks are a person's own, with init's stop hook to run @politburo/cli@${VERSION} joined among them, so init leaves them as they are.`,
+      ),
+      stderr: "",
+    });
+
+    const text = write({ ...promptKit(VERSION), Stop: joinedStop("0.26.0") });
+    for (const args of [
+      ["init", "--write"],
+      ["init", "--write", "--replace"],
+    ]) {
+      expect(await cli(args)).toEqual({
+        exit: EXIT.ok,
+        stdout: current(
+          VERSION,
+          ` Its Stop hooks are a person's own, so init leaves them as they are, its stop hook joined among them to run @politburo/cli@0.26.0 included: for a session to run @politburo/cli@${VERSION}'s, put the one from the hooks init --cli-version ${VERSION} prints in a new folder after git init there in its place by hand.`,
+        ),
+        stderr: "",
+      });
+      expect(readFileSync(settingsFile(), "utf8")).toBe(text);
+    }
+  });
+
+  it("for a CLI without the hook, keeps a person's own Stop hooks and other events' hooks, init's joined among them", async () => {
+    const other = [{ hooks: [{ type: "command", command: "true" }] }];
+    write({ ...kitHooks(VERSION), Notification: other });
+    expect((await cli(["init", "--write", "--replace", "--cli-version", "0.20.0"])).exit).toBe(EXIT.ok);
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual({ ...promptKit("0.20.0"), Notification: other });
+
+    write({ ...promptKit("0.20.0"), Stop: [{ hooks: [mine] }] });
+    expect(await cli(["init", "--write", "--cli-version", "0.20.0"])).toEqual({
+      exit: EXIT.ok,
+      stdout: current(
+        "0.20.0",
+        " Its Stop hooks are a person's own, which init leaves as they are: @politburo/cli@0.20.0 has no stop hook to join to them.",
+      ),
+      stderr: "",
+    });
+
+    write({ ...kitHooks(VERSION), Stop: joinedStop(VERSION) });
+    const ran = await cli(["init", "--write", "--replace", "--cli-version", "0.20.0"]);
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain(
+      ` Its Stop hooks are a person's own, and init's stop hook to run @politburo/cli@${VERSION} is joined among them: @politburo/cli@0.20.0 has no stop hook, so init leaves it as it is, for a person to take away by hand.`,
+    );
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual({
+      ...promptKit("0.20.0"),
+      Stop: joinedStop(VERSION),
+    });
+  });
+});
+
 describe("init for a CLI before the prompt-submit hook (#263)", () => {
   it("knows the hook from 0.7.0 on, a pre-release of 0.7.0 counting before it", () => {
     for (const [version, has] of [
@@ -1081,7 +1280,9 @@ describe("init for a CLI before the prompt-submit hook (#263)", () => {
         `${JSON.stringify({ hooks: olderKit(version) }, null, 2)}\n`,
       );
     }
-    expect((await cli(["init", "--cli-version", "0.7.0"])).stdout).toBe(kitText("0.7.0"));
+    expect((await cli(["init", "--cli-version", "0.7.0"])).stdout).toBe(
+      `${JSON.stringify({ hooks: promptKit("0.7.0") }, null, 2)}\n`,
+    );
   });
 
   it("with --replace, takes away the prompt-submit hook an init wrote, and is then in place", async () => {
@@ -1091,7 +1292,7 @@ describe("init for a CLI before the prompt-submit hook (#263)", () => {
 
     expect(ran).toEqual({
       exit: EXIT.ok,
-      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.6.0, in place of the hooks it wrote to run @politburo/cli@${VERSION}. It took away the prompt-submit hook it wrote to run @politburo/cli@${VERSION}, since @politburo/cli@0.6.0 has none. Review it, and commit it so every session that runs at the repository's top runs them.${noRules("0.6.0")}\n`,
+      stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.6.0, in place of the hooks it wrote to run @politburo/cli@${VERSION}. It took away the prompt-submit hook it wrote to run @politburo/cli@${VERSION} and the stop hook it wrote to run @politburo/cli@${VERSION}, since @politburo/cli@0.6.0 has neither. Review it, and commit it so every session that runs at the repository's top runs them.${noRules("0.6.0")}\n`,
       stderr: "",
     });
     expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(olderKit("0.6.0"));
@@ -1103,7 +1304,7 @@ describe("init for a CLI before the prompt-submit hook (#263)", () => {
   it("with --replace, takes away alone a prompt-submit hook written for that very version, naming no version replaced", async () => {
     mkdirSync(join(repository, ".claude"));
     // init in 0.7.0 wrote all three events for an older version too.
-    writeFileSync(settingsFile(), JSON.stringify({ hooks: kitHooks("0.6.0") }));
+    writeFileSync(settingsFile(), JSON.stringify({ hooks: promptKit("0.6.0") }));
 
     const previewed = await cli(["init", "--replace", "--cli-version", "0.6.0"]);
     const ran = await cli(["init", "--write", "--replace", "--cli-version", "0.6.0"]);
@@ -1128,7 +1329,7 @@ describe("init for a CLI before the prompt-submit hook (#263)", () => {
       `already has the hooks init writes, to run @politburo/cli@${VERSION}. Run init --replace`,
     );
     expect(ran.stderr).toContain(
-      " @politburo/cli@0.6.0 has no prompt-submit hook, so that takes away the one init wrote.",
+      " @politburo/cli@0.6.0 has neither a prompt-submit hook nor a stop hook, so that takes away the ones init wrote.",
     );
     expect(readFileSync(settingsFile(), "utf8")).toBe(text);
   });
@@ -1143,7 +1344,10 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
   ];
   const write = (prompt: unknown): void => {
     mkdirSync(join(repository, ".claude"), { recursive: true });
-    writeFileSync(settingsFile(), JSON.stringify({ hooks: { ...olderKit(VERSION), UserPromptSubmit: prompt } }));
+    writeFileSync(
+      settingsFile(),
+      JSON.stringify({ hooks: { ...olderKit(VERSION), UserPromptSubmit: prompt, Stop: kitHooks(VERSION).Stop } }),
+    );
   };
   const written = (sentence: string): string =>
     `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@${VERSION}. Review it, and commit it so every session that runs at the repository's top runs them.${sentence}${noRules(VERSION)}\n`;
@@ -1164,6 +1368,7 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
     expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual({
       UserPromptSubmit: joinedFor("0.7.0"),
       ...olderKit(VERSION),
+      Stop: kitHooks(VERSION).Stop,
     });
   });
 
@@ -1181,6 +1386,7 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
     });
     expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual({
       ...olderKit(VERSION),
+      Stop: kitHooks(VERSION).Stop,
       UserPromptSubmit: joinedFor(VERSION),
     });
 
@@ -1326,7 +1532,10 @@ describe("init's prompt-submit hook joined by hand among a person's own (#263)",
       joinedFor("0.7.0"),
       [...joinedFor(VERSION), { hooks: [mine, kitHooks(VERSION).UserPromptSubmit[0].hooks[0]] }],
     ]) {
-      writeFileSync(file, JSON.stringify({ hooks: { ...olderKit(VERSION), UserPromptSubmit: prompt } }));
+      writeFileSync(
+        file,
+        JSON.stringify({ hooks: { ...olderKit(VERSION), UserPromptSubmit: prompt, Stop: kitHooks(VERSION).Stop } }),
+      );
 
       const ran = await cli(["init", "--write", "--here"], { cwd: outside });
 
@@ -1875,6 +2084,39 @@ describe("the hooks' command lines", () => {
     });
   });
 
+  describe("the stop line (#538)", () => {
+    const stop = (): string => hookCommands(VERSION).stop;
+
+    it("starts nothing, prints nothing and ends with 0 with no sessions kept", async () => {
+      mkdirSync(join(home, ".politburo"));
+      expect(await shell(stop(), { PATH: bin, HOME: home })).toEqual({ exit: 0, stdout: "", stderr: "" });
+      expect(existsSync(record)).toBe(false);
+    });
+
+    it("starts the pinned CLI's stop hook through npx with sessions kept, and passes on what it prints", async () => {
+      mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
+
+      expect(await shell(stop(), { PATH: bin, HOME: home })).toEqual({ exit: 0, stdout: "npx started\n", stderr: "" });
+      expect(readFileSync(record, "utf8")).toBe(
+        `--prefer-offline\n-y\n@politburo/cli@${VERSION}\nhook\nstop\n--hook-input\n`,
+      );
+    });
+
+    it("ends with 0 whatever npx ends with, 2 included, since 2 would hold the turn, and says nothing with no npx", async () => {
+      mkdirSync(join(home, ".politburo", "sessions"), { recursive: true });
+      for (const exit of [0, 1, 2, 3, 127]) {
+        fakeNpx(exit);
+        expect({ exit, ran: await shell(stop(), { PATH: bin, HOME: home }) }).toEqual({
+          exit,
+          ran: { exit: 0, stdout: "npx started\n", stderr: "" },
+        });
+      }
+      const empty = join(root, "empty-bin");
+      mkdirSync(empty);
+      expect(await shell(stop(), { PATH: empty, HOME: home })).toEqual({ exit: 0, stdout: "", stderr: "" });
+    });
+  });
+
   describe("the tool-use line's heartbeat test", () => {
     const path = (): string => `${bin}:/usr/bin:/bin`;
     const sessions = (): string => join(home, ".politburo", "sessions");
@@ -2229,13 +2471,13 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
     expect(named).toBe("init --replace --hooks-only --cli-version 0.9.1");
     const preview = await cli([...(named ?? "").split(" ")]);
     expect(preview.exit).toBe(EXIT.ok);
-    expect(JSON.parse(preview.stdout)).toEqual({ hooks: kitHooks("0.9.1") });
+    expect(JSON.parse(preview.stdout)).toEqual({ hooks: promptKit("0.9.1") });
     expect(preview.stderr).toContain(
       "this is what init --write --replace --hooks-only --cli-version 0.9.1 would write",
     );
     const written = await cli([...(named ?? "").split(" "), "--write"]);
     expect(written.exit).toBe(EXIT.ok);
-    expect(settings()).toEqual({ hooks: kitHooks("0.9.1") });
+    expect(settings()).toEqual({ hooks: promptKit("0.9.1") });
   });
 
   it("says only that --hooks-only writes no rules where the pin is not exact, naming no init to run without it", async () => {
@@ -2414,7 +2656,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
         stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.8.0. Review it, and commit it so every session that runs at the repository's top runs them.${floor("0.8.0")}\n`,
         stderr: "",
       });
-      expect(settings()).toEqual({ hooks: kitHooks("0.8.0") });
+      expect(settings()).toEqual({ hooks: promptKit("0.8.0") });
     });
 
     it("counts a pre-release of 0.9.0 as before it", async () => {
@@ -2423,7 +2665,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
       const ran = await cli(["init", "--write"]);
 
       expect(ran.stdout).toContain(floor("0.9.0-rc.1"));
-      expect(settings()).toEqual({ hooks: kitHooks("0.9.0-rc.1") });
+      expect(settings()).toEqual({ hooks: promptKit("0.9.0-rc.1") });
     });
 
     it("writes the allow rules at 0.9.0", async () => {
@@ -2436,7 +2678,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
         stdout: `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.9.0. Review it, and commit it so every session that runs at the repository's top runs them.${allows("now allow")}\n`,
         stderr: "",
       });
-      expect(settings()).toEqual({ hooks: kitHooks("0.9.0"), permissions: { allow: RULES } });
+      expect(settings()).toEqual({ hooks: promptKit("0.9.0"), permissions: { allow: RULES } });
     });
 
     it("says only that --hooks-only writes no rules, at 0.8.0 too", async () => {

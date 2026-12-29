@@ -160,7 +160,7 @@ app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  u
 
 ## 4. Give your repository the session kit
 
-The session kit is three Claude Code hooks: they keep each session's listener armed, tell the server the session is alive, and tell the session when it must stop. Inside your repository:
+The session kit is a few Claude Code hooks, four for a CLI after 0.25.0 and three before it: they keep each session's listener armed, tell the server the session is alive, and tell the session when it must stop. Inside your repository:
 
 ```bash
 politburo init --write --allow-bare
