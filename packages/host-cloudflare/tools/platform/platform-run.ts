@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { isReleaseVersion } from "../../src/release-version/release-version.ts";
 import { BUILT_COMMAND } from "../build/build.ts";
+import { compareReleaseVersions } from "../deploy/release-order.ts";
 import { filesUnder, tarballDigest, wrongFiles } from "../packed/packed-run.ts";
 import { CHECKS, type RunName, type SuiteOutcome, UPDATE_CHECK, type Update } from "../suite/suite-run.ts";
 import type { Install } from "../update/update-run.ts";
@@ -127,8 +129,20 @@ export type PlatformSettings = {
   /** Its sha256, as the build job recorded it: the tarball tested must be the one published. */
   readonly digest: string;
   readonly install: Install;
-  /** The version published before, as the registry's `latest` tag names it, read with no credential. */
-  readonly previous: (home: string) => Promise<string>;
+  /**
+   * Every version the registry holds of the package, read with no credential:
+   * the update is from the highest eligible release below the tarball's, which
+   * may be of another line where one is passed over (issue #536).
+   */
+  readonly published: (home: string) => Promise<readonly string[]>;
+  /**
+   * Whether the registry marks one release deprecated, read with no
+   * credential: one that is is passed over as the version before, as a
+   * release found broken is deprecated before its fix is tagged (the owners'
+   * ruling on issue #536). It is asked of each release from the highest below
+   * the tarball's down, until one is not.
+   */
+  readonly deprecated: (version: string, home: string) => Promise<boolean>;
   readonly platform: Platform;
   readonly deploy: Deploy;
   readonly suite: Suite;
@@ -301,10 +315,15 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     running.add(step);
     return step.finally(() => running.delete(step));
   };
-  let interrupted = false;
+  // Set at the first interrupt, whose handler ends the process: the run waits for it before it stops listening, as
+  // a Ctrl-C again with no listener would end the process at once, the handler's exit and words not yet given.
+  let interrupted: Promise<void> | undefined;
   const stopListening = settings.interrupts(async (code) => {
-    if (interrupted) return;
-    interrupted = true;
+    if (interrupted !== undefined) return;
+    interrupted = handleInterrupt(code);
+    await interrupted;
+  });
+  async function handleInterrupt(code: number): Promise<void> {
     out("");
     out("Interrupted: ending the run and taking its folder away.");
     stopping.abort();
@@ -313,7 +332,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     out("The run's servers may still be on the account, which the next run deletes.");
     if (kept) out("Its folder could not be taken away, as something still wrote to it.");
     settings.exit(code);
-  });
+  }
   const home = join(folder, "home");
   const before = join(folder, "before");
   const after = join(folder, "after");
@@ -331,6 +350,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
     } finally {
       // Listening until the folder is gone, so an interrupt during its removal still takes it away.
       if (await removeFolder(folder)) out("The run's folder could not be taken away, as something still wrote to it.");
+      await interrupted;
       stopListening();
     }
   }
@@ -345,28 +365,52 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       if (digest !== settings.digest)
         return fail(`the tarball is not the one the build job packed, whose sha256 is ${settings.digest}.`);
 
-      const previous = await settings.previous(home).catch((error: unknown) => {
-        throw new NotRunFurther(`npm named no version published before: ${reasonIn(error)}`);
-      });
-      if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(previous))
-        return fail(`npm named no version published before, but "${previous}".`);
-      for (const [from, into] of [
-        [`${PACKAGE}@${previous}`, before],
-        [settings.tarball, after],
-      ] as const) {
-        await settings.install({ from, folder: into, home, signal: stopping.signal }).catch((error: unknown) => {
+      const install = async (from: string, folder: string): Promise<void> => {
+        await settings.install({ from, folder, home, signal: stopping.signal }).catch((error: unknown) => {
           throw new NotRunFurther(`npm could not install ${from}: ${reasonIn(error)}`);
         });
-      }
-      const installedBefore = join(before, "node_modules", ...PACKAGE.split("/"));
+      };
+      // The tarball first, as its version decides which version the update is from.
+      await install(settings.tarball, after);
       const installedAfter = join(after, "node_modules", ...PACKAGE.split("/"));
-      if (!existsSync(join(installedBefore, BUILT_COMMAND)))
-        return fail(`${PACKAGE} ${previous} lacks ${BUILT_COMMAND}, the deploy command this run sets it up with.`);
       const wrong = wrongFiles(filesUnder(installedAfter));
       if (wrong !== undefined) return fail(wrong);
       const version = versionOf(installedAfter);
-      if (version === previous) return fail(`the tarball is ${PACKAGE} ${version}, the version published already.`);
-      out(`Installed ${PACKAGE} ${previous}, the version published before, and ${version}, the tarball.`);
+      if (!isReleaseVersion(version)) return fail(`the tarball's version, "${version}", is not a release's.`);
+      const published = await settings.published(home).catch((error: unknown) => {
+        throw new NotRunFurther(`npm named no version published before: ${reasonIn(error)}`);
+      });
+      if (published.includes(version))
+        return fail(`npm holds ${PACKAGE} ${version} already, and a version is published once.`);
+      const passedOver: string[] = [];
+      // The record names each release passed over, a lookup that then fails included.
+      const namePassedOver = () => {
+        if (passedOver.length > 0) out(`Passed over ${inWords(passedOver)}, which npm marks deprecated.`);
+      };
+      let previous: string | undefined;
+      for (const candidate of releasesBelow({ published, version })) {
+        const deprecated = await settings.deprecated(candidate, home).catch((error: unknown) => {
+          namePassedOver();
+          throw new NotRunFurther(`npm could not say whether ${candidate} is deprecated: ${reasonIn(error)}`);
+        });
+        if (!deprecated) {
+          previous = candidate;
+          break;
+        }
+        passedOver.unshift(candidate);
+      }
+      namePassedOver();
+      if (previous === undefined)
+        return fail(
+          `npm holds no version of ${PACKAGE} below ${version} that is not deprecated, so there is no update to test.`,
+        );
+      await install(`${PACKAGE}@${previous}`, before);
+      const installedBefore = join(before, "node_modules", ...PACKAGE.split("/"));
+      if (!existsSync(join(installedBefore, BUILT_COMMAND)))
+        return fail(`${PACKAGE} ${previous} lacks ${BUILT_COMMAND}, the deploy command this run sets it up with.`);
+      out(
+        `Installed ${PACKAGE} ${version}, the tarball, and ${previous}, the highest version published below the tarball's that is not deprecated.`,
+      );
 
       const accountName = await platform.accountName().catch(refusedBy("the account's name"));
       if (accountName !== undefined && accountName !== "") secret.push(accountName);
@@ -543,4 +587,27 @@ async function removeServers({
     `The run's servers ${left.join(", ")} may still be on the account, which a later run deletes${faults.length === 0 ? "" : `; the platform answered ${faults.join("; ")}`}.`,
   );
   return false;
+}
+
+/**
+ * The releases published that come before `version` by SemVer's precedence,
+ * highest first, for the version before to be chosen from (issue #536). A
+ * pre-release is passed over, as a team updates from a release, and so is a
+ * version in a form no release is built in; neither is named.
+ */
+function releasesBelow({
+  published,
+  version,
+}: {
+  readonly published: readonly string[];
+  readonly version: string;
+}): readonly string[] {
+  return published
+    .filter((each) => isReleaseVersion(each) && !each.includes("-") && compareReleaseVersions(each, version) < 0)
+    .toSorted((one, other) => compareReleaseVersions(other, one));
+}
+
+/** Versions named in a sentence: `a`, `a and b`, `a, b and c`. */
+function inWords(versions: readonly string[]): string {
+  return versions.length < 2 ? versions.join("") : `${versions.slice(0, -1).join(", ")} and ${versions.at(-1)}`;
 }

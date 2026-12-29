@@ -85,3 +85,94 @@ export async function npmLatest({ name, home }: { readonly name: string; readonl
   });
   return stdout.trim();
 }
+
+/**
+ * Every version npm holds of the package, read with no credential. `npm view`
+ * prints one version as a JSON string and several as a list, so both are read;
+ * anything else throws, for the run to report as npm naming no version.
+ */
+export async function npmVersions({
+  name,
+  home,
+}: {
+  readonly name: string;
+  readonly home: string;
+}): Promise<readonly string[]> {
+  const { stdout } = await run(process.execPath, [join(NPM_BIN, "npm-cli.js"), "view", name, "versions", "--json"], {
+    cwd: home,
+    env: npmEnvironment(home),
+  });
+  return versionsPrinted(stdout);
+}
+
+/**
+ * Whether npm marks one version of the package deprecated, read with no
+ * credential. One version is asked at a time: the pinned npm reads
+ * `<name>@*` as no range, so it names only the version `latest` tags, and with
+ * a wider range it decides from the first version alone whether to print the
+ * others' deprecation (second review of PR #537). `registry` is a test's own,
+ * in place of npm's, reached with no proxy.
+ */
+export async function npmDeprecated({
+  name,
+  version,
+  home,
+  registry,
+}: {
+  readonly name: string;
+  readonly version: string;
+  readonly home: string;
+  readonly registry?: string;
+}): Promise<boolean> {
+  const { stdout } = await run(
+    process.execPath,
+    [join(NPM_BIN, "npm-cli.js"), "view", `${name}@${version}`, "deprecated", "--json"],
+    {
+      cwd: home,
+      env: {
+        ...npmEnvironment(home),
+        // A test's registry is reached directly, since a proxy kept for npm's own may not pass on to the loopback.
+        ...(registry === undefined
+          ? {}
+          : { npm_config_registry: registry, npm_config_noproxy: new URL(registry).hostname }),
+      },
+    },
+  );
+  return deprecationPrinted(stdout) !== undefined;
+}
+
+/**
+ * The deprecation in what `npm view <name>@<version> deprecated --json`
+ * printed: its text, or nothing where npm printed nothing or an empty text,
+ * which is how a deprecation is undone. Anything else throws, naming what
+ * npm printed.
+ */
+export function deprecationPrinted(stdout: string): string | undefined {
+  if (stdout.trim() === "") return undefined;
+  let read: unknown;
+  try {
+    read = JSON.parse(stdout);
+  } catch {
+    read = undefined;
+  }
+  if (typeof read !== "string") throw new Error(`npm printed no deprecation: ${stdout.trim().slice(0, 200)}`);
+  return read === "" ? undefined : read;
+}
+
+/**
+ * The versions in what `npm view <name> versions --json` printed: one version
+ * as a JSON string, several as a list, none as an empty list. Anything else,
+ * text that is no JSON included, throws, naming what npm printed.
+ */
+export function versionsPrinted(stdout: string): readonly string[] {
+  const refused = (): Error => new Error(`npm printed no list of versions: ${stdout.trim().slice(0, 200)}`);
+  let read: unknown;
+  try {
+    read = JSON.parse(stdout);
+  } catch {
+    throw refused();
+  }
+  const versions = typeof read === "string" ? [read] : read;
+  if (!Array.isArray(versions) || !versions.every((version) => typeof version === "string")) throw refused();
+  return versions;
+}

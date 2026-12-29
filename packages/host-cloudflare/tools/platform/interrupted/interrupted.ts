@@ -21,17 +21,20 @@ const unused = async (): Promise<never> => {
 await runOnPlatform({
   tarball,
   digest: tarballDigest(tarball),
-  previous: async () => "9.9.0",
+  published: async () => ["9.9.0"],
+  deprecated: async () => false,
   install: async ({ folder, signal }) => {
     console.log(`folder ${dirname(folder)}`);
     // Run as the real install runs npm, whose promise settles at the abort while npm may still write. This one
     // writes for half a second after SIGTERM, rewriting fifty files so a failed run cannot fill the disk, and stops
-    // after 20 s whatever happens.
+    // after 20 s whatever happens. A millisecond between its rounds lets one try at the folder fail and the next
+    // succeed, as a removal by the run itself may while the handler waits to try again: there a second SIGINT
+    // found no listener when the run stopped listening before its handler had ended the process.
     const writing = run(
       process.execPath,
       [
         "-e",
-        "const fs=require('fs');let i=0,end=Date.now()+20000;process.on('SIGTERM',()=>{end=Math.min(end,Date.now()+500)});const go=()=>{for(let j=0;j<50;j++)try{fs.writeFileSync(process.argv[1]+'/f'+(i++%50),'x')}catch{};Date.now()<end?setImmediate(go):process.exit(0)};go()",
+        "const fs=require('fs');let i=0,end=Date.now()+20000;process.on('SIGTERM',()=>{end=Math.min(end,Date.now()+500)});const go=()=>{for(let j=0;j<50;j++)try{fs.writeFileSync(process.argv[1]+'/f'+(i++%50),'x')}catch{};Date.now()<end?setTimeout(go,1):process.exit(0)};go()",
         folder,
       ],
       signal === undefined ? {} : { signal },
