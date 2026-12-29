@@ -136,11 +136,13 @@ export type PlatformSettings = {
    */
   readonly published: (home: string) => Promise<readonly string[]>;
   /**
-   * The releases the registry marks deprecated, read with no credential: one
-   * is passed over as the version before, as a release found broken is
-   * deprecated before its fix is tagged (the owners' ruling on issue #536).
+   * Whether the registry marks one release deprecated, read with no
+   * credential: one that is is passed over as the version before, as a
+   * release found broken is deprecated before its fix is tagged (the owners'
+   * ruling on issue #536). It is asked of each release from the highest below
+   * the tarball's down, until one is not.
    */
-  readonly deprecated: (home: string) => Promise<readonly string[]>;
+  readonly deprecated: (version: string, home: string) => Promise<boolean>;
   readonly platform: Platform;
   readonly deploy: Deploy;
   readonly suite: Suite;
@@ -374,19 +376,29 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       });
       if (published.includes(version))
         return fail(`npm holds ${PACKAGE} ${version} already, and a version is published once.`);
-      const deprecated = await settings.deprecated(home).catch((error: unknown) => {
-        throw new NotRunFurther(`npm named no deprecated versions: ${reasonIn(error)}`);
-      });
-      const { previous, passedOver } = versionBefore({ published, deprecated, version });
+      const passedOver: string[] = [];
+      let previous: string | undefined;
+      for (const candidate of releasesBelow({ published, version })) {
+        const deprecated = await settings.deprecated(candidate, home).catch((error: unknown) => {
+          throw new NotRunFurther(`npm could not say whether ${candidate} is deprecated: ${reasonIn(error)}`);
+        });
+        if (!deprecated) {
+          previous = candidate;
+          break;
+        }
+        passedOver.unshift(candidate);
+      }
       if (passedOver.length > 0) out(`Passed over ${inWords(passedOver)}, which npm marks deprecated.`);
       if (previous === undefined)
-        return fail(`npm holds no version of ${PACKAGE} below ${version}, so there is no update to test.`);
+        return fail(
+          `npm holds no version of ${PACKAGE} below ${version} that is not deprecated, so there is no update to test.`,
+        );
       await install(`${PACKAGE}@${previous}`, before);
       const installedBefore = join(before, "node_modules", ...PACKAGE.split("/"));
       if (!existsSync(join(installedBefore, BUILT_COMMAND)))
         return fail(`${PACKAGE} ${previous} lacks ${BUILT_COMMAND}, the deploy command this run sets it up with.`);
       out(
-        `Installed ${PACKAGE} ${version}, the tarball, and ${previous}, the highest version published below the tarball's.`,
+        `Installed ${PACKAGE} ${version}, the tarball, and ${previous}, the highest version published below the tarball's that is not deprecated.`,
       );
 
       const accountName = await platform.accountName().catch(refusedBy("the account's name"));
@@ -567,34 +579,21 @@ async function removeServers({
 }
 
 /**
- * The highest release published that comes before `version` by SemVer's
- * precedence and is not deprecated, or nothing (issue #536), with the
- * deprecated releases above it that were passed over, lowest first. A
- * pre-release is passed over too, as a team updates from a release, and so is
- * a version in a form no release is built in; neither is named.
+ * The releases published that come before `version` by SemVer's precedence,
+ * highest first, for the version before to be chosen from (issue #536). A
+ * pre-release is passed over, as a team updates from a release, and so is a
+ * version in a form no release is built in; neither is named.
  */
-function versionBefore({
+function releasesBelow({
   published,
-  deprecated,
   version,
 }: {
   readonly published: readonly string[];
-  readonly deprecated: readonly string[];
   readonly version: string;
-}): { readonly previous: string | undefined; readonly passedOver: readonly string[] } {
-  const below = published.filter(
-    (each) => isReleaseVersion(each) && !each.includes("-") && compareReleaseVersions(each, version) < 0,
-  );
-  let previous: string | undefined;
-  for (const candidate of below)
-    if (!deprecated.includes(candidate) && (previous === undefined || compareReleaseVersions(candidate, previous) > 0))
-      previous = candidate;
-  const passedOver = below
-    .filter(
-      (each) => deprecated.includes(each) && (previous === undefined || compareReleaseVersions(each, previous) > 0),
-    )
-    .toSorted(compareReleaseVersions);
-  return { previous, passedOver };
+}): readonly string[] {
+  return published
+    .filter((each) => isReleaseVersion(each) && !each.includes("-") && compareReleaseVersions(each, version) < 0)
+    .toSorted((one, other) => compareReleaseVersions(other, one));
 }
 
 /** Versions named in a sentence: `a`, `a and b`, `a, b and c`. */

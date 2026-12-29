@@ -214,7 +214,7 @@ async function runWith(
       await offline(given);
     },
     published: async () => [PUBLISHED],
-    deprecated: async () => [],
+    deprecated: async () => false,
     platform: given.platform,
     deploy: given.deploy,
     suite: given.suite,
@@ -271,7 +271,7 @@ describe("the release suite on the platform", () => {
     expect(installs).toEqual(["the tarball", `@politburo/host-cloudflare@${PUBLISHED}`]);
     expect(given.asked).toContain(`deploy ${PUBLISHED} as ${UPDATED}`);
     expect(record).toContain(`### An update from ${PUBLISHED} to 9.9.1`);
-    expect(record).toContain(`${PUBLISHED}, the highest version published below the tarball's`);
+    expect(record).toContain(`${PUBLISHED}, the highest version published below the tarball's that is not deprecated.`);
   });
 
   test("passes over a version npm marks deprecated for the next one down, and names it", async () => {
@@ -280,10 +280,36 @@ describe("the release suite on the platform", () => {
     const { record, installs } = await runWith("9.9.1", given, {
       published: async () => ["9.7.0", "9.8.0", PUBLISHED],
       // 9.7.0 is below the version chosen, so it was never passed over and is not named.
-      deprecated: async () => ["9.7.0", PUBLISHED],
+      deprecated: async (version) => ["9.7.0", PUBLISHED].includes(version),
     });
     expect(installs).toEqual(["the tarball", "@politburo/host-cloudflare@9.8.0"]);
     expect(record).toContain(`Passed over ${PUBLISHED}, which npm marks deprecated.`);
+  });
+
+  test("asks npm of each release from the highest below the tarball's down, and no further than the first it does not mark", async () => {
+    const given = world();
+    const asked: string[] = [];
+    await runWith("9.9.1", given, {
+      published: async () => ["9.7.0", "9.10.0", PUBLISHED, "9.8.0", "9.9.0-rc.1"],
+      deprecated: async (version) => {
+        asked.push(version);
+        return version === PUBLISHED;
+      },
+    });
+    expect(asked).toEqual([PUBLISHED, "9.8.0"]);
+  });
+
+  test("refuses before any deploy when npm cannot say whether a release is deprecated, naming it", async () => {
+    const given = world();
+    const { outcome, record, installs } = await runWith("9.9.1", given, {
+      deprecated: async () => {
+        throw new Error("the registry answered 503");
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(installs).toEqual(["the tarball"]);
+    expect(given.asked).toEqual([]);
+    expect(record).toContain(`npm could not say whether ${PUBLISHED} is deprecated: the registry answered 503`);
   });
 
   test("refuses before any deploy when every version below the tarball's is deprecated", async () => {
@@ -291,14 +317,14 @@ describe("the release suite on the platform", () => {
     const { outcome, record, installs } = await runWith("9.9.1", given, {
       // Named lowest first, whatever order npm lists them in.
       published: async () => [PUBLISHED, "9.7.0", "9.8.0"],
-      deprecated: async () => [PUBLISHED, "9.8.0", "9.7.0"],
+      deprecated: async () => true,
     });
     expect(outcome).toBe("failed");
     expect(installs).toEqual(["the tarball"]);
     expect(given.asked).toEqual([]);
     expect(record).toContain(`Passed over 9.7.0, 9.8.0 and ${PUBLISHED}, which npm marks deprecated.`);
     expect(record).toContain(
-      "npm holds no version of @politburo/host-cloudflare below 9.9.1, so there is no update to test.",
+      "npm holds no version of @politburo/host-cloudflare below 9.9.1 that is not deprecated, so there is no update to test.",
     );
   });
 
@@ -346,7 +372,7 @@ describe("the release suite on the platform", () => {
     expect(installs).toEqual(["the tarball"]);
     expect(given.asked.filter((step) => step.startsWith("deploy"))).toEqual([]);
     expect(record).toContain(
-      `npm holds no version of @politburo/host-cloudflare below ${PUBLISHED}, so there is no update to test.`,
+      `npm holds no version of @politburo/host-cloudflare below ${PUBLISHED} that is not deprecated, so there is no update to test.`,
     );
   });
 

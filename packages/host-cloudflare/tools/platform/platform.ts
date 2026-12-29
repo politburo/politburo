@@ -10,10 +10,10 @@
 // run deletes every Worker named `politburo-release-suite-*` on it first.
 // The token needs one permission, Account > Workers Scripts > Edit, and the
 // account a workers.dev subdomain, where the servers are served. It installs
-// the tarball and the highest release the registry holds below its own, each
-// with the npm the host pins and no credential; deploys a new server from the
-// tarball and a server from the version before, by each package's own
-// `deploy`; runs the suite's checks on the first, and on the second its
+// the tarball and the highest release the registry holds below its own that
+// it does not mark deprecated, each with the npm the host pins and no
+// credential; deploys a new server from the tarball and a server from the
+// version before, by each package's own `deploy`; runs the suite's checks on the first, and on the second its
 // update check, whose update is the tarball's `deploy` over it; and deletes
 // both whatever the outcome. It prints a record that names no address, no
 // account and no token, and exits 0 when it passed, 1 when it failed, and 2
@@ -131,7 +131,7 @@ if (
     // With no install scripts: this process holds the token, which a dependency's script could read from it.
     install: (given) => npmInstall({ ...given, scripts: "ignored" }),
     published: (home) => npmVersions({ name: "@politburo/host-cloudflare", home }),
-    deprecated: (home) => npmDeprecated({ name: "@politburo/host-cloudflare", home }),
+    deprecated: (version, home) => npmDeprecated({ name: "@politburo/host-cloudflare", version, home }),
     platform: cloudflareWorkers({ fetch, account: account ?? "", token: token ?? "" }),
     deploy,
     suite,
