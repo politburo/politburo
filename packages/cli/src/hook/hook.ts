@@ -22,6 +22,7 @@ import {
 } from "../state/kept-binding.ts";
 import { charterText, readCharters } from "../state/kept-charter.ts";
 import {
+  handOverSent,
   isFileSystemError,
   keepHeartbeatStarted,
   keepHeartbeatWindow,
@@ -736,7 +737,7 @@ async function keptText(
     ...(homeLine === undefined ? [] : [homeLine]),
     armed
       ? `Your listener is armed already: \`${listenerCommand(cli, position)}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`
-      : `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`,
+      : `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool, once you have read and acked each notice enrol or join listed.`,
     "",
     // After the standing instructions, in the order join prints the same state.
     standingInstructions(cli, position),
@@ -1008,14 +1009,14 @@ async function stopHook(io: Io, args: readonly string[]): Promise<ExitCode> {
   const { home, state, input } = found;
   if (input.firstStop !== true || input.subagent === true) return EXIT.ok;
   if (input.session === undefined || (await readBinding(home, state)) !== input.session) return EXIT.ok;
-  if ((await readStop(home, state)) !== undefined) return EXIT.ok;
+  if (await toldOrHandedOver(home, state)) return EXIT.ok;
   if (!(await readCharters(home, state)).ok) return EXIT.ok;
   if (!(await noListener(io, found))) return EXIT.ok;
   if ((await listenerWhileStopping(io, found)) !== "none") return EXIT.ok;
   // Read again after the wait, as the tool-use hook does after its own: a heartbeat or another command may have
   // kept a stop meanwhile, the position may have reported in again in this home, or another session may have
   // taken the binding, and none of them is to be told to arm this listener.
-  if ((await readStop(home, state)) !== undefined) return EXIT.ok;
+  if (await toldOrHandedOver(home, state)) return EXIT.ok;
   const current = await readStateAt(home, state);
   if (!current.ok || current.value.server !== state.server || current.value.generation !== state.generation) {
     return EXIT.ok;
@@ -1023,6 +1024,16 @@ async function stopHook(io: Io, args: readonly string[]): Promise<ExitCode> {
   if ((await readBinding(home, state)) !== input.session) return EXIT.ok;
   io.stdout(`${JSON.stringify({ decision: "block", reason: stopHeldReason(io.cli, state) })}\n`);
   return EXIT.ok;
+}
+
+/**
+ * Whether the session was told to stop or ran `hand-over`, after which the
+ * standing instructions forbid arming its listener. A hand-over whose answer
+ * was lost keeps no stop, so the mark `hand-over` keeps before it sends is
+ * read too.
+ */
+async function toldOrHandedOver(home: string, state: SessionState): Promise<boolean> {
+  return (await readStop(home, state)) !== undefined || (await handOverSent(home, state));
 }
 
 /**
@@ -1069,7 +1080,7 @@ async function listenerWhileStopping(io: Io, found: FoundKept): Promise<"armed" 
 
 /** What the stop hook tells an agent whose turn it holds: one short paragraph, with the command to run. */
 function stopHeldReason(cli: string, named: NamedPosition): string {
-  return `politburo: no listener runs for position ${positionName(named)}, so its mail would wait unread while this session is idle. Before ending the turn, run \`${listenerCommand(cli, named.position)}\` under the Monitor tool, as the standing instructions say, once you have read and acked any mail enrol or join listed that is not acked yet; if this session cannot listen, end the turn and say why.`;
+  return `politburo: no listener runs for position ${positionName(named)}, so its mail would wait unread while this session is idle. Before ending the turn, run \`${listenerCommand(cli, named.position)}\` under the Monitor tool, as the standing instructions say, once you have read and acked each notice enrol or join listed that is not acked yet; if this session cannot listen, end the turn and say why.`;
 }
 
 /**

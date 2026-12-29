@@ -388,7 +388,7 @@ const beforeCharter = (position: string): string =>
   [
     `Politburo: this session is enrolled in workspace acme at ${server.url}.`,
     sharedHomeLine(namedPosition(position)),
-    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`,
+    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool, once you have read and acked each notice enrol or join listed.`,
     "",
     standingInstructions(CLI, position),
     reportInMailLine((text) => sessionCommand(CLI, text, position)),
@@ -503,7 +503,7 @@ describe("hook session-start", () => {
 
     expect(again).toEqual(first);
     expect(again.stdout).toContain(
-      `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`,
+      `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool, once you have read and acked each notice enrol or join listed.`,
     );
   });
 
@@ -697,7 +697,7 @@ describe("hook session-start", () => {
     // A compaction whose listener still runs is told it is armed in place of the line that says to arm it (#348),
     // a longer line, which must stay under the bound too; the tests of that case pin its words.
     const command = listenerCommand(cliRun, DEPLOYED_ID);
-    const arm = `Now arm the listener: run \`${command}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`;
+    const arm = `Now arm the listener: run \`${command}\` under the Monitor tool, once you have read and acked each notice enrol or join listed.`;
     const armed = `Your listener is armed already: \`${command}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`;
     expect(before).toContain(arm);
     expect(before.replace(arm, armed).length).toBeLessThanOrEqual(BEFORE_CHARTER_MAX);
@@ -2377,7 +2377,7 @@ describe("telling a session its listener is gone (#255)", () => {
   };
 
   const armLine = (position: string): string =>
-    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool, once you have read and acked any mail enrol or join listed.`;
+    `Now arm the listener: run \`${listenerCommand(CLI, position)}\` under the Monitor tool, once you have read and acked each notice enrol or join listed.`;
   const armedLine = (position: string): string =>
     `Your listener is armed already: \`${listenerCommand(CLI, position)}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`;
 
@@ -3787,7 +3787,7 @@ describe("telling a session its listener is gone (#255)", () => {
     });
     /** The answer that holds the turn: a block decision whose reason names the position and the command to run. */
     const held = (position: string): string =>
-      `${JSON.stringify({ decision: "block", reason: `politburo: no listener runs for position ${nameOf(position)}, so its mail would wait unread while this session is idle. Before ending the turn, run \`${listenerCommand(CLI, position)}\` under the Monitor tool, as the standing instructions say, once you have read and acked any mail enrol or join listed that is not acked yet; if this session cannot listen, end the turn and say why.` })}\n`;
+      `${JSON.stringify({ decision: "block", reason: `politburo: no listener runs for position ${nameOf(position)}, so its mail would wait unread while this session is idle. Before ending the turn, run \`${listenerCommand(CLI, position)}\` under the Monitor tool, as the standing instructions say, once you have read and acked each notice enrol or join listed that is not acked yet; if this session cannot listen, end the turn and say why.` })}\n`;
     /** A process id that ran and ended: one the operating system says is gone. */
     const gonePid = (): number => {
       const { pid } = spawnSync(process.execPath, ["-e", ""]);

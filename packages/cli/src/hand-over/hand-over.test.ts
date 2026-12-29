@@ -58,9 +58,15 @@ afterEach(async () => {
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
-async function cli(home: string, argv: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<Ran> {
+async function cli(
+  home: string,
+  argv: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+  stdin = "",
+): Promise<Ran> {
   let stdout = "";
   let stderr = "";
+  let clock = NOW;
   const io: Io = {
     argv,
     env: {
@@ -71,7 +77,7 @@ async function cli(home: string, argv: readonly string[], env: Readonly<Record<s
       ...env,
     },
     stdinIsTerminal: false,
-    stdin: () => Promise.resolve(new Uint8Array()),
+    stdin: () => Promise.resolve(new TextEncoder().encode(stdin)),
     stdout: (text) => {
       stdout += text;
     },
@@ -85,8 +91,12 @@ async function cli(home: string, argv: readonly string[], env: Readonly<Record<s
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => Promise.resolve(),
-    now: () => NOW,
+    // A sleep moves the run's own clock, so a hook that waits for a time to pass ends.
+    sleep: (milliseconds) => {
+      clock += milliseconds;
+      return Promise.resolve();
+    },
+    now: () => clock,
     interrupt: new AbortController().signal,
     cli: "politburo",
     machine: thisMachine(),
@@ -154,6 +164,27 @@ async function enrolled(drain: "drain" | "no drain" = "drain"): Promise<{ lead: 
 
 const stopKept = (session: Enrolled): unknown =>
   JSON.parse(readFileSync(join(session.home, "sessions", "acme", `${session.position}.stop.json`), "utf8"));
+
+/** The session the harness names, bound to the worker's session as the session-start hook binds it. */
+function bindSession(session: Enrolled): void {
+  const folder = join(session.home, "sessions", "acme");
+  const state = z
+    .object({ server: z.string(), workspace: z.string(), position: z.string(), generation: z.int() })
+    .parse(JSON.parse(readFileSync(join(folder, `${session.position}.json`), "utf8")));
+  writeFileSync(
+    join(folder, `${session.position}.binding-${state.generation}.json`),
+    JSON.stringify({ format: KEPT_BINDING_FORMAT, ...state, session: "session-a" }),
+  );
+}
+
+/** The stop hook as a turn of the bound session ends, held for the first time. */
+const turnEnds = (session: Enrolled): Promise<Ran> =>
+  cli(
+    session.home,
+    ["hook", "stop", "--hook-input"],
+    {},
+    JSON.stringify({ session_id: "session-a", hook_event_name: "Stop", stop_hook_active: false }),
+  );
 
 const handOverCalls = (): number => server.seen.filter((seen) => seen.path === "/w/acme/v1/hand_over").length;
 
@@ -248,13 +279,34 @@ describe("hand-over", () => {
 
   it("is refused for a position that holds its key, with the sentence for it, and keeps no stop", async () => {
     const { worker } = await enrolled("no drain");
+    bindSession(worker);
 
     const ran = await cli(worker.home, ["hand-over"]);
+    const turn = await turnEnds(worker);
 
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stdout).toBe("");
     expect(ran.stderr).toBe(`politburo: refused: position_not_draining\n${REFUSAL_SENTENCES.position_not_draining}\n`);
     expect(() => stopKept(worker)).toThrow(/ENOENT/);
+    // The session goes on as its position, so the stop hook still holds its turn while no listener runs.
+    expect(readdirSync(join(worker.home, "sessions", "acme"))).not.toContain(`${worker.position}.hand-over.json`);
+    expect([turn.exit, turn.stdout]).toEqual([EXIT.ok, expect.stringContaining('"decision":"block"')]);
+  });
+
+  it("keeps that it ran before it sends, so a session whose every answer was lost is not told by the stop hook to arm its listener (#538)", async () => {
+    const { worker } = await enrolled();
+    bindSession(worker);
+    intercept = (path) => (path === "/w/acme/v1/hand_over" ? { kind: "lose" } : undefined);
+
+    const before = await turnEnds(worker);
+    const ran = await cli(worker.home, ["hand-over"]);
+    const after = await turnEnds(worker);
+
+    expect([before.exit, before.stdout]).toEqual([EXIT.ok, expect.stringContaining('"decision":"block"')]);
+    expect(ran.exit).toBe(EXIT.fault);
+    // The server said nothing, so no stop is kept, and the other hooks and commands go on as they would.
+    expect(() => stopKept(worker)).toThrow(/ENOENT/);
+    expect(after).toEqual({ exit: EXIT.ok, stdout: "", stderr: "" });
   });
 
   it("is a usage error with no session kept, and calls nothing", async () => {

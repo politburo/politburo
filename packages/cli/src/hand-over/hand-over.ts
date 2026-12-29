@@ -7,7 +7,7 @@ import { POSITION_RETIRED } from "../hook/standing-instructions.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { printAnswer } from "../output/output.ts";
-import { keepStopTold } from "../state/kept-heartbeat.ts";
+import { dropHandOverSent, keepHandOverSent, keepStopTold } from "../state/kept-heartbeat.ts";
 
 const OPTIONS = SESSION_OPTIONS;
 
@@ -52,6 +52,9 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
   if (!session.ok) return failUsage(io, { json, message: session.error.message });
   const { server, credential, home, state } = session.value;
 
+  // Kept before it is sent, since an answer lost on the way back keeps no stop, and the stop hook is not to tell a
+  // session that ran this to arm its listener (#538).
+  await keepHandOverSent(io, { home, session: state, json });
   // Made once, so every retry of this invocation carries it and the server records one hand-over.
   const body = { commandId: io.newCommandId() };
   const result = await callRetrying(
@@ -72,6 +75,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
       },
     });
   }
+  if (result.kind === "refused") await dropHandOverSent(io, { home, session: state, json });
   if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "session" });
   // What the next call would be told: kept now, so the hooks need no call to learn the position is retired.
   await keepStopTold(io, { home, session: state, code: POSITION_RETIRED, json });
