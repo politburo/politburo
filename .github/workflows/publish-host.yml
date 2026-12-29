@@ -6,8 +6,9 @@ name: publish-host
 # through the OIDC token GitHub gives the job, so no npm token exists anywhere.
 # The package is published with provenance, which links the tarball to the
 # commit and this workflow. The npm side, the package's trusted publisher, is
-# set up by a maintainer and names this file and the environment below. Only
-# the owners push a host-v tag.
+# set up by a maintainer and names this file and the environment below.
+# A repository ruleset lets only the deploy key push a host-v tag.
+# The lead who releases uses that key to push the tag.
 
 on:
   push:
