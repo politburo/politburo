@@ -90,11 +90,11 @@ export const DEPLOY_LIMIT_MS: number = 10 * 60_000;
  * {@link SETTLE_PAUSE_MS} apart, each of {@link SETTLE_AT_ONCE} asks at once,
  * all told the version deployed (#545). Any other answer starts the count
  * again, since a new workers.dev address was seen to answer once and then
- * 404 for the platform itself some 20 seconds later; 12 rounds span a minute
- * at the least. The run gives up after {@link SETTLE_ROUNDS_MAX} rounds.
+ * 404 for the platform itself some 20 seconds later; 12 rounds span 55
+ * seconds at the least. The run gives up after {@link SETTLE_ROUNDS_MAX} rounds.
  */
 export const SETTLE_ROUNDS = 12;
-/** As many asks at once as the suite's checks run side by side, and one more. */
+/** As many asks at once as the suite's checks run side by side. */
 export const SETTLE_AT_ONCE: number = CHECKS.length;
 export const SETTLE_PAUSE_MS = 5_000;
 /** Rounds that fail fast, such as a new address's 404, leave two minutes before the count needed. */

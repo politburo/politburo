@@ -499,7 +499,7 @@ describe("the release suite on the platform", () => {
     expect(failed.record).toContain("did not tell its owner it runs 9.9.1");
   });
 
-  test("waits at most six minutes for a server, every ask taking its whole limit, and a minute at the least", () => {
+  test("waits at most six minutes for a server, every ask taking its whole limit, and 55 seconds at the least", () => {
     expect(SETTLE_WAIT_MS).toBe(SETTLE_ROUNDS_MAX * SETTLE_ASK_MS + (SETTLE_ROUNDS_MAX - 1) * SETTLE_PAUSE_MS);
     expect(SETTLE_WAIT_MS).toBeLessThanOrEqual(6 * 60_000);
     // Fast wrong answers, such as a new address's 404, still leave two minutes before the rounds that settle it.

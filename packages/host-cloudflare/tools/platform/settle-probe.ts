@@ -8,7 +8,7 @@ import type { Told } from "./platform-run.ts";
 // platform's own 404 and with `500 fault` after its root had told the
 // version. So each ask also calls a workspace's object as a stranger: an
 // object answers a stranger's call to a workspace never opened `404
-// route_unknown`, from 0.2.0 on, and writes nothing for it. Each call is on a
+// route_unknown`, in every release, and writes nothing for it. Each call is on a
 // new connection, as each of the suite's checks makes its own.
 
 /** A workspace no check uses, called on a route the host does not have. */
