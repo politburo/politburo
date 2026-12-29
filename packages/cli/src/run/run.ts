@@ -373,9 +373,10 @@ const SESSION_SECTIONS: readonly Section[] = [
             The stop hook is written for a CLI after 0.25.0 alone, the
             same way: a person's own Stop hooks are left as they are, the
             stop hook to be joined to them by hand, and one joined among
-            them is named, never moved. Its other settings are kept. Where package.json at that top
-            names @politburo/cli at one exact version, as a dependency or
-            a development one, the hooks run that version, and init adds
+            them is named, never moved. Its other settings are kept.
+            Where package.json at that top names @politburo/cli at one
+            exact version, as a dependency or a development one, the
+            hooks run that version, and init adds
             to permissions.allow one rule for each command a session runs,
             run as ./node_modules/.bin/politburo from the folder's root,
             leaving the person's own rules as they are: a harness's

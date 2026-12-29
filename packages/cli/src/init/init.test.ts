@@ -1337,6 +1337,23 @@ describe("init for a CLI before the prompt-submit hook (#263)", () => {
     );
   });
 
+  it("with --replace, takes away the stop hook alone for a CLI with a prompt-submit hook but no stop hook", async () => {
+    expect((await cli(["init", "--write"])).exit).toBe(EXIT.ok);
+
+    const refused = await cli(["init", "--write", "--cli-version", "0.20.0"]);
+    const previewed = await cli(["init", "--replace", "--cli-version", "0.20.0"]);
+    const ran = await cli(["init", "--write", "--replace", "--cli-version", "0.20.0"]);
+
+    expect(refused.stderr).toContain("@politburo/cli@0.20.0 has no stop hook, so that takes away the one init wrote.");
+    expect(previewed.stderr).toBe(
+      `politburo: this is what init --write --replace --cli-version 0.20.0 would write to ${settingsFile()}, in place of the hooks it wrote to run @politburo/cli@${VERSION}. It would take away the stop hook it wrote to run @politburo/cli@${VERSION}, since @politburo/cli@0.20.0 has none. Nothing was written.${noRules("0.20.0")}\n`,
+    );
+    expect(ran.stdout).toBe(
+      `politburo: wrote the session kit's hooks to ${settingsFile()}, to run @politburo/cli@0.20.0, in place of the hooks it wrote to run @politburo/cli@${VERSION}. It took away the stop hook it wrote to run @politburo/cli@${VERSION}, since @politburo/cli@0.20.0 has none. Review it, and commit it so every session that runs at the repository's top runs them.${noRules("0.20.0")}\n`,
+    );
+    expect(hooksIn(readFileSync(settingsFile(), "utf8"))).toEqual(promptKit("0.20.0"));
+  });
+
   it("with --replace, takes away alone a prompt-submit hook written for that very version, naming no version replaced", async () => {
     mkdirSync(join(repository, ".claude"));
     // init in 0.7.0 wrote all three events for an older version too.
