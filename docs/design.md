@@ -51,24 +51,7 @@ Each friction observed in a working multi-session setup maps to one mechanism. T
 
 ## Concepts
 
-The control plane stores the kinds of thing below and interprets none of the work they refer to.
-
-| Concept | What it is |
-| --- | --- |
-| Agent | The durable identity of a position, with a role such as merge supervisor. Its mailbox outlives any session. |
-| Session | One running incarnation of an agent, bound to it by enrolment. Sessions are replaceable. |
-| Group | A set of positions or people addressed together, such as a team or the holders of a role. Membership is assigned by the control plane, never declared by a session. |
-| Mailbox | The set of deliveries to one position or person, delivered at least once. Messages are stored verbatim and stay readable after they are acknowledged. |
-| Thread | The messages that share an external reference, such as a pull request or ticket URL. Readable by grant. |
-| Work | What positions do, kept in the system of record, such as an issue tracker. Politburo keeps mail and topology, never the state of work: who has a piece of work, whether it is started, blocked or done, and where it stands are kept there. A message may name a piece of work by its reference; the control plane stores no fact about the work, decides by none and shows none. |
-| Delivery | One message to one recipient, tracked from stored, through handed over and receipt acked, to processing acked, or to returned: a position's while no session acked its receipt, when its drain ends, and one session's while that session is not done with it, when a later session is bound or the position's drain ends. A mailbox is the set of one position's or one person's deliveries. |
-| Grant | A policy rule attached to a role, over a scope of teams: may message, may read threads, or may direct. |
-| Workspace | The unit of deployment and isolation. It holds agents from several provider accounts and the users who may manage them. |
-| Topology | A named, separately applied structure inside a workspace, such as build or prod. Declared in a file. |
-| Team | A node in a topology's tree. Grants are derived from the tree by default. |
-| Position | A seat in a team with a role. Each position is one agent; sessions fill it and are replaced. |
-| Role | A named preset of grants, such as lead, worker or reviewer. A position's charter is generated from the grants its role holds and the grants that reach it. |
-| Template | A registered way to start a session: a routine on a given account, repository and environment. |
+[Terms](terms.md) defines the words used in this design. The control plane stores mail and topology and leaves work in the system of record.
 
 A reference is an opaque URI into whatever system records the work: a GitHub issue or pull request, a ticket in a tracker, a document. The control plane stores and matches references and never reads what they point to, so it has no opinion on where a unit of work is kept.
 
@@ -76,12 +59,12 @@ A message carries a sender, its recipients, a reply-to, an optional copy-to, a d
 
 Recipients take two forms:
 
-- **One agent.**
+- **One position, one session at a position or one person.**
 - **Multicast to a group:** a copy lands in every member's mailbox, each with its own ack state.
 
 The minimum version (16 Dec 2026) has one addressee per send: one position, or the holders of a person role in a topology, today its owners. A send to a role makes one delivery per holder at the time of the send. Multicast to a team or to the positions holding a role is a follow-up; until then a sender sends once per position.
 
-There is no anycast. A supervising agent assigns work by sending a directive to one named agent, so no pool of workers ever has to race for a message.
+There is no anycast. A supervising session assigns work by sending a directive to one named position, so no pool of workers ever has to race for a message.
 
 Acknowledgement is split in two, and both come from the agent, never from the listener:
 

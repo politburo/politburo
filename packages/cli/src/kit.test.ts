@@ -1565,7 +1565,7 @@ describe("positions --as-person", () => {
     for (const ran of [bare, named]) {
       expect([ran.exit, ran.stdout]).toEqual([EXIT.usage, ""]);
       expect(ran.stderr).toBe(
-        "politburo: --waiting is for --as-person: an owner's list is the one that says whose mail waits.\n",
+        "politburo: --waiting is for --as-person: a topology owner's list is the one that says whose mail waits.\n",
       );
     }
     expect(server.seen.length).toBe(before);
@@ -1661,7 +1661,7 @@ describe("positions --as-person", () => {
     expect(ran.stdout).toBe(
       [
         `a/gone  team a  role b  id gone  unbound  retired at topology version 3  not present  never heard from  ${mail}`,
-        `a/absent  team a  role b  id absent  generation 1  ${draining}  not present  never heard from  ${mail}  no session present to hand over: an owner may end its drain with \`end-drain\``,
+        `a/absent  team a  role b  id absent  generation 1  ${draining}  not present  never heard from  ${mail}  no session present to hand over: a topology owner may end its drain with \`end-drain\``,
         `a/here  team a  role b  id here  generation 1  ${draining}  present  last heard 60s ago at ${new Date(now - 60_000).toISOString()}  ${mail}`,
         "",
       ].join("\n"),
@@ -1705,7 +1705,7 @@ describe("positions --as-person", () => {
 
     const since = `draining for 5m, since ${new Date(now - 5 * MINUTE).toISOString()}`;
     const rest =
-      "not present  never heard from  no unread mail  never asked for mail  not listening  no session present to hand over: an owner may end its drain with `end-drain`";
+      "not present  never heard from  no unread mail  never asked for mail  not listening  no session present to hand over: a topology owner may end its drain with `end-drain`";
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).toBe(
       [

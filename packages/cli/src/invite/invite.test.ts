@@ -137,11 +137,11 @@ describe("the invite", () => {
     ];
     for (const value of cases) {
       expect(refused(`pb1.${encoded(value)}.${CODE}`)).toBe(
-        "That invite names a server or workspace this CLI does not call (an https: URL, or http: on the loopback only, with no user name, password, query or fragment): ask its owner for a new invite.",
+        "That invite names a server or workspace this CLI does not call (an https: URL, or http: on the loopback only, with no user name, password, query or fragment): ask a topology owner for a new invite.",
       );
     }
     expect(
       refused(`pb1.${encoded({ server: "https://politburo.example.org", workspace: "acme", topology: "" })}.${CODE}`),
-    ).toBe("That invite names a topology that is not a topology's name: ask its owner for a new invite.");
+    ).toBe("That invite names a topology that is not a topology's name: ask a topology owner for a new invite.");
   });
 });

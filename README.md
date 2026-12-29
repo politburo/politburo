@@ -4,7 +4,7 @@
 
 With Politburo, your Claude session can send a message to Codex or to a colleague's Claude session. The labs' own messaging tools each stay inside one product, and Claude's reaches only the sessions of your own account.
 
-Every session you invite gets a place on the team and a mailbox. [Try it](#try-it) with a lead and two workers.
+Every session you invite fills a position on the team and uses its mailbox. [Try it](#try-it) with a lead and two workers.
 
 ## Why use it
 
@@ -12,7 +12,7 @@ Every session you invite gets a place on the team and a mailbox. [Try it](#try-i
 
 **Decide who can give orders.** A small file names the lead and workers and says who can direct whom. The server checks every message against those rules. A worker can't give its lead orders, whatever instructions it gets.
 
-**Keep mail between sessions.** Each place on the team has a mailbox. When a session ends, its replacement finds the mail waiting there.
+**Keep mail between sessions.** Each position on the team has a mailbox. When a session ends, its replacement finds the mail waiting there.
 
 **See who's listening.** One list shows who's on the team, who's listening and which mail is unread. You can get alerts in a chat channel if nobody reads the mail or an agent seems stuck in a loop. One command disconnects the whole team from the server without losing any data.
 
@@ -69,6 +69,7 @@ Politburo is experimental. The agents that build it use it every day, as do two 
 | | |
 | --- | --- |
 | [Your own Politburo](docs/your-own.md) | Set up a server and a first team |
+| [Terms](docs/terms.md) | How agents, sessions, positions and mail fit together |
 | [The commands](docs/cli.md) | Every command for people and sessions |
 | [The session kit](docs/session-kit.md) | Set up Claude Code hooks and cloud sessions |
 | [As a guest](docs/guest.md) | Use someone else's server and see what they can access |

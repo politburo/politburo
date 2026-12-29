@@ -6,6 +6,8 @@ The [work packages](#work-packages) below give the status of each part and link 
 
 ## Status
 
+[Terms](terms.md) defines the vocabulary shared by the design, guides and CLI ([#525](https://github.com/politburo/politburo/issues/525)).
+
 The experimental system now supports a team across accounts. The minimum version below records the starting point. Since then, a running team can change its positions and grants (13), sessions can join from other repositories (17), and a deployment can admit other people (14). Work on wake (12) has reached chat notifications for unattended mail and send limits. A person still restarts a stopped session.
 
 [Standing invites](design/standing-invites.md) let a session on a wiped machine rejoin using an invite kept in its environment settings. The routes and CLI are built (17). The published host 0.2.0 predates those routes. The [release suite](https://github.com/politburo/politburo/issues/496) for what a team relies on is also in progress, with its [first set of team checks](https://github.com/politburo/politburo/issues/498) running in CI on a local Worker. CI also checks people and older CLI sessions, the packed host and an update from the previous release (7).

@@ -903,7 +903,7 @@ describe("apply", () => {
       expect([ran.exit, ran.stdout, ran.stderr]).toEqual([
         EXIT.refused,
         "",
-        `politburo: refused: request_invalid {"path":["terminate"]}\nThe server is older than this CLI and takes no --terminate, --terminate-removed or --drain-within, so ${what}: on that server, leave them all out, and every key the file removes that a session holds is left to drain until its session hands over or an owner runs politburo end-drain.\n`,
+        `politburo: refused: request_invalid {"path":["terminate"]}\nThe server is older than this CLI and takes no --terminate, --terminate-removed or --drain-within, so ${what}: on that server, leave them all out, and every key the file removes that a session holds is left to drain until its session hands over or a topology owner runs politburo end-drain.\n`,
       ]);
     },
   );
@@ -983,7 +983,7 @@ describe("apply", () => {
   ])(
     "tells a %s with --drain-within that a server from before #297 is older, which refuses the limit itself",
     async (command, options, what) => {
-      const sentence = `The server is older than this CLI and keeps no limit on a drain, so ${what}: on that server, leave --drain-within out, and every drain lasts until its session hands over or an owner runs politburo end-drain.`;
+      const sentence = `The server is older than this CLI and keeps no limit on a drain, so ${what}: on that server, leave --drain-within out, and every drain lasts until its session hands over or a topology owner runs politburo end-drain.`;
       interceptions.push(() => ({
         kind: "answer",
         status: 400,
@@ -1057,7 +1057,7 @@ describe("apply", () => {
     const drain = sentence.slice(sentence.indexOf("heldBy drain"));
     expect(drain).toContain("the refusal lasts until the drain ends");
     expect(drain).toContain("the same file goes through, applied with --fresh");
-    expect(drain).toContain("its session runs politburo hand-over or an owner runs politburo end-drain");
+    expect(drain).toContain("its session runs politburo hand-over or a topology owner runs politburo end-drain");
     expect(drain.slice(0, drain.indexOf(". Shown as a removal"))).not.toContain("not built yet");
   });
 
@@ -2925,7 +2925,7 @@ describe("plan's route_unknown (#420)", () => {
       PLAN_ROUTE_UNKNOWN.indexOf("politburo apply"),
     );
     expect(PLAN_ROUTE_UNKNOWN).toContain(
-      "Only the deployment's owner, or a person the deployment's owner allows workspaces of their own, applies the first topology",
+      "Only the server's owner, or a person the server's owner allows workspaces of their own, applies the first topology",
     );
     expect(json.exit).toBe(EXIT.refused);
   });

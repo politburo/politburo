@@ -155,7 +155,7 @@ export async function issueStanding(
   if (invite.topology !== topology || !coversAsked(invite.covers, { ...place, allowDirect: given.allowDirect })) {
     return failUsage(io, {
       json,
-      message: "That --command-id issued a standing invite for other places: give a new id, or none.",
+      message: "That --command-id issued a standing invite for other positions: give a new id, or none.",
     });
   }
   // The code goes into a setting's line, so one that would break the line, or
@@ -246,7 +246,7 @@ function placesOf(covers: StandingInviteCoversAnswer): string {
 /** What issuing says of a refusal whose remedy is an option of this command, beyond the table's sentence. */
 const ISSUE_SENTENCES: OwnSentences<"issue_standing_invite", "standing_invite_direct_not_allowed"> = {
   standing_invite_direct_not_allowed:
-    "The place this invite covers may direct others, which a standing invite admits only with the owner's word: issue it again with --allow-direct, and for a role also --seats 1, since an invite that may direct holds one seat.",
+    "A position this invite covers may direct others, which a standing invite admits only with the topology owner's word: issue it again with --allow-direct, and for a role also --seats 1, since an invite that may direct holds one seat.",
 };
 
 /** `politburo standing-invites`: the standing invites of a topology, never their text. */
@@ -369,7 +369,7 @@ export async function revokeInvite(io: PrintingIo, args: readonly string[]): Pro
   return printAnswer(io, {
     text: json
       ? `${visibleJson(done)}\n`
-      : `Revoked standing invite ${visibleLine(done.invite)}: it admits no new session, and the sessions that joined by it stay until they leave. \`${io.cli} issue-code --standing <position> --replaces ${visibleLine(done.invite)} --topology ${topology.value}\`, with --team <team> --role <role> --seats <n> in place of the position for an invite to a role, issues one for the same places that keeps their seats; one issued without --replaces cannot take them, and an enrolment code from \`${io.cli} issue-code <position> --topology ${topology.value}\` takes one position's seat.\n`,
+      : `Revoked standing invite ${visibleLine(done.invite)}: it admits no new session, and the sessions that joined by it stay until they leave. \`${io.cli} issue-code --standing <position> --replaces ${visibleLine(done.invite)} --topology ${topology.value}\`, with --team <team> --role <role> --seats <n> in place of the position for an invite to a role, issues one for the same position or team and role that keeps their seats; one issued without --replaces cannot take them, and an enrolment code from \`${io.cli} issue-code <position> --topology ${topology.value}\` takes one position's seat.\n`,
     json,
     taken: { said: `standing invite ${visibleLine(done.invite)} was revoked.`, fields: { invite: done.invite } },
   });

@@ -669,10 +669,10 @@ describe("person remove", () => {
     expect(ran.stdout).toBe(
       [
         `Removing Rae (${RAE}) stops their token at once.`,
-        "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:",
+        "The server's owner would take the binding of these topologies, where no topology owner who can sign in would be left:",
         `  workspace acme, topology build: from ${RAE}, who is removed`,
         `Removed Rae (${RAE}): their token no longer works.`,
-        "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:",
+        "The server's owner took the binding of these topologies, where no topology owner who can sign in was left:",
         `  workspace acme, topology build: from ${RAE}, who is removed`,
         "",
       ].join("\n"),
@@ -748,13 +748,13 @@ describe("person remove", () => {
         "These workspaces they made would close, as no topology there would keep an owner who can sign in; `workspace open` opens one again:",
         "  workspace \\x1b[2Jmade: 2 positions with a session heard from in the last day",
         "  workspace quiet: no position has a session heard from in the last day",
-        "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:",
+        "The server's owner would take the binding of these topologies, where no topology owner who can sign in would be left:",
         `  workspace acme, topology build: from ${RAE}, who is removed`,
         `Removed Rae (${RAE}): their token no longer works.`,
         "These workspaces they made are closed, as no topology there kept an owner who can sign in; `workspace open` opens one again:",
         "  workspace \\x1b[2Jmade: 2 positions with a session heard from in the last day",
         "  workspace quiet: no position has a session heard from in the last day",
-        "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:",
+        "The server's owner took the binding of these topologies, where no topology owner who can sign in was left:",
         `  workspace acme, topology build: from ${RAE}, who is removed`,
         "",
       ].join("\n"),
@@ -1494,7 +1494,7 @@ describe("a person's allowance (#470 parts 4 and 5)", () => {
       env: { POLITBURO_OWNER_TOKEN: GUEST_TOKEN },
     });
     expect(ran.exit).toBe(EXIT.refused);
-    expect(ran.stderr).toContain("Only the deployment's owner token reaches its people");
+    expect(ran.stderr).toContain("Only the server's owner token reaches its people");
     expect(ran.stderr).toContain("from before person allow");
   });
 
@@ -1550,7 +1550,7 @@ describe("a person's allowance (#470 parts 4 and 5)", () => {
       expect(ran.stdout).not.toMatch(/kept for later/i);
     }
     expect(ALLOWANCE_MEANING).toContain("applying a topology in a name no one has opened");
-    expect(ALLOWANCE_MEANING).toContain("A server from before #470 part 5 lets only the deployment's owner make one.");
+    expect(ALLOWANCE_MEANING).toContain("A server from before #470 part 5 lets only the server's owner make one.");
   });
 
   it("is refused by person list, person renew and person remove, which set no allowance", async () => {

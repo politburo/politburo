@@ -44,7 +44,7 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["join"],
     text: `  join - | join <invite>
-            Report in with an invite, as an owner's issue-code prints it,
+            Report in with an invite, as a topology owner's issue-code prints it,
             keep the session's state and where it joined, and print what
             the session needs: where it joined, its position, the
             listener to arm, the standing instructions and the charter.
@@ -290,8 +290,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             itself and the session's calls are refused after; finish
             or put down what you are doing, tell whoever directs you,
             and inform the positions that positions lists, or the
-            owners when it lists none, of what is unfinished and where
-            it stands. From then on read --ack acks no receipt, and
+            topology owners when it lists none, of what is unfinished
+            and where it stands. From then on read --ack acks no receipt, and
             says so: ack receipt, with ack <delivery>, only of what
             you will deal with. Mail no session of the position acked
             receipt of goes back to its sender at the hand-over, or
@@ -388,7 +388,7 @@ const SESSION_SECTIONS: readonly Section[] = [
             a session that runs under these rules, and out of any file it
             can read.
             They never allow the commands that change the team, the
-            deployment's people or settings: apply, plan, issue-code,
+            server's people or settings: apply, plan, issue-code,
             bind-role, unbind-role, end-drain, person, workspace and init.
             Rules an earlier init wrote stay where this one writes none, to
             be removed by hand.
@@ -531,7 +531,7 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  issue-code --standing <position> | --standing --team <team> --role <role>
             Issue a standing invite instead, for an environment whose
             sessions join at the start of each conversation: it counts
-            no uses, gives a session that comes back its own seat, and
+            no uses, can give a session its old position back, and
             lasts until it expires or is revoked. Prints the four
             settings to give the environment, the invite among them as
             its one secret, and the command a prompt tells a session to
@@ -544,8 +544,8 @@ const PERSON_SECTIONS: readonly Section[] = [
               --replaces <id>      Renew that standing invite: the new
                                    one revokes it and keeps the seats
                                    its sessions hold. It covers the
-                                   same places, and may name an invite
-                                   revoked or expired.
+                                   same position or team and role, and
+                                   may name a revoked or expired invite.
               --allow-direct       Allow a role that may direct, which
                                    then holds one seat.
 `,
@@ -575,7 +575,7 @@ const PERSON_SECTIONS: readonly Section[] = [
     commands: ["bind-role", "unbind-role"],
     text: `  bind-role, unbind-role
             Bind a person to a role in a topology, or unbind them.
-              --person <id>        Their workspace user id.
+              --person <id>        Their person id.
               --role owner         Default: owner, the one role so far.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
@@ -583,7 +583,7 @@ const PERSON_SECTIONS: readonly Section[] = [
   {
     commands: ["person"],
     text: `  person add <name>
-            Add a person to the deployment, as its owner, and print their
+            Add a person to the server, as its owner, and print their
             token, with what to hand them: the server, a workspace and
             the bind-role line that gives them a role. Nothing keeps the
             token: only a run with the command id it prints shows it again.
@@ -604,27 +604,27 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    made may raise the limits on sending.
                                    Default: no.
   person allow <person>
-            Set a person's allowance, as the deployment's owner: the
+            Set a person's allowance, as the server's owner: the
             --workspaces and --raise-limits that person add takes, either
             or both, changing only what it names. A yes taken back
             holds from the next plan or apply in a workspace they made.
               --command-id <id>    Run again with the same id, it changes
                                    nothing more. Default: a new id.
   person list
-            List the deployment's people, with how many workspaces each
+            List the server's people, with how many workspaces each
             made of how many they may, and whether they may raise the
             limits, and each workspace
             someone else made, with the positions it heard from and the
             events it wrote in a day.
   person remove <person>
-            Remove a person from the deployment: show which topologies
-            the deployment's owner would take over, where no owner who
+            Remove a person from the server: show which topologies
+            the server's owner would take over, where no owner who
             can sign in would be left, then read standard input and
             remove them only if it says yes. Their token stops at once.
             The owner token comes from POLITBURO_OWNER_TOKEN alone. Run
             again, it finishes a removal cut off, moving nothing twice.
   person renew <person>
-            Print a new token for a person, as the deployment's owner,
+            Print a new token for a person, as the server's owner,
             once: every token of theirs from before then reads as
             nobody, and their roles, mail and workspaces stay. Refused
             for a person who was removed.
@@ -651,7 +651,7 @@ const PERSON_SECTIONS: readonly Section[] = [
   {
     commands: ["workspace"],
     text: `  workspace close
-            Stop every session in the workspace, for the deployment's
+            Stop every session in the workspace, for the server's
             owner token alone: each is refused, and told to stop, until
             the workspace is opened. It takes nothing away, no binding,
             code or mail. It lists first what it will stop, and closes
@@ -760,7 +760,7 @@ const SESSION_OPTIONS_TEXT = `Options for a command a session runs:
  * session's `--help` tells how to send none, and the one command it is given
  * is `join`, so the commands that report in carry this paragraph too (#335).
  */
-const SESSION_LINK_TEXT = `A session's calls carry its web address, for an owner's list: from
+const SESSION_LINK_TEXT = `A session's calls carry its web address, for a topology owner's list: from
 POLITBURO_SESSION_LINK, an https:// address of visible ASCII, at most
 2048 characters, with no user name, password or backslash, else, in a Claude Code cloud session, the address its
 id gives. Set it to a value that does not check, such as none, to send

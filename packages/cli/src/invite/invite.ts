@@ -78,12 +78,12 @@ export function parseInvite(given: Secret<string>): Result<Invite, UsageError> {
   // The rules a configured server is held to, so an invite sends a code nowhere POLITBURO_URL could not.
   if (!server.ok) {
     return usage(
-      "That invite names a server or workspace this CLI does not call (an https: URL, or http: on the loopback only, with no user name, password, query or fragment): ask its owner for a new invite.",
+      "That invite names a server or workspace this CLI does not call (an https: URL, or http: on the loopback only, with no user name, password, query or fragment): ask a topology owner for a new invite.",
     );
   }
   const topology = topologyName(named.topology);
   if (!topology.ok) {
-    return usage("That invite names a topology that is not a topology's name: ask its owner for a new invite.");
+    return usage("That invite names a topology that is not a topology's name: ask a topology owner for a new invite.");
   }
   const invite = { server: server.value, topology: topology.value, code };
   // Base64 that decodes leniently, JSON with other spacing or key order, a

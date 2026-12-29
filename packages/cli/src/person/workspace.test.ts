@@ -368,7 +368,7 @@ describe("workspace open", () => {
 
     expect(ran.exit).toBe(EXIT.ok);
     expect(ran.stdout).toContain(
-      "It made the deployment's owner an owner of these topologies, as no owner of theirs could sign in:\n  topology build: from ada, who is removed\n",
+      "It made the server's owner an owner of these topologies, as no owner of theirs could sign in:\n  topology build: from ada, who is removed\n",
     );
     expect(ran.stdout).not.toContain("Every topology there has an owner who can sign in.");
   });

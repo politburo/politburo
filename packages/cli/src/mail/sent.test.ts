@@ -191,7 +191,7 @@ describe("sent", () => {
     expect(ran).toEqual({
       exit: EXIT.ok,
       stdout: [
-        `${third} ${message(third)} to the owners · not yet handed over`,
+        `${third} ${message(third)} to the topology owners · not yet handed over`,
         `${second} ${message(second)} to payments/worker · done with the message`,
         `${first} ${message(first)} to payments/worker · receipt acked · https://example.org/issues/7`,
         "",
@@ -455,7 +455,7 @@ describe("sent", () => {
         "d-2 m-2 to payments/worker · receipt acked",
         "d-3 m-3 to payments/worker · done with the message",
         "d-4 m-4 to payments/worker · returned: its position handed over with its receipt not acked",
-        "d-5 m-5 to payments/worker · returned: an owner ended its position's drain with its receipt not acked",
+        "d-5 m-5 to payments/worker · returned: a topology owner ended its position's drain with its receipt not acked",
         "d-6 m-6 to payments/worker · returned: an apply removed its position, which no session held",
         "d-7 m-7 to payments/worker · returned: its position's drain ran out of time with its receipt not acked",
         "d-8 m-8 to payments/worker · returned: a_later_reason",
@@ -512,7 +512,7 @@ describe("sent", () => {
         "d-0 m-0 to payments/worker, the session of generation 1 · not yet handed over",
         "d-1 m-1 to payments/worker, the session of generation 2 · returned: a later session took its position before the session it was sent to was done with it",
         "d-2 m-2 to payments/worker, the session of generation 3 · returned: its position handed over before the session it was sent to was done with it",
-        "d-3 m-3 to position p-1, the session of generation 4 · returned: an owner ended its position's drain before the session it was sent to was done with it",
+        "d-3 m-3 to position p-1, the session of generation 4 · returned: a topology owner ended its position's drain before the session it was sent to was done with it",
         "d-4 m-4 to payments/worker, the session of generation 5 · returned: its position's drain ran out of time before the session it was sent to was done with it",
         "d-5 m-5 to payments/worker, the session of generation 6 · returned: a_later_reason",
         "",

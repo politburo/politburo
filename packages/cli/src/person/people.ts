@@ -70,7 +70,7 @@ const SUBCOMMANDS =
  * since this CLI may call a server older than itself.
  */
 export const ALLOWANCE_MEANING =
-  "A person makes a workspace by applying a topology in a name no one has opened, and each workspace they made counts against their number, closed ones included. A server from before #470 part 5 lets only the deployment's owner make one.";
+  "A person makes a workspace by applying a topology in a name no one has opened, and each workspace they made counts against their number, closed ones included. A server from before #470 part 5 lets only the server's owner make one.";
 
 type Allowance = { readonly workspaces?: number; readonly raisesLimits?: RaisesLimits };
 
@@ -134,9 +134,9 @@ function allowanceGivenTo(
  */
 export const PEOPLE_SENTENCES: Readonly<Record<string, string>> = {
   route_unknown:
-    "Only the deployment's owner token reaches its people, and the server answers any other token so, as it does a server that runs a version of Politburo without them: check POLITBURO_OWNER_TOKEN, then that POLITBURO_URL is the server's base URL.",
+    "Only the server's owner token reaches its people, and the server answers any other token so, as it does a server that runs a version of Politburo without them: check POLITBURO_OWNER_TOKEN, then that POLITBURO_URL is the server's base URL.",
   directory_missing:
-    "This deployment has no directory of its people, so no one but its owner can be added yet: the server's message above says what its configuration needs.",
+    "This server has no directory of its people, so no one but its owner can be added yet: the server's message above says what its configuration needs.",
   person_unknown: "The directory holds no person by that id: person list shows the ids it holds.",
   person_removed:
     "That person was removed, so no token is given for them, since a removed person's token reads as nobody: to let them back in, add them again under a new command id.",
@@ -376,7 +376,7 @@ async function allowPerson(io: PrintingIo, args: readonly string[]): Promise<Exi
 const ALLOW_SENTENCES: Readonly<Record<string, string>> = {
   ...PEOPLE_SENTENCES,
   route_unknown:
-    "Only the deployment's owner token reaches its people, and the server answers any other token so, as it does a server that runs a version of Politburo from before person allow: check POLITBURO_OWNER_TOKEN, then that POLITBURO_URL is the server's base URL.",
+    "Only the server's owner token reaches its people, and the server answers any other token so, as it does a server that runs a version of Politburo from before person allow: check POLITBURO_OWNER_TOKEN, then that POLITBURO_URL is the server's base URL.",
   person_removed:
     "That person was removed, so nothing of theirs could use an allowance, and none was set: to let them back in, add them again, with the allowance, under a new command id.",
   command_id_reused:
@@ -808,7 +808,7 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
           `Removing ${who} stops their token at once.`,
           ...closing,
           moves.length > 0
-            ? "The deployment's owner would take the binding of these topologies, where no owner who can sign in would be left:"
+            ? "The server's owner would take the binding of these topologies, where no topology owner who can sign in would be left:"
             : closings.length > 0
               ? "No other topology moves."
               : "No topology moves: each one they own has another owner who can sign in.",
@@ -817,7 +817,7 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
           `Removed ${who}: their token no longer works.`,
           ...closing,
           moves.length > 0
-            ? "The deployment's owner took the binding of these topologies, where no owner who can sign in was left:"
+            ? "The server's owner took the binding of these topologies, where no topology owner who can sign in was left:"
             : closings.length > 0
               ? "No other topology moved."
               : "No topology moved.",

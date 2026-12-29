@@ -163,7 +163,7 @@ async function open(io: PrintingIo, args: readonly string[]): Promise<ExitCode> 
       said: `workspace ${workspaceName} was opened at ${when(openedAt)}${
         takeOvers === undefined || takeOvers.length === 0
           ? ""
-          : `, and made the deployment's owner an owner of ${takeOvers.map(({ topology }) => `topology ${visibleLine(topology)}`).join(", ")}`
+          : `, and made the server's owner an owner of ${takeOvers.map(({ topology }) => `topology ${visibleLine(topology)}`).join(", ")}`
       }. Running workspace open again is refused, since it is open already.`,
       fields: { openedAt, ...given },
     },
@@ -182,7 +182,7 @@ const UNTOLD_ROLES = "This server does not say whether the opening changed a rol
 function takenOverText(takeOvers: readonly TakeOverAnswer[]): string {
   if (takeOvers.length === 0) return "Every topology there has an owner who can sign in.\n";
   return [
-    "It made the deployment's owner an owner of these topologies, as no owner of theirs could sign in:",
+    "It made the server's owner an owner of these topologies, as no owner of theirs could sign in:",
     ...takeOvers.map(
       ({ topology, from, reason }) =>
         `  topology ${visibleLine(topology)}: from ${visibleLine(from)}, ${reason === "removed" ? "who is removed" : "whom the directory never gave"}`,

@@ -874,7 +874,7 @@ function lostLines(lost: Lost, cli: string): string {
   return lost.positions
     .map(({ position }) => {
       if (lost.closed.includes(position)) {
-        const head = `politburo: position ${position} in this home is stopped: the deployment's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${cli} join --again --position ${position}, which comes back as it, with its mail.`;
+        const head = `politburo: position ${position} in this home is stopped: the server's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${cli} join --again --position ${position}, which comes back as it, with its mail.`;
         // Nothing of the positions still held: while the workspace is closed they are closed too, so carrying on
         // as them is untrue, and once it is open the one join --again took back works, so calling it closed is
         // untrue, and the stop is kept until each runs join --again (the second review of PR #468, both rounds).

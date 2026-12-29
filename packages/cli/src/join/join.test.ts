@@ -2528,7 +2528,7 @@ describe("join --again after the workspace was closed (#455)", () => {
   /** The lines a session whose workspace is closed is told to stop with, as the CLI was run. */
   const closedLines = (position: string): string =>
     [
-      `Politburo: this session must stop (workspace_closed): the deployment's owner closed the workspace of position ${nameOf(position)}, so no session works in it until they open it again.`,
+      `Politburo: this session must stop (workspace_closed): the server's owner closed the workspace of position ${nameOf(position)}, so no session works in it until they open it again.`,
       `Stop working as position ${nameOf(position)} while it is closed: send and ack nothing more as it, do not arm its listener, and do not run its commands again. The closing itself takes nothing away. A person will say when it is open again: then run \`${CLI} join --again --position ${position}\`, which takes the position back as this session.`,
       "",
     ].join("\n");
