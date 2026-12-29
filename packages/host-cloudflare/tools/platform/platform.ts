@@ -27,14 +27,8 @@ import { npmClis } from "../suite/clis.ts";
 import { runSuite } from "../suite/suite-run.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
 import { runGroup } from "./deploy-process.ts";
-import {
-  DEPLOY_LIMIT_MS,
-  type Deploy,
-  processInterrupts,
-  runOnPlatform,
-  type Suite,
-  type Told,
-} from "./platform-run.ts";
+import { DEPLOY_LIMIT_MS, type Deploy, processInterrupts, runOnPlatform, type Suite } from "./platform-run.ts";
+import { told } from "./settle-probe.ts";
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
@@ -73,18 +67,6 @@ const deploy: Deploy = async ({ installed, name, config, signal }) => {
     code: ran.code,
     out: `${ran.out}${ran.stopped ? `\nStopped after ${DEPLOY_LIMIT_MS / 60_000} minutes.` : ""}`,
   };
-};
-
-/** The version the server tells its owner at its root, as the host's own deploy reads it; nothing while it does not answer so. */
-const told: Told = async ({ baseUrl, ownerToken, limitMs }) => {
-  const answer = await fetch(`${baseUrl}/`, {
-    headers: { authorization: `Owner ${ownerToken}` },
-    signal: AbortSignal.timeout(limitMs),
-  }).catch(() => undefined);
-  // A new address may not resolve or answer yet, which the run asks again about.
-  if (answer === undefined) return undefined;
-  await answer.body?.cancel();
-  return answer.headers.get("politburo-host-version") ?? undefined;
 };
 
 if (

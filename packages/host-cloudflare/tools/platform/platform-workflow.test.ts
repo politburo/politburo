@@ -101,13 +101,13 @@ describe("the release suite on the platform, in the publish workflow", () => {
     expect(at(check, "env", "DIGEST")).toBe(DIGEST);
   });
 
-  test("ends the job only past every wait and call the run bounds, seven minutes to spare for what it does not", () => {
+  test("ends the job only past every wait and call the run bounds, eight minutes to spare for what it does not", () => {
     // The account's name and the first list; two deletes and every list read, at the start and at the end.
     const deletes = 2 * API_CALL_MS + LIST_TRIES * API_CALL_MS + (LIST_TRIES - 1) * LIST_PAUSE_MS;
     const bounded = 2 * API_CALL_MS + 2 * deletes + LONGEST_WAITS_MS;
-    expect(bounded).toBeLessThanOrEqual(38 * 60_000);
+    expect(bounded).toBeLessThanOrEqual(42 * 60_000);
     // The installs and the suite's own steps, which the run does not bound, have the rest.
-    expect(Number(at(PUBLISH, "jobs", SUITE, "timeout-minutes")) * 60_000 - bounded).toBeGreaterThanOrEqual(7 * 60_000);
+    expect(Number(at(PUBLISH, "jobs", SUITE, "timeout-minutes")) * 60_000 - bounded).toBeGreaterThanOrEqual(8 * 60_000);
   });
 
   test("lets no step of the suite fail and carry on, nor skips it, so publish never runs past a failed one", () => {

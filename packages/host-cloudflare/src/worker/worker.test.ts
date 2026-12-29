@@ -126,6 +126,8 @@ describe("a workspace never opened", () => {
       await apply(workspace, { authorization: "Bearer not-a-session-token" }),
       await post(`/w/${workspace}/v1/report_in`, { body: { commandId: "report", code: "code.00" } }),
       await send(`/w/${workspace}/v1/receive`, { method: "GET" }),
+      // The platform run's ask of a workspace's object, which waits for this answer (#545).
+      await send(`/w/${workspace}/v1/settle_probe`, { method: "GET" }),
     ];
 
     expect(answers).toEqual(answers.map(() => ROUTE_UNKNOWN));
