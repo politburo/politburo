@@ -465,10 +465,10 @@ describe("the release suite", () => {
   });
 
   it("sends the limit's burst side by side, so slow answers do not carry it into the next minute (#549)", async () => {
-    // Each send's answer is held until all thirty have reached the server, or for a moment where they do not, so
-    // sends made one after another show as one arriving before the first is answered.
+    // Each of the burst's sends waits before it reaches the Worker until all thirty have been made, so no answer's
+    // speed enters the count. Sends made one after another leave the first waiting with one made, and the test's
+    // timeout fails it.
     let arrived = 0;
-    let beforeAnyAnswer: number | undefined;
     let all: () => void = () => {};
     const allArrived = new Promise<void>((resolve) => {
       all = resolve;
@@ -476,17 +476,17 @@ describe("the release suite", () => {
     const { outcome, out } = await suite({
       checks: ["limit"],
       minuteAt: 30_000,
-      broken: async (operation, _request, answer) => {
-        if (operation !== "send" || beforeAnyAnswer !== undefined) return answer;
-        arrived += 1;
-        if (arrived === 30) all();
-        await Promise.race([allArrived, new Promise((resolve) => setTimeout(resolve, 200))]);
-        beforeAnyAnswer ??= arrived;
-        return answer;
+      instead: async (operation) => {
+        if (operation === "send" && arrived < 30) {
+          arrived += 1;
+          if (arrived === 30) all();
+          await allArrived;
+        }
+        return undefined;
       },
     });
     expect(outcome, out).toBe("passed");
-    expect(beforeAnyAnswer).toBe(30);
+    expect(arrived).toBe(30);
   }, 30_000);
 
   it("fails the session check where the hold lasts past the wake only when timed from the server's record of the ask", async () => {
