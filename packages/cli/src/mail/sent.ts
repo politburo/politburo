@@ -161,7 +161,7 @@ function recipient(to: Sent["recipient"]): string {
       return to.generation === undefined ? position : `${position}, the session of generation ${to.generation}`;
     }
     case "person":
-      return `the ${to.role}s`;
+      return `the topology ${to.role}s`;
     default:
       return unreachable(to);
   }
@@ -184,7 +184,7 @@ const SENT_STATES: { readonly [State in InboxState | "returned"]: string } = {
 /** Why a delivery to a position came back: how its position's drain ended, or that it had no session, its receipt not acked. */
 const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
   hand_over: "its position handed over with its receipt not acked",
-  owner_ended: "an owner ended its position's drain with its receipt not acked",
+  owner_ended: "a topology owner ended its position's drain with its receipt not acked",
   no_session: "an apply removed its position, which no session held",
   drain_expired: "its position's drain ran out of time with its receipt not acked",
 };
@@ -200,7 +200,7 @@ const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
 const SENT_SESSION_RETURN_REASONS: { readonly [Reason in SessionReturnReason]: string } = {
   session_replaced: "a later session took its position before the session it was sent to was done with it",
   hand_over: "its position handed over before the session it was sent to was done with it",
-  owner_ended: "an owner ended its position's drain before the session it was sent to was done with it",
+  owner_ended: "a topology owner ended its position's drain before the session it was sent to was done with it",
   drain_expired: "its position's drain ran out of time before the session it was sent to was done with it",
 };
 

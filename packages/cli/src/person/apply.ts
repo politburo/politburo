@@ -233,14 +233,14 @@ export function olderServerSentence(given: {
         request_invalid:
           drainLimit === undefined
             ? `The server is older than this CLI and takes no --terminate or --terminate-removed, so ${what}: on that server, leave both out, and every key the file removes that a session holds is left to drain.`
-            : `The server is older than this CLI and takes no --terminate, --terminate-removed or --drain-within, so ${what}: on that server, leave them all out, and every key the file removes that a session holds is left to drain until its session hands over or an owner runs politburo end-drain.`,
+            : `The server is older than this CLI and takes no --terminate, --terminate-removed or --drain-within, so ${what}: on that server, leave them all out, and every key the file removes that a session holds is left to drain until its session hands over or a topology owner runs politburo end-drain.`,
       },
     };
   }
   if (drainLimit !== undefined && path[0] === "drainLimit") {
     return {
       sentences: {
-        request_invalid: `The server is older than this CLI and keeps no limit on a drain, so ${what}: on that server, leave --drain-within out, and every drain lasts until its session hands over or an owner runs politburo end-drain.`,
+        request_invalid: `The server is older than this CLI and keeps no limit on a drain, so ${what}: on that server, leave --drain-within out, and every drain lasts until its session hands over or a topology owner runs politburo end-drain.`,
       },
     };
   }

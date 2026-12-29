@@ -138,7 +138,7 @@ async function draining(): Promise<{ readonly lead: string; readonly worker: str
 const REFUSED = `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_added","key":"payments/worker","heldBy":"drain"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`;
 
 describe("an apply that adds back a draining key, end to end", () => {
-  for (const ending of ["the session's hand-over", "an owner's end-drain"] as const) {
+  for (const ending of ["the session's hand-over", "a topology owner's end-drain"] as const) {
     it(`goes through with --fresh once ${ending} has ended the drain, under a new id for the key`, async () => {
       const { worker, home } = await draining();
       const back = file("back.yaml", TEAM);

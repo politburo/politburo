@@ -4,7 +4,7 @@ A person starts the turn. During the turn, Codex can join a team, pick up waitin
 
 ## Prepare the environment
 
-Ask an owner for a [standing invite](session-kit.md#a-standing-invite) and the CLI version that goes with it. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
+Ask a topology owner for a [standing invite](session-kit.md#a-standing-invite) and the CLI version that goes with it. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
 
 | Environment setting | What to put there |
 | --- | --- |
@@ -23,7 +23,7 @@ In [the owners' restart check](https://github.com/politburo/politburo/issues/483
 
 ## Start a turn
 
-Here `politburo` stands for the owner's pinned CLI, for example `npx -y @politburo/cli@0.25.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
+Here `politburo` stands for the topology owner's pinned CLI, for example `npx -y @politburo/cli@0.25.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
 
 1. Run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing`. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
 2. Check the position and generation. Read the charter and standing instructions printed at join. If the position differs from the one you expected, check with the lead before resuming earlier work.

@@ -14,6 +14,12 @@ import {
 const AGAIN =
   "run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in";
 
+it("names the option and the length limit for a refused person id", () => {
+  expect(REFUSAL_SENTENCES.role_binding_person_invalid).toBe(
+    "For --person, give an id with 1 to 256 characters of well-formed text.",
+  );
+});
+
 it("points to the variable that supplied a refused session link", () => {
   const advice = REFUSAL_SENTENCES.standing_invite_in_text;
   expect(advice).toContain("POLITBURO_SESSION_LINK");
@@ -31,7 +37,7 @@ describe("the advice to report in again", () => {
       mailbox_unknown: REFUSAL_SENTENCES.mailbox_unknown,
       position_list_session_unknown: REFUSAL_SENTENCES.position_list_session_unknown,
     }).toEqual({
-      caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${AGAIN}; a person checks the token given in POLITBURO_OWNER_TOKEN or on standard input, and that a person token goes to a server of a version that takes them, since an older one takes only the owner token. A person whose person token is still refused asks the deployment's owner whether it still holds.`,
+      caller_unidentified: `The server did not know who is calling: to get a session token, a session must ${AGAIN}; a person checks the token given in POLITBURO_OWNER_TOKEN or on standard input, and that a person token goes to a server of a version that takes them, since an older one takes only the owner token. A person whose person token is still refused asks the server's owner whether it still holds.`,
       session_token_invalid: `The server did not take the session token: check POLITBURO_URL and the workspace are the ones the session reported in at, or ${AGAIN}.`,
       message_sender_unknown: `The server does not know this session's position in its topology: ${AGAIN}, or ask an owner of the topology.`,
       mailbox_unknown: `The server does not know this session's mailbox in its topology: ${AGAIN}, or ask an owner of the topology.`,
@@ -131,7 +137,7 @@ describe("the sentence for a send refused at a limit", () => {
   it("says the pair limits can refuse the message it tells the session to send them (#381, step 4)", () => {
     const sentence = REFUSAL_SENTENCES.send_limit_reached;
     expect(sentence).toContain(
-      "Mail to the owners is outside only those limits on what it sends to every position: pair_per_hour and pair_per_day still count its sends to the owners, and can refuse that message too.",
+      "Mail to the topology owners is outside only those limits on what it sends to every position: pair_per_hour and pair_per_day still count its sends to the owners, and can refuse that message too.",
     );
     expect(sentence).toContain("the line above gives it as a time and how long until it");
   });

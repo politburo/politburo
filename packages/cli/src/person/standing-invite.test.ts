@@ -312,7 +312,7 @@ describe("issue-code --standing", () => {
     expect(again.stderr).toContain("standing_invite_already_replaced");
     expect(again.stderr).toContain("only the newest invite of a chain can be replaced");
     expect(elsewhere.stderr).toContain("standing_invite_replacement_elsewhere");
-    expect(elsewhere.stderr).toContain("covers the same places as the invite it replaces");
+    expect(elsewhere.stderr).toContain("covers the same position or the same team and role as the invite it replaces");
     expect([again.stdout, elsewhere.stdout]).toEqual(["", ""]);
   });
 
@@ -370,7 +370,7 @@ describe("issue-code --standing", () => {
       }),
     ],
     [
-      "the owner's word it was not given",
+      "the topology owner's word it was not given",
       (worker: string): Partial<IssuedStandingInviteAnswer> => ({
         covers: { kind: "position", position: worker, direct: "allowed" },
       }),
@@ -389,7 +389,7 @@ describe("issue-code --standing", () => {
     const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "reused"]);
 
     expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stderr).toContain("issued a standing invite for other places");
+    expect(ran.stderr).toContain("issued a standing invite for other positions");
     expect(ran.stdout + ran.stderr).not.toContain(TEXT);
   });
 
@@ -612,7 +612,7 @@ describe("revoke-invite", () => {
       { commandId: "cli-3", topology: "build", invite: id },
     ]);
     expect(ran.stdout).toBe(
-      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. \`politburo issue-code --standing <position> --replaces ${id} --topology build\`, with --team <team> --role <role> --seats <n> in place of the position for an invite to a role, issues one for the same places that keeps their seats; one issued without --replaces cannot take them, and an enrolment code from \`politburo issue-code <position> --topology build\` takes one position's seat.\n`,
+      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. \`politburo issue-code --standing <position> --replaces ${id} --topology build\`, with --team <team> --role <role> --seats <n> in place of the position for an invite to a role, issues one for the same position or team and role that keeps their seats; one issued without --replaces cannot take them, and an enrolment code from \`politburo issue-code <position> --topology build\` takes one position's seat.\n`,
     );
     expect(again.exit).toBe(EXIT.refused);
     expect(again.stderr).toContain("standing_invite_already_revoked");

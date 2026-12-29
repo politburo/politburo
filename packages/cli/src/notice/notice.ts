@@ -79,7 +79,7 @@ export function deliveryOf(mail: Mail): string {
  */
 export function drainingLine(limit?: DrainDeadline): string {
   const by = limit === undefined ? "" : ` ${drainDeadlineText(limit)}`;
-  return `draining: an apply no longer holds this position, so hand over${by}: tell whoever directs you, inform the positions \`positions\` lists for it, or the owners, of what is unfinished, ack receipt only of the mail you will deal with, then run \`hand-over\` and stop`;
+  return `draining: an apply no longer holds this position, so hand over${by}: tell whoever directs you, inform the positions \`positions\` lists for it, or the topology owners, of what is unfinished, ack receipt only of the mail you will deal with, then run \`hand-over\` and stop`;
 }
 
 /** A drain's limit in words: by its last instant, in the time the server said was left. */

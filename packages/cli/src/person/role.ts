@@ -81,7 +81,7 @@ async function changeRole(
   // Any text: whether it is a person's id is the server's to judge.
   const person = values.person;
   if (person === undefined || person === "") {
-    return failUsage(io, { json, message: "Name the person with --person <id>, their workspace user id." });
+    return failUsage(io, { json, message: "Name the person with --person <id>, their person id." });
   }
   const role = values.role ?? "owner";
   if (!ROLES.has(role)) return failUsage(io, { json, message: "--role is owner, the one role a person holds so far." });

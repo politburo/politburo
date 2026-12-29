@@ -107,7 +107,7 @@ Events are permanent, so these rules matter more than the rest.
 - **Make illegal states unrepresentable.** Each variant of a state carries only the data that exists in that state.
 - **Parse, don't validate.** A check returns a narrower type, and later functions demand that type.
 - **Pure decisions, I/O at the edges.** A decision is a function of state, command and time that returns events or an error. Only handlers touch storage or the network.
-- **One word per concept, taken from the Concepts table in the design.** Delivery, position, thread and topology mean one thing each in code, tests and messages.
+- **One word per concept, taken from [Terms](docs/terms.md).** Delivery, position, thread and topology mean one thing each in code, tests and messages.
 - **Organise by model, not by layer.** A model's events, state, decisions and tests sit in one folder. There is no shared `types` or `utils` folder.
 - **Derive, don't duplicate.** The event union is the single source; the fold, each projector's list of handled events and the schemas derive from it.
 - **Keep types readable.** If a type needs a paragraph to explain, simplify the design.

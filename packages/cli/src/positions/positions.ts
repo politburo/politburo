@@ -51,7 +51,7 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
   if (waiting && callerOf(options.value) !== "person") {
     return failUsage(io, {
       json,
-      message: "--waiting is for --as-person: an owner's list is the one that says whose mail waits.",
+      message: "--waiting is for --as-person: a topology owner's list is the one that says whose mail waits.",
     });
   }
   const acting = await openMailbox(io, options.value);
@@ -140,7 +140,7 @@ function lineOf(position: Position, now: number): string {
     position.retiredIn === undefined &&
     position.drainingSince !== undefined &&
     !position.present
-      ? ["no session present to hand over: an owner may end its drain with `end-drain`"]
+      ? ["no session present to hand over: a topology owner may end its drain with `end-drain`"]
       : [];
   const heard =
     position.lastHeardAt === undefined
