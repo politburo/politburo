@@ -78,7 +78,11 @@ function sourceClis(broken?: (version: string, args: readonly string[], run: Cli
 
 async function older(
   clis: Clis,
-  { at = base, checks = ["older"] }: { readonly at?: string; readonly checks?: readonly CheckName[] } = {},
+  {
+    at = base,
+    checks = ["older"],
+    wakeBoundMs,
+  }: { readonly at?: string; readonly checks?: readonly CheckName[]; readonly wakeBoundMs?: number } = {},
 ): Promise<{ readonly outcome: string; readonly out: string }> {
   const lines: string[] = [];
   const outcome = await runSuite({
@@ -89,6 +93,7 @@ async function older(
     tellOwner: () => {},
     checks,
     clis,
+    ...(wakeBoundMs === undefined ? {} : { wakeBoundMs }),
   });
   return { outcome, out: lines.join("\n") };
 }
@@ -203,6 +208,14 @@ describe("the release suite's older-sessions check", () => {
 
   it("fails the older-sessions check where the deployment's hold limit is too short to judge the wake (#514)", async () => {
     const { outcome, out } = await older(sourceClis(), { at: shortBase });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("The deployment's hold lasts past the time CLI 0.4.1's wake took");
+    expect(failedAt(out)).toContain("the deployment's hold limit is too short to judge the wake");
+  }, 60_000);
+
+  it("fails the older-sessions check where the hold is too short for the longer wake bound the run gives (#549)", async () => {
+    // The Worker that passes a second's bound: past the CLI's start and a send, its ten seconds fall short of nine more.
+    const { outcome, out } = await older(sourceClis(), { wakeBoundMs: 9_000 });
     expect(outcome).toBe("failed");
     expect(failedAt(out)).toContain("The deployment's hold lasts past the time CLI 0.4.1's wake took");
     expect(failedAt(out)).toContain("the deployment's hold limit is too short to judge the wake");

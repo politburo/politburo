@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { SmokeFetch } from "../smoke/smoke-run.ts";
 import { credentialsIn, setClock, slices } from "../smoke/smoke-test-support.ts";
-import { burstWait, CHECKS, type CheckName, runSuite } from "./suite-run.ts";
+import { burstWait, CHECKS, type CheckName, holdNeedMs, runSuite, WAKE_BOUND_MS, wokenBySend } from "./suite-run.ts";
 
 // The release suite run against the Worker in the Workers runtime, through
 // its own fetch, with no account, no network and no secret but the test
@@ -429,6 +429,34 @@ describe("the release suite", () => {
     expect(burstWait(10_000)).toBe(0);
     expect(burstWait(10_001)).toBe(51_999);
   });
+
+  it("takes a listener answered within the wake bound as woken, at the platform's longer bound and one past it (#549)", () => {
+    expect(wokenBySend({ answeredAfterMs: 5_000, wakeBoundMs: 5_000 })).toBe(true);
+    expect(wokenBySend({ answeredAfterMs: 5_001, wakeBoundMs: 5_000 })).toBe(false);
+    // Every other run keeps a second.
+    expect(wokenBySend({ answeredAfterMs: WAKE_BOUND_MS, wakeBoundMs: WAKE_BOUND_MS })).toBe(true);
+    expect(wokenBySend({ answeredAfterMs: WAKE_BOUND_MS + 1, wakeBoundMs: WAKE_BOUND_MS })).toBe(false);
+  });
+
+  it("asks a hold to last past the wake bound it is judged by, and its margin", () => {
+    expect(holdNeedMs({ heldAtSendMs: 6_500, wakeBoundMs: 5_000 })).toBe(12_500);
+    expect(holdNeedMs({ heldAtSendMs: 6_500, wakeBoundMs: WAKE_BOUND_MS })).toBe(8_500);
+  });
+
+  it("sends the limit's burst side by side, so slow answers do not carry it into the next minute (#549)", async () => {
+    const { outcome, out } = await suite({
+      checks: ["limit"],
+      minuteAt: 30_000,
+      broken: async (operation, _request, answer) => {
+        if (operation === "send") await new Promise((resolve) => setTimeout(resolve, 500));
+        return answer;
+      },
+    });
+    expect(outcome, out).toBe("passed");
+    const took = out.match(/^\| \d+ \| The lead sends 30 messages, each stored \| pass \| (\d+) ms \|/m)?.[1];
+    // One after another, thirty answers of half a second take fifteen.
+    expect(Number(took)).toBeLessThan(5_000);
+  }, 30_000);
 
   it("fails a check, and runs the others on, when an apply's answer lacks a position", async () => {
     const { outcome, out } = await suite({

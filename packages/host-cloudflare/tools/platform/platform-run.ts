@@ -6,6 +6,7 @@ import { isReleaseVersion } from "../../src/release-version/release-version.ts";
 import { BUILT_COMMAND } from "../build/build.ts";
 import { compareReleaseVersions } from "../deploy/release-order.ts";
 import { filesUnder, tarballDigest, wrongFiles } from "../packed/packed-run.ts";
+import { LOCAL_PAUSE_MS } from "../smoke/smoke-run.ts";
 import { CHECKS, type RunName, type SuiteOutcome, UPDATE_CHECK, type Update } from "../suite/suite-run.ts";
 import type { Install } from "../update/update-run.ts";
 
@@ -120,11 +121,29 @@ export const LONGEST_UPDATE_MS: number = DEPLOY_LIMIT_MS + SETTLE_WAIT_MS + CODE
  */
 export const LONGEST_WAITS_MS: number = 2 * (DEPLOY_LIMIT_MS + SETTLE_WAIT_MS) + CODE_UPDATE_WAIT_MS;
 
+/**
+ * The suite's pause against a new server on the platform, as against a
+ * server on the run's own machine: rc.1's round trip took 815 ms there,
+ * past half of the second a deployed server's run allows (#549).
+ */
+export const PLATFORM_PAUSE_MS: number = LOCAL_PAUSE_MS;
+/**
+ * The suite's wake bound against a new server on the platform: rc.1's wake
+ * took 1018 ms there, past the second a deployed server's run allows. The
+ * suite asks the deployment's hold to last past it, so a hold's end still
+ * cannot pass for a wake (#549).
+ */
+export const PLATFORM_WAKE_BOUND_MS = 5_000;
+
 /** Runs the suite's checks against a server, printing its record through `print`. */
 export type Suite = (given: {
   readonly baseUrl: string;
   readonly ownerToken: string;
   readonly checks: readonly RunName[];
+  /** The suite's pause, {@link PLATFORM_PAUSE_MS}. */
+  readonly pauseMs: number;
+  /** The suite's wake bound, {@link PLATFORM_WAKE_BOUND_MS}. */
+  readonly wakeBoundMs: number;
   readonly update?: Update;
   /** The longest the update may take, {@link LONGEST_UPDATE_MS}. */
   readonly longestUpdateMs: number;
@@ -503,6 +522,8 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
           baseUrl: server.baseUrl,
           ownerToken: onPurpose ? `wrong-${randomBytes(24).toString("hex")}` : server.ownerToken,
           checks: CHECKS,
+          pauseMs: PLATFORM_PAUSE_MS,
+          wakeBoundMs: PLATFORM_WAKE_BOUND_MS,
           longestUpdateMs: LONGEST_UPDATE_MS,
           print: (line) => lines.push(line),
         });
@@ -518,6 +539,8 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
           baseUrl: server.baseUrl,
           ownerToken: server.ownerToken,
           checks: [UPDATE_CHECK],
+          pauseMs: PLATFORM_PAUSE_MS,
+          wakeBoundMs: PLATFORM_WAKE_BOUND_MS,
           update: async () => {
             await setUp({ installed: installedAfter, name: names.updated, config });
             // The same address: a deploy over a Worker keeps it, which the check's requests rely on.

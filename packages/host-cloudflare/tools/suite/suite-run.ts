@@ -51,17 +51,23 @@ import { runSmoke, type SmokeFetch } from "../smoke/smoke-run.ts";
 // See `suite.ts` for how to run it, and the host's readme for what each check
 // guards.
 
-/** The pause between requests that must not overlap, as the smoke run's: a hold is taken within it. */
-const PAUSE_MS = 1_000;
+/**
+ * The pause between requests that must not overlap, as the smoke run's: a
+ * hold is taken within it. A run whose server answers more slowly, as a new
+ * one on the platform does, passes a longer one as {@link SuiteSettings.pauseMs}.
+ */
+export const PAUSE_MS = 1_000;
 /** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
 const LISTEN_WAIT_MS = 30_000;
 /**
- * How long after a send's answer a waiting listener may be answered. A send
- * wakes the hold at once; a listener that missed it is still answered, by the
- * hold's last look at its end, so only a bound well under the shortest hold
- * the suite meets, five seconds in the tests, tells a wake from no wake.
+ * How long after a send's answer a waiting listener may be answered, when
+ * the run gives no {@link SuiteSettings.wakeBoundMs}. A send wakes the hold
+ * at once; a listener that missed it is still answered, by the hold's last
+ * look at its end, so only a bound well under the shortest hold the suite
+ * meets, five seconds in the tests, tells a wake from no wake, and
+ * {@link holdsPastTheWake} checks that the hold lasts past the bound.
  */
-const WAKE_BOUND_MS = 1_000;
+export const WAKE_BOUND_MS = 1_000;
 /** How many messages the update check leaves unread across the update. */
 const UPDATE_UNREAD = 3;
 /**
@@ -141,7 +147,8 @@ export const UPDATE_LISTEN_MS: number = updateListenMs(LONGEST_RESTART_MS);
  * that crosses into the next minute passes whole with nothing wrong, as the
  * owners found. The minute is read from the server's `Date` header, to the
  * second, so the window starts two seconds in; started by ten seconds,
- * thirty sends of a second each end inside the minute.
+ * thirty sends side by side end inside the minute even where each answer
+ * takes some seconds.
  */
 const BURST_START_EARLIEST_MS = 2_000;
 const BURST_START_LATEST_MS = 10_000;
@@ -242,6 +249,13 @@ export type SuiteSettings = {
   /** The pause between requests that must not overlap; {@link PAUSE_MS} when absent. Tests shorten it. */
   readonly pauseMs?: number;
   /**
+   * How long after a send's answer a waiting listener may be answered and
+   * the send still be taken to have woken it; {@link WAKE_BOUND_MS} when
+   * absent. A longer bound asks a longer hold of the deployment, past it by
+   * {@link HOLD_MARGIN_MS}, so it never lets a hold's end pass for a wake.
+   */
+  readonly wakeBoundMs?: number;
+  /**
    * This machine's clock in milliseconds since the epoch, `Date.now` when
    * absent: the limit check measures with it, from the server's time.
    */
@@ -280,6 +294,8 @@ type Steps = {
   readonly step: <T>(name: string, work: () => Promise<T>) => Promise<T>;
   readonly post: (authorization: string | undefined, sent: Sent) => Promise<Answer>;
   readonly pause: () => Promise<void>;
+  /** {@link SuiteSettings.wakeBoundMs}, or its default. */
+  readonly wakeBoundMs: number;
   readonly sleep: (milliseconds: number) => Promise<void>;
   /** The wait for a time of the server's clock minute, as {@link SuiteSettings.minuteWait}. */
   readonly minuteWait: (milliseconds: number) => Promise<void>;
@@ -475,6 +491,7 @@ async function runCheck({
     step,
     post,
     pause: () => sleep(pauseMs),
+    wakeBoundMs: settings.wakeBoundMs ?? WAKE_BOUND_MS,
     sleep,
     minuteWait: settings.minuteWait ?? sleep,
     clock: settings.clock ?? ((): number => Date.now()),
@@ -764,10 +781,35 @@ async function lastAsked(t: Steps, as: string, position: string): Promise<number
   return listed.positions.find((each) => each.id === position)?.mail?.lastAskedAt;
 }
 
+/** Whether a listener answered `answeredAfterMs` after the send's answer was woken by it, under a wake bound of `wakeBoundMs`. */
+export function wokenBySend({
+  answeredAfterMs,
+  wakeBoundMs,
+}: {
+  readonly answeredAfterMs: number;
+  readonly wakeBoundMs: number;
+}): boolean {
+  return answeredAfterMs <= wakeBoundMs;
+}
+
+/**
+ * How long a hold with nothing to answer must last before a quick answer is
+ * taken as a wake: what the woken hold had lasted at the send,
+ * `heldAtSendMs`, the wake's bound and {@link HOLD_MARGIN_MS}.
+ */
+export function holdNeedMs({
+  heldAtSendMs,
+  wakeBoundMs,
+}: {
+  readonly heldAtSendMs: number;
+  readonly wakeBoundMs: number;
+}): number {
+  return heldAtSendMs + wakeBoundMs + HOLD_MARGIN_MS;
+}
+
 /**
  * Fails unless a hold by `by`'s listener, with nothing to answer, lasts
- * `need` milliseconds: what a woken hold had lasted at the send, the wake's
- * bound and {@link HOLD_MARGIN_MS}. A hold that would have ended sooner,
+ * `need` milliseconds, as {@link holdNeedMs} gives it. A hold that would have ended sooner,
  * under the deployment's limit, could have been answered by its last look
  * with no wake.
  */
@@ -892,13 +934,16 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
           `expected the one notice of the send, got ${got.notices.length} notices`,
         );
         check(
-          at - sentAt <= WAKE_BOUND_MS,
-          `the listener was answered ${Math.round(at - sentAt)} ms after the send, more than ${WAKE_BOUND_MS} ms: the send did not wake it`,
+          wokenBySend({ answeredAfterMs: at - sentAt, wakeBoundMs: t.wakeBoundMs }),
+          `the listener was answered ${Math.round(at - sentAt)} ms after the send, more than ${t.wakeBoundMs} ms: the send did not wake it`,
         );
         return got.next;
       });
       await t.step("A hold with nothing to answer lasts past the time the wake took", () =>
-        holdsPastTheWake(t, worker, { after: next, need: sentAt - askedAt + WAKE_BOUND_MS + HOLD_MARGIN_MS }),
+        holdsPastTheWake(t, worker, {
+          after: next,
+          need: holdNeedMs({ heldAtSendMs: sentAt - askedAt, wakeBoundMs: t.wakeBoundMs }),
+        }),
       );
       await t.step("The worker reads the message", async () => {
         const fetched = resultOf(
@@ -1075,15 +1120,19 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
       return now;
     });
     const minute = Math.floor(serverNow() / MINUTE_MS);
+    // Side by side, so the burst's length is about one answer's, not the sum of them: one after another, thirty
+    // answers of two seconds each, from a server slow with nothing wrong, would run into the next minute (#549).
     await t.step(`The lead sends ${bound} messages, each stored`, async () => {
-      for (let each = 1; each <= bound; each += 1) {
-        await sent(t, lead, {
-          to: worker.position,
-          kind: "direct",
-          body: `Release suite: ${each} of ${bound}.`,
-          key: `burst-${each}`,
-        });
-      }
+      await Promise.all(
+        Array.from({ length: bound }, (_, index) =>
+          sent(t, lead, {
+            to: worker.position,
+            kind: "direct",
+            body: `Release suite: ${index + 1} of ${bound}.`,
+            key: `burst-${index + 1}`,
+          }),
+        ),
+      );
     });
     const nextAt = await t.step("The next is refused at the minute's limit, which the refusal names", async () => {
       const answer = await send(t, lead, { to: worker.position, kind: "direct", body: "One too many.", key: "over" });
@@ -1405,8 +1454,8 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
           // The time first: a listener the send did not wake ends at the hold's end or the abort's, and names
           // nothing, which would blame the CLI for what the server did.
           check(
-            at - sentAt <= WAKE_BOUND_MS,
-            `the listener ended ${Math.round(at - sentAt)} ms after the send, more than ${WAKE_BOUND_MS} ms: the send did not wake it`,
+            wokenBySend({ answeredAfterMs: at - sentAt, wakeBoundMs: t.wakeBoundMs }),
+            `the listener ended ${Math.round(at - sentAt)} ms after the send, more than ${t.wakeBoundMs} ms: the send did not wake it`,
           );
           check(exit === 0, `expected listen --once to exit 0, got ${exit}: ${redacted(out, [code])}`);
           check(out.split(/\s+/).includes(delivery), "the listener's line does not name the delivery sent");
@@ -1414,7 +1463,10 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
         // The CLI asks its own published wait, as the run gives it no setting, so the deployment's limit is what may
         // end its hold sooner. The lead's listener asks for it with the suite's long wait, from the CLI's start.
         await t.step(`The deployment's hold lasts past the time CLI ${version}'s wake took`, () =>
-          holdsPastTheWake(t, lead, { after: leadNext, need: sentAt - listenedAt + WAKE_BOUND_MS + HOLD_MARGIN_MS }),
+          holdsPastTheWake(t, lead, {
+            after: leadNext,
+            need: holdNeedMs({ heldAtSendMs: sentAt - listenedAt, wakeBoundMs: t.wakeBoundMs }),
+          }),
         );
         await t.step(`CLI ${version} reads the message`, async () => {
           const out = await cli("read", ["read", delivery]);
