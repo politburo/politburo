@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unstable_startWorker } from "wrangler";
+import { LOCAL_PAUSE_MS } from "./smoke-run.ts";
 
 // The smoke run's script as a person runs it: Node, as a child process, with
 // its settings in the environment, against the Worker run locally by
@@ -38,7 +39,8 @@ beforeAll(async () => {
       OWNER_TOKEN: { type: "secret_text", value: OWNER_TOKEN },
       OWNER_PERSON_ID: { type: "plain_text", value: "smoke-owner" },
       DEPLOYMENT_SECRET: { type: "secret_text", value: DEPLOYMENT_SECRET },
-      RECEIVE_HOLD_LIMIT_MS: { type: "plain_text", value: "5000" },
+      // The run's first receive asks to be held for two of its pauses, 12 seconds on this machine.
+      RECEIVE_HOLD_LIMIT_MS: { type: "plain_text", value: "50000" },
     },
     dev: {
       server: { hostname: "127.0.0.1", port: 0 },
@@ -96,7 +98,10 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     const record = rows(ran.out);
     expect(record).toHaveLength(17);
     expect(record.slice(0, 16).every((line) => line.includes("| pass |"))).toBe(true);
-    expect(record[5]).toMatch(/\| 200, held \d+ ms \|$/);
+    // On this machine the run pauses 6 seconds, as a runner shared with the other test files stalled a round trip
+    // past the half second a deployment is given (#540); the first receive is held for two pauses.
+    const held = /\| 200, held (\d+) ms \|$/.exec(record[5] ?? "");
+    expect(Number(held?.[1])).toBeGreaterThanOrEqual(2 * LOCAL_PAUSE_MS);
     expect(record[13]).toContain("| 401 session_replaced |");
     expect(record[16]).toMatch(
       /^\| 17 \| No handover was recorded for the listener that went away \| FAIL \| \d+ ms \| 200 \|$/,
@@ -110,7 +115,8 @@ describe("the smoke run from Node, against Wrangler's local dev server", () => {
     expect(ran.code).toBe(1);
     expect(ran.out).not.toContain(base);
     for (const part of [...slices(OWNER_TOKEN), ...slices(DEPLOYMENT_SECRET)]) expect(ran.out).not.toContain(part);
-  }, 60_000);
+    // Six pauses of 6 seconds, which took about 40 seconds in all.
+  }, 120_000);
 
   it("stops at the first step that fails, says which, and exits 1", async () => {
     const wrong = "smoke-test-wrong-owner-token-for-tests-only-02";

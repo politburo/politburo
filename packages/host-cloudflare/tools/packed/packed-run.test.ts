@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, buildHostPackage, COMMAND_NAME } from "../build/build.ts";
-import { LOCAL_PAUSE_MS } from "../smoke/smoke-run.ts";
+import { DEPLOYED_PAUSE_MS, LOCAL_PAUSE_MS } from "../smoke/smoke-run.ts";
 import {
   filesUnder,
   type Install,
@@ -149,7 +149,10 @@ function changed(change: (given: { readonly installed: string; readonly folder: 
   };
 }
 
-async function packedWith(install: Install): Promise<{ readonly outcome: string; readonly lines: readonly string[] }> {
+async function packedWith(
+  install: Install,
+  pauseMs?: number,
+): Promise<{ readonly outcome: string; readonly lines: readonly string[] }> {
   const lines: string[] = [];
   const outcome = await runPacked({
     tarball: whole,
@@ -157,6 +160,7 @@ async function packedWith(install: Install): Promise<{ readonly outcome: string;
     npx: join(NPM_BIN, "npx-cli.js"),
     print: (line) => lines.push(line),
     checks: ["session"],
+    ...(pauseMs === undefined ? {} : { pauseMs }),
   });
   return { outcome, lines };
 }
@@ -236,6 +240,8 @@ describe("a package that drifted", () => {
           : [];
         writeFileSync(file, JSON.stringify({ ...Object(settings), durable_objects: { ...objects, bindings: kept } }));
       }),
+      // What the Worker told its owner fails the run whatever its smoke run's step 6 found, so the pause is a second.
+      DEPLOYED_PAUSE_MS,
     );
     expect(outcome).toBe("failed");
     expect(

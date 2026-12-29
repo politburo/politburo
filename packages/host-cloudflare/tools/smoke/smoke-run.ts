@@ -19,6 +19,7 @@ import {
   stopOf,
   withoutHost,
 } from "../answers/answers.ts";
+import { onThisMachine } from "../settings/settings.ts";
 
 // The smoke run's steps, written with web-standard APIs alone, so the same
 // run is made by `smoke.ts` from Node over real HTTP and by a test in the
@@ -36,17 +37,23 @@ import {
  */
 export const DEPLOYED_PAUSE_MS = 1_000;
 /**
- * The pause against the packed host's local server, on CI or a person's own
- * machine, where the smoke run shares the machine with the suite's other
- * checks, started beside it: on CI an empty receive's round trip was under
- * 150 ms in nine runs of ten, but reached 2133 ms, a stall of the runner and
- * not of the code (issue #540). Six seconds allows three, about 40 percent
- * above the worst seen, and adds about 30 seconds to a run, as six pauses'
- * worth of waiting rests on it.
+ * The pause against a server on the run's own machine, on CI or a person's:
+ * the packed host's, where the smoke run shares the machine with the suite's
+ * other checks, started beside it, and Wrangler's dev server in the host's
+ * tests, which share it with the other test files. On CI an empty receive's
+ * round trip was under 150 ms in nine runs of ten, but reached 2133 ms, a
+ * stall of the runner and not of the code (issue #540). Six seconds allows
+ * three, about 40 percent above the worst seen, and adds about 30 seconds to
+ * a run, as six pauses' worth of waiting rests on it.
  */
 export const LOCAL_PAUSE_MS = 6_000;
 /** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
 const LISTEN_WAIT_MS = 30_000;
+
+/** The pause for a run against a base URL: {@link LOCAL_PAUSE_MS} for a server on this machine, else {@link DEPLOYED_PAUSE_MS}. */
+export function pauseFor(baseUrl: string): number {
+  return onThisMachine(new URL(baseUrl)) ? LOCAL_PAUSE_MS : DEPLOYED_PAUSE_MS;
+}
 
 /** Whether a round trip leaves the run's pauses to be trusted: it is at most half the pause. */
 export function roundTripFits(roundTrip: number, pauseMs: number): boolean {
@@ -77,8 +84,9 @@ export type SmokeSettings = {
   readonly tellOwner: (line: string) => void;
   /**
    * The pause between requests that must not overlap, in milliseconds;
-   * {@link DEPLOYED_PAUSE_MS} when absent. A run against the packed host's
-   * local server gives {@link LOCAL_PAUSE_MS}, and tests shorten it.
+   * {@link DEPLOYED_PAUSE_MS} when absent. A run against a server on its own
+   * machine gives {@link LOCAL_PAUSE_MS}, as {@link pauseFor} chooses, and
+   * tests in the Workers runtime shorten it.
    */
   readonly pauseMs?: number;
   /**

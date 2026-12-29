@@ -34,11 +34,14 @@
 // exist, and the workspace keeps the run's data: give it a workspace kept for
 // smoke runs.
 //
-// The deployment's receive hold limit (`RECEIVE_HOLD_LIMIT_MS`) must be 3
-// seconds or more: the run first asks a receive to wait 2 seconds, and its
-// send comes a second after the listener asks to wait. The run's pauses are a
-// second, so it fails at that first receive when the round trip to the
-// Worker is more than half a second, rather than trust them.
+// The run's pauses are a second against a deployed Worker, and 6 seconds
+// against one on this machine, as `pauseFor` chooses by the base URL (#540):
+// a machine that also runs other work, as CI does, can stall a round trip
+// well past what a deployment's network does. The run fails at its first
+// receive when the round trip is more than half the pause, rather than trust
+// the pauses. The receive hold limit (`RECEIVE_HOLD_LIMIT_MS`) must be three
+// pauses or more, 3 seconds on a deployment: the run first asks a receive to
+// wait two pauses, and its send comes a pause after the listener asks to wait.
 //
 // Node 22's `fetch` ignores the proxy that HTTPS_PROXY names. From a cloud
 // session that reaches the internet only through such a proxy, every request
@@ -46,7 +49,7 @@
 // from a machine with direct access to the Worker.
 import { idConstructor } from "@politburo/core";
 import { refusedConnection } from "../settings/settings.ts";
-import { runSmoke } from "./smoke-run.ts";
+import { pauseFor, runSmoke } from "./smoke-run.ts";
 
 const NAMES = ["POLITBURO_BASE_URL", "POLITBURO_WORKSPACE", "POLITBURO_OWNER_TOKEN"] as const;
 
@@ -78,5 +81,6 @@ if (typeof given === "string") {
   print(`Smoke run not started: ${given}`);
   process.exitCode = 2;
 } else {
-  process.exitCode = (await runSmoke({ ...given, fetch, print, tellOwner })) === "passed" ? 0 : 1;
+  process.exitCode =
+    (await runSmoke({ ...given, fetch, print, tellOwner, pauseMs: pauseFor(given.baseUrl) })) === "passed" ? 0 : 1;
 }

@@ -353,7 +353,8 @@ describe("the built Worker", () => {
       bindings: {
         OWNER_TOKEN: { type: "secret_text", value: OWNER_TOKEN },
         DEPLOYMENT_SECRET: { type: "secret_text", value: DEPLOYMENT_SECRET },
-        RECEIVE_HOLD_LIMIT_MS: { type: "plain_text", value: "5000" },
+        // The run pauses 6 seconds on this machine, and its first receive asks to be held for two pauses.
+        RECEIVE_HOLD_LIMIT_MS: { type: "plain_text", value: "50000" },
       },
       dev: {
         server: { hostname: "127.0.0.1", port: 0 },
@@ -396,5 +397,6 @@ describe("the built Worker", () => {
     } finally {
       await worker.dispose();
     }
-  }, 90_000);
+    // Six pauses of 6 seconds, as the smoke run's own test has.
+  }, 150_000);
 });

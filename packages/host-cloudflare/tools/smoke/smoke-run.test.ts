@@ -10,6 +10,7 @@ import {
   DIRECTORY_HEADER_READ,
   DIRECTORY_MISSING_NOTE,
   LOCAL_PAUSE_MS,
+  pauseFor,
   roundTripFits,
   runSmoke,
   type SmokeFetch,
@@ -28,10 +29,10 @@ import { credentialsIn, type SetClock, setClock, slices } from "./smoke-test-sup
 
 const ORIGIN = "https://politburo.invalid";
 /**
- * The pause for the runs other than the first, shorter than the deployed
- * run's 1 second. Step 6 reads a round trip the test sets (see `setClock`),
- * but the later steps still rely on a pause covering a request reaching its
- * hold, which 200 ms left a loaded runner too little of (issue #170). It must
+ * The pause for the runs after the first that give one, shorter than the
+ * deployed run's 1 second, which the run given no pause keeps. Step 6 reads
+ * a round trip the test sets (see `setClock`), but the later steps still rely
+ * on a pause covering a request reaching its hold, which 200 ms left a loaded runner too little of (issue #170). It must
  * also fit the tests' hold limit of 5 seconds: the first receive asks to be
  * held for twice the pause, and a listener's hold must outlast a pause and a
  * round trip.
@@ -474,9 +475,28 @@ describe("the round trip step 6 allows", () => {
     expect(roundTripFits(501, DEPLOYED_PAUSE_MS)).toBe(false);
   });
 
-  it("is three seconds for the packed host's local server, and no more", () => {
+  it("is three seconds for a server on the run's own machine, and no more", () => {
     expect(LOCAL_PAUSE_MS).toBe(6_000);
     expect(roundTripFits(3_000, LOCAL_PAUSE_MS)).toBe(true);
     expect(roundTripFits(3_001, LOCAL_PAUSE_MS)).toBe(false);
+  });
+});
+
+describe("the pause the script gives the run", () => {
+  it("is the local one for a server on this machine", () => {
+    for (const url of [
+      "http://127.0.0.1:8787/",
+      "http://127.4.5.6:1/",
+      "http://localhost:8787/",
+      "http://[::1]:8787/",
+    ]) {
+      expect(pauseFor(url), url).toBe(LOCAL_PAUSE_MS);
+    }
+  });
+
+  it("stays a second for any other server", () => {
+    for (const url of ["https://politburo.example.org/", "https://127.example.org/", "https://10.0.0.1/"]) {
+      expect(pauseFor(url), url).toBe(DEPLOYED_PAUSE_MS);
+    }
   });
 });

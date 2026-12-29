@@ -64,6 +64,11 @@ export type PackedSettings = {
   readonly checks?: readonly (typeof CHECKS)[number][];
   /** The CLIs the older sessions' check runs: from npm in CI, as the suite's own script gives them. */
   readonly clis?: Clis;
+  /**
+   * The smoke run's pause; {@link LOCAL_PAUSE_MS} when absent, as the machine is shared with the suite's checks,
+   * started beside it. A test that does not judge the smoke run's step 6 gives a shorter one.
+   */
+  readonly pauseMs?: number;
 };
 
 export type PackedOutcome = "passed" | "failed";
@@ -212,8 +217,7 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
         ownerToken,
         print: (said) => smokeLines.push(said),
         tellOwner,
-        // The machine is shared with the suite's checks, started beside it, so a round trip here measures the machine.
-        pauseMs: LOCAL_PAUSE_MS,
+        pauseMs: settings.pauseMs ?? LOCAL_PAUSE_MS,
       }),
       runSuite({
         fetch,
