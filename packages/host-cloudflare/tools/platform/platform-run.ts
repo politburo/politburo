@@ -383,9 +383,14 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
       if (published.includes(version))
         return fail(`npm holds ${PACKAGE} ${version} already, and a version is published once.`);
       const passedOver: string[] = [];
+      // The record names each release passed over, a lookup that then fails included.
+      const namePassedOver = () => {
+        if (passedOver.length > 0) out(`Passed over ${inWords(passedOver)}, which npm marks deprecated.`);
+      };
       let previous: string | undefined;
       for (const candidate of releasesBelow({ published, version })) {
         const deprecated = await settings.deprecated(candidate, home).catch((error: unknown) => {
+          namePassedOver();
           throw new NotRunFurther(`npm could not say whether ${candidate} is deprecated: ${reasonIn(error)}`);
         });
         if (!deprecated) {
@@ -394,7 +399,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         }
         passedOver.unshift(candidate);
       }
-      if (passedOver.length > 0) out(`Passed over ${inWords(passedOver)}, which npm marks deprecated.`);
+      namePassedOver();
       if (previous === undefined)
         return fail(
           `npm holds no version of ${PACKAGE} below ${version} that is not deprecated, so there is no update to test.`,

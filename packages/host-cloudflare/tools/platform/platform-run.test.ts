@@ -312,6 +312,22 @@ describe("the release suite on the platform", () => {
     expect(record).toContain(`npm could not say whether ${PUBLISHED} is deprecated: the registry answered 503`);
   });
 
+  test("names the releases it passed over when npm then cannot say whether the next is deprecated", async () => {
+    const given = world();
+    const { outcome, record, installs } = await runWith("9.9.1", given, {
+      published: async () => ["9.8.0", PUBLISHED],
+      deprecated: async (version) => {
+        if (version === PUBLISHED) return true;
+        throw new Error("the registry answered 503");
+      },
+    });
+    expect(outcome).toBe("failed");
+    expect(installs).toEqual(["the tarball"]);
+    expect(given.asked).toEqual([]);
+    expect(record).toContain(`Passed over ${PUBLISHED}, which npm marks deprecated.`);
+    expect(record).toContain("npm could not say whether 9.8.0 is deprecated: the registry answered 503");
+  });
+
   test("refuses before any deploy when every version below the tarball's is deprecated", async () => {
     const given = world();
     const { outcome, record, installs } = await runWith("9.9.1", given, {
