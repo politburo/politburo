@@ -36,12 +36,13 @@ import {
  */
 export const DEPLOYED_PAUSE_MS = 1_000;
 /**
- * The pause against a local server on CI, which shares its runner with the
- * suite's other checks, started beside the smoke run: there an empty
- * receive's round trip was under 150 ms in nine runs of ten, but reached
- * 2133 ms, a stall of the runner and not of the code (issue #540). Six
- * seconds allows three, half again the worst seen, and adds about 30 seconds
- * to a run, as six pauses' worth of waiting rests on it.
+ * The pause against the packed host's local server, on CI or a person's own
+ * machine, where the smoke run shares the machine with the suite's other
+ * checks, started beside it: on CI an empty receive's round trip was under
+ * 150 ms in nine runs of ten, but reached 2133 ms, a stall of the runner and
+ * not of the code (issue #540). Six seconds allows three, about 40 percent
+ * above the worst seen, and adds about 30 seconds to a run, as six pauses'
+ * worth of waiting rests on it.
  */
 export const LOCAL_PAUSE_MS = 6_000;
 /** The wait a listener asks for: longer than any pause, and capped by the deployment's own limit. */
@@ -76,8 +77,8 @@ export type SmokeSettings = {
   readonly tellOwner: (line: string) => void;
   /**
    * The pause between requests that must not overlap, in milliseconds;
-   * {@link DEPLOYED_PAUSE_MS} when absent. A run against a local server on CI
-   * gives {@link LOCAL_PAUSE_MS}, and tests shorten it.
+   * {@link DEPLOYED_PAUSE_MS} when absent. A run against the packed host's
+   * local server gives {@link LOCAL_PAUSE_MS}, and tests shorten it.
    */
   readonly pauseMs?: number;
   /**

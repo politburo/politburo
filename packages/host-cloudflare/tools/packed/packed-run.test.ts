@@ -98,7 +98,7 @@ describe("the packed package", () => {
     expect(record).toContain("Its Worker is served on the local runtime by the Wrangler it installed.");
     expect(record).toContain("All 1 checks passed.");
     // The smoke run is given the local server's pause: its first receive asks to be held twice as long.
-    const held = /\| 200, held (\d+) ms \|$/m.exec(record);
+    const held = /A receive with no mail is held for the wait it asked[^\n]*\| 200, held (\d+) ms \|$/m.exec(record);
     expect(Number(held?.[1])).toBeGreaterThanOrEqual(2 * LOCAL_PAUSE_MS);
     expect(outcome).toBe("passed");
     expect(lines.at(-1)).toBe("The packed package passed.");

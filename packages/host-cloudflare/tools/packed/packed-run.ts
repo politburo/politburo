@@ -212,7 +212,7 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
         ownerToken,
         print: (said) => smokeLines.push(said),
         tellOwner,
-        // The runner is shared with the suite's checks, started beside it, so a round trip here measures the runner.
+        // The machine is shared with the suite's checks, started beside it, so a round trip here measures the machine.
         pauseMs: LOCAL_PAUSE_MS,
       }),
       runSuite({

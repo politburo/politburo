@@ -474,7 +474,7 @@ describe("the round trip step 6 allows", () => {
     expect(roundTripFits(501, DEPLOYED_PAUSE_MS)).toBe(false);
   });
 
-  it("is three seconds for a local server on CI, and no more", () => {
+  it("is three seconds for the packed host's local server, and no more", () => {
     expect(LOCAL_PAUSE_MS).toBe(6_000);
     expect(roundTripFits(3_000, LOCAL_PAUSE_MS)).toBe(true);
     expect(roundTripFits(3_001, LOCAL_PAUSE_MS)).toBe(false);

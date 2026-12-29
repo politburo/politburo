@@ -188,7 +188,7 @@ jobs:
   packed-host-suite:
     needs: pack-host
     runs-on: ubuntu-latest
-    # A run takes about a minute and a half; a hang ends here, not at GitHub's six hours.
+    # A run takes about two minutes; a hang ends here, not at GitHub's six hours.
     timeout-minutes: 15
     strategy:
       fail-fast: false

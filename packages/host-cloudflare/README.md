@@ -116,7 +116,7 @@ CI also runs the suite against the package a release would publish ([#500](https
 node packages/host-cloudflare/tools/packed/packed.ts <tarball>
 ```
 
-It exits 0 when all passed, 1 when one failed and 2 when no tarball is given. On the local runtime the smoke run cannot pass its step 17, "No handover was recorded for the listener that went away", as Wrangler's local server does not pass a client's disconnect on to the Worker, so the run passes the smoke run when that step failed for that reason, with every step before it passed; the run stops there, so its later steps, a receive from the same cursor and the second message's acks, are not run, and only a deployed Worker shows them passing. The suite's session check makes a receive and both acks, and the suite's checks all pass there. A whole run takes about a minute and a half, most of it the minute's limit.
+It exits 0 when all passed, 1 when one failed and 2 when no tarball is given. On the local runtime the smoke run cannot pass its step 17, "No handover was recorded for the listener that went away", as Wrangler's local server does not pass a client's disconnect on to the Worker, so the run passes the smoke run when that step failed for that reason, with every step before it passed; the run stops there, so its later steps, a receive from the same cursor and the second message's acks, are not run, and only a deployed Worker shows them passing. The suite's session check makes a receive and both acks, and the suite's checks all pass there. A whole run takes about two minutes, most of it the minute's limit and the smoke run's pauses of 6 seconds.
 
 ### The update check
 
