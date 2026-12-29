@@ -908,8 +908,11 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
 
     const listening = new AbortController();
     try {
+      // Taken before the receive starts, as the older CLIs' check takes it: the hold begins with the receive, not when
+      // the server's record of its ask is seen, so a slow poll would leave the hold's need short of the time held.
+      const askedAt = performance.now();
       const waiting = listen(t, worker, { after: worker.next, signal: listening.signal });
-      const askedAt = await t.step("The worker's listener asks the server for mail", async () => {
+      await t.step("The worker's listener asks the server for mail", async () => {
         await askedForMail(t, as, {
           position: worker.position,
           ended: waiting.then((outcome) =>
@@ -918,7 +921,6 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
               : `its receive was answered, status ${outcome.answer.status}`,
           ),
         });
-        return performance.now();
       });
       // The ask is recorded before the receive looks for mail: a send in between would be found, not woken for.
       await t.pause();

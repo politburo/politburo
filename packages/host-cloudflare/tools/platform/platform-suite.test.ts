@@ -93,7 +93,7 @@ function failedAt(out: string): string {
 }
 
 describe("the platform run's suite", () => {
-  test("keeps a second's pause and wake bound for every other run", () => {
+  test("keeps the suite's pause and every other run's wake bound at a second, and the smoke run's deployed pause", () => {
     expect(PAUSE_MS).toBe(1_000);
     expect(WAKE_BOUND_MS).toBe(1_000);
     expect(DEPLOYED_PAUSE_MS).toBe(1_000);

@@ -454,7 +454,7 @@ describe("the release suite", () => {
   it("takes a listener answered within the wake bound as woken, at the platform's longer bound and one past it (#549)", () => {
     expect(wokenBySend({ answeredAfterMs: 5_000, wakeBoundMs: 5_000 })).toBe(true);
     expect(wokenBySend({ answeredAfterMs: 5_001, wakeBoundMs: 5_000 })).toBe(false);
-    // Every other run keeps a second.
+    // Every run but the platform's keeps a second.
     expect(wokenBySend({ answeredAfterMs: WAKE_BOUND_MS, wakeBoundMs: WAKE_BOUND_MS })).toBe(true);
     expect(wokenBySend({ answeredAfterMs: WAKE_BOUND_MS + 1, wakeBoundMs: WAKE_BOUND_MS })).toBe(false);
   });
@@ -465,18 +465,58 @@ describe("the release suite", () => {
   });
 
   it("sends the limit's burst side by side, so slow answers do not carry it into the next minute (#549)", async () => {
+    // Each send's answer is held until all thirty have reached the server, or for a moment where they do not, so
+    // sends made one after another show as one arriving before the first is answered.
+    let arrived = 0;
+    let beforeAnyAnswer: number | undefined;
+    let all: () => void = () => {};
+    const allArrived = new Promise<void>((resolve) => {
+      all = resolve;
+    });
     const { outcome, out } = await suite({
       checks: ["limit"],
       minuteAt: 30_000,
       broken: async (operation, _request, answer) => {
-        if (operation === "send") await new Promise((resolve) => setTimeout(resolve, 500));
+        if (operation !== "send" || beforeAnyAnswer !== undefined) return answer;
+        arrived += 1;
+        if (arrived === 30) all();
+        await Promise.race([allArrived, new Promise((resolve) => setTimeout(resolve, 200))]);
+        beforeAnyAnswer ??= arrived;
         return answer;
       },
     });
     expect(outcome, out).toBe("passed");
-    const took = out.match(/^\| \d+ \| The lead sends 30 messages, each stored \| pass \| (\d+) ms \|/m)?.[1];
-    // One after another, thirty answers of half a second take fifteen.
-    expect(Number(took)).toBeLessThan(5_000);
+    expect(beforeAnyAnswer).toBe(30);
+  }, 30_000);
+
+  it("fails the session check where the hold lasts past the wake only when timed from the server's record of the ask", async () => {
+    // The first look that finds the ask is answered late, while the receive already holds: timed from that answer,
+    // the hold's need is three seconds, inside the test Worker's five; timed from the receive, it is past five.
+    let receiving = false;
+    let delayed = false;
+    const { outcome, out } = await suite({
+      checks: ["session"],
+      // A receive that waits is answered only once its hold ends, so it is marked as it is asked.
+      instead: async (operation) => {
+        if (operation === "receive") receiving = true;
+        return undefined;
+      },
+      broken: async (operation, _request, answer) => {
+        if (
+          operation === "list_positions" &&
+          receiving &&
+          !delayed &&
+          (await answer.clone().text()).includes("lastAskedAt")
+        ) {
+          delayed = true;
+          await new Promise((resolve) => setTimeout(resolve, 2_500));
+        }
+        return answer;
+      },
+    });
+    expect(delayed).toBe(true);
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("A hold with nothing to answer lasts past the time the wake took");
   }, 30_000);
 
   it("fails a check, and runs the others on, when an apply's answer lacks a position", async () => {
