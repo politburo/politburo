@@ -131,8 +131,8 @@ export type PlatformSettings = {
   readonly install: Install;
   /**
    * Every version the registry holds of the package, read with no credential:
-   * the update is from the highest below the tarball's, so a patch to an older
-   * line is tested as the update a team on that line makes (issue #536).
+   * the update is from the highest eligible release below the tarball's, which
+   * may be of another line where one is passed over (issue #536).
    */
   readonly published: (home: string) => Promise<readonly string[]>;
   /**
