@@ -1387,7 +1387,7 @@ describe("positions --as-person", () => {
       /a\/over .*mail waiting, no listener: it is retired: `end-drain` with its id returns any mail a cut-off end left\n/,
     );
     expect(filtered.stdout).toMatch(
-      /a\/drain .*mail waiting, no listener: its session is not present, open it again to hand over {2}no session present to hand over: an owner may end its drain with `end-drain`\n/,
+      /a\/drain .*mail waiting, no listener: its session is not present, open it again to hand over {2}no session present to hand over: a topology owner may end its drain with `end-drain`\n/,
     );
     expect(filtered.stdout).toMatch(
       /a\/lapsed .* no unread mail {2}never asked for mail {2}not listening {2}no listener asked since its mail lapsed: its session is present, tell it to listen\n/,
