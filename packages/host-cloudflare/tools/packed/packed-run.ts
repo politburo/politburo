@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
 import { freePort, type LocalServer, serveInstalled } from "../local-server/local-server.ts";
-import { runSmoke } from "../smoke/smoke-run.ts";
+import { LOCAL_PAUSE_MS, runSmoke } from "../smoke/smoke-run.ts";
 import { CHECKS, type Clis, runSuite } from "../suite/suite-run.ts";
 import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
 
@@ -64,6 +64,11 @@ export type PackedSettings = {
   readonly checks?: readonly (typeof CHECKS)[number][];
   /** The CLIs the older sessions' check runs: from npm in CI, as the suite's own script gives them. */
   readonly clis?: Clis;
+  /**
+   * The smoke run's pause; {@link LOCAL_PAUSE_MS} when absent, as the machine is shared with the suite's checks,
+   * started beside it. A test that does not judge the smoke run's step 6 gives a shorter one.
+   */
+  readonly pauseMs?: number;
 };
 
 export type PackedOutcome = "passed" | "failed";
@@ -212,6 +217,7 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
         ownerToken,
         print: (said) => smokeLines.push(said),
         tellOwner,
+        pauseMs: settings.pauseMs ?? LOCAL_PAUSE_MS,
       }),
       runSuite({
         fetch,

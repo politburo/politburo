@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, buildHostPackage, COMMAND_NAME } from "../build/build.ts";
+import { DEPLOYED_PAUSE_MS, LOCAL_PAUSE_MS } from "../smoke/smoke-run.ts";
 import {
   filesUnder,
   type Install,
@@ -96,9 +97,12 @@ describe("the packed package", () => {
     expect(record).toContain("Its command's dry run printed what docs/your-own.md shows.");
     expect(record).toContain("Its Worker is served on the local runtime by the Wrangler it installed.");
     expect(record).toContain("All 1 checks passed.");
+    // The smoke run is given the local server's pause: its first receive asks to be held twice as long.
+    const held = /A receive with no mail is held for the wait it asked[^\n]*\| 200, held (\d+) ms \|$/m.exec(record);
+    expect(Number(held?.[1])).toBeGreaterThanOrEqual(2 * LOCAL_PAUSE_MS);
     expect(outcome).toBe("passed");
     expect(lines.at(-1)).toBe("The packed package passed.");
-  }, 180_000);
+  }, 240_000);
 
   test("a tarball with a file left out fails before anything is served", async () => {
     const lines: string[] = [];
@@ -145,7 +149,10 @@ function changed(change: (given: { readonly installed: string; readonly folder: 
   };
 }
 
-async function packedWith(install: Install): Promise<{ readonly outcome: string; readonly lines: readonly string[] }> {
+async function packedWith(
+  install: Install,
+  pauseMs?: number,
+): Promise<{ readonly outcome: string; readonly lines: readonly string[] }> {
   const lines: string[] = [];
   const outcome = await runPacked({
     tarball: whole,
@@ -153,6 +160,7 @@ async function packedWith(install: Install): Promise<{ readonly outcome: string;
     npx: join(NPM_BIN, "npx-cli.js"),
     print: (line) => lines.push(line),
     checks: ["session"],
+    ...(pauseMs === undefined ? {} : { pauseMs }),
   });
   return { outcome, lines };
 }
@@ -232,6 +240,8 @@ describe("a package that drifted", () => {
           : [];
         writeFileSync(file, JSON.stringify({ ...Object(settings), durable_objects: { ...objects, bindings: kept } }));
       }),
+      // What the Worker told its owner fails the run whatever its smoke run's step 6 found, so the pause is a second.
+      DEPLOYED_PAUSE_MS,
     );
     expect(outcome).toBe("failed");
     expect(
