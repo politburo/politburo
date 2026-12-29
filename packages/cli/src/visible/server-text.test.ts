@@ -494,7 +494,7 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
 
 /** A hook calls nothing, so its scenario keeps what a command took under hostile answers, then runs the hook on it. */
 const HOOK_SCENARIOS: { readonly [name: string]: () => Promise<Seen> } = Object.fromEntries(
-  ["session-start", "tool-use", "prompt-submit"].map((name) => [
+  ["session-start", "tool-use", "prompt-submit", "stop"].map((name) => [
     name,
     async (): Promise<Seen> => {
       const world = await enrolled();
@@ -566,6 +566,7 @@ const HOOKS_PRINTING_NO_TEXT: { readonly [name: string]: string } = {
   "tool-use":
     "It prints no charter: its lines tell a stop kept beside the state or a line its listener kept, which a fetched charter does not reach, and each goes through visibleLine.",
   "prompt-submit": "It prints one short line of its own, that a session's listener stopped, and no charter.",
+  stop: "It prints no charter, only its one answer of its own when it holds a turn, which needs a session bound by the tool-use hook and so is not reached here; that answer names the position by its key through positionName, which passes the key through visibleLine.",
 };
 
 function scenarioFor(name: string): (under: Under) => Promise<Seen> {

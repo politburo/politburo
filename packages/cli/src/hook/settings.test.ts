@@ -43,6 +43,7 @@ const settingsSchema = z.strictObject({
     SessionStart: z.tuple([z.strictObject({ hooks: z.tuple([hookCommand]) })]),
     PostToolUse: z.tuple([z.strictObject({ matcher: z.literal("*"), hooks: z.tuple([hookCommand]) })]),
     UserPromptSubmit: z.tuple([z.strictObject({ hooks: z.tuple([hookCommand]) })]),
+    Stop: z.tuple([z.strictObject({ hooks: z.tuple([hookCommand]) })]),
   }),
   permissions: z.strictObject({ allow: z.array(z.string()) }),
 });
@@ -117,9 +118,9 @@ function pathWithFakeNode(): string {
 const PATH_WITH_NODE = `${dirname(process.execPath)}:/usr/bin:/bin`;
 
 describe("the repository's Claude Code settings", () => {
-  it("parse, and name the three events as Claude Code spells them, each with one command and a timeout", () => {
+  it("parse, and name the four events as Claude Code spells them, each with one command and a timeout", () => {
     const parsed = settings();
-    expect(Object.keys(parsed.hooks)).toEqual(["SessionStart", "PostToolUse", "UserPromptSubmit"]);
+    expect(Object.keys(parsed.hooks)).toEqual(["SessionStart", "PostToolUse", "UserPromptSubmit", "Stop"]);
     expect(parsed.hooks.SessionStart[0].hooks[0].command).toContain(
       'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook session-start',
     );
@@ -129,14 +130,18 @@ describe("the repository's Claude Code settings", () => {
     expect(parsed.hooks.UserPromptSubmit[0].hooks[0].command).toContain(
       'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook prompt-submit',
     );
+    expect(parsed.hooks.Stop[0].hooks[0].command).toContain(
+      'node "$CLAUDE_PROJECT_DIR/packages/cli/src/main.ts" hook stop',
+    );
   });
 
-  it("pass --hook-input from all three lines, so each hook reads the session id Claude Code gives", () => {
+  it("pass --hook-input from all four lines, so each hook reads the session id Claude Code gives", () => {
     const parsed = settings();
     // Without it a hook reads no input, so it has no session to bind or compare.
     expect(parsed.hooks.SessionStart[0].hooks[0].command).toMatch(/ hook session-start --hook-input$/);
     expect(parsed.hooks.PostToolUse[0].hooks[0].command).toMatch(/ hook tool-use --hook-input$/);
     expect(parsed.hooks.UserPromptSubmit[0].hooks[0].command).toMatch(/ hook prompt-submit --hook-input; exit 0$/);
+    expect(parsed.hooks.Stop[0].hooks[0].command).toMatch(/ hook stop --hook-input; exit 0$/);
   });
 
   it("give the tool-use hook more time than its two waits together, which one run can meet", () => {
@@ -147,6 +152,11 @@ describe("the repository's Claude Code settings", () => {
     }
   });
 
+  it("give the stop hook more time than its wait for a listener just armed, with room for Node to start", () => {
+    // Killed in its wait, the hook would never hold a turn, and nothing else would say so.
+    expect(LISTENER_ARMING_WAIT_MS + 5_000).toBeLessThanOrEqual(settings().hooks.Stop[0].hooks[0].timeout * 1_000);
+  });
+
   it("allow exactly the two tools a session uses to read and set its own title, and nothing more", () => {
     expect(settings().permissions.allow).toEqual([
       "mcp__claude-code-remote__set_session_title",
@@ -155,11 +165,12 @@ describe("the repository's Claude Code settings", () => {
   });
 
   it("run nothing with no server configured: exit 0, no output, and no Node started, the variable unset or empty", async () => {
-    const { SessionStart, PostToolUse, UserPromptSubmit } = settings().hooks;
+    const { SessionStart, PostToolUse, UserPromptSubmit, Stop } = settings().hooks;
     for (const command of [
       SessionStart[0].hooks[0].command,
       PostToolUse[0].hooks[0].command,
       UserPromptSubmit[0].hooks[0].command,
+      Stop[0].hooks[0].command,
     ]) {
       for (const url of [{}, { POLITBURO_URL: "" }]) {
         // A `node` that says it was started, and a project folder with its dependencies: only the guard keeps it silent.
@@ -297,6 +308,73 @@ describe("the repository's Claude Code settings", () => {
       for (const exit of [0, 1, 2, 3, 127]) {
         rmSync(join(sessions(), "prompt-submit.window"), { force: true });
         expect(await run(exit)).toEqual({ exit: EXIT.ok, stdout: "node started\n", stderr: "" });
+      }
+    });
+  });
+
+  describe("the stop line (#538)", () => {
+    const server = { POLITBURO_URL: "https://politburo.example.org", POLITBURO_WORKSPACE: "acme" };
+    const stop = (): string => settings().hooks.Stop[0].hooks[0].command;
+    /** A `PATH` whose `node` prints a block decision and ends with `exit`, as a hook that held the turn would. */
+    const fakeNodeHolding = (exit: number): string => {
+      const fake = join(folder, `fake-node-${exit}`);
+      mkdirSync(fake, { recursive: true });
+      writeFileSync(join(fake, "node"), `#!/bin/sh\necho '{"decision":"block"}'\nexit ${exit}\n`, { mode: 0o755 });
+      return `${fake}:/usr/bin:/bin`;
+    };
+
+    it("starts no Node in a home with no sessions folder, so a person who never joined pays nothing", async () => {
+      expect(
+        await shell(stop(), { PATH: fakeNodeHolding(0), CLAUDE_PROJECT_DIR: CHECKOUT, HOME: folder, ...server }),
+      ).toEqual({
+        exit: EXIT.ok,
+        stdout: "",
+        stderr: "",
+      });
+    });
+
+    it("looks for the sessions folder under POLITBURO_HOME when it is set, and under the home folder only when it is not", async () => {
+      const elsewhere = join(folder, "elsewhere");
+      const held = { exit: EXIT.ok, stdout: '{"decision":"block"}\n', stderr: "" };
+      const silent = { exit: EXIT.ok, stdout: "", stderr: "" };
+      const run = (env: Readonly<Record<string, string>>): Promise<unknown> =>
+        shell(stop(), { PATH: fakeNodeHolding(0), CLAUDE_PROJECT_DIR: CHECKOUT, HOME: folder, ...server, ...env });
+
+      mkdirSync(join(elsewhere, "sessions"), { recursive: true });
+      const underSetHome = await run({ POLITBURO_HOME: elsewhere });
+      const underHomeFolder = await run({});
+      mkdirSync(join(folder, ".politburo", "sessions"), { recursive: true });
+      const setHomeWithout = await run({ POLITBURO_HOME: join(folder, "none") });
+
+      expect([underSetHome, underHomeFolder, setHomeWithout]).toEqual([held, silent, silent]);
+    });
+
+    it("with no Node or no dependencies, ends with 0 and prints nothing, so the turn ends", async () => {
+      mkdirSync(join(folder, ".politburo", "sessions"), { recursive: true });
+      const noDependencies = join(folder, "fresh-checkout");
+      mkdirSync(noDependencies);
+      for (const env of [
+        { PATH: pathWithoutNode(), CLAUDE_PROJECT_DIR: CHECKOUT },
+        { PATH: fakeNodeHolding(0), CLAUDE_PROJECT_DIR: noDependencies },
+      ]) {
+        expect(await shell(stop(), { ...env, HOME: folder, ...server })).toEqual({
+          exit: EXIT.ok,
+          stdout: "",
+          stderr: "",
+        });
+      }
+    });
+
+    it("passes on what the CLI prints and ends with 0 whatever it ends with, since exit 2 would hold the turn without a word", async () => {
+      mkdirSync(join(folder, ".politburo", "sessions"), { recursive: true });
+      for (const exit of [0, 1, 2, 3, 127]) {
+        expect(
+          await shell(stop(), { PATH: fakeNodeHolding(exit), CLAUDE_PROJECT_DIR: CHECKOUT, HOME: folder, ...server }),
+        ).toEqual({
+          exit: EXIT.ok,
+          stdout: '{"decision":"block"}\n',
+          stderr: "",
+        });
       }
     });
   });

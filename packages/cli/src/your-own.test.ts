@@ -74,6 +74,11 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
  */
 const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [
   {
+    source: / under the Monitor tool, once you have read and acked each notice listed below\./g,
+    pinned: " under the Monitor tool.",
+    why: "issue #538 had join's arm line say to read and ack each notice it listed first, after 0.20.0 was tagged",
+  },
+  {
     source: / {2}(no deliveries|\d+ deliver(y|ies)) sent in the last day(?= {2})/g,
     pinned: "",
     why: "#453 added the owner's count of a day's deliveries to each row of `positions --as-person` after 0.20.0 was tagged",

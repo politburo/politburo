@@ -278,7 +278,7 @@ const headOf = (position: string, opening: "joined" | "this session joined"): st
   [
     `Politburo: ${opening} workspace acme at ${new URL(server.url).origin}.`,
     `It is position payments/lead (id ${position}): role lead in team payments of topology build, generation 1.`,
-    `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool.`,
+    `Now arm the listener: run \`${CLI} listen --position ${position}\` under the Monitor tool, once you have read and acked each notice listed below.`,
     "",
     standingInstructions(CLI, position),
     opening === "joined"

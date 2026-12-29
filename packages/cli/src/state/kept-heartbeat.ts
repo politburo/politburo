@@ -397,3 +397,72 @@ async function write<T extends Kept>(given: {
   if (!schema.safeParse(value).success) throw new Error("The value does not read as what the file keeps");
   await keepFile({ home, workspace: value.workspace, file, text: `${JSON.stringify(value, null, 2)}\n` });
 }
+
+/** The file that says this session sent a hand-over, beside the state: `<position>.hand-over.json`. */
+export function handOverFile(home: string, at: At): string {
+  return join(workspaceFolder(home, at.workspace), `${at.position}.hand-over.json`);
+}
+
+const handOverSchema: z.ZodType<Kept> = z.strictObject(kept);
+
+/**
+ * Keeps that this session is sending a hand-over, before it is sent (#538). A
+ * hand-over whose answer was lost keeps no stop, and the stop hook would then
+ * tell a session that handed over to arm its listener at each turn's end,
+ * which the standing instructions forbid once `hand-over` has run. It is not
+ * a stop: the server has said nothing yet, so the commands and the other
+ * hooks go on as they would, and only the stop hook reads it. It names the
+ * generation, not the harness's session: a session that reports in again
+ * comes with a new generation and is held as before, but a cleared session
+ * the session-start hook binds to the same generation, after a hand-over that
+ * never reached the server, is not held at a turn's end. That cost is in the
+ * safe direction, as the hook only goes quiet and the session-start hook
+ * still says to arm the listener. A hand-over refused takes the mark away
+ * again. A mark that cannot be kept is said in one line, and the hand-over is
+ * still sent.
+ */
+export async function keepHandOverSent(
+  io: Pick<PrintingIo, "stderr">,
+  given: { readonly home: string; readonly session: Session; readonly json: boolean },
+): Promise<void> {
+  const { home, session, json } = given;
+  try {
+    await write({ home, file: handOverFile(home, session), schema: handOverSchema, value: keptOf(session) });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "hand_over_not_kept", reason: errorCode(error) } })}\n`
+        : `politburo: that this session ran hand-over could not be kept for the stop hook (${errorCode(error)}).\n`,
+    );
+  }
+}
+
+/** Whether this session kept that it sent a hand-over, through {@link keepHandOverSent}. One kept for another session is none. */
+export async function handOverSent(home: string, session: Session): Promise<boolean> {
+  const read = await readKeptJson(handOverFile(home, session), handOverSchema);
+  return read !== undefined && sameSession(read, session);
+}
+
+/**
+ * Takes away this session's mark of a hand-over sent, once the server refused
+ * it, so the stop hook holds the session's turns again. A mark that cannot be
+ * taken away is said in one line.
+ */
+export async function dropHandOverSent(
+  io: Pick<PrintingIo, "stderr">,
+  given: { readonly home: string; readonly session: Session; readonly json: boolean },
+): Promise<void> {
+  const { home, session, json } = given;
+  if (!(await handOverSent(home, session))) return;
+  try {
+    await rm(handOverFile(home, session), { force: true });
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "hand_over_not_removed", reason: errorCode(error) } })}\n`
+        : `politburo: the mark of this refused hand-over could not be taken away from ${handOverFile(home, session)} (${errorCode(error)}), so the stop hook no longer says to arm the listener: remove it.\n`,
+    );
+  }
+}

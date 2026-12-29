@@ -350,25 +350,38 @@ export async function readStateAt(
 }
 
 /**
- * Reads a small JSON file kept beside a state, as `schema` reads it: one that
- * is absent, unreadable or not what it should be reads as nothing kept.
+ * Reads a small JSON file kept beside a state, as `schema` reads it: `none`
+ * when no file is there, `unreadable` when one is there that cannot be read
+ * or is not what it should be, as one a different version of the CLI wrote may
+ * be, and `kept` with its value otherwise.
  */
-export async function readKeptJson<T>(file: string, schema: z.ZodType<T>): Promise<T | undefined> {
+export async function readKeptFile<T>(
+  file: string,
+  schema: z.ZodType<T>,
+): Promise<{ readonly kind: "none" | "unreadable" } | { readonly kind: "kept"; readonly value: T }> {
   let text: string;
   try {
     text = await readFile(file, "utf8");
-  } catch {
-    // Absent or not readable alike: nothing kept that can be used.
-    return undefined;
+  } catch (error) {
+    return { kind: isAbsent(error) ? "none" : "unreadable" };
   }
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return undefined;
+    return { kind: "unreadable" };
   }
   const parsed = schema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? { kind: "kept", value: parsed.data } : { kind: "unreadable" };
+}
+
+/**
+ * Reads a small JSON file kept beside a state, as {@link readKeptFile} does:
+ * one that is absent, unreadable or not what it should be reads as nothing kept.
+ */
+export async function readKeptJson<T>(file: string, schema: z.ZodType<T>): Promise<T | undefined> {
+  const read = await readKeptFile(file, schema);
+  return read.kind === "kept" ? read.value : undefined;
 }
 
 /** Whether a file system error is "no such file": any other failure to read is a file that cannot be used. */

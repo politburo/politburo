@@ -22,6 +22,7 @@ import {
 } from "../state/kept-binding.ts";
 import { charterText, readCharters } from "../state/kept-charter.ts";
 import {
+  handOverSent,
   isFileSystemError,
   keepHeartbeatStarted,
   keepHeartbeatWindow,
@@ -44,6 +45,7 @@ import {
   listenerConfirmMs,
   listenerToldClaimFile,
   readListener,
+  readListenerKept,
   readListenerTold,
   removeListenerTold,
 } from "../state/kept-listener.ts";
@@ -77,19 +79,23 @@ import {
   WORKSPACE_CLOSED,
 } from "./standing-instructions.ts";
 
-// `politburo hook session-start`, `politburo hook tool-use` and `politburo hook
-// prompt-submit`: the session kit's three hooks, which a project's Claude Code
-// settings run at every session start, after every tool call and at every
-// prompt. They take part for the session without being asked each time: the
-// first tells the agent who it is and what to arm, the second keeps it present,
-// and the third tells a session that answers without a tool call that its
-// listener stopped. None ever blocks a session. The first two end with 0, with
-// a line for each thing that is wrong, or one line naming a bug that ended the
-// hook, except the tool-use hook's one way to tell the agent something, exit 2,
-// which Claude Code shows to the agent after the tool has run. The prompt hook
-// always ends with 0, since its exit 2 would refuse the person's prompt, and
-// prints only its one line, since what it prints joins the conversation at every
-// prompt: a bug there is silent. They print nothing secret, and nothing from the
+// `politburo hook session-start`, `politburo hook tool-use`, `politburo hook
+// prompt-submit` and `politburo hook stop`: the session kit's four hooks, which
+// a project's Claude Code settings run at every session start, after every tool
+// call, at every prompt and as each turn ends. They take part for the session
+// without being asked each time: the first tells the agent who it is and what
+// to arm, the second keeps it present, the third tells a session that answers
+// without a tool call that its listener stopped, and the fourth holds a turn
+// once when no listener runs (#538). Only the fourth ever holds a session, and
+// never twice in a row. The first two end with 0, with a line for each thing
+// that is wrong, or one line naming a bug that ended the hook, except the
+// tool-use hook's one way to tell the agent something, exit 2, which Claude Code
+// shows to the agent after the tool has run. The prompt hook always ends with 0,
+// since its exit 2 would refuse the person's prompt, and prints only its one
+// line, since what it prints joins the conversation at every prompt: a bug there
+// is silent. The stop hook ends with 0 too, and prints only its answer, a block
+// decision Claude Code reads from standard output: a bug there is silent and
+// lets the turn end. They print nothing secret, and nothing from the
 // server but the charter: the server, workspace and topology come from the
 // environment, never from the repository, or from where a `join` kept that the
 // session joined, and with neither they do nothing at all.
@@ -140,6 +146,8 @@ const HOOKS: { readonly [name: string]: (io: Io, rest: readonly string[]) => Pro
   // Whatever a prompt's hook prints joins the conversation at every prompt, so its bug says nothing.
   "prompt-submit": (io, rest) =>
     neverFails({ io, which: "prompt-submit", run: () => promptSubmit(io, rest), bug: "silent" }),
+  // A fault lets the turn end, and says nothing: a line there is no answer the harness reads.
+  stop: (io, rest) => neverFails({ io, which: "stop", run: () => stopHook(io, rest), bug: "silent" }),
 };
 
 /** The hooks' names, in the table's order. */
@@ -157,7 +165,7 @@ export async function hook(io: Io, args: readonly string[]): Promise<ExitCode> {
   const [which, ...rest] = args;
   const named = which !== undefined && Object.hasOwn(HOOKS, which) ? HOOKS[which] : undefined;
   if (named !== undefined) return named(io, rest);
-  // Not a hook's run, since the settings name one of the three: a person's mistake, told as one.
+  // Not a hook's run, since the settings name one of the four: a person's mistake, told as one.
   return failUsage(io, {
     json: false,
     message: `Name the hook: ${hookList(io.cli)}.`,
@@ -258,6 +266,11 @@ type HookInput = {
   readonly output?: string;
   /** Set when a subagent made the tool call: the harness names it in `agent_id`. */
   readonly subagent?: true;
+  /**
+   * Set when the harness says, with `stop_hook_active: false`, that no Stop
+   * hook holds the turn already: the one stop a Stop hook may hold.
+   */
+  readonly firstStop?: true;
 };
 
 // Each key is read on its own, and one of another type is left out, not a
@@ -267,6 +280,7 @@ const hookInputSchema = z.looseObject({
   source: z.unknown().exactOptional(),
   tool_response: z.unknown().exactOptional(),
   agent_id: z.unknown().exactOptional(),
+  stop_hook_active: z.unknown().exactOptional(),
 });
 
 async function readHookInput(io: Io, read: "read" | "skip"): Promise<HookInput> {
@@ -281,12 +295,14 @@ async function readHookInput(io: Io, read: "read" | "skip"): Promise<HookInput> 
   }
   const parsed = hookInputSchema.safeParse(value);
   if (!parsed.success) return {};
-  const { session_id, source, tool_response, agent_id } = parsed.data;
+  const { session_id, source, tool_response, agent_id, stop_hook_active } = parsed.data;
   return {
     ...(isSessionId(session_id) ? { session: session_id } : {}),
     ...(typeof source === "string" ? { source } : {}),
     ...(tool_response === undefined ? {} : { output: JSON.stringify(tool_response) }),
     ...(agent_id === undefined ? {} : { subagent: true as const }),
+    // Only false is a first stop: a key the harness leaves out, or one whose type it changes, never loops a session.
+    ...(stop_hook_active === false ? { firstStop: true as const } : {}),
   };
 }
 
@@ -721,7 +737,7 @@ async function keptText(
     ...(homeLine === undefined ? [] : [homeLine]),
     armed
       ? `Your listener is armed already: \`${listenerCommand(cli, position)}\` still runs from before this compaction, so do not arm a second one; arm it again when its monitor ends, as the standing instructions say.`
-      : `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool.`,
+      : `Now arm the listener: run \`${listenerCommand(cli, position)}\` under the Monitor tool, once you have read and acked each notice enrol or join listed.`,
     "",
     // After the standing instructions, in the order join prints the same state.
     standingInstructions(cli, position),
@@ -969,6 +985,102 @@ async function promptSubmit(io: Io, args: readonly string[]): Promise<ExitCode> 
   if ((await readStop(found.home, found.state)) !== undefined) return EXIT.ok;
   await tellListenerGone(io, found, "prompt-submit");
   return EXIT.ok;
+}
+
+/**
+ * `politburo hook stop`, run as the agent's turn ends (29 Dec 2026, #538): it
+ * holds the turn once when the position bound to this session certainly has
+ * no listener, by {@link noListener}, since an idle session sees no prompt
+ * hook and its mail would wait unread. It first waits, as the tool-use hook
+ * does, up to {@link LISTENER_ARMING_WAIT_MS} for a listener the agent may
+ * just have armed to write its promise. It answers Claude Code's way,
+ * a block decision on standard output with exit 0, whose reason the agent is
+ * given; it makes no call to the server. It holds only a stop the harness
+ * marks `stop_hook_active: false`, so a held turn, a key left out and a key of
+ * another type all let the turn end, and a session that cannot listen never
+ * loops. It says nothing for a session bound to no position, one kept told to
+ * stop (a replaced session, a retired position, a closed workspace), one with
+ * no charter that reads, a listener file that does not read, a subagent, and
+ * a fault.
+ */
+async function stopHook(io: Io, args: readonly string[]): Promise<ExitCode> {
+  const found = await findSession(io, args);
+  if (found.kind !== "kept") return EXIT.ok;
+  const { home, state, input } = found;
+  if (input.firstStop !== true || input.subagent === true) return EXIT.ok;
+  if (input.session === undefined || (await readBinding(home, state)) !== input.session) return EXIT.ok;
+  if (await toldOrHandedOver(home, state)) return EXIT.ok;
+  if (!(await readCharters(home, state)).ok) return EXIT.ok;
+  if (!(await noListener(io, found))) return EXIT.ok;
+  if ((await listenerWhileStopping(io, found)) !== "none") return EXIT.ok;
+  // Read again after the wait, as the tool-use hook does after its own: a heartbeat or another command may have
+  // kept a stop meanwhile, the position may have reported in again in this home, or another session may have
+  // taken the binding, and none of them is to be told to arm this listener.
+  if (await toldOrHandedOver(home, state)) return EXIT.ok;
+  const current = await readStateAt(home, state);
+  if (!current.ok || current.value.server !== state.server || current.value.generation !== state.generation) {
+    return EXIT.ok;
+  }
+  if ((await readBinding(home, state)) !== input.session) return EXIT.ok;
+  io.stdout(`${JSON.stringify({ decision: "block", reason: stopHeldReason(io.cli, state) })}\n`);
+  return EXIT.ok;
+}
+
+/**
+ * Whether the session was told to stop or ran `hand-over`, after which the
+ * standing instructions forbid arming its listener. A hand-over whose answer
+ * was lost keeps no stop, so the mark `hand-over` keeps before it sends is
+ * read too.
+ */
+async function toldOrHandedOver(home: string, state: SessionState): Promise<boolean> {
+  return (await readStop(home, state)) !== undefined || (await handOverSent(home, state));
+}
+
+/**
+ * Whether the position certainly has no listener: no file kept for this
+ * session, one that said it ended, or one on this machine whose process the
+ * operating system says is gone. A file that does not read may be a running
+ * listener's, written by another version of the CLI, so it is not held for.
+ * Nor is a listener judged by its promise elsewhere (one whose process runs,
+ * on another machine, or on a machine with no name), since a listener woken
+ * from sleep writes again only once its receive ends; the tool-use and prompt
+ * hooks tell of it once the lapse is confirmed.
+ */
+async function noListener(io: Pick<Io, "machine">, { home, state }: FoundKept): Promise<boolean> {
+  const kept = await readListenerKept(home, state);
+  if (kept.kind !== "kept") return kept.kind === "none";
+  const { listener } = kept;
+  if (listener.state === "ended") return true;
+  return (
+    listener.machine !== "" &&
+    listener.machine === io.machine.name &&
+    io.machine.running(listener.process) === "not_running"
+  );
+}
+
+/**
+ * Waits, up to {@link LISTENER_ARMING_WAIT_MS} by the clock, for a listener
+ * to be kept: `listen` armed just before the turn ends writes its promise
+ * only once Node has started. A clock that jumps during it, back or forward by
+ * a whole wait, ends it as `jumped`, which holds nothing, as in
+ * {@link armedWhileWaiting}.
+ */
+async function listenerWhileStopping(io: Io, found: FoundKept): Promise<"armed" | "none" | "jumped"> {
+  const from = io.now();
+  let last = from;
+  for (;;) {
+    await io.sleep(LISTENER_ARMING_LOOK_MS);
+    if (!(await noListener(io, found))) return "armed";
+    const at = io.now();
+    if (at < last || at - last >= LISTENER_ARMING_WAIT_MS) return "jumped";
+    if (at - from >= LISTENER_ARMING_WAIT_MS) return "none";
+    last = at;
+  }
+}
+
+/** What the stop hook tells an agent whose turn it holds: one short paragraph, with the command to run. */
+function stopHeldReason(cli: string, named: NamedPosition): string {
+  return `politburo: no listener runs for position ${positionName(named)}, so its mail would wait unread while this session is idle. Before ending the turn, run \`${listenerCommand(cli, named.position)}\` under the Monitor tool, as the standing instructions say, once you have read and acked each notice enrol or join listed that is not acked yet; if this session cannot listen, end the turn and say why.`;
 }
 
 /**
