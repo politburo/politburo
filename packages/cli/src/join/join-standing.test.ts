@@ -761,12 +761,11 @@ describe("join --standing", () => {
         ),
       );
 
-      const sent = new Set(
-        reportIns()
-          .slice(before)
-          .map((seen) => bodyOf(seen).commandId),
-      );
-      expect(sent.size, `round ${round}: ${four.map((ran) => ran.stderr).join("\n")}`).toBe(1);
+      // A run that takes the claim only once another kept its session finds the id taken away, and sends a new one
+      // with that session, which gives the same seat back: only ids sent with no session could each take a seat.
+      const sent = reportIns().slice(before).map(bodyOf);
+      const fresh = new Set(sent.filter((body) => body.session === undefined).map((body) => body.commandId));
+      expect(fresh.size, `round ${round}: ${four.map((ran) => ran.stderr).join("\n")}`).toBe(1);
       expect(new Set(four.map(joinedAs)).size, `round ${round}`).toBe(1);
     }
     // Forty rounds of four joins take seconds; a race the claim lets through showed in one round of twenty or so.

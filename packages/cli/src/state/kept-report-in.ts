@@ -98,9 +98,10 @@ export interface ReportInKeeping {
   readonly keep: (commandId: string, kept: KeptBeside) => Promise<string>;
   /**
    * Keeps `kept` beside `commandId`, the id this run sent, once its answer was
-   * read: only while the keeping still holds that id, since this run sends
-   * nothing more, and another run's id kept since is that run's to keep beside
-   * and to take away: this run takes up nothing from it.
+   * read: while the keeping holds that id or none, writing it back where none
+   * is, as `keep` does, since this run sends nothing more; another run's id
+   * kept since is that run's to keep beside and to take away, and this run
+   * takes up nothing from it.
    */
   readonly keepAnswered: (commandId: string, kept: KeptBeside) => Promise<void>;
   /** Forgets the id, which the server refused: the next is a new command. */

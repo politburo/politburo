@@ -370,23 +370,29 @@ describe("a standing join's file", () => {
     expect(paused).toBe(1);
   });
 
-  it("waits on a claim that holds no time yet, where the file system makes no hard links, rather than removing it (second review)", async () => {
-    await (await keeping(free)).commandId("cli-1");
-    const file = standingFile(home, standingFor());
-    writeFileSync(`${file}.claim`, "");
-    const noLinks = () => Promise.reject(Object.assign(new Error("no links"), { code: "EPERM", syscall: "link" }));
-    const seen: boolean[] = [];
-    const kept = await keeping({
-      now: () => 10_000,
-      sleep: () => {
-        seen.push(existsSync(`${file}.claim`));
-        if (seen.length === 3) rmSync(`${file}.claim`);
-        return Promise.resolve();
-      },
-      link: noLinks,
-    });
+  it.each([
+    ["empty", ""],
+    ["part-written", "17670"],
+  ])(
+    "waits on a claim that holds no time yet, %s, where the file system makes no hard links, rather than removing it (second review)",
+    async (_, text) => {
+      await (await keeping(free)).commandId("cli-1");
+      const file = standingFile(home, standingFor());
+      writeFileSync(`${file}.claim`, text);
+      const noLinks = () => Promise.reject(Object.assign(new Error("no links"), { code: "EPERM", syscall: "link" }));
+      const seen: boolean[] = [];
+      const kept = await keeping({
+        now: () => 10_000,
+        sleep: () => {
+          seen.push(existsSync(`${file}.claim`));
+          if (seen.length === 3) rmSync(`${file}.claim`);
+          return Promise.resolve();
+        },
+        link: noLinks,
+      });
 
-    expect(await kept.commandId("cli-9")).toEqual({ commandId: "cli-1", earlier: true });
-    expect(seen).toEqual([true, true, true]);
-  });
+      expect(await kept.commandId("cli-9")).toEqual({ commandId: "cli-1", earlier: true });
+      expect(seen).toEqual([true, true, true]);
+    },
+  );
 });
