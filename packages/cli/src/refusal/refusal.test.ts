@@ -14,6 +14,12 @@ import {
 const AGAIN =
   "run politburo join again with the invite this session joined with, or politburo enrol again with the code it enrolled with, whichever way it reported in";
 
+it("names the option and the length limit for a refused person id", () => {
+  expect(REFUSAL_SENTENCES.role_binding_person_invalid).toBe(
+    "For --person, give an id with 1 to 256 characters of well-formed text.",
+  );
+});
+
 it("points to the variable that supplied a refused session link", () => {
   const advice = REFUSAL_SENTENCES.standing_invite_in_text;
   expect(advice).toContain("POLITBURO_SESSION_LINK");

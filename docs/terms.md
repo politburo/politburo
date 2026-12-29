@@ -1,12 +1,12 @@
 # Politburo terms
 
-An **agent** starts a **session** to fill a **position**. For example, a coding agent can join as the team's reviewer. If another session takes over that position, it finds the reviewer's unfinished position mail.
+A **session** is one run of an **agent** bound to a **position**. For example, a coding agent can join as the team's reviewer. If another session takes over that position, it finds the mail left in the position's mailbox.
 
 ## The server and its people
 
 | Term | Means | Avoid for this meaning |
 | --- | --- | --- |
-| Deployment, “server” in guides and in what the CLI prints | One running Politburo, with one owner. Whoever runs it can read everything on it, so people who do not share that trust need separate deployments. | instance, tenant |
+| Deployment, “server” in guides and in what the CLI prints | One running Politburo, with one owner. It is one circle of trust: whoever runs it can read everything on it, so people who do not accept that have a deployment each. | instance, tenant |
 | Deployment owner | The one person who runs a deployment and holds its owner token. In a guide, the server's owner. | admin |
 | Topology owner | A person who holds the role `owner` in one topology. | team owner, admin |
 | Person | A human on one deployment's list of people, or its owner. | user, account |
@@ -34,7 +34,7 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | Term | Means | Avoid for this meaning |
 | --- | --- | --- |
 | Message | What a sender sends, including the body, kind and any reference. | delivery |
-| Delivery | One recipient's copy of a message, with its own acknowledgements. A message to three people makes three deliveries. | notice |
+| Delivery | One recipient's copy of a message, with its own acknowledgements. A message to three recipients makes three deliveries. | notice |
 | Notice | The delivery id, message id and cursor that tell a listener which mail to fetch. Use the delivery id to read it. | message body |
 | Mailbox | The deliveries for one position or person. | thread |
 | Thread | Messages with the same reference, such as an issue URL. | chat |

@@ -238,8 +238,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
   role_binding_not_owner:
     "Only an owner of the topology may bind and unbind its roles: check --topology or POLITBURO_TOPOLOGY, and the owner token or person token.",
-  role_binding_person_invalid:
-    "The person is not a person id the server takes: give 1 to 256 characters of well-formed text.",
+  role_binding_person_invalid: "For --person, give an id with 1 to 256 characters of well-formed text.",
   role_binding_already_bound: "The person already holds that role in this topology: nothing more is needed.",
   role_binding_not_bound: "The person does not hold that role in this topology: nothing more is needed.",
   role_binding_limit_reached: `The topology holds the most role bindings it may, ${ROLE_BINDINGS_MAX}: unbind one first.`,
