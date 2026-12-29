@@ -45,7 +45,7 @@ When the team works through Politburo itself, the lead directs a team lead posit
 - **Every review, comment and thread reply a session posts on GitHub begins with its position and what it is doing there,** such as `builders-2, author:` or `reviewer, second review:`. Sessions may post under one account, so without it an author's reply and a reviewer's finding read as one person's. It names the position alone, never a deployment or a person, and earlier comments stay as they are (22 Dec 2026).
 - **A pull request for part of an issue says "Part of #N", not "Closes #N".** GitHub closes an issue when a pull request whose description says "Closes" merges, which would close an issue with work still to do.
 - **Keep a wait on the inbox running while work is in flight,** so a builder's report is not left unread.
-- **A host release runs the release suite on the platform before it publishes** (28 Dec 2026, [#502](https://github.com/politburo/politburo/issues/502)). Only the owners push a `host-v*` tag. The publish workflow then builds and packs the tarball and records its sha256. Its `platform-suite` job, under the `host-suite` environment, which alone holds the platform's token, deploys a new server from that tarball and one of the version before on an account kept for this, runs the suite on both side by side, and deletes them. `publish` waits for it and for the npm environment's approval, and publishes the same tarball, checked by the same digest. What each part guards:
+- **A host release runs the release suite on the platform before it publishes** (28 Dec 2026, [#502](https://github.com/politburo/politburo/issues/502)). When the lead who releases pushes a `host-v*` tag, the publish workflow builds and packs the tarball and records its sha256. Its `platform-suite` job, under the `host-suite` environment, which alone holds the platform's token, deploys a new server from that tarball and one of the version before on an account kept for this, runs the suite on both side by side, and deletes them. `publish` waits for it and for the npm environment's approval, and publishes the same tarball, checked by the same digest. What each part guards:
   - the digest, that what was tested is what is published;
   - the new server, a first deploy from the guide on the package as published, which the packed runs in CI cannot reach since they deploy nowhere;
   - the updated server, that an update over a real Worker keeps its address, storage, unread mail and waiting listener;
@@ -53,6 +53,14 @@ When the team works through Politburo itself, the lead directs a team lead posit
   - the environment, that no pull request, from a fork or not, and no other job can reach the token.
 
   A release found broken is deprecated on npm by the maintainer before its fix is tagged, so the suite updates from the release below it and not from the broken one; its record names each release it passed over ([#536](https://github.com/politburo/politburo/issues/536)). A failed suite publishes nothing, and its record in the job's log says which check failed with no address, account id or token in it. The lead reads it and directs the fix; a tag is never moved, so the fix goes out under a new version. A suite cancelled because a third tag queued behind two leaves its tag unpublished, and a re-run of that tag's workflow runs it. The host's README, under [the suite on the platform](../packages/host-cloudflare/README.md#the-suite-on-the-platform), says what the environment holds and how to run it by hand.
+
+## Who can push release tags and change main
+
+Only the lead who releases holds the deploy key used to push `host-v*` and `cli-v*` tags. That key is the tag ruleset's only bypass. No personal account can push a release tag, including an administrator's.
+
+The ruleset for `main` requires a pull request whose `check` passes. Nobody can bypass it. In an emergency the maintainer must edit the ruleset. **Only the lead who merges may merge.** The team enforces this last rule by instruction. Any session using an account with merge permission can still merge a pull request once its check passes.
+
+An administrator bypass extends to every session pushing through that account. Before the maintainer removed it, GitHub accepted a Codex session's test tag and reported “Bypassed rule violations”. A Claude cloud session received a bare HTTP 403 before any ruleset message, so its refusal tells us nothing about how GitHub would have applied the ruleset. See [the release key decision](decisions/502-release-key.md).
 
 ## When the control plane is down
 
