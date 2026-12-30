@@ -7,8 +7,12 @@ const READS = /^\s*(select|with|pragma)\b|\breturning\b/i;
 /**
  * Kysely's SQLite database over a Durable Object's own SQLite. The object's
  * storage is synchronous, as Kysely's SQLite driver expects, and refuses
- * BEGIN and COMMIT, so Better Auth is told to use no transaction: the object
- * runs one request's statements at a time anyway.
+ * BEGIN and COMMIT, so Better Auth is told to use no transaction. What that
+ * loses is that a call's statements stand or fall together: when a later
+ * statement throws, the earlier ones stay. The object does not run one
+ * request at a time, since another may start wherever one awaits, but each
+ * statement is whole, so a one-use link is used once even when it is opened
+ * many times at once.
  */
 export function objectDatabase(sql: SqlStorage): SqliteDatabase {
   return {
@@ -20,10 +24,12 @@ export function objectDatabase(sql: SqlStorage): SqliteDatabase {
           return sql.exec(query, ...parameters).toArray();
         },
         run(parameters: readonly unknown[]) {
-          const cursor = sql.exec(query, ...parameters);
-          // Draining the cursor runs the statement to its end.
-          cursor.toArray();
-          return { changes: cursor.rowsWritten, lastInsertRowid: 0 };
+          // Draining the cursor runs the statement to its end. The cursor's
+          // rowsWritten counts index writes too, so the rows changed come
+          // from SQLite's own count.
+          sql.exec(query, ...parameters).toArray();
+          const changes = sql.exec<{ n: number }>("SELECT changes() AS n").one().n;
+          return { changes, lastInsertRowid: 0 };
         },
         iterate(parameters: readonly unknown[]): IterableIterator<unknown> {
           return sql.exec(query, ...parameters);

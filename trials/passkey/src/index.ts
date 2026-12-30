@@ -61,7 +61,11 @@ export class TrialObject extends DurableObject<Env> {
       return json({ url: sink.url }, 200);
     }
 
-    if (bearer(request, "Owner") !== this.env.OWNER_TOKEN) return json({ error: "not_owner" }, 401);
+    // Unset, the owner token admits nobody, as the host's does.
+    const owner = bearer(request, "Owner");
+    if (this.env.OWNER_TOKEN === "" || owner === undefined || owner !== this.env.OWNER_TOKEN) {
+      return json({ error: "not_owner" }, 401);
+    }
     const context = await auth.$context;
 
     if (path === "/trial/people" && request.method === "POST") {
@@ -84,14 +88,17 @@ export class TrialObject extends DurableObject<Env> {
     const renew = /^\/trial\/people\/([^/]+)\/renew$/.exec(path);
     if (renew?.[1] !== undefined && request.method === "POST") {
       const body = await request.json<{ token: string }>();
-      this.ctx.storage.sql.exec("UPDATE trial_people SET token = ? WHERE id = ?", body.token, renew[1]);
-      await this.endSessions(context, renew[1]);
+      // An owner who mistypes the id must not believe a leaked token ended.
+      const renewed = this.ctx.storage.sql.exec("UPDATE trial_people SET token = ? WHERE id = ?", body.token, renew[1]);
+      if (renewed.rowsWritten === 0) return json({ error: "person_unknown" }, 404);
+      await this.endWaysIn(context, renew[1]);
       return json({ renewed: renew[1] }, 200);
     }
 
     const remove = /^\/trial\/people\/([^/]+)$/.exec(path);
     if (remove?.[1] !== undefined && request.method === "DELETE") {
-      this.ctx.storage.sql.exec("DELETE FROM trial_people WHERE id = ?", remove[1]);
+      const removed = this.ctx.storage.sql.exec("DELETE FROM trial_people WHERE id = ?", remove[1]);
+      if (removed.rowsWritten === 0) return json({ error: "person_unknown" }, 404);
       await this.forget(context, remove[1]);
       return json({ removed: remove[1] }, 200);
     }
@@ -109,12 +116,22 @@ export class TrialObject extends DurableObject<Env> {
     await context.internalAdapter.deleteUser(found.user.id);
   }
 
-  private async endSessions(
-    context: Awaited<ReturnType<typeof makeAuth>["$context"]>,
-    personId: string,
-  ): Promise<void> {
-    const found = await context.internalAdapter.findUserByEmail(personEmail(personId));
-    if (found !== null) await context.internalAdapter.deleteUserSessions(found.user.id);
+  // Renewing a token ends everything the old one could have made (the
+  // owners' ruling on PR #576): whoever held a leaked token could have opened
+  // a link and added a passkey of their own. So a renewal ends the person's
+  // sessions, deletes every link not yet used and deletes their passkeys; the
+  // person opens a new link with the new token and adds their passkey again.
+  private async endWaysIn(context: Awaited<ReturnType<typeof makeAuth>["$context"]>, personId: string): Promise<void> {
+    const email = personEmail(personId);
+    // A link's row is keyed by a hash of its token, and holds the address.
+    this.ctx.storage.sql.exec(
+      "DELETE FROM verification WHERE json_extract(value, '$.type') = 'magic-link' AND json_extract(value, '$.email') = ?",
+      email,
+    );
+    const found = await context.internalAdapter.findUserByEmail(email);
+    if (found === null) return;
+    await context.internalAdapter.deleteUserSessions(found.user.id);
+    await context.adapter.deleteMany({ model: "passkey", where: [{ field: "userId", value: found.user.id }] });
   }
 }
 

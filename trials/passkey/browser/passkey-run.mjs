@@ -4,7 +4,8 @@
 //
 //   node browser/passkey-run.mjs http://localhost:8787
 //
-// It prints one line per step and exits non-zero at the first that fails.
+// It prints one line per step, carries on past a step that fails, and exits
+// non-zero at the end if any did.
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -144,7 +145,7 @@ step("the person removes the passkey", removed.status === 200 && after.body?.len
 await inPage("signOut");
 await open();
 const refused = await inPage("authenticate");
-step("a removed passkey signs no one in", refused.status !== 200, `status ${refused.status}`);
+step("a removed passkey signs no one in", refused.status === 401, `status ${refused.status}`);
 
 // The authenticator still holds the removed key, and would offer it first;
 // take it off, so the steps below test the second key alone.
@@ -163,12 +164,37 @@ await inPage("signOut");
 await open();
 const control = await inPage("authenticate");
 step("the second passkey signs the person in", control.status === 200, `status ${control.status}`);
+
+// Renewing the token ends the session and deletes the passkey, as the owners
+// ruled: whoever held a leaked token could have added a passkey of their own.
+const renewal = await post(`/trial/people/${person}/renew`, { token: `${token}-renewed` }, owner);
+const renewedOut = await inPage("session");
+step("renewing the token ends the browser's session", renewal.status === 200 && renewedOut.body === null);
+await open();
+const afterRenewal = await inPage("authenticate");
+step(
+  "a passkey added before the renewal signs no one in",
+  afterRenewal.status === 401,
+  `status ${afterRenewal.status}`,
+);
+
+// The person opens a new link with the new token and adds their passkey
+// again; the authenticator's deleted key is taken off first, as above.
+const stale = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+for (const credential of stale.credentials) {
+  await cdp.send("WebAuthn.removeCredential", { authenticatorId, credentialId: credential.credentialId });
+}
+const link3 = await post("/trial/link", {}, { authorization: `Person ${token}-renewed` });
+await page.goto(link3.body.url);
+await page.addScriptTag({ path: library });
+const third = await inPage("register");
+step("with the new token the person adds a passkey again", third.status === 200, `status ${third.status}`);
 const ownerRemoval = await fetch(`${origin}/trial/people/${person}`, { method: "DELETE", headers: owner });
 const ended = await inPage("session");
 step("removing the person ends the browser's session", ownerRemoval.status === 200 && ended.body === null);
 await open();
 const afterRemoval = await inPage("authenticate");
-step("a removed person's passkey signs no one in", afterRemoval.status !== 200, `status ${afterRemoval.status}`);
+step("a removed person's passkey signs no one in", afterRemoval.status === 401, `status ${afterRemoval.status}`);
 
 const credentials = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
 console.log(`authenticator holds ${credentials.credentials.length} credentials`);

@@ -52,7 +52,7 @@ function report(step: string, problems: readonly PinProblem[]): void {
 }
 
 function manifests(): readonly string[] {
-  const nested = ["packages", "tools"].flatMap((folder) =>
+  const nested = ["packages", "tools", "trials"].flatMap((folder) =>
     readdirSync(join(root, folder), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => `${folder}/${entry.name}/package.json`)

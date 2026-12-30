@@ -4,7 +4,6 @@
   "name": "politburo-trial-passkey",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
   "durable_objects": { "bindings": [{ "name": "TRIAL", "class_name": "TrialObject" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TrialObject"] }],
   "vars": {
