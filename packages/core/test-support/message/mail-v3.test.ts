@@ -29,8 +29,8 @@ const adminStamp = {
 const people = { kind: "people", roles: ["admin"] } as const;
 const toAdmins = { kind: "person_role", role: "admin" } as const;
 
-// The send decision still emits v2. Make the future pair through the v3
-// schemas and event store, then reopen the resulting fixtures independently.
+// The send decision still emits v2. Keep the v3 input here since the
+// message schema now returns a v4 event after validating that input.
 function futureMail(): readonly NewEvent[] {
   const common = {
     sender: { kind: "position", position: LEAD, generation: 1 },
@@ -51,16 +51,14 @@ function futureMail(): readonly NewEvent[] {
   } as const;
   const message = made(messageId("message-3"));
   const delivery = made(deliveryId("delivery-3"));
+  const stored = {
+    type: "MessageStored",
+    v: 3,
+    payload: { ...common, to: people, deliveries: [{ delivery, recipient: admin }] },
+  };
+  Message.events.parse(stored);
   return [
-    {
-      ...envelope,
-      stream: Message.stream(message),
-      ...Message.events.parse({
-        type: "MessageStored",
-        v: 3,
-        payload: { ...common, to: people, deliveries: [{ delivery, recipient: admin }] },
-      }),
-    },
+    { ...envelope, stream: Message.stream(message), ...stored },
     {
       ...envelope,
       stream: Delivery.stream(delivery),
@@ -98,7 +96,7 @@ it("loads three versions together and rebuilds the same inbox as live projection
   for (const event of log) {
     const body = { type: event.type, v: event.v, payload: event.payload };
     if (event.type === "MessageStored") {
-      expect(Message.events.parse(body)).toEqual({ ...body, v: 3 });
+      expect(Message.events.parse(body)).toEqual({ ...body, v: 4 });
       expect((await world.loadMessage(made(messageId(event.stream.id)))).model.state).toEqual({
         status: "stored",
         ...event.payload,

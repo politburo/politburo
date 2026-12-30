@@ -31,6 +31,7 @@ export const createDeliveries: Policy<EventBody<MessageEvent>> = {
   async decide(models, event, context) {
     switch (event.type) {
       case "MessageStored": {
+        if (event.payload.stamp === undefined) throw new Error("Creating multicast deliveries requires #594");
         const { deliveries, sender, kind, stamp, bodyBytes, reference } = event.payload;
         const message = messageId(event.stream.id);
         if (!message.ok)

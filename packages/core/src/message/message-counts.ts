@@ -17,6 +17,7 @@ export async function countSending(tx: StorageTransaction, events: readonly Stor
   for (const event of events) {
     if (event.stream.kind !== Message.streamKind) continue;
     const message = parseEvent(Message, event);
+    if (message.payload.stamp === undefined) throw new Error("Counting multicast deliveries requires #592");
     const { sender, to } = message.payload;
     const at = event.recordedAt;
     if (to.kind === "people") {

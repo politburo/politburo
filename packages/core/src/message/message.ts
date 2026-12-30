@@ -33,6 +33,8 @@ import {
   storedMessageRecipient,
   storedMessageSender,
   storedPositionId,
+  storedPositionOrSession,
+  storedSessionRecipient,
 } from "../message-party/message-party.ts";
 import { isMessageReference, storedMessageReference } from "../message-reference/message-reference.ts";
 import type { EventBody } from "../model/model.ts";
@@ -52,10 +54,17 @@ import {
 } from "../send-limit/send-limit.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
 import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
-import type { TopologyName } from "../topology-document/topology-names.ts";
+import { storedPositionKey, storedTeamPath } from "../topology-document/topology-document.ts";
+import type { PositionKey, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { type MessageStoredV2, upcastMessageStoredV1, upcastMessageStoredV2 } from "./message-upcasters.ts";
+import {
+  type MessageStoredV2,
+  type MessageStoredV3Payload,
+  upcastMessageStoredV1,
+  upcastMessageStoredV2,
+  upcastMessageStoredV3,
+} from "./message-upcasters.ts";
 
 // One message, in a stream of its own whose id is the message's id. The
 // message decides the send: the authority check, from the state of the
@@ -68,33 +77,39 @@ import { type MessageStoredV2, upcastMessageStoredV1, upcastMessageStoredV2 } fr
 /** One delivery a send makes: its id, and the recipient whose mailbox it is in. */
 export type DeliveryEntry = { readonly delivery: DeliveryId; readonly recipient: DeliveryRecipient };
 
-export type MessageStoredPayload = {
-  readonly sender: MessageSender;
-  /** Whom the send was addressed to: a position, a session, one role or all people. */
-  readonly to: RecordedAddressee;
-  readonly kind: MessageKind;
-  /** What the send relied on, exactly as the authority check gave it. */
-  readonly stamp: AuthorityStamp;
-  /** The size of the body in bytes of UTF-8. The body itself is kept outside the log. */
-  readonly bodyBytes: number;
-  readonly reference?: string;
-  /**
-   * One delivery per recipient: the position addressed, the session
-   * addressed, or each person who held any addressed role at the time of the
-   * send. A person holding both roles gets one delivery. Never none.
-   */
-  readonly deliveries: readonly DeliveryEntry[];
+type Multicast = {
+  readonly stamp?: never;
+  readonly collectBy?: never;
+  readonly to:
+    | { readonly kind: "team"; readonly team: TeamPath }
+    | { readonly kind: "group"; readonly group: PositionKey }
+    | { readonly kind: "selection" };
+  /** The sessions chosen at send time, in position id order, each with its own authority. */
+  readonly deliveries: readonly {
+    readonly delivery: DeliveryId;
+    readonly recipient: Extract<DeliveryRecipient, { kind: "session" }>;
+    readonly stamp: AuthorityStamp;
+  }[];
 };
 
-type MessageStoredV3 = NewEvent<"MessageStored", 3, MessageStoredPayload>;
+export type MessageStoredPayload =
+  | (MessageStoredV3Payload & { readonly collectBy?: never })
+  | (MessageStoredV3Payload & {
+      readonly to: Extract<RecordedAddressee, { kind: "position" | "session" }>;
+      readonly collectBy?: Instant;
+    })
+  | (Omit<MessageStoredV3Payload, "stamp" | "to" | "deliveries"> & Multicast);
+
+type MessageStoredV4 = NewEvent<"MessageStored", 4, MessageStoredPayload>;
 
 /**
  * Asserted by the control plane: storing a message is its own decision about
  * its own records, and the sender is named in the payload. It claims only
  * that the message is stored, not that anyone has it. Version 3 also admits
- * admins and records which roles a send to all people counted.
+ * admins and records which roles a send to all people counted. Version 4
+ * adds multicast and a collection time for position or single-session mail.
  */
-export type MessageStored = MessageStoredV2 | MessageStoredV3;
+export type MessageStored = MessageStoredV2 | MessageStoredV4;
 export type MessageEvent = MessageStored;
 
 const storedDeliveryId = z.string().transform((input, context) => {
@@ -123,6 +138,43 @@ const writtenMessageStored = z.strictObject({
   }),
 });
 
+const singleStamp = z.strictObject({
+  ...storedFields,
+  stamp: storedAuthorityStamp,
+  to: storedAddressee,
+  deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedDeliveryRecipient })).min(1),
+});
+
+const multicast = singleStamp.omit({ stamp: true }).extend({
+  to: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("team"), team: storedTeamPath }),
+    z.strictObject({ kind: z.literal("group"), group: storedPositionKey }),
+    z.strictObject({ kind: z.literal("selection") }),
+  ]),
+  deliveries: z
+    .array(
+      z.strictObject({
+        delivery: storedDeliveryId,
+        recipient: storedSessionRecipient,
+        stamp: storedAuthorityStamp,
+      }),
+    )
+    .min(1)
+    .max(30)
+    .refine(
+      (entries) => new Set(entries.map(({ delivery }) => delivery)).size === entries.length,
+      "duplicate delivery id",
+    )
+    .refine(
+      (entries) =>
+        entries.every(({ recipient }, index) => {
+          const previous = entries[index - 1];
+          return previous === undefined || previous.recipient.position < recipient.position;
+        }),
+      "position ids must be strictly increasing",
+    ),
+});
+
 const messageEvents = z.discriminatedUnion("type", [
   z.discriminatedUnion("v", [
     z
@@ -141,23 +193,29 @@ const messageEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 3 as const,
-        payload: upcastMessageStoredV2(upcastMessageStoredV1(body.payload)),
+        v: 4 as const,
+        payload: upcastMessageStoredV3(upcastMessageStoredV2(upcastMessageStoredV1(body.payload))),
       })),
     writtenMessageStored.transform((body) => ({
       type: body.type,
-      v: 3 as const,
-      payload: upcastMessageStoredV2(body.payload),
+      v: 4 as const,
+      payload: upcastMessageStoredV3(upcastMessageStoredV2(body.payload)),
     })),
+    z
+      .strictObject({
+        type: z.literal("MessageStored"),
+        v: z.literal(3),
+        payload: singleStamp,
+      })
+      .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastMessageStoredV3(body.payload) })),
     z.strictObject({
       type: z.literal("MessageStored"),
-      v: z.literal(3),
-      payload: z.strictObject({
-        ...storedFields,
-        stamp: storedAuthorityStamp,
-        to: storedAddressee,
-        deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedDeliveryRecipient })).min(1),
-      }),
+      v: z.literal(4),
+      payload: z.union([
+        singleStamp,
+        singleStamp.extend({ to: storedPositionOrSession, collectBy: storedInstant.exactOptional() }),
+        multicast,
+      ]),
     }),
   ]),
 ]);
@@ -307,7 +365,7 @@ type Decision = Result<readonly MessageStoredV2[], SendRefusal>;
 
 export class Message {
   static readonly streamKind: string = "message";
-  static readonly events: z.ZodType<EventBody<MessageStoredV3>> = messageEvents;
+  static readonly events: z.ZodType<EventBody<MessageStoredV4>> = messageEvents;
 
   readonly state: MessageState;
 
@@ -409,7 +467,7 @@ export class Message {
     const limited = judgedLimits(command, { reading, judged: judged.value, from: from.value, now: context.now });
     if (!limited.ok) return refuse(limited.error);
 
-    const payload: MessageStoredPayload = {
+    const payload: MessageStoredV3Payload = {
       sender,
       to: copyAddressee(command.to),
       kind: command.kind,

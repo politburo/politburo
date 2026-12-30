@@ -1,0 +1,201 @@
+import fc from "fast-check";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { recordOutcome } from "../../src/handler/command-outcome.ts";
+import { Message } from "../../src/message/message.ts";
+import { countSending } from "../../src/message/message-counts.ts";
+import { createDeliveries } from "../../src/message/message-policies.ts";
+import { messageId } from "../../src/message-id/message-id.ts";
+import { parseEvent } from "../../src/model/model.ts";
+import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
+import { firstOwnerBound, GIVEN_AT, made } from "../topology/topology-world.ts";
+import { BUILD, type MessageWorld, messageWorld, sendingAt, WORKER } from "./message-world.ts";
+
+let world: MessageWorld;
+beforeEach(() => {
+  world = messageWorld();
+});
+afterEach(() => world.dispose());
+
+const prior = readEventFixture("MessageStored", 3);
+const { to: people, deliveries: peopleDeliveries } = prior.payload;
+const common = { sender: { kind: "person", person: "sender" }, kind: "inform", bodyBytes: 12, reference: "urn:work:1" };
+const stamp = {
+  actedAs: "person",
+  person: "sender",
+  role: "owner",
+  topology: BUILD,
+  topologyVersion: 1,
+  grantKind: "message",
+};
+const team = { kind: "team", team: "build/tools" };
+const group = { kind: "group", group: "build/tools/workers" };
+const selection = { kind: "selection" };
+const addresses = [team, group, selection];
+function entry(index: number) {
+  const recipient = { kind: "session", position: `p-${String(index).padStart(2, "0")}`, generation: index };
+  return { delivery: `d-${index}`, recipient, stamp: { ...stamp, topologyVersion: index } };
+}
+const first = entry(1);
+const second = entry(2);
+const multicast = { ...common, to: team, deliveries: [first, second] };
+
+function body(payload: unknown, v = 4) {
+  return { type: "MessageStored", v, payload };
+}
+
+it("reopens the v4 fixture made by upcasting v3 before any v4 writer ships", async () => {
+  const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = prior;
+  await world.record([{ ...event, ...Message.events.parse(body(event.payload, 3)) }], recordedAt);
+  const [written] = await world.log();
+  if (!written) throw new Error("Missing upcast message");
+  expect(written.v).toBe(4);
+  expect(eventFixture(written)).toStrictEqual(written);
+});
+
+it("loads versions 1 through 4 together, preserving the roles held then and each delivery's stamp", async () => {
+  const events = [1, 2, 3, 4].map((v) => {
+    const {
+      streamVersion: _version,
+      sequence: _sequence,
+      recordedAt: _at,
+      ...event
+    } = readEventFixture("MessageStored", v);
+    return { ...event, stream: { kind: "message", id: `m-${v}` } };
+  });
+  await world.given(...events, { ...prior, stream: { kind: "message", id: "many" }, v: 4, payload: multicast });
+  const log = await world.log();
+  expect(log.map(({ v }) => v)).toEqual([1, 2, 3, 4, 4]);
+  for (const event of log) {
+    expect(Message.events.parse(body(event.payload, event.v))).toStrictEqual(body(event.payload));
+    const { state } = (await world.loadMessage(made(messageId(event.stream.id)))).model;
+    expect(state).toStrictEqual({ status: "stored", ...event.payload });
+    expect(Object.hasOwn(state, "collectBy")).toBe(false);
+  }
+});
+
+it("folds every selected generation and stamp in position id order", () => {
+  const positions = fc.uniqueArray(fc.integer({ min: 1, max: 100 }), { minLength: 1, maxLength: 30 });
+  fc.assert(
+    fc.property(fc.constantFrom(...addresses), positions, (to, ids) => {
+      const deliveries = ids.map(entry).sort((a, b) => (a.recipient.position < b.recipient.position ? -1 : 1));
+      const payload = { ...common, to, deliveries };
+      const event = parseEvent(Message, { ...prior, v: 4, payload });
+      expect(Message.fromEvents([event]).state).toStrictEqual({ status: "stored", ...payload });
+    }),
+  );
+});
+
+it.each(addresses)("reads $kind with one to thirty session deliveries only in v4", (to) => {
+  for (const size of [0, 1, 30, 31]) {
+    const payload = { ...common, to, deliveries: Array.from({ length: size }, (_, i) => entry(i + 1)) };
+    if (size === 1 || size === 30) {
+      expect(Message.events.parse(body(payload))).toStrictEqual(body(payload));
+      expect(Message.events.safeParse(body(payload, 3)).success).toBe(false);
+    } else {
+      expect(Message.events.safeParse(body(payload)).success).toBe(false);
+    }
+  }
+  for (const extra of [{ stamp }, { collectBy: GIVEN_AT }]) {
+    expect(Message.events.safeParse(body({ ...multicast, to, ...extra })).success).toBe(false);
+  }
+});
+
+it.each([
+  { to: { ...team, team: "bad//path" } },
+  { to: { ...group, group: "workers" } },
+  { to: { ...selection, positions: [] } },
+  { deliveries: [second, first] },
+  { deliveries: [first, entry(3), second] },
+  { deliveries: [first, second, { ...entry(3), delivery: first.delivery }] },
+  { deliveries: [first, { ...second, recipient: { ...first.recipient, generation: 3 } }] },
+  { deliveries: [first, { ...second, delivery: first.delivery }] },
+  { deliveries: [{ ...first, delivery: "" }] },
+  { deliveries: [{ ...first, stamp: {} }] },
+  { deliveries: [{ delivery: first.delivery, recipient: first.recipient }] },
+  { deliveries: [{ ...first, recipient: { kind: "position", position: "p-01" } }] },
+  { deliveries: [{ ...first, recipient: { ...first.recipient, generation: 0 } }] },
+  { deliveries: [{ ...first, recipient: { ...first.recipient, position: "" } }] },
+])("refuses malformed multicast %j", (change) => {
+  expect(Message.events.safeParse(body({ ...multicast, ...change })).success).toBe(false);
+});
+
+it.each([{ kind: "position", position: "p" }, first.recipient])(
+  "reads a collection time only from v4 for a $kind",
+  (to) => {
+    const payload = { ...common, to, stamp, deliveries: [{ delivery: "d", recipient: to }] };
+    for (const v of [3, 4]) expect(Message.events.parse(body(payload, v))).toStrictEqual(body(payload));
+    const timed = { ...payload, collectBy: GIVEN_AT };
+    expect(Message.events.parse(body(timed))).toStrictEqual(body(timed));
+    const event = parseEvent(Message, { ...prior, v: 4, payload: timed });
+    expect(Message.fromEvents([event]).state).toStrictEqual({ status: "stored", ...timed });
+    expect(Message.events.safeParse(body(timed, 3)).success).toBe(false);
+    for (const collectBy of [undefined, 1.5, null]) {
+      expect(Message.events.safeParse(body({ ...payload, collectBy })).success).toBe(false);
+    }
+    expect(Message.events.safeParse(body({ ...timed, deliveries: [first] })).success).toBe(false);
+  },
+);
+
+it.each([people, { kind: "person_role", role: "admin" }])("keeps one stamp and no collection time for $kind", (to) => {
+  const payload = { ...common, to, stamp, deliveries: peopleDeliveries };
+  expect(Message.events.parse(body(payload))).toStrictEqual(body(payload));
+  expect(Message.events.safeParse(body({ ...payload, collectBy: GIVEN_AT })).success).toBe(false);
+  expect(Message.events.safeParse(body({ ...common, to, deliveries: [first] })).success).toBe(false);
+});
+
+it("fails a multicast rebuild until #592 can count every delivery", async () => {
+  await world.given({ ...prior, v: 4, payload: multicast });
+  const log = await world.log();
+  await expect(world.inTransaction((_core, tx) => countSending(tx, log))).rejects.toThrow(/multicast.*#592/);
+});
+
+it("fails multicast creation until #594 can use each delivery's stamp", async () => {
+  const event = parseEvent(Message, { ...prior, v: 4, payload: multicast });
+  const unexpected = (): never => {
+    throw new Error("unexpected access");
+  };
+  await expect(
+    createDeliveries.decide({ load: unexpected, readIndex: unexpected }, event, sendingAt(GIVEN_AT)),
+  ).rejects.toThrow(/multicast.*#594/);
+});
+
+it.each([BUILD, "other"])("checks even the last stamp's topology (%s) on a person's retry", async (topology) => {
+  const deliveries = [first, { ...second, stamp: { ...second.stamp, topology } }];
+  const created = readEventFixture("DeliveryCreated", 3);
+  await world.given(
+    { ...prior, v: 4, payload: { ...multicast, deliveries } },
+    ...deliveries.map(({ delivery, recipient, stamp }) => ({
+      ...created,
+      stream: { kind: "delivery", id: delivery },
+      payload: { ...common, message: prior.stream.id, recipient, stamp },
+    })),
+    firstOwnerBound("sender"),
+  );
+  await world.inTransaction((_core, tx) =>
+    recordOutcome(tx, {
+      commandId: prior.commandId,
+      commandName: "SendMessage",
+      outcome: { kind: "events", first: 1, last: 3 },
+      recordedAt: GIVEN_AT,
+    }),
+  );
+  const retry = world.send(
+    {
+      commandId: prior.commandId,
+      topology: BUILD,
+      sender: { kind: "person", person: "sender" },
+      to: { kind: "position", position: WORKER },
+      kind: "inform",
+      body: "retry",
+    },
+    sendingAt(2000),
+  );
+  if (topology === BUILD) {
+    await expect(retry).resolves.toStrictEqual({
+      ok: true,
+      value: { message: prior.stream.id, deliveries: ["d-1", "d-2"] },
+    });
+  } else {
+    await expect(retry).rejects.toThrow(/handled by SendMessage for another command/);
+  }
+});
