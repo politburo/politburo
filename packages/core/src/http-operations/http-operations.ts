@@ -92,7 +92,7 @@ import {
 } from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { countingOwners } from "../role-bindings/counting-owners.ts";
-import { RoleBindings, type RoleBindingsError, storedPersonRole } from "../role-bindings/role-bindings.ts";
+import { RoleBindings, type RoleBindingsError, storedPersonRoleWithAdmin } from "../role-bindings/role-bindings.ts";
 import { bindRole, unbindRole } from "../role-bindings/role-bindings-handlers.ts";
 import type { RoleInviteIssueError } from "../role-invite/role-invite.ts";
 import { type IssuedRoleInvite, issueRoleInvite } from "../role-invite/role-invite-handlers.ts";
@@ -1048,7 +1048,7 @@ export type RoleBindingRequest = {
   readonly topology: TopologyName;
   /** The person's workspace user id, as the host's identity names them. */
   readonly person: string;
-  readonly role: "owner";
+  readonly role: "owner" | "admin";
 };
 
 const roleBindingRequest: z.ZodType<RoleBindingRequest> = z.strictObject({
@@ -1056,7 +1056,7 @@ const roleBindingRequest: z.ZodType<RoleBindingRequest> = z.strictObject({
   topology: idOf(topologyName),
   // Any text: whether it is a person's id is the operation's to judge, as `role_binding_person_invalid`.
   person: z.string(),
-  role: storedPersonRole,
+  role: storedPersonRoleWithAdmin,
 });
 
 export const bindRoleRequest: z.ZodType<RoleBindingRequest> = roleBindingRequest;
@@ -1138,7 +1138,7 @@ function bindingFrom(outcome: readonly StoredEvent[]): RoleBindingAnswer {
 export type SendRequest = {
   readonly commandId: CommandId;
   readonly topology: TopologyName;
-  readonly to: Addressee;
+  readonly to: Addressee | { readonly kind: "people" };
   readonly kind: MessageKind;
   readonly body: string;
   readonly reference?: string;
@@ -1151,7 +1151,8 @@ export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
     z.strictObject({ kind: z.literal("position"), position: idOf(positionId) }),
     // One session of a position, which a server from before #360 part 5 refuses as `request_invalid`.
     z.strictObject({ kind: z.literal("session"), position: idOf(positionId), generation: z.int().min(1) }),
-    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
+    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRoleWithAdmin }),
+    z.strictObject({ kind: z.literal("people") }),
   ]),
   kind: storedMessageKind,
   // Any text, the empty text too: its size and form are the send's to judge, as

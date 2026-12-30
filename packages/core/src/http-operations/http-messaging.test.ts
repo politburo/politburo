@@ -1215,12 +1215,12 @@ describe("a re-apply's grants judge the next send (#207)", () => {
   });
 });
 
-it.each([{ kind: "people" }, { kind: "person_role", role: "admin" }])(
-  "refuses a future mail address %j at the request boundary",
-  async (to) => {
-    const { lead } = await staffed();
-    expect(refusal(await send(as(lead.token), to, { kind: "inform" }))).toMatchObject({
-      error: { code: "request_invalid" },
-    });
-  },
-);
+it.each([
+  { kind: "people", roles: ["owner"] },
+  { kind: "person_role", role: "people" },
+])("refuses a client-supplied role list or invalid mail address %j at the request boundary", async (to) => {
+  const { lead } = await staffed();
+  expect(refusal(await send(as(lead.token), to, { kind: "inform" }))).toMatchObject({
+    error: { code: "request_invalid" },
+  });
+});

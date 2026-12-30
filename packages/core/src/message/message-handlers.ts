@@ -87,7 +87,11 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
       sender.kind === "person"
         ? undefined
         : await models.readIndex((tx) =>
-            readSendCounts(tx, { sender: sender.position, recipients: Message.counted(command), at: context.now }),
+            readSendCounts(tx, {
+              sender: sender.position,
+              recipients: Message.counted(command, bindings),
+              at: context.now,
+            }),
           );
     return message.send(
       command,
@@ -113,7 +117,7 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     };
     sameCommandRetried({ handler: "SendMessage", command }, earlier, storedIn);
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (bindings.rolesForSend(sender.person).length > 0) return ok(undefined);
+    if (bindings.rolesOf(sender.person).length > 0) return ok(undefined);
     return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind), sender });
   },
   policies: [createDeliveries],

@@ -270,14 +270,19 @@ const createdFields = {
   reference: storedMessageReference.exactOptional(),
 };
 
-// Keep writes on v2 until every server can read v3.
-const writtenDeliveryCreated = z.strictObject({
+const deliveryV2 = z.strictObject({
   type: z.literal("DeliveryCreated"),
   v: z.literal(2),
   payload: z.strictObject({ ...createdFields, recipient: storedDeliveryRecipientV2 }),
 });
 
 const createdV3 = z.strictObject({ ...createdFields, stamp: storedAuthorityStamp, recipient: storedDeliveryRecipient });
+const writtenDeliveryCreated = z.strictObject({
+  type: z.literal("DeliveryCreated"),
+  v: z.literal(3),
+  payload: createdV3,
+});
+
 const createdV4 = createdV3
   .extend({ collectBy: storedInstant.exactOptional() })
   .refine(
@@ -342,18 +347,16 @@ const deliveryEvents = z.discriminatedUnion("type", [
         v: 4 as const,
         payload: upcastDeliveryCreatedV3(upcastDeliveryCreatedV2(upcastDeliveryCreatedV1(body.payload))),
       })),
-    writtenDeliveryCreated.transform((body) => ({
+    deliveryV2.transform((body) => ({
       type: body.type,
       v: 4 as const,
       payload: upcastDeliveryCreatedV3(upcastDeliveryCreatedV2(body.payload)),
     })),
-    z
-      .strictObject({
-        type: z.literal("DeliveryCreated"),
-        v: z.literal(3),
-        payload: createdV3,
-      })
-      .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastDeliveryCreatedV3(body.payload) })),
+    writtenDeliveryCreated.transform((body) => ({
+      type: body.type,
+      v: 4 as const,
+      payload: upcastDeliveryCreatedV3(body.payload),
+    })),
     z.strictObject({ type: z.literal("DeliveryCreated"), v: z.literal(4), payload: createdV4 }),
   ]),
   z.strictObject({
@@ -626,7 +629,7 @@ export class Delivery {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = writtenDeliveryCreated.safeParse({ type: "DeliveryCreated", v: 2, payload });
+    const readBack = writtenDeliveryCreated.safeParse({ type: "DeliveryCreated", v: 3, payload });
     if (!readBack.success) {
       throw new Error(`CreateDelivery decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }

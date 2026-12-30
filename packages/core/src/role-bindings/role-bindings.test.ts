@@ -838,9 +838,7 @@ describe("reading both versions and writing version 2 bindings (#553)", () => {
     const { model } = await world.loadRoleBindings(BUILD);
     expect(model.rolesOf("ada")).toEqual(["owner", "admin"]);
     expect(model.rolesOf("bea")).toEqual(["admin", "owner"]);
-    expect(model.rolesForSend("ada")).toEqual(["owner"]);
-    expect(model.rolesForSend("bea")).toEqual(["owner"]);
-    expect(model.rolesForSend("cal")).toEqual([]);
+    expect(model.rolesOf("cal")).toEqual(["admin"]);
     expect(model.holdersOf("owner")).toEqual(["ada", "bea"]);
     expect(model.holdersOf("admin")).toEqual(["bea", "ada", "cal"]);
     expect(model.holds("cal", "owner")).toBe(false);

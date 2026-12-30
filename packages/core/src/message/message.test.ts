@@ -13,7 +13,7 @@ import {
   teamApplied,
   WORKER,
 } from "../../test-support/message/message-world.ts";
-import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
+import { command, firstOwnerBound, made, topologyWorld } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import { MESSAGE_BODY_MAX_BYTES } from "../message-body/message-body.ts";
 import { messageId } from "../message-id/message-id.ts";
@@ -23,6 +23,7 @@ import type { RoleBound } from "../role-bindings/role-bindings.ts";
 import { instant } from "../time/time.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import type { SendMessage } from "./message.ts";
+import { checkPeople } from "./people.ts";
 
 // Given a topology, its positions and its owners, when SendMessage, then the
 // message, its deliveries, its body, the notices, or a refusal that stores
@@ -96,7 +97,7 @@ describe("a send from a position to a position it may reach", () => {
     const [stored] = (await world.log()).slice(GIVEN);
     expect(stored).toEqual({
       type: "MessageStored",
-      v: 2,
+      v: 3,
       stream: { kind: "message", id: "id-1" },
       streamVersion: 1,
       sequence: GIVEN + 1,
@@ -122,7 +123,7 @@ describe("a send from a position to a position it may reach", () => {
     expect(events.map((event) => event.type)).toEqual(["MessageStored", "DeliveryCreated"]);
     expect(events[1]).toEqual({
       type: "DeliveryCreated",
-      v: 2,
+      v: 3,
       stream: { kind: "delivery", id: "id-2" },
       streamVersion: 1,
       sequence: GIVEN + 2,
@@ -555,35 +556,60 @@ describe("a refused send", () => {
     expect(await world.bodies()).toEqual([]);
   });
 
-  it("refuses a send to admins while the writer can only record an owner recipient", async () => {
+  it("rejects inconsistent people decisions before append, including a dual holder counted for only one role", async () => {
+    const bindings = topologyWorld();
+    try {
+      const event = ownerBound("ada");
+      await bindings.given(firstOwnerBound("ada"), { ...event, v: 2, payload: { ...event.payload, role: "admin" } });
+      const { model } = await bindings.loadRoleBindings(BUILD);
+      const both = { kind: "people", roles: ["owner", "admin"] } as const;
+      const delivery = { recipient: { kind: "person", person: "ada", role: "owner" } } as const;
+      expect(() => checkPeople(model, both, [delivery])).not.toThrow();
+      expect(() => checkPeople(model, { kind: "people", roles: ["owner"] }, [delivery])).toThrow("roles held");
+      expect(() => checkPeople(model, both, [])).toThrow("Missing delivery");
+      expect(() => checkPeople(model, both, [delivery, delivery])).toThrow("Unexpected delivery");
+      expect(() => checkPeople(model, both, [{ recipient: { ...delivery.recipient, role: "admin" } }])).toThrow(
+        "Unexpected delivery",
+      );
+    } finally {
+      bindings.dispose();
+    }
+  });
+
+  it("delivers to admins alone, or to everyone once while counting both roles", async () => {
     const event = ownerBound("holder");
     await world.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });
     const sent = await world.send(
       send({ kind: "inform", to: { kind: "person_role", role: "admin" } }),
       sendingAt(5000),
     );
-    expect(sent).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "message" } });
-    expect(await world.log()).toHaveLength(GIVEN + 1);
-    expect(await world.bodies()).toEqual([]);
+    expect(sent.ok).toBe(true);
+    expect((await world.log()).slice(GIVEN + 1)).toMatchObject([
+      { type: "MessageStored", v: 3, payload: { to: { kind: "person_role", role: "admin" } } },
+      { type: "DeliveryCreated", v: 3, payload: { recipient: { person: "holder", role: "admin" } } },
+    ]);
+    await world.given({ ...ownerBound("ada"), v: 2, payload: { ...ownerBound("ada").payload, role: "admin" } });
+    const all = await world.send(
+      send({ commandId: command("all"), kind: "inform", to: { kind: "people" } }),
+      sendingAt(6000, "all"),
+    );
+    expect(all.ok).toBe(true);
+    expect((await world.log()).slice(-3)).toMatchObject([
+      { type: "MessageStored", v: 3, payload: { to: { kind: "people", roles: ["owner", "admin"] } } },
+      { type: "DeliveryCreated", v: 3, payload: { recipient: { person: "ada", role: "owner" } } },
+      { type: "DeliveryCreated", v: 3, payload: { recipient: { person: "holder", role: "admin" } } },
+    ]);
   });
 
-  it("reading an admin binding grants no send while messages still record owners alone", async () => {
+  it("stamps an admin's directive with the role that authorised it", async () => {
     const event = ownerBound("lin");
     await world.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });
-    const sender = { kind: "person", person: "lin" } as const;
-    const known = await world.send(send({ sender }), sendingAt(5000));
-    const unknown = await world.send(
-      send({
-        commandId: command("unknown"),
-        sender,
-        to: { kind: "position", position: made(positionId("position-7")) },
-      }),
-      sendingAt(6000),
-    );
-    expect(known).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
-    expect(unknown).toEqual(known);
-    expect(await world.log()).toHaveLength(GIVEN + 1);
-    expect(await world.bodies()).toEqual([]);
+    const sent = await world.send(send({ sender: { kind: "person", person: "lin" } }), sendingAt(5000));
+    expect(sent.ok).toBe(true);
+    expect((await world.log()).slice(-2)).toMatchObject([
+      { type: "MessageStored", v: 3, payload: { stamp: { role: "admin" } } },
+      { type: "DeliveryCreated", v: 3, payload: { stamp: { role: "admin" } } },
+    ]);
   });
 
   it("is send_not_authorised for a person holding no role, who learns nothing of the topology's positions", async () => {
@@ -709,10 +735,10 @@ describe("a send to one session of a position (#360)", () => {
     const [stored, delivery] = (await world.log()).slice(GIVEN + 1);
     expect(stored).toMatchObject({
       type: "MessageStored",
-      v: 2,
+      v: 3,
       payload: { to: SESSION, deliveries: [{ delivery: "id-2", recipient: SESSION }] },
     });
-    expect(delivery).toMatchObject({ type: "DeliveryCreated", v: 2, payload: { recipient: SESSION } });
+    expect(delivery).toMatchObject({ type: "DeliveryCreated", v: 3, payload: { recipient: SESSION } });
     expect(world.notices()).toEqual([WORKER]);
   });
 
@@ -956,7 +982,7 @@ describe("a send to the owners of a topology", () => {
 describe("an owner's send", () => {
   const ADA = { kind: "person", person: "ada" } as const;
 
-  it("a sender who keeps only admin after losing ownership cannot retry an owner's send", async () => {
+  it("a sender who keeps only admin after losing ownership can retry their original send", async () => {
     const event = ownerBound("lin");
     await world.given(
       { ...event, commandId: command("admin"), v: 2, payload: { ...event.payload, role: "admin" } },
@@ -974,10 +1000,7 @@ describe("an owner's send", () => {
       v: 2,
       payload: { person: "lin", role: "owner", unboundBy: { kind: "person", id: "ada" } },
     });
-    expect(await world.send(request, sendingAt(6000, "retry"))).toEqual({
-      ok: false,
-      error: { code: "send_not_authorised", grantKind: "direct" },
-    });
+    expect(await world.send(request, sendingAt(6000, "retry"))).toEqual(first);
   });
 
   it("to a position of their topology is stamped as a person's", async () => {
@@ -997,11 +1020,11 @@ describe("an owner's send", () => {
     expect(delivered?.payload).toMatchObject({ sender: ADA, stamp });
   });
 
-  it("is still stored at version 2, without how the person was sent (#614)", async () => {
+  it("is stored at version 3, without how the person was sent (#614)", async () => {
     await world.send(send({ sender: ADA }), sendingAt(5_000));
 
     const [stored] = (await world.log()).slice(GIVEN);
-    expect(stored).toMatchObject({ type: "MessageStored", v: 2, payload: { sender: ADA } });
+    expect(stored).toMatchObject({ type: "MessageStored", v: 3, payload: { sender: ADA } });
     expect(Object.keys(stored?.payload ?? {})).not.toContain("sentWith");
   });
 

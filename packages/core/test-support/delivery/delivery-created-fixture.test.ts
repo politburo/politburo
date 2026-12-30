@@ -19,7 +19,7 @@ import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 
 // The stored DeliveryCreated of each released version. Version 1 was written
 // by that version and is only reopened now, read through its upcaster.
-// Version 2 is what the code writes: by the policy that follows
+// Versions 2 and 3 record the same example: by the policy that follows
 // MessageStored, for an owner's directive to a position, with a reference, so
 // it records a person's sender and stamp and a position's mailbox. Version 2
 // also lets the recipient be one session of a position (#360), which no send
@@ -76,16 +76,26 @@ describe("the stored DeliveryCreated v1", () => {
   });
 });
 
-describe("the stored DeliveryCreated v2", () => {
-  // Keep this test on v2 until the v3 writer ships. Then move it to the
-  // v3 fixture and keep reopening this one.
-  it("is what the code writes now, field for field", async () => {
+describe("the stored DeliveryCreated v3 writer", () => {
+  it("reopens what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
-
-    expect(written.v).toBe(2);
-    expect(eventFixture(written)).toEqual(written);
+    expect(written.v).toBe(3);
+    const fixture = eventFixture(written, "writer");
+    expect(fixture).toEqual(written);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+    const fresh = messageWorld();
+    try {
+      await fresh.record([event], recordedAt);
+      expect((await fresh.loadDelivery(made(deliveryId(fixture.stream.id)))).model.state).toMatchObject(
+        fixture.payload,
+      );
+    } finally {
+      fresh.dispose();
+    }
   });
+});
 
+describe("the stored DeliveryCreated v2", () => {
   it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
     const fixture = readEventFixture("DeliveryCreated", 2);
     const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;

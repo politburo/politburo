@@ -81,7 +81,7 @@ describe("creating a delivery", () => {
     expect(decided.value).toEqual([
       {
         type: "DeliveryCreated",
-        v: 2,
+        v: 3,
         stream: { kind: "delivery", id: "delivery-1" },
         assertedBy: { kind: "control_plane" },
         occurredAt: 5_000,

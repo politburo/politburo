@@ -14,7 +14,7 @@ import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./ma
 
 // `politburo send`: sends a message from the session, or with `--as-person`
 // from a person with the owner token, to a position, to one session of a
-// position (with `--session`, #360), or to the topology's owners. Mail for
+// position (with `--session`, #360), or to people in the topology. Mail for
 // one session goes back to its sender if that session ends before it is
 // acked as done, receipt acked or not, so a reply reaches the session that
 // asked and no later one. The body comes from exactly one of an option, a
@@ -26,6 +26,8 @@ import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./ma
 const OPTIONS = {
   ...MAIL_OPTIONS,
   to: { type: "string" },
+  "to-people": { type: "boolean" },
+  "to-admins": { type: "boolean" },
   "to-owners": { type: "boolean" },
   session: { type: "string" },
   kind: { type: "string" },
@@ -54,8 +56,8 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
 
   const to = addressee(values);
   if (!to.ok) return failUsage(io, { json, message: to.error.message });
-  // No grant lets anyone direct a person, so a message to the owners is an inform unless the caller says otherwise.
-  const kind = values.kind ?? (values["to-owners"] === true ? "inform" : "direct");
+  // No grant lets anyone direct a person, so a message to people is an inform unless the caller says otherwise.
+  const kind = values.kind ?? (to.value.kind === "person_role" || to.value.kind === "people" ? "inform" : "direct");
   if (kind !== "direct" && kind !== "inform") return failUsage(io, { json, message: "--kind is direct or inform." });
   // Checked before standard input is read, so a usage error never waits on it.
   const given = [values.body, values["body-file"]].filter((source) => source !== undefined).length;
@@ -117,8 +119,22 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
     io.sleep,
   );
   if (result.kind !== "ok") {
+    const unsupported =
+      (recipient.kind === "people" || (recipient.kind === "person_role" && recipient.role === "admin")) &&
+      result.kind === "refused" &&
+      result.code === "request_invalid" &&
+      Array.isArray(result.fields.path) &&
+      result.fields.path[0] === "to";
     return failMailCall(io, mailbox.value, {
       json,
+      ...(unsupported
+        ? {
+            sentences: {
+              request_invalid:
+                "This server has no such addressee. Nothing was stored. Use --to-owners only if the message should go to the owners.",
+            },
+          }
+        : {}),
       failure: result,
       rerun: "may_repeat",
       ...(recipient.kind === "session" ? { sentences: { request_invalid: SEND_SESSION_REQUEST_INVALID } } : {}),
@@ -141,18 +157,24 @@ type Addressee = SendRequest["to"] | { readonly kind: "key"; readonly key: strin
 
 function addressee(values: {
   readonly to?: string | undefined;
+  readonly "to-people"?: boolean | undefined;
+  readonly "to-admins"?: boolean | undefined;
   readonly "to-owners"?: boolean | undefined;
   readonly session?: string | undefined;
   readonly "as-person"?: boolean | undefined;
 }): Result<Addressee, UsageError> {
   const owners = values["to-owners"] === true;
-  if ((values.to === undefined) === !owners) {
-    return usage("Name the recipient once: --to <position> or --to-owners.");
+  const admins = values["to-admins"] === true;
+  const people = values["to-people"] === true;
+  if ([values.to !== undefined, owners, admins, people].filter(Boolean).length !== 1) {
+    return usage("Name the recipient once: --to <position>, --to-people, --to-owners or --to-admins.");
   }
   // A session is one session of a position, so it goes with --to alone.
-  if (owners && values.session !== undefined) {
-    return usage("--session names a session of the position --to names, so it does not go with --to-owners.");
+  if (values.to === undefined && values.session !== undefined) {
+    return usage("--session names a session of the position --to names.");
   }
+  if (people) return ok({ kind: "people" });
+  if (admins) return ok({ kind: "person_role", role: "admin" });
   if (owners) return ok({ kind: "person_role", role: "owner" });
   const given = values.to ?? "";
   // A generation counts the sessions of one position id, and a key an apply removed and added back names a new id

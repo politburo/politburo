@@ -16,6 +16,8 @@ Set them in the shell you run `politburo` from. The variable is named for the ow
 
 Until an owner of a topology binds a role to your person id, which the server's owner was shown beside your token, your token reaches nothing. Every call you make is answered as if the workspace were not there, `route_unknown`, whether or not it is, but for an apply where you are allowed workspaces of your own, which the next paragraph covers. That is on purpose: a person who holds no role in any of a workspace's topologies cannot even tell whether the workspace exists. Once you hold a role, you act where it lets you, as any person does: [docs/your-own.md](your-own.md) shows the commands.
 
+Ask for `admin` to run a team, including changing its topology and inviting sessions. Ask for `owner` if you also need to bind or unbind people’s roles. Both roles let you [send and read mail](cli.md#a-person-their-own-mail) as yourself. Neither gives you the server owner’s powers.
+
 Where the server's owner allows you workspaces of your own, you may also make one: run `politburo apply <file>` with POLITBURO_WORKSPACE set to a name no one has opened, and the workspace is yours, with you the owner of that topology. Each one you make counts against your number, closed ones included. A name someone else has opened is answered `workspace_name_taken`, and one more than your number `workspace_allowance_reached`; neither counts against your workspace allowance.
 
 ## What the server's owner can see

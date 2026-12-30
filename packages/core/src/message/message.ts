@@ -65,6 +65,7 @@ import {
   upcastMessageStoredV2,
   upcastMessageStoredV3,
 } from "./message-upcasters.ts";
+import { checkPeople, people } from "./people.ts";
 
 // One message, in a stream of its own whose id is the message's id. The
 // message decides the send: the authority check, from the state of the
@@ -128,7 +129,8 @@ type MessageStoredV4 = NewEvent<"MessageStored", 4, MessageStoredPayload>;
  * adds multicast, a collection time for position or single-session mail and,
  * for a person's message, how the host verified them.
  */
-export type MessageStored = MessageStoredV2 | MessageStoredV4;
+type MessageStoredV3 = NewEvent<"MessageStored", 3, MessageStoredV3Payload>;
+export type MessageStored = MessageStoredV2 | MessageStoredV3 | MessageStoredV4;
 export type MessageEvent = MessageStored;
 
 const storedDeliveryId = z.string().transform((input, context) => {
@@ -146,8 +148,7 @@ const storedFields = {
   reference: storedMessageReference.exactOptional(),
 };
 
-// Keep writes on v2 until every server can read v3.
-const writtenMessageStored = z.strictObject({
+const messageV2 = z.strictObject({
   type: z.literal("MessageStored"),
   v: z.literal(2),
   payload: z.strictObject({
@@ -162,6 +163,12 @@ const singleStamp = z.strictObject({
   stamp: storedAuthorityStamp,
   to: storedAddressee,
   deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedDeliveryRecipient })).min(1),
+});
+
+const writtenMessageStored = z.strictObject({
+  type: z.literal("MessageStored"),
+  v: z.literal(3),
+  payload: singleStamp,
 });
 
 const multicast = singleStamp.omit({ stamp: true }).extend({
@@ -270,18 +277,16 @@ const messageEvents = z.discriminatedUnion("type", [
         v: 4 as const,
         payload: upcastMessageStoredV3(upcastMessageStoredV2(upcastMessageStoredV1(body.payload))),
       })),
-    writtenMessageStored.transform((body) => ({
+    messageV2.transform((body) => ({
       type: body.type,
       v: 4 as const,
       payload: upcastMessageStoredV3(upcastMessageStoredV2(body.payload)),
     })),
-    z
-      .strictObject({
-        type: z.literal("MessageStored"),
-        v: z.literal(3),
-        payload: singleStamp,
-      })
-      .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastMessageStoredV3(body.payload) })),
+    writtenMessageStored.transform((body) => ({
+      type: body.type,
+      v: 4 as const,
+      payload: upcastMessageStoredV3(body.payload),
+    })),
     messageStoredV4,
   ]),
 ]);
@@ -319,7 +324,7 @@ export type SendError =
    * a supervisor of its position, and only a supervisor sends to a draining
    * position. A supervisor is a party that may direct the position at the
    * version it last held: a position holding a `direct` grant that reaches
-   * it there, or an owner. One sending to a draining position that is not
+   * it there, or an owner or admin. One sending to a draining position that is not
    * draining itself must hold, at the topology's current version too, both such a grant and the grant the
    * message's kind needs, reaching the position's last team path and role as
    * if they still stood, since a grant taken away is gone at once.
@@ -400,7 +405,7 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
 export type SendMessage = Command & {
   readonly topology: TopologyName;
   readonly sender: MessageSender;
-  readonly to: Addressee;
+  readonly to: Addressee | { readonly kind: "people" };
   readonly kind: MessageKind;
   readonly body: string;
   readonly reference?: string;
@@ -427,7 +432,7 @@ export type SendReading = {
   readonly counts?: SendCounts;
 };
 
-type Decision = Result<readonly MessageStoredV2[], SendRefusal>;
+type Decision = Result<readonly MessageStoredV3[], SendRefusal>;
 
 export class Message {
   static readonly streamKind: string = "message";
@@ -460,13 +465,17 @@ export class Message {
    * session under its position; none for a person's send, which is not
    * limited and counts towards no bound.
    */
-  static counted(command: SendMessage): readonly CountedRecipient[] {
+  static counted(command: SendMessage, bindings?: RoleBindings): readonly CountedRecipient[] {
     if (command.sender.kind === "person") return [];
     const { to } = command;
     switch (to.kind) {
       case "position":
       case "session":
         return [{ kind: "position", position: to.position }];
+      case "people": {
+        if (!bindings) throw new Error("Counting people requires role bindings");
+        return people(bindings)?.to.roles.map((role) => ({ kind: "person_role", role })) ?? [];
+      }
       case "person_role":
         return [{ kind: "person_role", role: to.role }];
       default:
@@ -476,7 +485,7 @@ export class Message {
 
   /** Whether a person is a party to a send, so its topology's role bindings are read. */
   static namesPerson(command: SendMessage): boolean {
-    return command.sender.kind === "person" || command.to.kind === "person_role";
+    return command.sender.kind === "person" || command.to.kind === "person_role" || command.to.kind === "people";
   }
 
   /**
@@ -520,6 +529,18 @@ export class Message {
     if (!judged.ok) return refuse(judged.error);
     const authorised = authoriseSend(judged.value.source, judged.value.send);
     if (!authorised.ok) return refuse(authorised.error);
+    // Both roles have the same built-in grants today. Judge the second too so a narrower grant cannot leak mail.
+    const address = to.value.address;
+    if (address.kind === "people" && address.roles.length === 2) {
+      const admin = judgedSend(reading.topology, {
+        sender: from.value,
+        recipient: { kind: "holding", party: { kind: "person_role", topology: command.topology, role: "admin" } },
+        kind: command.kind,
+      });
+      if (!admin.ok) return refuse(admin.error);
+      const allowed = authoriseSend(admin.value.source, admin.value.send);
+      if (!allowed.ok) return refuse(allowed.error);
+    }
     const { to: addressed } = command;
     if (addressed.kind === "session" && !loadedPosition(reading, addressed.position).admits(addressed.generation)) {
       return refuse({ code: "message_recipient_session_not_current" });
@@ -535,7 +556,7 @@ export class Message {
 
     const payload: MessageStoredV3Payload = {
       sender,
-      to: copyAddressee(command.to),
+      to: to.value.address,
       kind: command.kind,
       stamp: authorised.value,
       bodyBytes: bodyBytes.value,
@@ -544,9 +565,12 @@ export class Message {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = writtenMessageStored.safeParse({ type: "MessageStored", v: 2, payload });
+    const readBack = writtenMessageStored.safeParse({ type: "MessageStored", v: 3, payload });
     if (!readBack.success) {
       throw new Error(`SendMessage decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
+    }
+    if (readBack.data.payload.to.kind === "people") {
+      checkPeople(loadedBindings(reading), readBack.data.payload.to, readBack.data.payload.deliveries);
     }
     return ok([
       {
@@ -604,7 +628,7 @@ function judgedLimits(
   }
   const { counts } = reading;
   if (counts === undefined) throw new Error("A position's send was read no counts to judge");
-  const expected = Message.counted(command);
+  const expected = Message.counted(command, reading.bindings);
   const named = counts.recipients;
   if (
     named.length !== expected.length ||
@@ -691,7 +715,7 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Side<
       }
     }
     case "person": {
-      const roles = loadedBindings(reading).rolesForSend(sender.person);
+      const roles = loadedBindings(reading).rolesOf(sender.person);
       // Judged before the recipient, so a person with no role learns nothing of the topology's positions.
       if (roles.length === 0) return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind) });
       return ok({
@@ -708,7 +732,14 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Side<
 function recipientParty(
   command: SendMessageAs,
   reading: SendReading,
-): Result<{ readonly side: Side<Recipient>; readonly recipients: readonly DeliveryRecipient[] }, SendError> {
+): Result<
+  {
+    readonly address: RecordedAddressee;
+    readonly side: Side<Recipient>;
+    readonly recipients: readonly DeliveryRecipient[];
+  },
+  SendError
+> {
   const { to } = command;
   switch (to.kind) {
     case "position":
@@ -723,6 +754,7 @@ function recipientParty(
         case "holding":
         case "draining":
           return ok({
+            address: copyAddressee(to),
             side: party,
             recipients: [
               to.kind === "position"
@@ -734,13 +766,23 @@ function recipientParty(
           return unreachable(party);
       }
     }
+    case "people": {
+      const resolved = people(loadedBindings(reading));
+      if (!resolved) return err({ code: "message_recipient_unknown" });
+      return ok({
+        address: resolved.to,
+        side: {
+          kind: "holding",
+          party: { kind: "person_role", topology: command.topology, role: resolved.to.roles[0] },
+        },
+        recipients: resolved.recipients,
+      });
+    }
     case "person_role": {
-      // Version 2 can record only owner recipients, even when a rollback
-      // sees an admin binding. The HTTP request already excludes admins.
-      if (to.role === "admin") return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind) });
       const holders = loadedBindings(reading).holdersOf(to.role);
       if (holders.length === 0) return err({ code: "message_recipient_unknown" });
       return ok({
+        address: copyAddressee(to),
         side: { kind: "holding", party: { kind: "person_role", topology: command.topology, role: to.role } },
         recipients: holders.map((person) => ({ kind: "person", person, role: to.role })),
       });
@@ -814,7 +856,7 @@ function positionParty(position: Position, topology: TopologyName): PositionStan
  * at that version, so a drain narrows what a session may send and never
  * widens it: a draining
  * session informs a supervisor its own `message` grant reaches there, or the
- * owners. A position's membership is its key's team and role, which no apply
+ * owners or admins. A position's membership is its key's team and role, which no apply
  * changes for a key it keeps, so the other party holds at that version what
  * it holds now.
  *
@@ -872,7 +914,7 @@ function judgedSend(
  * {@link grantedByPath}): an apply that removes the drained position's
  * whole team or its role leaves a supervisor whose own grants it kept able
  * to send to it. `supervisorAt` places the supervisor at a version, as the
- * check asks of every party it is given, and an owner supervises at both
+ * check asks of every party it is given, and an owner or admin supervises at both
  * through its built-in grant. Only a sender that is not draining is judged
  * here: a draining sender is judged at the drained position's last version
  * alone (see {@link supervisesAt}).
