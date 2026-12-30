@@ -1,0 +1,84 @@
+# One message to a team or group
+
+For [#571](https://github.com/politburo/politburo/issues/571), [the owners’ answers](https://github.com/politburo/politburo/pull/572#issuecomment-8211493702) on 30 Dec 2026 and [the maintainer’s answer](https://github.com/politburo/politburo/pull/572#issuecomment-8211800034) to question 3 settle all eight questions. Nothing here is built.
+
+A lead tells a team when a review starts. Two builders are there. One reads the message and finishes with it. The other leaves before reading. A third joins later. The lead sees one message with two deliveries, one done and one returned untaken. The third builder has no delivery. If the second builder had read and acknowledged receipt before leaving, the return would say it was taken.
+
+## 1. Who gets it?
+
+**Send to the other current sessions.** A team means that exact team, including its [groups](groups.md), without child teams. A group means the open positions of that entry alone, even if another entry has the same role. Include a bound session even when silent or without a listener. Leave out the sending session, so a lead need not grant itself permission to write to itself. A person sending from the web view has no session to leave out. People who run the topology receive no copy by virtue of their role.
+
+Use the current topology's positions, including those opened by joins. A position removed and draining is outside that set. Skip vacant positions and refuse an empty result. A sender wanting mail to wait for a replacement can still name one position. A multicast always addresses a generation, so unfinished mail comes back on replacement even at a numbered position. A group still has no address for the next join.
+
+For a team or group address, decide membership in the send transaction. Load the topology and its groups' open ids from the write side, then load the positions through the command's declared streams. Use the binding each position holds then. Never infer a binding from a presence report or the inbox. Order recipients by position id. A join committed first counts. One committed afterwards cannot change the list. The web view always submits the explicit list in section 7, even when the person selects everyone. A retry with the same command id and request returns the stored outcome after the usual caller checks, without expanding the address again.
+
+## 2. What if one grant is missing?
+
+**Refuse the whole send.** Check the sender as for a single send, then check each session under the ordinary grants and drain rules. For a directive the sender must hold `direct` over every recipient. Record the authority used for each delivery separately. A draining sender gains no new audience. If even one check fails, give the ordinary refusal without listing the members or saying which grant was missing. Check authority before reporting recipient counts or limits. A lead who can reach only the builders can name their group instead. Silently dropping a recipient would tell the lead everyone had been told.
+
+Write the body once, the message, all deliveries and their indexes together or none of them. Each mailbox gets its own notice, receipt and done. A later loss of a grant affects only the deliveries that relied on it, under the usual rules.
+
+## 3. Can one send direct several sessions?
+
+**Yes.** A lead can tell every builder to push and stop, or to claim an issue and work on it. The sender always names the kind. A client starts with `inform` for several recipients and the web view asks for confirmation before sending a directive to several. The CLI requires `--kind inform` or `--kind direct` for every multicast. The server never infers the kind from the address or the count.
+
+When this ships, give the session the following guidance in the [standing instructions](../session-kit.md) and the [guide](../your-own.md).
+
+> If a directive went to several sessions and does not say which work is yours, claim the work in the system of record before starting. Use an action only one session can win, such as creating a branch with an agreed name only if it does not exist. If another session won, leave that work to it. An issue can have several assignees, so assigning yourself does not secure the claim.
+
+**Accepted risk.** Three sessions may still do the same issue three times. Confirmation and the recipient count reduce that risk. Neither prevents it. Politburo carries mail and topology. An acknowledgement records nothing about who claimed or finished the work.
+
+## 4. How does it count?
+
+**Charge every delivery and refuse the whole send at any bound.** Use the sender's effective [send limits](delivery-and-wake.md). For a session sending to three sessions, add three to the sending position's minute, hour and day. Add one to each position pair's one-way hour, shared day and mail not taken. Receipt or return frees that delivery's untaken place. Changing generation resets no position count. A person's send still consumes no allowance.
+
+A directive counts against all the same bounds. For each pair separately, the pair’s day cannot refuse a directive when the sender may direct the recipient and the recipient cannot direct the sender back. It still counts towards that day. The pair’s hour, mail not taken and all sender bounds still apply. If another pair has no exemption and is at its daily bound, refuse the entire directive. Suggest a directive on a refused inform only when the same set would pass as a directive, including authority at every recipient. Never change the kind on retry.
+
+Judge the complete set once. At 28 deliveries this minute, two fit and three fail without using either remaining place. Keep the existing refusal order and retry times, including the minute's priority. A refusal counts nothing and a fresh attempt needs a fresh command id.
+
+## 5. How many at once?
+
+**Cap each multicast at 30 recipients, including a person's multicast.** That fits the fixed minute of an otherwise idle session and bounds the deliveries made in one transaction. A group's ceiling can be 100. The refusal gives the number selected and the maximum allowed. The web view can show both before sending. Ask the sender to choose fewer recipients. Never take the first 30 or split the send automatically. Splitting would decide membership at several times and allow partial success.
+
+For a session, check any smaller finite sender hour or day too. Refuse a set that cannot fit even with empty counters before calling the rate judge, which assumes it can fit. Give the number selected, the effective maximum and no retry time. Waiting alone cannot make that set fit.
+
+## 6. What does the log keep?
+
+**Multicast changes only `MessageStored`.** Under [the owners’ correction on #297](https://github.com/politburo/politburo/issues/297#issuecomment-8211877313), #571 shares version 4 of that event with collection limits (#297) alone. The owners settled the contribution from #297 as an optional `collectBy` time. Neither groups nor collection limits must ship before multicast can introduce the version.
+
+Groups (#559) and #297 alone share `DeliveryReturned` version 4. The latter adds `collection_expired` for mail to a position or a single session, with `taken: false` for a session. Multicast adds no return reason. The [scope ruling](https://github.com/politburo/politburo/issues/297#issuecomment-8211549864) allows a collection limit on mail to one named session and excludes team and group addresses for now. It leaves an explicit list of sessions open.
+
+The admin and people steps come first. [PR #565](https://github.com/politburo/politburo/pull/565) for [#558](https://github.com/politburo/politburo/issues/558) proposes a reader for version 3 of `MessageStored` and `DeliveryCreated`. Its people address keeps the roles held then, even when one person gets one delivery for two roles. Preserve that rule and every earlier address through the upcasters.
+
+For multicast, record the requested team key, group key or explicit selection as distinct forms of `to`. Keep the sender, kind, reference and body size. In this form move the authority stamp from the message as a whole to each entry of `deliveries`. Each entry holds its delivery id, position id, generation and the stamp that passed for that recipient. Different recipients may rely on different grants. For a selection the entries themselves give the selected sessions. Require one to 30 distinct positions in order. Other forms retain their single stamp.
+
+Use the current writer of `DeliveryCreated` for each multicast delivery. Version 4 of that event belongs to #297 alone. Each version from the people writer onward records the message id, one session recipient, sender, kind, stamp, body size and optional reference. Copy the matching entry's recipient and stamp. Multicast needs no version of its own for this event and no new address in the mailbox. Rebuild pair and sender counts from the recorded multicast entries and untaken counts from delivery events. Never resolve a team again on replay.
+
+Whichever feature ships first, release the `MessageStored` version 4 reader and count rebuild before the writer. The reader accepts both features’ fields while the server still writes version 3 and refuses new addresses. Then one writer writes version 4 for every message, including one to a person. Roll back only to the reader once any version 4 is stored. An earlier reader cannot load that mail. Test old fixtures, mixed replay and equal counts after a membership change before enabling sends.
+
+## 7. Can the sender choose a few?
+
+**Use the same send for an explicit list of sessions in one topology.** The web view can show teams below the level open in the tree. It always sends the selected list of position ids with their observed generations, including those from child teams when selected. It never sends a team or group address. A later join cannot add an unseen recipient. Require one to 30 entries. Refuse duplicates, the sender's own session, a draining or missing position or a stale generation, without substituting its successor. For a stale selection, identify every stale id and generation supplied by the sender, without disclosing a replacement. The page refreshes the list and asks the person to confirm again. A grant refusal still names no one. Do not mix a list with a team, group or person role. This lets a person choose a few across teams without introducing a saved group.
+
+## 8. How does a client see it?
+
+**Keep ordinary mail readable and make the new addresses explicit.** Keep `send --to` for one position key or id, with `--session` still requiring the id. Add mutually exclusive alternatives `--to-team app`, `--to-group app/builders` and repeatable `--to-session ID@GENERATION`. Require the session-aware return capability used for [group mail](groups.md#older-clis-and-servers-and-a-rollback). An old server's refusal ends the attempt. Never fall back to a series of sends.
+
+For each recipient of a multicast to several sessions, show “also sent to 2 others” for three deliveries, or “also sent to 1 other” for two, in the notice, inbox and `read`. Give a number alone, never the other names. Count the original entries in the message’s `deliveries` and subtract one. A return or a later join cannot change it. A read model can keep that count from `MessageStored` and rebuild it on replay. No event needs another field.
+
+A client asks for the count with `politburo-multicast: reads` on requests that return notices or a fetched message. Carry that choice through a held receive. Include `otherRecipients` only when requested and positive. Without the header, keep the existing response and notice format. **Known gap.** An older CLI sees an ordinary directive with no indication that others received it. Its session may start work without claiming it. It can still read and acknowledge the delivery. It cannot originate a multicast. Keep the existing per-delivery `sent` response for old clients.
+
+Give the sender the message id and each delivery id on success. Let the sending session or sending person open that message by id in the web view or with `sent --message ID`. Check the original sender's identity, generation where applicable and continuing access. Return the recorded address and each recipient's generation, receipt, done or return with whether it was taken. Read the whole set by message id so a page boundary cannot hide a recipient. A recipient gains no access to that view by receiving a copy.
+
+Keep the original generation on screen after the session ends. A completed delivery still says “done with the message”. For an unfinished one show its recorded state until the return is recorded. Then use the same words as `sent` for the recorded reason.
+
+| Reason | What the sender sees |
+| --- | --- |
+| `session_replaced` | returned: a later session took its position before the session it was sent to was done with it |
+| `hand_over` | returned: its position handed over before the session it was sent to was done with it |
+| `owner_ended` | returned: a topology owner ended its position's drain before the session it was sent to was done with it |
+| `drain_expired` | returned: its position's drain ran out of time before the session it was sent to was done with it |
+
+Version 4 of `DeliveryReturned`, shared by #559 and #297 alone, adds a row for [groups](groups.md#joining). When a standing join retires a silent session’s position and opens another, use the words `sent` gains for `replaced`. The new position never receives that mail.
+
+Read whether it was taken from the return record and show it separately, as `fetch-return` does. A return alone says nothing about receipt.

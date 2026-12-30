@@ -32,7 +32,7 @@ This is the smaller design builders-1 put to #332: a place in a group is a posit
 
 **The name is the two words,** `maple-otter`, and it is never used again in the workspace. It is shown with its group in front, `builders.maple-otter`, so it says at a glance what the session does, as the maintainer decided. Two lists of 256 words give 65,536 names; at 20 joins a day that is nine years. A draw that meets a used name draws again. The words are plain plants, foods, colours and animals, with none that is also a person's first name. A session that comes back to its position after losing its home keeps the name, since it is the same position; its generation tells its runs apart, as now.
 
-**Who can write to it.** Anyone whose grants reach the group's role in its team can write to one of its positions, by id or key, or to one session of it, by its generation, as #360 built. A send to a group as a whole is [#571](https://github.com/politburo/politburo/issues/571)'s to design: it reaches the sessions there at the send, and no event here changes for it ([decided](#what-the-owners-decided), as the lead [recorded](https://github.com/politburo/politburo/issues/559#issuecomment-8211125281)). So this design depends on no other: #571 changes no return, and in the one version shared with [#297](https://github.com/politburo/politburo/issues/297), `DeliveryReturned` v4, #297's part is settled already, as [the events](#the-events) say. No message waits for "whichever builder joins next": a lead that wants work done by the next builder to join keeps it in the system of record and directs the builder once it has joined. The maintainer decided that a group has no such address, for now (decision 3).
+**Who can write to it.** Anyone whose grants reach the group's role in its team can write to one of its positions, by id or key, or to one session of it, by its generation, as #360 built. The [multicast proposal](multicast.md) covers a send to a group as a whole. It would reach the sessions there at the send, and no event here changes for it ([decided](#what-the-owners-decided), as the lead [recorded](https://github.com/politburo/politburo/issues/559#issuecomment-8211125281)). So this design depends on no other: #571 changes no return, and in the one version shared with [#297](https://github.com/politburo/politburo/issues/297), `DeliveryReturned` v4, #297's part is settled already, as [the events](#the-events) say. No message waits for "whichever builder joins next": a lead that wants work done by the next builder to join keeps it in the system of record and directs the builder once it has joined. The maintainer decided that a group has no such address, for now (decision 3).
 
 **What happens to its mail when it ends.** Its position retires, and every open delivery goes back to its sender, the ones its session took included, with `taken` saying which. This is the maintainer's second answer of 25 December: the sender is told when the session a message was for took it and ended before it was done. For a single position, mail its session took still waits for the next holder, as now, since a next holder will come. A group's position has none, so nothing it took can wait. The processing ack stays, the maintainer's first answer: it is how the server knows which mail is done.
 
@@ -127,21 +127,18 @@ None is opened until the owners agree this design.
 
 ## Words
 
-Proposed rows for [Terms](../terms.md), added when the design is agreed:
+[Terms](../terms.md) now distinguishes a group from a person role and a multicast, as the owners decided. Two more proposed rows await agreement on this design.
 
 | Term | Means | Avoid for this meaning |
 | --- | --- | --- |
-| Group | A role in a team with a ceiling and no numbered positions. A join opens a position in it, and the position retires when its session ends. | pool, place |
 | Ceiling | The most positions a group may hold open at once. | count, seats |
 | Session name | The two words a join to a group draws, such as `maple-otter`, never used again in the workspace and shown after its group, as `builders.maple-otter`. | handle, nickname |
-
-Terms already has a row **Group**, "positions or people addressed together". Its people are what the code calls a person role (`to: { person_role }`), and its positions are the planned multicast, a copy in each of several mailboxes, which no send makes yet. The owners gave each half a word of its own ([decision 1](#what-the-owners-decided)), so that one word means one thing: the people are a **person role**, a send to several positions is a **multicast** to its addressees, and **group** is this design's.
 
 ## What the owners decided
 
 The owners answered five questions on 30 Dec 2026, each as recommended, as the lead [recorded on #559](https://github.com/politburo/politburo/issues/559#issuecomment-8210558865), and later that day ruled on an eighth, by mail to the lead, who [recorded it there too](https://github.com/politburo/politburo/issues/559#issuecomment-8211125281). The maintainer answered the other two, 3 and 7, as [the lead's comment on #332](https://github.com/politburo/politburo/issues/332#issuecomment-8210139753) records; it dates the answer to 7 as 29 Dec 2026.
 
-1. **The word "group"** is this design's. Terms' old row splits: the people addressed together are a **person role**, as the code and the send route call them, and a send to several positions is a **multicast** to its **addressees**, named in the send, never a group. [The design](../design.md#concepts)'s "Multicast to a group" is reworded with the Terms rows.
+1. **The word "group"** is this design's. Terms' old row splits: the people addressed together are a **person role**, as the code and the send route call them, and a send to several positions is a **multicast** to its **addressees**, named in the send, never a group. [The design](../design.md#concepts) uses those words too.
 2. **A group's open positions are counted in a write-side index,** `group_positions`, rebuilt from the position streams, with no group stream.
 3. **A group has no address for the next session to join,** for now (the maintainer). A lead keeps the work in the system of record and directs a builder once it has joined.
 4. **A team that moves gives its group a second name** for a while, as [Moving a running team](#moving-a-running-team) does.

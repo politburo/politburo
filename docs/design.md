@@ -57,14 +57,11 @@ A reference is an opaque URI into whatever system records the work: a GitHub iss
 
 A message carries a sender, its recipients, a reply-to, an optional copy-to, a dedupe key, an optional deliver-at time, an optional reference, and an authority stamp added by the control plane. The minimum version's message (built 16 Dec 2026) carries the sender, one addressee, a kind (`direct` or `inform`), a body of text of at most 64 KiB of UTF-8, an optional reference, the stamp and one delivery per recipient; the command id is the dedupe key. Reply-to, copy-to and deliver-at come with later packages.
 
-Recipients take two forms:
+Today a sender names one position, one session of a position or a person role. A send to a person role makes one delivery per holder at the time of the send.
 
-- **One position, one session at a position or one person.**
-- **Multicast to a group:** a copy lands in every member's mailbox, each with its own ack state.
+[Multicast](design/multicast.md) would send one inform or directive to the current sessions of a team, a [group](design/groups.md) or a selection the sender names. Each recipient would have a separate delivery and acknowledgements. Until then a sender writes separately to each session.
 
-The minimum version (16 Dec 2026) has one addressee per send: one position, or the holders of a person role in a topology, today its owners. A send to a role makes one delivery per holder at the time of the send. Multicast to a team or to the positions holding a role is a follow-up; until then a sender sends once per position.
-
-There is no anycast. A supervising session assigns work by sending a directive to one named position, so no pool of workers ever has to race for a message.
+There is no anycast. A supervisor can direct one named position. With multicast, several sessions could each receive a directive to claim one issue. Each gets its own delivery. They compete for the claim in the system of record, never for the message.
 
 Acknowledgement is split in two, and both come from the agent, never from the listener:
 
