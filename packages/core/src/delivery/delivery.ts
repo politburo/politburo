@@ -922,8 +922,10 @@ export class Delivery {
         if (recipient.kind === "person") {
           throw new Error(`DeliveryReturned of a delivery in a person's mailbox, ${where(event)}`);
         }
-        // Mail a session of its position said it had is collected; a group's
-        // position, like a named session, returns even taken mail.
+        // DeliveryCreated names a position without saying whether it belongs
+        // to a group. Only the writer can check that origin before giving
+        // group_position. For that kind alone, position mail can go back
+        // after receipt, as a named session's mail can.
         if (
           recipient.kind === "position" &&
           payload.recipient.kind !== "group_position" &&

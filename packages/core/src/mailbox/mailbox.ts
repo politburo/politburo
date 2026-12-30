@@ -775,10 +775,9 @@ export type ReturnedMessage = {
   readonly reason: GivenReturnReason;
   readonly body: string;
   /**
-   * For a call that reads mail sent to one session and a message sent to
-   * one: that session's generation, and whether it had acked receipt before
-   * the message came back, which says which of the two things a return of
-   * such mail claims (#360).
+   * For callers that read session mail, the named session's generation
+   * or the one holding a group's position at return, and whether receipt
+   * was acked. An earlier generation can have acked a group's mail.
    */
   readonly session?: { readonly generation: number; readonly taken: boolean };
 };
@@ -823,10 +822,9 @@ export async function fetchReturn(
 }
 
 /**
- * The session a returned delivery was for, and whether it had taken the
- * message, as the delivery's own stream recorded the return; none for a
- * numbered position's mail. The inbox does not keep both, and a read may load a model as
- * a decision does. A return the inbox lists that its stream lacks is a bug.
+ * The generation and receipt the return recorded, absent for a numbered
+ * position's mail. Read the stream because the inbox does not keep both.
+ * A return the inbox lists that its stream lacks is a bug.
  */
 async function sessionReturned(tx: StorageTransaction, delivery: DeliveryId): Promise<ReturnedMessage["session"]> {
   const { state } = (await load(tx, Delivery, delivery)).model;

@@ -145,19 +145,22 @@ function selection(given: {
 function line(delivery: Sent): string {
   const reference = delivery.reference === undefined ? "" : ` · ${delivery.reference}`;
   return visibleLine(
-    `${delivery.delivery} ${delivery.message} to ${recipient(delivery.recipient)} · ${state(delivery)}${reference}`,
+    `${delivery.delivery} ${delivery.message} to ${recipient(delivery)} · ${state(delivery)}${reference}`,
   );
 }
 
 // A position by the key the server gave, which a person knows it by, and by
 // its id only where a server from before gave none; a person role as a
 // charter names people, in the plural.
-function recipient(to: Sent["recipient"]): string {
+function recipient({ recipient: to, state, reason }: Sent): string {
   switch (to.kind) {
     case "position": {
       const position = to.key ?? `position ${to.position}`;
-      // Mail sent to one session of the position (#360), whose generation the server gives with no header.
-      return to.generation === undefined ? position : `${position}, the session of generation ${to.generation}`;
+      if (to.generation === undefined) return position;
+      // A group's position and a named session share the same answer.
+      if (state === "returned" && reason !== "session_replaced")
+        return `${position}, returned from generation ${to.generation}`;
+      return `${position}, the session of generation ${to.generation}`;
     }
     case "person":
       return `the topology ${to.role}s`;
@@ -181,11 +184,11 @@ const SENT_STATES: { readonly [State in InboxState | "returned"]: string } = {
 };
 
 type Returned = DeliveryReturnedPayload["recipient"];
-type ReturnReason = Extract<Returned, { kind: "position" }>["reason"];
-type SessionReturnReason = Exclude<Returned, { kind: "position" }>["reason"];
+type SentPositionReason = Extract<Returned, { kind: "position" }>["reason"];
+type SentSessionReason = Exclude<Returned, { kind: "position" }>["reason"];
 
 /** Why a numbered position's mail came back before receipt. */
-const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
+const SENT_RETURN_REASONS: { readonly [Reason in SentPositionReason]: string } = {
   collection_expired: "time to collect the message ran out before receipt was acked",
   hand_over: "its position handed over with its receipt not acked",
   owner_ended: "a topology owner ended its position's drain with its receipt not acked",
@@ -198,13 +201,13 @@ const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
  * collection expiry guarantees receipt was never acked. For the other
  * reasons fetch-return says whether the mail was taken.
  */
-const SENT_SESSION_RETURN_REASONS: { readonly [Reason in SessionReturnReason]: string } = {
+const SENT_SESSION_RETURN_REASONS: { readonly [Reason in SentSessionReason]: string } = {
   collection_expired: "time to collect the message ran out before receipt was acked",
-  replaced: "its position was replaced before the session was done with the message",
+  replaced: "its position was replaced before processing was acked",
   session_replaced: "a later session took its position before the session it was sent to was done with it",
-  hand_over: "its position handed over before the session it was sent to was done with it",
-  owner_ended: "a topology owner ended its position's drain before the session it was sent to was done with it",
-  drain_expired: "its position's drain ran out of time before the session it was sent to was done with it",
+  hand_over: "its position handed over before processing was acked",
+  owner_ended: "a topology owner ended its position's drain before processing was acked",
+  drain_expired: "its position's drain ran out of time before processing was acked",
 };
 
 function state(delivery: Sent): string {

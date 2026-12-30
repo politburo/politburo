@@ -185,8 +185,8 @@ export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
       case "ProcessingAcked":
         await updateState(tx, { delivery: event.stream.id, to: "done" });
         return;
-      // From created, handed over or, for a session's mail, receipt acked: the
-      // states the delivery returns from.
+      // A named session or a group's position can also return mail after
+      // receipt. A numbered position returns only uncollected mail.
       case "DeliveryReturned":
         if (event.payload.recipient.kind === "group_position") {
           // Sent shows the session the group position returned mail from.
