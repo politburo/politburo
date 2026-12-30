@@ -75,6 +75,16 @@ afterAll(async () => {
 // Keep the joining and direction marks and emoji selectors used in ordinary text.
 const hidden = /[^\P{Cc}\n]|[\u2028\u2029]|(?![\u061c\u200c-\u200f]|\ufe0e|\ufe0f)\p{Default_Ignorable_Code_Point}/u;
 
+function failureDetail(err: string): string {
+  const detail = err.replaceAll(token, "[redacted]").replace(/pb1\.\S*/gu, "[redacted]");
+  return detail.replace(new RegExp(hidden, "gu"), (c) => `\\u{${c.codePointAt(0)?.toString(16)}}`);
+}
+
+it("keeps the error around a tab and a direction override without printing credentials", () => {
+  const detail = failureDetail(`failed\tat\u202e line 3\n${token} pb1.synthetic`);
+  expect(detail === "failed\\u{9}at\\u{202e} line 3\n[redacted] [redacted]").toBe(true);
+});
+
 type Options = {
   readonly home: string;
   readonly argv: readonly string[];
@@ -105,12 +115,7 @@ function cli(options: Options): Promise<string> {
       { env, cwd: folder(`project-${home}`), timeout: 30_000 },
       (error, out, err) => {
         if ((error === null ? 0 : error.code) !== (options.refused ? 1 : 0)) {
-          const detail = err.replaceAll(token, "[redacted]").replace(/pb1\.\S*/gu, "[redacted]");
-          reject(
-            new Error(
-              `${argv[0]} exited ${error?.code ?? error?.signal ?? 0}\n${hidden.test(detail) ? "Hidden character on standard error" : detail}`,
-            ),
-          );
+          reject(new Error(`${argv[0]} exited ${error?.code ?? error?.signal ?? 0}\n${failureDetail(err)}`));
         } else if (options.refused && out !== "") {
           reject(new Error("Refusal also wrote to standard output"));
         } else if (hidden.test(err)) {
