@@ -18,7 +18,7 @@ import type { StandingInviteId } from "../standing-invite-id/standing-invite-id.
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
-import type { NormalisedTopology } from "../topology-document/topology-document.ts";
+import { type ListedGroup, listedGroups, type NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { attendanceOf, lapseStands } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -133,6 +133,7 @@ export type MailWatch = {
  * given follow, not whether the topology holds more.
  */
 export type PositionList = {
+  readonly groups?: readonly ListedGroup[];
   readonly positions: readonly ListedPosition[];
   readonly next: number;
   readonly more: boolean;
@@ -324,6 +325,13 @@ export function listPositions(
         ...(sentInDay === undefined ? {} : { sentInDay }),
         ...(caller.kind !== "person" || entry.joinedBy === undefined ? {} : { joinedBy: entry.joinedBy }),
       });
+    }
+    // Groups do not consume position cursors. Give the whole list once,
+    // on the first page for an owner or admin, even if it has no positions.
+    if (caller.kind === "person" && after === 0) {
+      const { model } = await load(tx, Topology, topology);
+      const groups = model.state.status === "applied" ? listedGroups(model.state.document) : [];
+      if (groups.length > 0) return ok({ groups, positions, next: page.next, more: page.more });
     }
     return ok({ positions, next: page.next, more: page.more });
   });

@@ -59,6 +59,7 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
   const { server, credential, topology } = acting.value;
 
   const listed: Position[] = [];
+  const groups: NonNullable<ListedPositionsAnswer["groups"]>[number][] = [];
   let next = 0;
   let more = false;
   for (let pages = 1; ; pages += 1) {
@@ -74,6 +75,7 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
     );
     if (result.kind !== "ok") return failMailCall(io, acting.value, { json, failure: result });
     listed.push(...result.value.positions);
+    if (!waiting && pages === 1 && callerOf(options.value) === "person") groups.push(...(result.value.groups ?? []));
     next = result.value.next;
     if (!result.value.more) break;
     if (pages === POSITIONS_PAGES_MAX) {
@@ -97,11 +99,16 @@ export async function positions(io: PrintingIo, args: readonly string[]): Promis
   // The server's mark, never one worked out here, so `--waiting` lists exactly the lines the whole list marks.
   const shown = waiting ? listed.filter((position) => position.mail?.unattended === true) : listed;
   const text = json
-    ? `${visibleJson({ positions: shown, next, more })}\n`
+    ? `${visibleJson({ positions: shown, next, more, ...(groups.length === 0 ? {} : { groups }) })}\n`
     : waiting && shown.length === 0
       ? // Past the page bound the rest was never read, so the line says only what was.
         `${more ? `No position in the first ${POSITIONS_PAGES_MAX} pages has` : "No position has"} mail waiting with nobody listening.\n${noneWaitingYet({ listed, now, more })}`
-      : shown.map((position) => `${lineOf(position, now)}\n`).join("");
+      : [
+          ...shown.map((position) => `${lineOf(position, now)}\n`),
+          ...groups.map(
+            ({ key, role, ceiling }) => `Group ${visibleLine(key)} · role ${visibleLine(role)} · up to ${ceiling}\n`,
+          ),
+        ].join("");
   const printed = await printAnswer(io, { text, json });
   if (printed !== EXIT.ok) return printed;
   if (more && !json) {

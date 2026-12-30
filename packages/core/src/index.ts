@@ -640,6 +640,8 @@ export {
   Topology,
   type TopologyApplied,
   type TopologyAppliedPayload,
+  type TopologyAppliedV7,
+  type TopologyAppliedV7Payload,
   type TopologyChange,
   type TopologyError,
   type TopologyEvent,
@@ -647,6 +649,7 @@ export {
 } from "./topology/topology.ts";
 export { type AppliedTopology, applyTopology } from "./topology/topology-handlers.ts";
 export {
+  type GroupDocument,
   LIMIT_NAMES,
   type LimitName,
   type NormalisedPosition,

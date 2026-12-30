@@ -122,3 +122,18 @@ describe("a plan that changes a topology's send limits", () => {
     expect(topologyPlanAnswer.parse(resultOf(after)).changes).toEqual([]);
   });
 });
+
+it("only gives group ceilings to clients passing over unknown fields and only once when listing pages", async () => {
+  const document = { ...LIMITED, teams: { payments: { ...TEAM, pool: { role: "worker", up_to: 6 } } } };
+  const reader = { ...ADA, headers: { [CHARTER_HEADER]: CHARTER_READS } };
+  const group = { key: "payments/pool", role: "worker", ceiling: 6 };
+  expect(await planned(document, reader.headers)).toMatchObject({ groups: [{ ...group, change: "added" }] });
+  const request = { topology: "build", document };
+  expect(resultOf(await world.post("plan_topology", request, ADA))).not.toHaveProperty("groups");
+  resultOf(await world.post("apply_topology", { ...request, commandId: "again", baseVersion: 1 }, reader));
+  const list = async (after: number, caller: typeof ADA) =>
+    resultOf(await world.post("list_positions", { topology: "build", after }, caller));
+  expect(await list(0, reader)).toMatchObject({ groups: [group] });
+  expect(await list(1, reader)).not.toHaveProperty("groups");
+  expect(await list(0, ADA)).not.toHaveProperty("groups");
+});

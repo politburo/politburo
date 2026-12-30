@@ -771,6 +771,7 @@ describe("refusals", () => {
       | "topology_plan_stale"
       | "topology_plan_not_owner"
       | "topology_terminate_not_removed"
+      | "group_role_changed"
       | "topology_too_large"
       | "topology_drain_limit_unused"
       | "limit_not_yours_to_raise"

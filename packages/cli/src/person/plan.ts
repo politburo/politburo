@@ -305,7 +305,13 @@ function describe(
   const mail = (count: number) => (count === 1 ? "1 delivery open" : `${count} deliveries open`);
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
-    planned.changes.length === 0 ? "No change." : "Changes:",
+    planned.changes.length === 0 && !planned.groups?.some((group) => group.change !== "kept")
+      ? "No change."
+      : "Changes:",
+    ...(planned.groups ?? []).map(
+      ({ key, role, ceiling, change }) =>
+        `  Group ${visibleLine(key)} · role ${visibleLine(role)} · up to ${ceiling} · ${change}`,
+    ),
     ...planned.changes.flatMap((change) => [
       `  ${changeLine(change)}: ${change.mark ?? "not marked"}${holds(change, positions)}`,
       ...(change.settings ?? []).map((setting) => `    ${settingLine(setting)}`),

@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { eventFixture, readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
 import { bound, messageWorld } from "../../test-support/message/message-world.ts";
 import { at, command, firstOwnerBound, made, topologyWorld } from "../../test-support/topology/topology-world.ts";
+import { buildCharter } from "../charter/charter.ts";
 import { drainDueAt } from "../due/due.ts";
 import { grantSet } from "../grant-set/grant-set.ts";
 import { load, parseEvent } from "../model/model.ts";
@@ -345,7 +346,7 @@ it.each(["kept-id", "drained-id", "terminated-id"])("never gives a new numbered 
 });
 
 // Before #583 writes v7, pin the grouped shape the schema accepts and the
-// store appends. The base v7 fixture separately pins the upcast from v6.
+// store appends. The base v7 fixture separately pins an apply without groups.
 it("reopens a stored apply keeping one group and retiring another", async () => {
   const world = topologyWorld();
   try {
@@ -412,4 +413,108 @@ it("keeps or retires a group's own id but never reuses a numbered position's id"
   expect.soft(() => Topology.fromEvents([...history, retire([open.id], [], team.key)])).toThrow(/reuses/);
   const renamed = parseEvent(Topology, event({ ...kept, version: 4, kept: [...keys, { ...other, id: open.id }] }));
   expect(() => Topology.fromEvents([...history, renamed])).toThrow(/reuses/);
+});
+
+it("applies a group without making positions and grants its role on the first charter", async () => {
+  const world = topologyWorld();
+  const apply = (baseVersion: number, entries: Record<string, unknown>) =>
+    world.when(
+      {
+        commandId: command(`apply-${baseVersion}`),
+        topology: plain.topology,
+        baseVersion,
+        appliedBy: { kind: "person", id: "owner" },
+        document: { topology: "build", teams: { tools: { lead: { role: "lead" }, ...entries } } },
+      },
+      at(5000 + baseVersion),
+    );
+  try {
+    const first = made(await apply(0, { pool: { role: "worker", up_to: 2 } }));
+    expect(first.filter(({ type }) => type === "PositionCreated")).toHaveLength(1);
+    expect(first[0]).toMatchObject({
+      v: 7,
+      payload: { groups: [groups[0]], groupsRetired: [], positions: [{ key: "tools/lead" }] },
+    });
+    const applied = (await world.load(plain.topology)).model.at(1);
+    const lead = applied?.document.positions[0];
+    if (!applied || !lead) throw new Error("Missing lead");
+    expect(applied.document.groups).toEqual([pool]);
+    expect(applied.grants.some(({ holder }) => holder.role === "worker")).toBe(true);
+    expect(buildCharter(applied, lead).mayDirect).toContainEqual({ role: "worker", team: "tools" });
+    expect(made(await apply(1, { pool: { role: "lead", up_to: 1 } }))[0]).toMatchObject({
+      v: 7,
+      payload: { groups: [{ key: pool.key, ceiling: 1 }] },
+    });
+    expect(made(await apply(2, {}))[0]).toMatchObject({
+      v: 7,
+      payload: { groups: [], groupsRetired: [{ key: pool.key, drained: [], terminated: [] }] },
+    });
+    expect((await world.load(plain.topology)).model.at(3)?.document).not.toHaveProperty("groups");
+  } finally {
+    world.dispose();
+  }
+});
+
+it("checks ceilings, count conflicts, key collisions and the total capacity before applying", () => {
+  const parse = (entries: Record<string, unknown>) =>
+    normaliseTopology({ topology: "build", teams: { tools: entries } });
+  for (const up_to of [0, 101, 1.5, "2", null]) expect(parse({ pool: { role: "worker", up_to } }).ok).toBe(false);
+  expect(parse({ pool: { role: "worker", up_to: 2, count: 1 } }).ok).toBe(false);
+  expect(parse({ pool: { role: "worker", count: 2 }, "pool-1": { role: "worker", up_to: 1 } }).ok).toBe(false);
+  const full = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`g${i}`, { role: "worker", up_to: 100 }]));
+  expect(parse(full).ok).toBe(true);
+  expect(parse({ ...full, lead: { role: "lead" } }).ok).toBe(false);
+  expect(made(parse({ team: { role: "worker", up_to: 2 }, pool: { role: "worker", up_to: 2 } }))).toMatchObject({
+    positions: [],
+    groups: documentGroups,
+  });
+});
+
+it("refuses changing the role of a group with a recorded open position", () => {
+  const model = Topology.fromEvents([
+    parseEvent(Topology, event(initial, 6)),
+    parseEvent(Topology, event(added)),
+    parseEvent(Topology, event(kept)),
+  ]);
+  const bindings = RoleBindings.fromEvents([
+    { ...firstOwnerBound("owner"), v: 2, streamVersion: 1, sequence: 1, recordedAt: prior.recordedAt },
+  ]);
+  expect(
+    model.apply(
+      {
+        commandId: command("change"),
+        topology: plain.topology,
+        baseVersion: 3,
+        appliedBy: { kind: "person", id: "owner" },
+        document: {
+          topology: "build",
+          teams: {
+            tools: {
+              lead: { role: "lead" },
+              worker: { role: "worker" },
+              pool: { role: "lead", up_to: 2 },
+              team: { role: "worker", up_to: 2 },
+            },
+          },
+        },
+        removing: [],
+        addingBack: [],
+      },
+      { bindings, context: at(6000), removing: new Map(), addingBack: new Map() },
+    ),
+  ).toEqual({ ok: false, error: { code: "group_role_changed", key: pool.key } });
+});
+
+it("never reopens a kept id after a gap or retirement", () => {
+  const prefix = [
+    parseEvent(Topology, event(initial, 6)),
+    parseEvent(Topology, event(added)),
+    parseEvent(Topology, event(kept)),
+  ];
+  const later = (version: number) => parseEvent(Topology, event({ ...kept, version }));
+  const gap = (version: number) => parseEvent(Topology, event({ ...added, version }));
+  expect(() => Topology.fromEvents([...prefix, gap(4), later(5)])).toThrow(/reuses/);
+  expect(() => Topology.fromEvents([...prefix, parseEvent(Topology, event(removed)), gap(5), later(6)])).toThrow(
+    /reuses/,
+  );
 });

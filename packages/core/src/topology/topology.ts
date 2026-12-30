@@ -131,7 +131,8 @@ export type TopologyAppliedV7Payload = Omit<TopologyAppliedPayload, "document" |
 };
 
 /** Asserted by the control plane: applying is its own decision about its own records. */
-type TopologyAppliedV7 = NewEvent<"TopologyApplied", 7, TopologyAppliedV7Payload>;
+export type TopologyAppliedV7 = NewEvent<"TopologyApplied", 7, TopologyAppliedV7Payload>;
+/** Version 6, kept for callers supplying earlier applies directly. */
 export type TopologyApplied = NewEvent<"TopologyApplied", 6, TopologyAppliedPayload>;
 export type TopologyEvent = TopologyApplied | TopologyAppliedV7;
 
@@ -488,6 +489,7 @@ export type TopologyError =
    * limit a drain learns that none would run.
    */
   | { readonly code: "topology_drain_limit_unused" }
+  | { readonly code: "group_role_changed"; readonly key: GroupKey }
   /**
    * The base is current, but the re-apply refuses a change to
    * a kept key's role, or a key added back whose earlier position drains. The detail names the first change of the diff a plan
@@ -650,6 +652,7 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   z.strictObject({ code: z.literal("topology_plan_stale"), current: storedPlanHash }),
   z.strictObject({ code: z.literal("topology_terminate_not_removed"), key: storedPositionKey }),
   z.strictObject({ code: z.literal("topology_drain_limit_unused") }),
+  z.strictObject({ code: z.literal("group_role_changed"), key: storedGroupKey }),
   z.strictObject({ code: z.literal("topology_too_large"), bytes: z.int().positive(), budget: z.int().positive() }),
 ]);
 
@@ -730,7 +733,7 @@ export type ApplyJudgement = {
   readonly currentHash?: PlanHash;
 };
 
-type Decision = Result<readonly TopologyApplied[], TopologyError>;
+type Decision = Result<readonly TopologyAppliedV7[], TopologyError>;
 
 export class Topology {
   static readonly streamKind: string = "topology";
@@ -804,6 +807,7 @@ export class Topology {
       document,
       grants: grantSet(document),
       previous: before?.positions ?? [],
+      previousGroups: before?.groups ?? [],
       terminated,
       person: command.appliedBy.id,
       limited: command.drainLimit !== undefined,
@@ -815,7 +819,7 @@ export class Topology {
     // under the retired one's id. Ids are taken in key order, so the ids an
     // apply makes follow from its document.
     const held = new Map(before?.positions.map((entry) => [entry.key, entry.id]));
-    const given = this.#idsGiven();
+    const given = contents.value.added.length > 0 ? this.#idsGiven() : new Set<PositionId>();
     const positions = document.positions.map(({ key }) => {
       const id = held.get(key);
       if (id !== undefined) return { key, id };
@@ -824,21 +828,21 @@ export class Topology {
       given.add(made);
       return { key, id: made };
     });
-    const payload: TopologyAppliedPayload = {
+    const payload: TopologyAppliedV7Payload = {
       ...contents.value,
       positions,
       ...(command.drainLimit === undefined ? {} : { drainEndsBy: addDuration(context.now, command.drainLimit) }),
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 6, payload });
+    const readBack = Topology.events.safeParse({ type: "TopologyApplied", v: 7, payload });
     if (!readBack.success) {
       throw new Error(`ApplyTopology decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "TopologyApplied",
-        v: 6,
+        v: 7,
         stream: Topology.stream(command.topology),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -1036,6 +1040,8 @@ export class Topology {
       if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
     }
     if (before !== undefined) {
+      const changed = changedGroupRole(before, document.value);
+      if (changed !== undefined) return err(changed);
       const holds = holdsOf(addedBack);
       for (const change of topologyDiff(before.document, document.value)) {
         const detail = reapplyRefusal(change, holds);
@@ -1064,7 +1070,7 @@ export class Topology {
   // A join may have opened a position since the previous apply. The
   // topology knows its group and role, but only the position stream knows
   // when it joined or left. An empty group removed is still a retirement.
-  #checkGroups(payload: TopologyAppliedV7Payload, at: string, given: ReadonlySet<PositionId>): void {
+  #checkGroups(payload: TopologyAppliedV7Payload, at: string, given: (id: PositionId) => boolean): void {
     const prior = this.state.status === "applied" ? (this.state.document.groups ?? []) : [];
     const current = new Map<string, string>(payload.document.groups?.map(({ key, role }) => [key, role]));
     const removed = prior.filter(({ key }) => !current.has(key));
@@ -1082,7 +1088,7 @@ export class Topology {
     }
     for (const group of payload.groupsRetired) {
       for (const id of [...group.drained, ...group.terminated]) {
-        if (given.has(id) && !open.get(id)?.startsWith(`${group.key}.`)) {
+        if (!open.get(id)?.startsWith(`${group.key}.`) && given(id)) {
           throw new Error(`TopologyApplied in ${at} reuses ${id} when retiring ${group.key}`);
         }
       }
@@ -1090,7 +1096,7 @@ export class Topology {
     const previous = new Map<string, string>(prior.map(({ key, role }) => [key, role]));
     for (const entry of payload.kept) {
       if (typeof entry === "string") continue;
-      if (given.has(entry.id) && open.get(entry.id) !== entry.key) {
+      if (open.get(entry.id) !== entry.key && given(entry.id)) {
         throw new Error(`TopologyApplied in ${at} reuses ${entry.id} when keeping ${entry.key}`);
       }
       const group = entry.key.slice(0, entry.key.indexOf("."));
@@ -1108,7 +1114,7 @@ export class Topology {
     switch (event.type) {
       case "TopologyApplied": {
         // A load already upcast the event. Callers of fromEvents can also
-        // fold the decision from apply directly, still v6 until #583.
+        // supply a released version 6 event directly.
         const payload = event.v === 6 ? upcastTopologyAppliedV6(event.payload) : event.payload;
         const at = `topology/${event.stream.id} at stream version ${event.streamVersion}`;
         if (payload.version !== this.version + 1) {
@@ -1123,12 +1129,13 @@ export class Topology {
         // there, so a first apply can keep none.
         const before = new Map(this.state.status === "applied" ? this.state.positions.map((e) => [e.key, e.id]) : []);
         const ids = new Map(payload.positions.map((entry) => [entry.key, entry.id]));
-        // Only scan history when this apply can introduce a position id.
-        const introducesIds =
-          payload.added.length > 0 ||
-          payload.groupsRetired.length > 0 ||
-          payload.kept.some((entry) => typeof entry !== "string");
-        const given = introducesIds ? this.#idsGiven() : new Set<PositionId>();
+        // Repeating a carry can be checked against the preceding version alone.
+        // Read the full id history at most once, only for a possibly new id.
+        let history: ReadonlySet<PositionId> | undefined;
+        const given = (id: PositionId): boolean => {
+          history ??= this.#idsGiven();
+          return history.has(id);
+        };
         this.#checkGroups(payload, at, given);
         const strayKept = payload.kept.find((key) => typeof key === "string" && before.get(key) !== ids.get(key));
         if (strayKept !== undefined) {
@@ -1169,7 +1176,7 @@ export class Topology {
         // retired position's log or mail.
         const reused = payload.added.find((key) => {
           const id = ids.get(key);
-          return id !== undefined && given.has(id);
+          return id !== undefined && given(id);
         });
         if (reused !== undefined) {
           throw new Error(`TopologyApplied in ${at} adds ${reused} under an id an earlier version gave`);
@@ -1194,7 +1201,7 @@ export class Topology {
  * added keeps every charter but for its version. Both documents are
  * normalised, so each part is in one order and compares as JSON text. Pure.
  */
-export function topologyDiff(before: NormalisedTopology, after: NormalisedTopology): readonly TopologyChange[] {
+export function topologyDiff(before: GroupDocument, after: GroupDocument): readonly TopologyChange[] {
   const roles = new Map(after.positions.map((position) => [position.key, position.role]));
   const held = new Set(before.positions.map((position) => position.key));
   const changes: TopologyChange[] = after.positions
@@ -1305,7 +1312,7 @@ function resolveTermination(
 
 /** What the apply's checks give once all pass. */
 type Judged = {
-  readonly document: NormalisedTopology;
+  readonly document: GroupDocument;
   readonly removed: readonly { readonly key: PositionKey; readonly id: PositionId }[];
   readonly terminating: readonly PositionKey[];
 };
@@ -1353,8 +1360,10 @@ function boundKeys(
 }
 
 /** The roles held in each team, as one text: sorted, without repeats. */
-function memberships(document: NormalisedTopology): string {
-  const held = new Set(document.positions.map(({ team, role }) => JSON.stringify([team, role])));
+function memberships(document: GroupDocument): string {
+  const held = new Set(
+    [...document.positions, ...(document.groups ?? [])].map(({ team, role }) => JSON.stringify([team, role])),
+  );
   return JSON.stringify([...held].sort(compareText));
 }
 
@@ -1395,4 +1404,18 @@ function drainHolds(
       }
     }),
   );
+}
+
+/** A group's open positions keep their role. Until joins supply the index,
+ * the only open positions known to an apply are the recorded carries. */
+export function changedGroupRole(
+  before: TopologyAppliedV7Payload,
+  after: GroupDocument,
+): Extract<TopologyError, { code: "group_role_changed" }> | undefined {
+  const open = new Set(before.kept.flatMap((entry) => (typeof entry === "string" ? [] : [entry.key.split(".")[0]])));
+  const roles = new Map(after.groups?.map(({ key, role }) => [key, role]));
+  for (const { key, role } of before.document.groups ?? []) {
+    if (open.has(key) && roles.has(key) && roles.get(key) !== role) return { code: "group_role_changed", key };
+  }
+  return undefined;
 }

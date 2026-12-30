@@ -118,7 +118,7 @@ import { STANDING_INVITE_MARK } from "../standing-invite-text/standing-invite-te
 import { type Duration, duration, type Instant } from "../time/time.ts";
 import type { ApplyRefusal } from "../topology/apply-refusal.ts";
 import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
-import { type Termination, Topology, type TopologyChange, type TopologyError } from "../topology/topology.ts";
+import { type Termination, Topology, type TopologyChange } from "../topology/topology.ts";
 import { type AppliedTopology, applyTopology } from "../topology/topology-handlers.ts";
 import {
   LIMIT_NAMES,
@@ -1972,8 +1972,14 @@ export const planTopologyRequest: z.ZodType<PlanTopologyRequest> = z.strictObjec
   drainLimit: givenDrainLimit.exactOptional(),
 });
 
+type GroupAnswer = { readonly key: string; readonly role: string; readonly ceiling: number };
+type PlannedGroupAnswer = GroupAnswer & { readonly change: "added" | "kept" | "changed" | "removed" };
+const groupAnswer = answerObject({ key: z.string(), role: z.string(), ceiling: z.int().positive() });
+const plannedGroupAnswer = groupAnswer.extend({ change: z.enum(["added", "kept", "changed", "removed"]) });
+
 /** A plan as the boundary answers it: keys, never ids. */
 export type TopologyPlanAnswer = {
+  readonly groups?: readonly PlannedGroupAnswer[];
   readonly topology: string;
   readonly baseVersion: number;
   readonly hash: string;
@@ -2104,6 +2110,7 @@ const FATES: Readonly<Record<PlannedFate, PlannedFate>> = { kept: "kept", remove
 const ENDINGS: Readonly<Record<RemovalEnding, RemovalEnding>> = { drain: "drain", terminate: "terminate" };
 
 export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
+  groups: z.array(plannedGroupAnswer).exactOptional(),
   topology: z.string(),
   baseVersion: z.int(),
   hash: z.string(),
@@ -2182,7 +2189,7 @@ type ReleasedPlan = Omit<TopologyPlan, "consequences"> & {
 
 type ReleasedPosition = Pick<PlannedPosition, "key" | "fate" | "bound" | "outstanding">;
 
-function asReleasedPlan(plan: TopologyPlan): ReleasedPlan {
+function asReleasedPlan({ groups: _groups, ...plan }: TopologyPlan): ReleasedPlan {
   const { draining: _draining, positions, ...consequences } = plan.consequences;
   return {
     ...plan,
@@ -2272,6 +2279,7 @@ export type MailWatchAnswer = {
 
 /** A page of a topology's positions, at most 100, the cursor to list from next, and whether more follow it. */
 export type ListedPositionsAnswer = {
+  readonly groups?: readonly GroupAnswer[];
   readonly positions: readonly ListedPositionAnswer[];
   readonly next: number;
   readonly more: boolean;
@@ -2281,6 +2289,7 @@ export type ListedPositionsAnswer = {
 const ADDRESSINGS: Readonly<Record<Addressing, Addressing>> = { self: "self", direct: "direct", message: "message" };
 
 export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObject({
+  groups: z.array(groupAnswer).exactOptional(),
   positions: z.array(
     answerObject({
       id: z.string(),
@@ -2331,7 +2340,9 @@ const listPositionsRoute: Route<CallerRefusal | PositionListError> = route({
     // key it does not know. The released CLI is shown a retired row as a
     // position with no session, which it is; leaving the row out instead
     // would make a page's `next` a row it was not given.
-    return !list.ok || readsCharter ? list : ok({ ...list.value, positions: list.value.positions.map(asReleased) });
+    if (!list.ok || readsCharter) return list;
+    const { groups: _groups, ...page } = list.value;
+    return ok({ ...page, positions: page.positions.map(asReleased) });
   },
   answer: (list: PositionList): ListedPositionsAnswer => list,
 });
