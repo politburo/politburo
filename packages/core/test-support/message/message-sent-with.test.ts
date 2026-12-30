@@ -127,8 +127,13 @@ it.each([1, 2, 3])("upcasts version %i without the mark and refuses it there", (
   const read = Message.events.parse(body(fixture.payload, v));
   expect(read.v).toBe(4);
   expect(Object.hasOwn(read.payload, "sentWith")).toBe(false);
+  // A person's old message is the case an upcast could mislabel as sent with
+  // a browser session or a token, so its own read, not only the fixture's
+  // position sender, must come out without the mark.
   const personal = { ...fixture.payload, sender: person };
-  expect(Message.events.safeParse(body(personal, v)).success).toBe(true);
+  const readPersonal = Message.events.parse(body(personal, v));
+  expect(readPersonal.payload.sender).toEqual(person);
+  expect(Object.hasOwn(readPersonal.payload, "sentWith")).toBe(false);
   const refused = Message.events.safeParse(body({ ...personal, sentWith: "token" }, v));
   expect(refused.error?.issues).toMatchObject([{ code: "unrecognized_keys", keys: ["sentWith"] }]);
 });
