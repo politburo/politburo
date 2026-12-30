@@ -1,7 +1,7 @@
 import { type GrantSet, type RoleInTeam, reaches, sameRoleInTeam } from "../grant-set/grant-set.ts";
 import { PEOPLE_OVER_POSITIONS, type PersonRoleGrant, POSITIONS_OVER_PEOPLE } from "../person-grants/person-grants.ts";
 import type { PersonRole } from "../role-bindings/role-bindings.ts";
-import { compareText, distinct, type NormalisedTopology } from "../topology-document/topology-document.ts";
+import { compareText, distinct, type GroupDocument } from "../topology-document/topology-document.ts";
 import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import type { GrantKind } from "../topology-document/topology-roles.ts";
 
@@ -17,7 +17,7 @@ import type { GrantKind } from "../topology-document/topology-roles.ts";
 /** What a charter is built from: an applied version of a topology, with the grant set it recorded. */
 export type CharterSource = {
   readonly version: number;
-  readonly document: NormalisedTopology;
+  readonly document: GroupDocument;
   readonly grants: GrantSet;
   /** True from the first admin binding in this topology. */
   readonly namesAdmins?: boolean;
@@ -64,7 +64,9 @@ export type Charter = {
  * included, byte for byte, whatever the order of the grant set's entries.
  */
 export function buildCharter(source: CharterSource, membership: RoleInTeam): Charter {
-  const held = sorted(source.document.positions.map(({ role, team }) => ({ role, team })));
+  const held = sorted(
+    [...source.document.positions, ...(source.document.groups ?? [])].map(({ role, team }) => ({ role, team })),
+  );
   const holders = (kind: GrantKind): readonly RoleInTeam[] =>
     sorted(
       source.grants.filter((grant) => grant.kind === kind && reaches(grant, membership)).map(({ holder }) => holder),

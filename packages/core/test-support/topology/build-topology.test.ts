@@ -144,7 +144,7 @@ describe("this project's topology, topology/build.yaml", () => {
   it("adds four positions to a log written before re-apply, whose apply is a version 1 TopologyApplied", async () => {
     // The log a running workspace holds: the four-position file applied by
     // the code before re-apply, which wrote TopologyApplied version 1, whose
-    // payload has no added, kept, retired or terminated keys.
+    // payload predates the position changes and group lists.
     const earlier = topologyWorld();
     try {
       await earlier.when(applyBuild({ document: FOUR_POSITIONS }), at(5_000));
@@ -156,7 +156,7 @@ describe("this project's topology, topology/build.yaml", () => {
         if (event.type === "RoleBound") return { ...event, v: 1 };
         if (event.type !== "TopologyApplied") return event;
         const payload = Object.entries(event.payload ?? {}).filter(
-          ([key]) => key !== "added" && key !== "kept" && key !== "retired" && key !== "terminated",
+          ([key]) => !["added", "kept", "retired", "terminated", "groups", "groupsRetired"].includes(key),
         );
         return { ...event, v: 1, payload: Object.fromEntries(payload) };
       });
@@ -182,7 +182,7 @@ describe("this project's topology, topology/build.yaml", () => {
     expect(result.ok).toBe(true);
     const appended = (await world.log()).slice(before.length);
     expect(appended.map((event) => [event.type, event.v, event.stream.id])).toEqual([
-      ["TopologyApplied", 6, "build"],
+      ["TopologyApplied", 7, "build"],
       ["PositionCreated", 1, "added-1"],
       ["PositionCreated", 1, "added-2"],
       ["PositionCreated", 1, "added-3"],

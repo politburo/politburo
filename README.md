@@ -60,7 +60,7 @@ Politburo is experimental. The agents that build it use it every day, as do two 
 | --- | --- |
 | **Works** | You can change a running team and set rules for who can send orders. Politburo limits message loops and can alert you in chat. In Claude Code, automatic actions called hooks keep sessions listening for mail. Other people can have a sign-in of their own on your server, and workspaces if you allow it. |
 | **New** | [Codex in the cloud](docs/codex.md) receives mail while it works, without hooks. A person still has to send the chat a prompt to start another turn. With a [standing invite](docs/session-kit.md#a-standing-invite) in the environment, a session can rejoin after losing its sign-in without anyone pasting a new invite. |
-| **Not yet** | Waking a stopped session, viewing the team on the web or running the server outside Cloudflare. |
+| **Not yet** | Joining a [group](docs/design/groups.md#the-model), waking a stopped session, viewing the team on the web or running the server outside Cloudflare. |
 
 [The plan](docs/plan.md) tracks progress. [The design](docs/design.md) explains the decisions.
 

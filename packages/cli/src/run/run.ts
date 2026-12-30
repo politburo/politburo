@@ -698,6 +698,7 @@ const PERSON_SECTIONS: readonly Section[] = [
             names end-drain. Last comes the web address the position's
             session gave, when it gave one, which the server keeps as
             the session's own word and does not check.
+            Groups follow with role and ceiling, unless --waiting.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
               --waiting            Only the positions whose mail waits
                                    with nobody listening, or whose mail

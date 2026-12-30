@@ -13,8 +13,9 @@ beforeEach(() => {
 });
 afterEach(() => world.dispose());
 
-// One topology-wide grant in each of 200 teams. The first 23 team names
-// have one more byte so a six-byte owner and full-length ids fill the budget.
+// One topology-wide grant in each of 200 teams. Version 7 adds 31 bytes
+// for two empty lists. Shorten one team path (-206) and the owner (-1),
+// and lengthen one position name (+44 * 4) to stay exactly at the budget.
 function documentAtBudget(): {
   topology: string;
   teams: Record<string, Record<string, { role: string }>>;
@@ -23,7 +24,10 @@ function documentAtBudget(): {
   return {
     topology: "build",
     teams: Object.fromEntries(
-      Array.from({ length: 200 }, (_, i) => [`t${i}`.padEnd(i < 23 ? 43 : 42, "x"), { p: { role: "r" } }]),
+      Array.from({ length: 200 }, (_, i) => [
+        `t${i}`.padEnd(i < 22 ? 43 : 42, "x"),
+        { ["p".repeat(i === 198 ? 45 : 1)]: { role: "r" } },
+      ]),
     ),
     roles: { r: { grants: [{ may: "read_threads", over: "topology" }] } },
   };
@@ -40,7 +44,7 @@ describe("the size of a TopologyApplied payload", () => {
       {
         commandId: id.value,
         topology: name.value,
-        appliedBy: { kind: "person", id: "person" },
+        appliedBy: { kind: "person", id: "owner" },
         baseVersion: 0,
         document: documentAtBudget(),
         removing: [],
@@ -109,7 +113,7 @@ describe("the size of a TopologyApplied payload", () => {
 
   for (const extra of [0, 1]) {
     it(`counts kept, retired and terminated keys and a drain deadline ${extra === 0 ? "at the budget" : "one byte over"}`, async () => {
-      world.host.identity.signIn("credential", extra === 0 ? "operator1" : "operator1x");
+      world.host.identity.signIn("credential", extra === 0 ? "operator" : "operatorx");
       const caller = { person: "credential" } as const;
       const document = documentAtBudget();
       const kept = "t0".padEnd(43, "x");
@@ -140,8 +144,8 @@ describe("the size of a TopologyApplied payload", () => {
       // The kept id costs four bytes. With the other lists and the
       // deadline the count is 30 over. One team byte costs 206 and
       // each extra position-name byte costs four (206 - 44 * 4 = 30).
-      delete document.teams["t22".padEnd(43, "x")];
-      document.teams["t22".padEnd(42, "x")] = { ["p".repeat(45)]: { role: "r" } };
+      delete document.teams["t21".padEnd(43, "x")];
+      document.teams["t21".padEnd(42, "x")] = { ["p".repeat(45)]: { role: "r" } };
       const request = { topology: "build", document, terminate: ["a/a"], drainLimit: 3_600_000 };
       const plan = await world.post("plan_topology", request, caller);
       const applied = await world.post("apply_topology", { ...request, commandId: "next", baseVersion: 1 }, caller);
@@ -160,17 +164,27 @@ describe("the size of a TopologyApplied payload", () => {
 
   for (const extra of [0, 1]) {
     it(`plans and applies ${extra === 0 ? "at the budget" : "one byte over budget"} with ids still to be minted`, async () => {
-      world.host.identity.signIn("credential", extra === 0 ? "person" : "personx");
+      world.host.identity.signIn("credential", extra === 0 ? "owner" : "ownerx");
       const caller = { person: "credential" } as const;
-      const empty = { topology: "build", teams: {} };
+      const before = { topology: "build", teams: { a: { old: { role: "worker", up_to: 1 } } } };
       resultOf(
         await world.post(
           "apply_topology",
-          { commandId: "base", topology: "build", baseVersion: 0, document: empty },
+          { commandId: "base", topology: "build", baseVersion: 0, document: before },
           caller,
         ),
       );
-      const request = { topology: "build", document: documentAtBudget() };
+      // A group on an existing role and the empty retirement of a/old
+      // cost 276 bytes across document.groups, groups and groupsRetired.
+      // Remove two team bytes (-412), add 34 position-name bytes (+136).
+      const base = documentAtBudget();
+      delete base.teams["t21".padEnd(43, "x")];
+      const teams = {
+        ...base.teams,
+        ["t21".padEnd(41, "x")]: { ["p".repeat(35)]: { role: "r" } },
+        ["t1".padEnd(43, "x")]: { p: { role: "r" }, pool: { role: "r", up_to: 100 } },
+      };
+      const request = { topology: "build", document: { ...base, teams } };
       const plan = await world.post("plan_topology", request, caller);
       const command = { ...request, commandId: "next", baseVersion: 1 };
       const applied = await world.post("apply_topology", command, caller);
@@ -183,7 +197,7 @@ describe("the size of a TopologyApplied payload", () => {
           expect(answer.status).toBe(422);
           expect(answer.body).toEqual({ error });
         }
-        const replay = await world.post("apply_topology", { ...command, document: empty }, caller);
+        const replay = await world.post("apply_topology", { ...command, document: before }, caller);
         expect(replay.body).toEqual({ error });
         const rows = await world.core((_core, host) =>
           host.storage.transaction((tx) =>

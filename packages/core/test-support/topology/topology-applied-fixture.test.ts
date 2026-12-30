@@ -3,7 +3,6 @@ import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.t
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { duration, instant } from "../../src/time/time.ts";
-import { Topology } from "../../src/topology/topology.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "./topology-world.ts";
@@ -27,11 +26,11 @@ import { at, command, made, type TopologyWorld, topologyWorld } from "./topology
 // keys (#297, change 4). It is only reopened now, and loads through its
 // upcaster as an apply whose document sets no limits.
 //
-// Version 6 is what the code writes, and its fixture is written by the same
+// Version 6 and the current version 7 both use the same
 // second apply, its document now setting limits at its top and in two teams,
 // a team at the root and one below it, so the fixture holds `limits` and
 // `teamLimits`, the keys version 6 adds to the document, and pins their shape
-// (#381, step 3).
+// (#381, step 3). Version 7 also records both empty group lists.
 
 const BUILD = made(topologyName("build"));
 
@@ -322,15 +321,6 @@ describe("the stored TopologyApplied v5", () => {
 });
 
 describe("the stored TopologyApplied v6", () => {
-  // While v6 is the version the code writes. When v7 arrives, this test moves
-  // to the v7 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-
-    expect(written.v).toBe(6);
-    expect(eventFixture(written)).toEqual(written);
-  });
-
   it("reopens after the first apply: it appends unchanged but for its sequence, and loads into the state it records, with the limits its file set as the file names them", async () => {
     const fixture = readEventFixture("TopologyApplied", 6);
     await firstApply();
@@ -366,14 +356,12 @@ describe("the stored TopologyApplied v6", () => {
 });
 
 describe("the stored TopologyApplied v7", () => {
-  it("makes the fixture by upcasting a v6 apply, before the writer ships", async () => {
+  it("is what the writer records even for an apply without groups", async () => {
     const written = await writtenByThisVersion();
-    const { type, v, payload } = written;
-    const current = { ...written, ...Topology.events.parse({ type, v, payload }) };
-    expect(current.v).toBe(7);
-    expect(eventFixture(current)).toStrictEqual(current);
+    expect(written).toMatchObject({ v: 7, payload: { groups: [], groupsRetired: [] } });
+    expect(eventFixture(written)).toStrictEqual(written);
   });
-  it("reopens after a v6 first apply", async () => {
+  it("reopens after a first apply", async () => {
     await firstApply();
     const fixture = readEventFixture("TopologyApplied", 7);
     const log = await reopen(fixture);

@@ -20,6 +20,7 @@ import { checkedContents, type TooLarge } from "../topology/applied-size.ts";
 import { heldKeys, type PlanHash, planHash } from "../topology/plan-hash.ts";
 import {
   addedBackHolds,
+  changedGroupRole,
   reapplyRefusal,
   type Termination,
   Topology,
@@ -28,6 +29,9 @@ import {
   topologyDiff,
 } from "../topology/topology.ts";
 import {
+  compareText,
+  type ListedGroup,
+  listedGroups,
   type NormalisedPosition,
   normaliseTopology,
   type TopologyInvalid,
@@ -138,11 +142,13 @@ export type TopologyPlan = {
   readonly baseVersion: number;
   readonly hash: PlanHash;
   readonly changes: readonly PlannedChange[];
+  readonly groups?: readonly PlannedGroup[];
   readonly consequences: PlanConsequences;
 };
 
 export type TopologyPlanError =
   | TooLarge
+  | Extract<TopologyError, { code: "group_role_changed" }>
   /**
    * The person is neither an owner nor an admin of the topology, or the topology was never
    * applied, so it has no owner: one code for both, so a person learns
@@ -213,6 +219,8 @@ export function planTopology(
     if (raised !== undefined) return err(raised);
     const terminating = applied.terminating({ document: given, ...(terminate === undefined ? {} : { terminate }) });
     if (!terminating.ok) return terminating;
+    const changed = changedGroupRole(before, document.value);
+    if (changed !== undefined) return err(changed);
     const terminated = new Set(terminating.value);
     const kept = new Map(document.value.positions.map((position) => [position.key, position]));
     const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
@@ -245,6 +253,7 @@ export function planTopology(
         document: document.value,
         grants,
         previous: before.positions,
+        previousGroups: before.groups,
         terminated: held.filter((entry) => entry.generation !== undefined).map(({ key }) => key),
         person: caller.id,
         limited: drainLimit !== undefined,
@@ -274,7 +283,9 @@ export function planTopology(
       const standing = await standingTo(tx, { position: id, recipient, grants, keyOf, kept });
       standingDirectives.push(...standing);
     }
+    const groups = plannedGroups(listedGroups(before.document), listedGroups(document.value));
     return ok({
+      ...(groups.length === 0 ? {} : { groups }),
       topology,
       baseVersion: applied.version,
       hash: await planHash({
@@ -345,4 +356,21 @@ function keptSender(
     default:
       return unreachable(sender);
   }
+}
+
+type PlannedGroup = ListedGroup & { readonly change: "added" | "kept" | "changed" | "removed" };
+
+/** Keep group entries separate from position changes. A released CLI
+ * reads the latter with a closed list of change kinds. */
+function plannedGroups(before: readonly ListedGroup[], after: readonly ListedGroup[]): readonly PlannedGroup[] {
+  const previous = new Map(before.map((group) => [group.key, group]));
+  const groups: PlannedGroup[] = after.map((group) => {
+    const prior = previous.get(group.key);
+    previous.delete(group.key);
+    const change =
+      prior === undefined ? "added" : prior.role === group.role && prior.ceiling === group.ceiling ? "kept" : "changed";
+    return { ...group, change };
+  });
+  for (const group of previous.values()) groups.push({ ...group, change: "removed" });
+  return groups.sort((a, b) => compareText(a.key, b.key));
 }

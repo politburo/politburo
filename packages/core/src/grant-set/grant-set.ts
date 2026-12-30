@@ -4,6 +4,7 @@ import {
   compareOptionalLists,
   compareText,
   distinct,
+  type GroupDocument,
   type NormalisedTopology,
   storedRoleName,
   storedTeamPath,
@@ -54,7 +55,7 @@ export const storedGrantSet: z.ZodType<GrantSet> = z.array(
  * team paths. A grant whose scope reaches no team, such as `parent` held at
  * the root, is left out. Pure: the same document always gives the same set.
  */
-export function grantSet(topology: NormalisedTopology): GrantSet {
+export function grantSet(topology: GroupDocument): GrantSet {
   const roles = new Map(topology.roles.map((role) => [role.name, role]));
   const tree: Tree = {
     paths: topology.teams.map((team) => team.path).sort(compareText),
@@ -63,7 +64,7 @@ export function grantSet(topology: NormalisedTopology): GrantSet {
   const grants: Grant[] = [];
   // Every position in a role in a team gives the same grants; removing
   // repeats at the end leaves one grant per role held in a team.
-  for (const position of topology.positions) {
+  for (const position of [...topology.positions, ...(topology.groups ?? [])]) {
     const holder: GrantHolder = { role: position.role, team: position.team };
     const role = roles.get(holder.role);
     if (role === undefined) throw new Error(`A normalised topology names a role it does not define: ${holder.role}`);

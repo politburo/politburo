@@ -5,6 +5,7 @@ import { parsePlainJson } from "../json/plain-json.ts";
 import type { Result } from "../result/result.ts";
 import {
   GRANT_TO_MAX,
+  type GroupDocument,
   type NormalisedTopology,
   normaliseTopology,
   POSITION_COUNT_MAX,
@@ -163,7 +164,7 @@ describe("normalising a topology", () => {
 
   it("is plain JSON to the compiler, so it can be an event payload", () => {
     expectTypeOf<NormalisedTopology>().toExtend<JsonObject>();
-    expectTypeOf(normaliseTopology).returns.toEqualTypeOf<Result<NormalisedTopology, TopologyInvalid>>();
+    expectTypeOf(normaliseTopology).returns.toEqualTypeOf<Result<GroupDocument, TopologyInvalid>>();
   });
 });
 

@@ -47,13 +47,13 @@ import {
 // invalid name, so the document is refused all the same and the value's
 // faults show once the key is renamed.
 
-/** The most positions one entry's `count` may give. The least is 1. */
+/** The most places an entry's `count` or `up_to` may give. The least is 1. */
 export const POSITION_COUNT_MAX = 100;
 /** The deepest a team may sit: a team at the root is at depth 1. */
 export const TEAM_DEPTH_MAX = 8;
 /** The most teams in one topology. */
 export const TEAMS_MAX = 200;
-/** The most positions in one topology, counting each numbered position. */
+/** The most positions in one topology, counting each numbered position and each group's ceiling. */
 export const POSITIONS_MAX = 1000;
 /** The most roles a file may declare under `roles`. A built-in role it does not declare does not count. */
 export const ROLES_MAX = 50;
@@ -145,6 +145,8 @@ export type TopologyIssueCode =
   | "scope_unknown"
   /** A count below 1 or above {@link POSITION_COUNT_MAX}. */
   | "count_out_of_range"
+  /** A group cannot also supply numbered positions. */
+  | "count_with_up_to"
   /** An entry that gives a position key another entry gives, or that is a sub-team's path. */
   | "key_duplicate"
   /** A team deeper than {@link TEAM_DEPTH_MAX}. Nothing below it is checked. */
@@ -182,7 +184,11 @@ export type TopologyInvalid = {
 };
 
 /** A position entry as the file gives it, its role already parsed. */
-export type PositionFile = { readonly role: RoleName; readonly count?: number | undefined };
+export type PositionFile = {
+  readonly role: RoleName;
+  readonly count?: number | undefined;
+  readonly up_to?: number | undefined;
+};
 
 /** The limits one place in the file gives, each value already checked. */
 export type LimitsFile = { readonly [Name in LimitName]?: LimitValue | undefined };
@@ -252,6 +258,7 @@ function oneOf<const Value extends string>(values: readonly Value[], code: Value
 const positionFile: z.ZodType<PositionFile> = z.strictObject({
   role: idValue(roleName),
   count: z.int().min(1).max(POSITION_COUNT_MAX).optional(),
+  up_to: z.int().min(1).max(POSITION_COUNT_MAX).optional(),
 });
 
 // A limit's value. One issue for every other value, so a string and a number
@@ -341,6 +348,7 @@ const ISSUE_CODES: Readonly<Record<TopologyIssueCode, TopologyIssueCode>> = {
   kind_unknown: "kind_unknown",
   scope_unknown: "scope_unknown",
   count_out_of_range: "count_out_of_range",
+  count_with_up_to: "count_with_up_to",
   key_duplicate: "key_duplicate",
   depth_exceeded: "depth_exceeded",
   teams_too_many: "teams_too_many",
@@ -445,6 +453,13 @@ export type GroupDocument = NormalisedTopology & {
   }[];
 };
 
+/** A group's file entry as plan and a person's list show it, without any positions. */
+export type ListedGroup = { readonly key: GroupKey; readonly role: RoleName; readonly ceiling: number };
+
+export function listedGroups(document: GroupDocument): readonly ListedGroup[] {
+  return (document.groups ?? []).map(({ key, role, up_to }) => ({ key, role, ceiling: up_to }));
+}
+
 export const storedGroupDocument: z.ZodType<GroupDocument> = documentWithLimits
   .extend({
     groups: z
@@ -513,7 +528,7 @@ export const storedTopologyInvalid: z.ZodType<TopologyInvalid> = z.strictObject(
  * `topology_invalid` with every fault found. Pure: the same value always gives
  * the same result.
  */
-export function normaliseTopology(value: unknown): Result<NormalisedTopology, TopologyInvalid> {
+export function normaliseTopology(value: unknown): Result<GroupDocument, TopologyInvalid> {
   const survey = surveyDocument(value);
   const found = [...survey.issues, ...totals(survey)];
   // The survey stops at the depth bound and the schema does not. Parsing a
@@ -532,7 +547,8 @@ function invalid(issues: readonly TopologyIssue[]): Result<never, TopologyInvali
   return err({ code: "topology_invalid", issues: [first, ...rest] });
 }
 
-function build(file: TopologyFile): NormalisedTopology {
+function build(file: TopologyFile): GroupDocument {
+  const groups: NonNullable<GroupDocument["groups"]>[number][] = [];
   const teams: NormalisedTeam[] = [];
   const positions: NormalisedPosition[] = [];
   const teamLimits: TeamLimits[] = [];
@@ -544,6 +560,12 @@ function build(file: TopologyFile): NormalisedTopology {
       if (limits !== undefined) teamLimits.push({ team: path, limits });
       for (const [entry, position] of Object.entries(team.positions)) {
         const name = surveyed(positionName(entry));
+        if (position.up_to !== undefined) {
+          const key = parseGroupKey(`${path}/${name}`);
+          if (!key.ok) throw new Error("A surveyed group key did not parse");
+          groups.push({ key: key.value, team: path, name, role: position.role, up_to: position.up_to });
+          continue;
+        }
         for (const segment of positionSegments(name, position.count)) {
           positions.push({ key: positionKey(path, segment), team: path, name, role: position.role });
         }
@@ -557,7 +579,8 @@ function build(file: TopologyFile): NormalisedTopology {
     topology: file.topology,
     teams: teams.sort((a, b) => compareText(a.path, b.path)),
     positions: positions.sort((a, b) => compareText(a.key, b.key)),
-    roles: buildRoles(file.roles ?? {}, positions),
+    roles: buildRoles(file.roles ?? {}, [...positions, ...groups]),
+    ...(groups.length === 0 ? {} : { groups: groups.sort((a, b) => compareText(a.key, b.key)) }),
     ...(limits === undefined ? {} : { limits }),
     ...(teamLimits.length === 0 ? {} : { teamLimits: teamLimits.sort((a, b) => compareText(a.team, b.team)) }),
   };
@@ -578,7 +601,7 @@ function normalisedLimits(file: LimitsFile | undefined): Limits | undefined {
 // grant's `to` in a role already taken, so every role named is defined.
 function buildRoles(
   declared: Readonly<Record<string, RoleFile>>,
-  positions: readonly NormalisedPosition[],
+  positions: readonly Pick<NormalisedPosition, "role">[],
 ): readonly NormalisedRole[] {
   const roles = new Map<string, NormalisedRole>();
   for (const [key, role] of Object.entries(declared)) {
@@ -760,11 +783,16 @@ function surveyPositions(team: object, place: Place): Survey {
     if (isMap(value) && isUnknownRole(property(value, "role"), place.roles)) {
       issues.push({ code: "role_unknown", path: [...path, "role"] });
     }
-    const count = countOf(value);
+    const ceiling = isMap(value) ? property(value, "up_to") : undefined;
+    if (ceiling !== undefined && isMap(value) && property(value, "count") !== undefined) {
+      issues.push({ code: "count_with_up_to", path });
+      continue;
+    }
+    const count = countOf(value, ceiling === undefined ? "count" : "up_to");
     if (count === "not_countable") continue;
     positions += count ?? 1;
     if (!name.ok) continue;
-    const segments = positionSegments(name.value, count);
+    const segments = positionSegments(name.value, ceiling === undefined ? count : undefined);
     if (segments.some((segment) => taken.has(segment))) issues.push({ code: "key_duplicate", path });
     for (const segment of segments) taken.add(segment);
   }
@@ -772,9 +800,9 @@ function surveyPositions(team: object, place: Place): Survey {
 }
 
 /** An entry's count as the schema accepts it, absent, or not countable when the schema refuses it. */
-function countOf(entry: unknown): number | undefined | "not_countable" {
+function countOf(entry: unknown, field: "count" | "up_to"): number | undefined | "not_countable" {
   if (!isMap(entry)) return "not_countable";
-  const count = property(entry, "count");
+  const count = property(entry, field);
   // Absent, as the schema reads `undefined`: one position.
   if (count === undefined) return undefined;
   if (!Number.isSafeInteger(count) || typeof count !== "number") return "not_countable";

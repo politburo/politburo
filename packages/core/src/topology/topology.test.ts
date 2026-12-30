@@ -32,6 +32,7 @@ import {
   Topology,
   type TopologyApplied,
   type TopologyAppliedPayload,
+  type TopologyEvent,
   topologyDiff,
 } from "./topology.ts";
 
@@ -132,7 +133,7 @@ describe("applying a topology for the first time", () => {
     };
     expect(result.ok && result.value[0]).toEqual({
       type: "TopologyApplied",
-      v: 6,
+      v: 7,
       stream: { kind: "topology", id: "build" },
       streamVersion: 1,
       sequence: 1,
@@ -140,7 +141,7 @@ describe("applying a topology for the first time", () => {
       occurredAt: 5_000,
       recordedAt: 5_000,
       commandId: "apply",
-      payload,
+      payload: { ...payload, groups: [], groupsRetired: [] },
     });
     expect(document.positions.map((position) => position.key)).toEqual(KEYS);
     expect((await world.load(BUILD)).model.state).toEqual({
@@ -644,7 +645,7 @@ describe("re-applying a topology that only adds positions", () => {
       terminated: [],
       appliedBy: ADA,
     };
-    expect(result.ok && result.value[0]?.payload).toEqual(payload);
+    expect(result.ok && result.value[0]?.payload).toEqual({ ...payload, groups: [], groupsRetired: [] });
     const { state } = (await world.load(BUILD)).model;
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
     expect(state.version).toBe(2);
@@ -889,6 +890,8 @@ describe("what a re-apply takes besides keys added (#207)", () => {
       const held = new Map(before.positions.map(({ key }, index) => [key, `position-${index + 1}`]));
       const added = after.positions.filter(({ key }) => !held.has(key)).map(({ key }) => key);
       expect(result.ok && result.value[0]?.payload).toEqual({
+        groups: [],
+        groupsRetired: [],
         version: 2,
         document: after,
         grants: grantSet(after),
@@ -1020,6 +1023,8 @@ describe("a re-apply that removes keys no session was bound to and that hold no 
 
     const document = normalised(SHRUNK);
     expect(result.ok && result.value[0]?.payload).toEqual({
+      groups: [],
+      groupsRetired: [],
       version: 2,
       document,
       grants: grantSet(document),
@@ -2685,7 +2690,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
   it("retires exactly the keys removed, terminates exactly the named ones a session holds, and never gives an id twice", () => {
     fc.assert(
       fc.property(shape, steps, (start, later) => {
-        const events: StoredEvent<TopologyApplied>[] = [];
+        const events: StoredEvent<TopologyEvent>[] = [];
         const everGiven = new Map<string, string>();
         let topology = Topology.fromEvents([]);
         let ids = 0;
@@ -2751,7 +2756,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     function second(): Topology {
       return Topology.fromEvents(secondEvents());
     }
-    function secondEvents(): readonly StoredEvent<TopologyApplied>[] {
+    function secondEvents(): readonly StoredEvent<TopologyEvent>[] {
       const v1 = first();
       const removing = new Map([
         [made(positionId("position-1")), positionOf("position-1", "payments/api/reviewer", false)],

@@ -1,9 +1,9 @@
 import type { GrantSet } from "../grant-set/grant-set.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import type { NormalisedTopology } from "../topology-document/topology-document.ts";
+import type { GroupDocument } from "../topology-document/topology-document.ts";
 import type { PositionKey } from "../topology-document/topology-names.ts";
-import type { PositionIdEntry, TopologyAppliedPayload } from "./topology.ts";
+import type { PositionIdEntry, TopologyAppliedV7Payload } from "./topology.ts";
 
 // One refusal across hosts. Leave room for the other columns and for checking
 // the payload under the 8 MB SQLite row limit (#54).
@@ -15,7 +15,7 @@ const bytes = (value: unknown): number => encoder.encode(JSON.stringify(value)).
 
 export type TooLarge = { readonly code: "topology_too_large"; readonly bytes: number; readonly budget: number };
 
-type Contents = Omit<TopologyAppliedPayload, "positions" | "drainEndsBy">;
+type Contents = Omit<TopologyAppliedV7Payload, "positions" | "drainEndsBy">;
 
 /**
  * The parts of the next payload known at plan time, checked again by apply.
@@ -25,9 +25,10 @@ type Contents = Omit<TopologyAppliedPayload, "positions" | "drainEndsBy">;
  */
 export function checkedContents(given: {
   readonly version: number;
-  readonly document: NormalisedTopology;
+  readonly document: GroupDocument;
   readonly grants: GrantSet;
   readonly previous: readonly PositionIdEntry[];
+  readonly previousGroups: TopologyAppliedV7Payload["groups"];
   readonly terminated: readonly PositionKey[];
   readonly person: string;
   readonly limited: boolean;
@@ -35,7 +36,13 @@ export function checkedContents(given: {
   const { version, document, grants, previous, terminated, person, limited } = given;
   const held = new Map(previous.map(({ key, id }) => [key, id]));
   const keys = new Set(document.positions.map(({ key }) => key));
+  const groups = (document.groups ?? []).map(({ key, up_to }) => ({ key, ceiling: up_to }));
+  const active = new Set(groups.map(({ key }) => key));
   const contents: Contents = {
+    groups,
+    groupsRetired: given.previousGroups
+      .filter(({ key }) => !active.has(key))
+      .map(({ key }) => ({ key, drained: [], terminated: [] })),
     version,
     document,
     grants,
