@@ -103,6 +103,7 @@ it.each(addresses)("reads $kind with one to thirty session deliveries only in v4
 it.each([
   { to: { ...team, team: "bad//path" } },
   { to: { ...group, group: "workers" } },
+  { to: { ...group, group: "build/tools/workers.blue" } },
   { to: { ...selection, positions: [] } },
   { deliveries: [second, first] },
   { deliveries: [first, entry(3), second] },

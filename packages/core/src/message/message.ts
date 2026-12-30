@@ -54,8 +54,8 @@ import {
 } from "../send-limit/send-limit.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
 import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
-import { storedPositionKey, storedTeamPath } from "../topology-document/topology-document.ts";
-import type { PositionKey, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import { storedGroupKey, storedTeamPath } from "../topology-document/topology-document.ts";
+import type { GroupKey, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
@@ -82,7 +82,7 @@ type Multicast = {
   readonly collectBy?: never;
   readonly to:
     | { readonly kind: "team"; readonly team: TeamPath }
-    | { readonly kind: "group"; readonly group: PositionKey }
+    | { readonly kind: "group"; readonly group: GroupKey }
     | { readonly kind: "selection" };
   /** The sessions chosen at send time, in position id order, each with its own authority. */
   readonly deliveries: readonly {
@@ -148,7 +148,7 @@ const singleStamp = z.strictObject({
 const multicast = singleStamp.omit({ stamp: true }).extend({
   to: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("team"), team: storedTeamPath }),
-    z.strictObject({ kind: z.literal("group"), group: storedPositionKey }),
+    z.strictObject({ kind: z.literal("group"), group: storedGroupKey }),
     z.strictObject({ kind: z.literal("selection") }),
   ]),
   deliveries: z
