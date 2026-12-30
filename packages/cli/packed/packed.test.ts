@@ -75,8 +75,17 @@ afterAll(async () => {
 // Keep the joining and direction marks and emoji selectors used in ordinary text.
 const hidden = /[^\P{Cc}\n]|[\u2028\u2029]|(?![\u061c\u200c-\u200f]|\ufe0e|\ufe0f)\p{Default_Ignorable_Code_Point}/u;
 
-type Options = { readonly owner?: true; readonly path?: string; readonly input?: string; readonly refused?: true };
-function cli(home: string, argv: readonly string[], options: Options = {}): Promise<string> {
+type Options = {
+  readonly home: string;
+  readonly argv: readonly string[];
+  readonly signal?: AbortSignal;
+  readonly owner?: true;
+  readonly path?: string;
+  readonly input?: string;
+  readonly refused?: true;
+};
+function cli(options: Options): Promise<string> {
+  const { home, argv } = options;
   const env = {
     HOME: folder(home),
     PATH: options.path ?? `${bin}:${node}`,
@@ -96,7 +105,12 @@ function cli(home: string, argv: readonly string[], options: Options = {}): Prom
       { env, cwd: folder(`project-${home}`), timeout: 30_000 },
       (error, out, err) => {
         if ((error === null ? 0 : error.code) !== (options.refused ? 1 : 0)) {
-          reject(new Error(`${argv[0]} exited ${error?.code ?? error?.signal ?? 0}`));
+          const detail = err.replaceAll(token, "[redacted]").replace(/pb1\.\S*/gu, "[redacted]");
+          reject(
+            new Error(
+              `${argv[0]} exited ${error?.code ?? error?.signal ?? 0}\n${hidden.test(detail) ? "Hidden character on standard error" : detail}`,
+            ),
+          );
         } else if (options.refused && out !== "") {
           reject(new Error("Refusal also wrote to standard output"));
         } else if (hidden.test(err)) {
@@ -104,13 +118,14 @@ function cli(home: string, argv: readonly string[], options: Options = {}): Prom
         } else resolve(options.refused ? err : out);
       },
     );
+    options.signal?.addEventListener("abort", () => child.kill(), { once: true });
     child.stdin?.on("error", reject);
     child.stdin?.end(options.input);
   });
 }
 
 async function invite(): Promise<string> {
-  const prompt = await cli("owner", ["issue-code", "team/worker"], { owner: true });
+  const prompt = await cli({ home: "owner", argv: ["issue-code", "team/worker"], owner: true });
   // Never include a prompt or invite in a failed assertion.
   expect(prompt.includes(`${npx} join - <<`)).toBe(true);
   const line = prompt.split("\n").find((line) => line.startsWith("pb1."));
@@ -132,10 +147,10 @@ it.each(["current", "absent", "older", "unrelated"])(
     }
     const path = name === "absent" ? node : `${first}:${bin}:${node}`;
     const expected = name === "current" ? "politburo" : npx;
-    const joined = await cli(name, ["join", "-"], { input: await invite(), path });
-    const again = await cli(name, ["join", "--again"], { path });
-    const status = await cli(name, ["status"], { path });
-    const started = await cli(name, ["hook", "session-start"], { path });
+    const joined = await cli({ home: name, argv: ["join", "-"], input: await invite(), path });
+    const again = await cli({ home: name, argv: ["join", "--again"], path });
+    const status = await cli({ home: name, argv: ["status"], path });
+    const started = await cli({ home: name, argv: ["hook", "session-start"], path });
     for (const output of [joined, again, status]) expect(output).toContain(`\`${expected} join --again --position `);
     for (const output of [joined, again, status, started]) {
       if (name === "current") expect(output).not.toContain("npx ");
@@ -154,7 +169,7 @@ it.each(["current", "absent", "older", "unrelated"])(
 
 it("allows exactly session commands only with explicit consent", async () => {
   async function settings(home: string, args: readonly string[]): Promise<unknown> {
-    await cli(home, ["init", "--here", "--write", ...args]);
+    await cli({ home, argv: ["init", "--here", "--write", ...args] });
     return JSON.parse(readFileSync(join(root, `project-${home}`, ".claude", "settings.json"), "utf8"));
   }
   expect(await settings("default", [])).not.toHaveProperty("permissions.allow");
@@ -169,7 +184,7 @@ it("allows exactly session commands only with explicit consent", async () => {
 }, 30_000);
 
 it("explains an empty waiting list", async () => {
-  const list = await cli("owner", ["positions", "--as-person", "--waiting"], { owner: true });
+  const list = await cli({ home: "owner", argv: ["positions", "--as-person", "--waiting"], owner: true });
   expect(list).toContain("No position has mail waiting with nobody listening.");
   expect(list).toContain(
     "A position is listed once its mail has waited about 16 minutes and no listener has asked for about 20.",
@@ -178,9 +193,11 @@ it("explains an empty waiting list", async () => {
 
 it("leaves a listening session in place and shows message text safely", async () => {
   const home = "mail";
-  await cli(home, ["join", "-"], { input: await invite() });
+  await cli({ home, argv: ["join", "-"], input: await invite() });
   // Wait for the server to hold the actual process before trying to resume.
-  const notice = cli(home, ["listen", "--once"]);
+  const listener = new AbortController();
+  const notice = cli({ home, argv: ["listen", "--once"], signal: listener.signal });
+  let heard: string;
   const text = "שלום 👩‍💻 ✈️";
   const body = `${text}\u001b\u007f\u009b\u202e\u200b`;
   try {
@@ -190,20 +207,23 @@ it("leaves a listening session in place and shows message text safely", async ()
         throw new Error("Listener ended before the send");
       }),
     ]);
-    const refusal = await cli(home, ["join", "--again"], { refused: true });
+    const refusal = await cli({ home, argv: ["join", "--again"], refused: true });
     expect(refusal).toContain("--take-from-session-at-work");
     expect(refusal).not.toContain("listen");
-    await cli("owner", ["send", "--as-person", "--to", "team/worker", "--body", body], { owner: true });
+    await cli({ home: "owner", argv: ["send", "--as-person", "--to", "team/worker", "--body", body], owner: true });
+    release.resolve();
+    heard = await notice;
   } finally {
     release.resolve();
+    listener.abort();
+    await notice.catch(() => undefined);
   }
-  const heard = await notice;
-  const inbox = await cli(home, ["inbox", "--all"]);
+  const inbox = await cli({ home, argv: ["inbox", "--all"] });
   expect(heard).toMatch(/^[\w-]+ [\w-]+ \d+\n$/u);
   const delivery = heard.split(" ")[0];
   if (!delivery) throw new Error("No delivery");
-  const read = await cli(home, ["read", delivery]);
-  const json = await cli(home, ["read", delivery, "--json"]);
+  const read = await cli({ home, argv: ["read", delivery] });
+  const json = await cli({ home, argv: ["read", delivery, "--json"] });
   for (const output of [heard, inbox, read, json]) expect(output).not.toMatch(hidden);
   expect(inbox).toContain(delivery);
   expect(read).toContain(`${text}\\x1b\\x7f\\u009b\\u202e\\u200b`);
