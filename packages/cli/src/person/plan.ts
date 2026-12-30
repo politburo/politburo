@@ -150,7 +150,7 @@ function limitText(value: number | "none"): string {
   return value === "none" ? "none" : String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-// The core marks each change by the rule apply refuses by, so whether an
+// The core accepts group edits at plan time. For other changes, whether an
 // apply over the base goes through, and at which change it is refused, is
 // read from the marks alone: the first refused is the refusal's detail. A
 // server from before marks gives none, and then neither is known here; nor

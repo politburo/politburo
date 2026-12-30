@@ -3036,5 +3036,7 @@ it("explains a refused group role change in both plan and apply", async () => {
 });
 
 it("explains key_unknown for up_to on an older server and the retry after upgrade", () => {
-  expect(REFUSAL_SENTENCES.topology_invalid).toMatch(/key_unknown at a path ending in up_to.*older server.*--fresh/);
+  expect(REFUSAL_SENTENCES.topology_invalid).toContain(
+    "A key_unknown at a path ending in up_to on an entry in a team may mean an older server cannot apply groups. Put up_to on the team entry, never under roles. After a server upgrade, retry a refused apply with politburo apply --fresh.",
+  );
 });
