@@ -25,8 +25,10 @@ import {
   type StandingInviteCovers,
   type StandingInviteEvent,
   type StandingInviteIssuedPayload,
+  type StandingInviteIssuedV2Payload,
   type StandingInviteRedeemedPayload,
   type StandingInviteRevoked,
+  type StandingInviteTarget,
   type StandingJoinHarness,
   standingInviteEvents,
 } from "./standing-invite-events.ts";
@@ -97,7 +99,7 @@ export type StandingJoin = StandingInviteRedeemedPayload & { readonly at: Instan
  */
 export type StandingInviteState =
   | { readonly status: "absent" }
-  | ({ readonly status: "issued" } & StandingInviteIssuedPayload & {
+  | ({ readonly status: "issued" } & StandingInviteIssuedV2Payload & {
         readonly id: StandingInviteId;
         readonly lastJoins: Readonly<Partial<Record<PositionId, StandingJoin>>>;
         readonly revoked?: StandingInviteRevoke;
@@ -589,7 +591,7 @@ export class StandingInvite {
     {
       readonly id: StandingInviteId;
       readonly chain: readonly StandingInviteId[];
-      readonly covers: StandingInviteCovers;
+      readonly covers: StandingInviteTarget;
       readonly seats: readonly Seat[];
     },
     StandingInviteReplaceRefusal
@@ -768,6 +770,8 @@ export class StandingInvite {
     if (!reads.bindings.holds(state.issuedBy.id, "owner") || reads.issuer !== "signs_in") {
       return err({ code: "standing_invite_issuer_gone", invite });
     }
+    // Until the standing group writer, no join can open a group position.
+    if (state.covers.kind === "group") return err({ code: "standing_invite_outdated", invite });
     const seats = reads.seats.map((seat, index) => this.#seat(seat, recorded[index], context.now, reads.chain));
     const kept = command.kept;
     if (kept !== undefined) {
@@ -1043,7 +1047,7 @@ export class StandingInvite {
           throw new Error(`StandingInviteRedeemed cannot follow an invite that is absent, ${at}`);
         }
         const { position, generation } = event.payload;
-        if (!coveredPositions(this.state.covers).includes(position)) {
+        if (this.state.covers.kind !== "group" && !coveredPositions(this.state.covers).includes(position)) {
           throw new Error(`StandingInviteRedeemed takes position ${position}, which the invite does not cover, ${at}`);
         }
         if (this.state.revoked !== undefined || event.occurredAt >= this.state.expiresAt) {
@@ -1165,7 +1169,8 @@ function appliedPositions(topology: Topology): readonly {
 }
 
 /** The positions an invite covers, in the order its issue recorded. */
-export function coveredPositions(covers: StandingInviteCovers): readonly PositionId[] {
+export function coveredPositions(covers: StandingInviteTarget): readonly PositionId[] {
+  if (covers.kind === "group") return [];
   return covers.kind === "position" ? [covers.position] : covers.positions;
 }
 
@@ -1206,8 +1211,10 @@ export function mayDirect(
 }
 
 /** Whether a replacement covers the same places as the invite it replaces: the same position, or the same team and role. */
-function samePlaces(old: StandingInviteCovers, asked: StandingInviteCovers): boolean {
+function samePlaces(old: StandingInviteTarget, asked: StandingInviteCovers): boolean {
   switch (old.kind) {
+    case "group":
+      return false;
     case "position":
       return asked.kind === "position" && asked.position === old.position;
     case "role":

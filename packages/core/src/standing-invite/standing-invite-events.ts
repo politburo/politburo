@@ -6,8 +6,15 @@ import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { Result } from "../result/result.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
-import { storedRoleName, storedTeamPath, storedTopologyName } from "../topology-document/topology-document.ts";
-import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import {
+  POSITION_COUNT_MAX,
+  storedGroupKey,
+  storedRoleName,
+  storedTeamPath,
+  storedTopologyName,
+} from "../topology-document/topology-document.ts";
+import type { GroupKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import { upcastStandingInviteIssuedV1 } from "./standing-invite-upcasters.ts";
 
 // The events of a standing invite, in the stream kind `standing-invite` whose
 // id is the invite's id (#483, docs/design/standing-invites.md, "Events and
@@ -57,6 +64,22 @@ export type StandingInviteIssuedPayload = {
 
 /** Asserted by the person who issued the invite: issuing is their act, which the control plane records. */
 export type StandingInviteIssued = NewEvent<"StandingInviteIssued", 1, StandingInviteIssuedPayload>;
+
+/** A group is identified by its key and the version that added it, even if the key is later reused. */
+export type StandingInviteTarget =
+  | StandingInviteCovers
+  | {
+      readonly kind: "group";
+      readonly group: GroupKey;
+      readonly role: RoleName;
+      readonly appliedIn: number;
+      readonly seats: number;
+      readonly direct: "allowed" | "not_allowed";
+    };
+export type StandingInviteIssuedV2Payload = Omit<StandingInviteIssuedPayload, "covers"> & {
+  readonly covers: StandingInviteTarget;
+};
+type StandingInviteIssuedV2 = NewEvent<"StandingInviteIssued", 2, StandingInviteIssuedV2Payload>;
 
 /** The longest harness id kept, in characters. The ids known are UUIDs and shorter. */
 export const HARNESS_ID_MAX_LENGTH = 128;
@@ -111,7 +134,11 @@ export type StandingInviteRevokedPayload = {
  */
 export type StandingInviteRevoked = NewEvent<"StandingInviteRevoked", 1, StandingInviteRevokedPayload>;
 
-export type StandingInviteEvent = StandingInviteIssued | StandingInviteRedeemed | StandingInviteRevoked;
+export type StandingInviteEvent =
+  | StandingInviteIssued
+  | StandingInviteIssuedV2
+  | StandingInviteRedeemed
+  | StandingInviteRevoked;
 
 function storedThrough<T>(make: (input: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
   return z.string().transform((input, context) => {
@@ -152,7 +179,7 @@ export const storedStandingJoinHarness: z.ZodType<StandingJoinHarness> = z.stric
   id: storedHarnessId,
 });
 
-export const storedStandingInviteCovers: z.ZodType<StandingInviteCovers> = z.discriminatedUnion("kind", [
+const numbered = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("position"),
     position: storedPositionId,
@@ -177,21 +204,47 @@ export const storedStandingInviteCovers: z.ZodType<StandingInviteCovers> = z.dis
     ),
 ]);
 
+// Only the issue decision knows the ceiling at issue. A later apply can lower it.
+const group = z
+  .strictObject({
+    kind: z.literal("group"),
+    group: storedGroupKey,
+    role: storedRoleName,
+    appliedIn: z.int().min(1),
+    seats: z.int().min(1).max(POSITION_COUNT_MAX),
+    direct: z.enum(["allowed", "not_allowed"]),
+  })
+  .refine(
+    (covers) => covers.direct === "not_allowed" || covers.seats === 1,
+    "a group that may direct given more than one seat",
+  );
+
+export const storedStandingInviteCovers: z.ZodType<StandingInviteTarget> = z.discriminatedUnion("kind", [
+  ...numbered.options,
+  group,
+]);
+const issued = z.strictObject({
+  topology: storedTopologyName,
+  covers: numbered,
+  expiresAt: storedInstant,
+  issuedBy: storedPerson,
+  replaces: z
+    .array(storedStandingInviteId)
+    .refine((replaces) => new Set(replaces).size === replaces.length, "an invite named twice in its chain"),
+});
+
 /** Every version of every standing invite event, as a load reads it. */
 export const standingInviteEvents: z.ZodType<EventBody<StandingInviteEvent>> = z.discriminatedUnion("type", [
-  z.strictObject({
-    type: z.literal("StandingInviteIssued"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      topology: storedTopologyName,
-      covers: storedStandingInviteCovers,
-      expiresAt: storedInstant,
-      issuedBy: storedPerson,
-      replaces: z
-        .array(storedStandingInviteId)
-        .refine((replaces) => new Set(replaces).size === replaces.length, "an invite named twice in its chain"),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({ type: z.literal("StandingInviteIssued"), v: z.literal(1), payload: issued })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastStandingInviteIssuedV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("StandingInviteIssued"),
+      v: z.literal(2),
+      payload: issued.extend({ covers: storedStandingInviteCovers }),
     }),
-  }),
+  ]),
   z.strictObject({
     type: z.literal("StandingInviteRedeemed"),
     v: z.literal(1),

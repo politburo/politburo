@@ -87,7 +87,8 @@ function issued(overrides: Partial<IssueStandingInviteAs> = {}): StandingInvite 
   const result = issuing(overrides);
   if (!result.ok) throw new Error(`Expected an invite, got ${result.error.code}`);
   const [event] = result.value;
-  if (event === undefined || event.type !== "StandingInviteIssued") throw new Error("Expected one issue");
+  if (event === undefined || event.type !== "StandingInviteIssued" || event.v !== 1)
+    throw new Error("Expected one issue");
   return invite({ ...event, recordedAt: event.occurredAt });
 }
 
@@ -520,7 +521,7 @@ function history(model: StandingInvite): Parameters<typeof StandingInvite.fromEv
   const events: StandingInviteEvent[] = [
     {
       type: "StandingInviteIssued",
-      v: 1,
+      v: 2,
       stream,
       assertedBy: { kind: "person", id: payload.issuedBy.id },
       occurredAt: made(instant(NOW)),

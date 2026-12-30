@@ -192,3 +192,72 @@ describe("SessionBound v4 and v3", () => {
     });
   });
 });
+
+describe("StandingInviteIssued v2", () => {
+  const group = {
+    kind: "group",
+    group: "payments/api/workers",
+    role: "worker",
+    appliedIn: 2,
+    seats: 2,
+    direct: "not_allowed",
+  };
+  function read(covers: unknown, v = 2) {
+    return standingInviteEvents.safeParse({
+      type: "StandingInviteIssued",
+      v,
+      payload: { ...issued, covers, replaces: ["old", "first"] },
+    });
+  }
+  it.each([roleCovers, { kind: "position", position: "position-1", direct: "allowed" }])(
+    "keeps the v1 $kind cover and chain unchanged",
+    (covers) => {
+      for (const v of [1, 2])
+        expect(read(covers, v).data).toStrictEqual({
+          type: "StandingInviteIssued",
+          v: 2,
+          payload: { ...issued, covers, replaces: ["old", "first"] },
+        });
+    },
+  );
+  it("reads a group only at v2, with one seat when allowed to direct", () => {
+    expect(read(group, 1).success).toBe(false);
+    for (const covers of [group, { ...group, seats: 100, appliedIn: 1 }, { ...group, seats: 1, direct: "allowed" }]) {
+      expect(read(covers).data).toStrictEqual({
+        type: "StandingInviteIssued",
+        v: 2,
+        payload: { ...issued, covers, replaces: ["old", "first"] },
+      });
+    }
+  });
+  it("requires each field of a group and a chain of distinct invite ids", () => {
+    for (const key of Object.keys(group)) {
+      expect(read(Object.fromEntries(Object.entries(group).filter(([name]) => name !== key))).success).toBe(false);
+    }
+    for (const replaces of [undefined, ["same", "same"]]) {
+      expect(
+        standingInviteEvents.safeParse({
+          type: "StandingInviteIssued",
+          v: 2,
+          payload: { ...issued, covers: group, replaces },
+        }).success,
+      ).toBe(false);
+    }
+  });
+  it.each([
+    { group: "workers" },
+    { group: "payments/api/workers.blue" },
+    { role: "bad/name" },
+    { appliedIn: 0 },
+    { appliedIn: 1.5 },
+    { seats: 0 },
+    { seats: 101 },
+    { seats: 1.5 },
+    { direct: "allowed" },
+    { direct: "maybe" },
+    { positions: [] },
+    { team: "payments/api" },
+  ])("refuses malformed group %j", (change) => {
+    expect(read({ ...group, ...change }).success).toBe(false);
+  });
+});

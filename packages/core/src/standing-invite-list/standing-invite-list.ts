@@ -9,8 +9,8 @@ import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { mayDirect, StandingInvite } from "../standing-invite/standing-invite.ts";
 import {
-  type StandingInviteCovers,
   type StandingInviteEvent,
+  type StandingInviteTarget,
   storedStandingInviteCovers,
 } from "../standing-invite/standing-invite-events.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
@@ -40,7 +40,7 @@ export type StandingInviteListEntry = {
   readonly cursor: number;
   readonly invite: StandingInviteId;
   readonly topology: TopologyName;
-  readonly covers: StandingInviteCovers;
+  readonly covers: StandingInviteTarget;
   readonly issuedAt: Instant;
   readonly issuedBy: string;
   readonly expiresAt: Instant;
@@ -185,17 +185,20 @@ export async function readStandingInviteList(
 }
 
 /**
- * The role an invite covers: its own for a role cover, and for one position
+ * The role an invite covers: its own for a role or group (the group key ends
+ * with the entry name after the team path), and for one position
  * that position's, which the position list holds while the position has a
  * row. A position retired with no session has none, and so no role to judge.
  */
 async function coveredRole(
   tx: StorageTransaction,
-  covers: StandingInviteCovers,
+  covers: StandingInviteTarget,
 ): Promise<
   { readonly team: z.output<typeof storedTeamPath>; readonly role: z.output<typeof storedRoleName> } | undefined
 > {
   if (covers.kind === "role") return covers;
+  if (covers.kind === "group")
+    return { team: storedTeamPath.parse(covers.group.slice(0, covers.group.lastIndexOf("/"))), role: covers.role };
   return positionRole(tx, covers.position);
 }
 

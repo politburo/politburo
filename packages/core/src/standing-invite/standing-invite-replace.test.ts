@@ -19,7 +19,7 @@ import type { Position, SessionSource } from "../position/position.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { duration, instant } from "../time/time.ts";
 import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
-import { type IssueStandingInviteAs, StandingInvite } from "./standing-invite.ts";
+import { coveredPositions, type IssueStandingInviteAs, StandingInvite } from "./standing-invite.ts";
 import type { StandingInviteCovers, StandingInviteEvent } from "./standing-invite-events.ts";
 
 // Given an invite, the invites it replaced in turn and how its positions
@@ -146,7 +146,7 @@ function replacing(
       ? { chain: [], positions: [] }
       : {
           chain: old.state.replaces,
-          positions: old.state.covers.kind === "role" ? old.state.covers.positions : [old.state.covers.position],
+          positions: coveredPositions(old.state.covers),
         };
   return StandingInvite.fromEvents([]).issue(
     asked({ replacing: recorded, ...overrides }),

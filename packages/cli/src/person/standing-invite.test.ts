@@ -376,6 +376,19 @@ describe("issue-code --standing", () => {
       }),
     ],
     [
+      "a group",
+      (): Partial<IssuedStandingInviteAnswer> => ({
+        covers: {
+          kind: "group",
+          group: "payments/builders",
+          role: "worker",
+          appliedIn: 2,
+          seats: 1,
+          direct: "not_allowed",
+        },
+      }),
+    ],
+    [
       "another topology",
       (worker: string): Partial<IssuedStandingInviteAnswer> => ({
         topology: "other",
@@ -680,4 +693,19 @@ describe("revoke-invite", () => {
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toContain("standing_invite_unknown");
   });
+});
+
+it("lists a group by its key, role, seats and permission to direct", async () => {
+  const covers = {
+    kind: "group",
+    group: "payments/web/builders",
+    role: "lead",
+    seats: 1,
+    direct: "allowed",
+    appliedIn: 2,
+  } as const;
+  answer("list_standing_invites", { invites: [listedOne("inv-1", { covers })], next: 1, more: false });
+  const ran = await cli(["standing-invites"]);
+  expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+  expect(ran.stdout).toContain("group payments/web/builders, role lead, one seat, may direct");
 });
