@@ -63,10 +63,11 @@ async function cli(
   argv: readonly string[],
   env: Readonly<Record<string, string>> = {},
   stdin = "",
+  at = NOW,
 ): Promise<Ran> {
   let stdout = "";
   let stderr = "";
-  let clock = NOW;
+  let clock = at;
   const io: Io = {
     argv,
     env: {
@@ -621,61 +622,138 @@ describe("join again after a hand-over, to a position the topology has again", (
     });
   }
 
-  for (const held of ["bound", "told"] as const) {
-    it(`keeps the retired session's state at a join with a new invite while a session is ${held} to it, for the hooks to tell`, async () => {
-      const { world, home, worker, free } = await joinedAndDraining();
-      expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
-      const folder = join(home, "sessions", "acme");
-      const state = z
-        .object({ server: z.string(), workspace: z.string(), position: z.string(), generation: z.int() })
-        .parse(JSON.parse(readFileSync(join(folder, `${worker}.json`), "utf8")));
-      const of = { format: KEPT_BINDING_FORMAT, server: state.server, workspace: state.workspace, position: worker };
-      if (held === "bound") {
-        writeFileSync(
-          join(folder, `${worker}.binding-${state.generation}.json`),
-          JSON.stringify({ ...of, generation: state.generation, session: "session-a" }),
-        );
-      } else {
-        writeFileSync(join(folder, `${worker}.binding-told.json`), JSON.stringify({ ...of, told: ["session-a"] }));
-      }
-      const issued = issuedRoleInviteAnswer.parse(
-        resultOf(
-          await world.post(
-            "issue_role_invite",
-            { commandId: "invite-new", topology: "build", team: "payments", role: "worker", uses: 1 },
-            { ...ADA, now: NOW },
-          ),
-        ),
+  const month = 30 * 24 * 60 * 60 * 1000;
+
+  async function retiredHome(held: "bound" | "told", fault?: "blocked" | "unreadable") {
+    const { world, home, worker, free } = await joinedAndDraining();
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const state = JSON.parse(readFileSync(join(folder, `${worker}.json`), "utf8"));
+    const of = { format: KEPT_BINDING_FORMAT, server: state.server, workspace: state.workspace, position: worker };
+    if (held === "bound") {
+      writeFileSync(
+        join(folder, `${worker}.binding-${state.generation}.json`),
+        JSON.stringify({ ...of, generation: state.generation, session: "session-a" }),
       );
-      const workspace = workspaceId("acme");
-      const topology = topologyName("build");
-      if (!workspace.ok || !topology.ok) throw new Error("A test's names are valid");
-      const fresh = inviteText({
-        server: { base: server.url, workspace: workspace.value },
-        topology: topology.value,
-        code: new Secret(issued.code),
-      }).reveal();
+    } else {
+      writeFileSync(join(folder, `${worker}.binding-told.json`), JSON.stringify({ ...of, told: ["session-a"] }));
+    }
+    const evidence = join(
+      folder,
+      held === "bound" ? `${worker}.binding-${state.generation}.json` : `${worker}.binding-told.json`,
+    );
+    const saved = readFileSync(evidence);
+    if (fault === "unreadable") writeFileSync(evidence, "{");
+    if (fault === "blocked") writeFileSync(join(home, "retirements"), "blocked");
+    const fresh = await newInvite(world);
+    const again = await cli(home, ["join", fresh]);
+    expect(again.exit).toBe(EXIT.ok);
+    return { home, worker, free, folder, fresh, again, evidence, saved };
+  }
 
-      const again = await cli(home, ["join", fresh]);
+  const hookInput = JSON.stringify({ session_id: "session-a", source: "compact" });
+  const start = ["hook", "session-start", "--hook-input"];
+  for (const held of ["bound", "told"] as const) {
+    it(`keeps a retirement notice for the ${held} session after removing its state`, async () => {
+      const { home, worker, folder, free, again } = await retiredHome(held);
+      expect(again.stderr).toBe("");
+      expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+      expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.ok);
       const calls = server.seen.length;
-      const heartbeat = await cli(home, ["heartbeat"]);
-      const status = await cli(home, ["status"]);
-      const named = await cli(home, ["heartbeat", "--position", free]);
-
-      expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
-      expect(again.stdout).toContain(`(id ${free}): role`);
-      expect(readdirSync(folder)).toContain(`${worker}.json`);
-      expect(readdirSync(folder)).toContain(`${worker}.stop.json`);
-      // The retired state stays for the hooks, and a command with no --position cannot tell whether it is the
-      // session that was told to stop or the one that joined, so it refuses and says to name the position, calling
-      // nothing (#290's second case, closed as intended by the owners' ruling, 23 Dec 2026); named, it acts.
-      expect(heartbeat.exit).toBe(EXIT.usage);
-      expect(heartbeat.stderr).toContain(`Several positions have reported in here in workspace acme (`);
-      expect(heartbeat.stderr).toContain("Name this session's own with --position on each command");
-      expect([status.exit, status.stderr]).toEqual([EXIT.usage, heartbeat.stderr]);
-      expect(server.seen.length).toBe(calls + 1);
-      expect([named.exit, named.stderr]).toEqual([EXIT.ok, ""]);
+      const compact = await cli(home, start, {}, hookInput);
+      const tool = await cli(home, ["hook", "tool-use", "--hook-input"], {}, hookInput);
+      for (const line of [compact.stdout, tool.stderr]) {
+        expect(line).toContain(`position ${worker}`);
+        expect(line).toContain("it is retired");
+        expect(line).not.toContain("replaced");
+        expect(line).not.toContain(free);
+      }
+      expect(tool.exit).toBe(2);
+      expect(server.seen.length).toBe(calls);
+      const other = await cli(home, start, {}, JSON.stringify({ session_id: "session-b" }));
+      expect(other.stdout).toContain(free);
+      expect(other.stdout).not.toContain("it is retired");
     });
+  }
+
+  for (const held of ["bound", "told"] as const) {
+    it(`defers cleanup until the unreadable ${held} record is repaired`, async () => {
+      const { home, fresh, worker, folder, again, evidence, saved } = await retiredHome(held, "unreadable");
+      expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
+      expect(again.stderr).toContain(evidence);
+      expect(readFileSync(evidence, "utf8")).toBe("{");
+      writeFileSync(evidence, saved);
+      expect((await cli(home, ["join", fresh])).exit).toBe(EXIT.ok);
+      expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+      expect((await cli(home, start, {}, hookInput)).stdout).toContain("it is retired");
+    });
+  }
+
+  it("does not take a remaining position when this session's notice is unreadable", async () => {
+    const { home, free } = await retiredHome("bound");
+    const folder = join(home, "retirements");
+    const [file] = readdirSync(folder);
+    writeFileSync(join(folder, file ?? ""), "{");
+    const calls = server.seen.length;
+    const compact = await cli(home, start, {}, hookInput);
+    const tool = await cli(home, ["hook", "tool-use", "--hook-input"], {}, hookInput);
+    expect(compact.stdout).not.toContain(free);
+    expect(compact.stdout).toContain("retirement notice");
+    expect(tool.exit).toBe(2);
+    expect(tool.stderr).toContain("retirement notice");
+    expect(server.seen.length).toBe(calls);
+    const other = await cli(home, start, {}, JSON.stringify({ session_id: "session-b" }));
+    expect(other.stdout).toContain(free);
+  });
+
+  it("names a position still held alongside retirement, keeping no token or charter in the notice", async () => {
+    const { home, folder, worker, free } = await retiredHome("bound");
+    const state = JSON.parse(readFileSync(join(folder, `${free}.json`), "utf8"));
+    writeFileSync(
+      join(folder, `${free}.binding-${state.generation}.json`),
+      JSON.stringify({
+        format: KEPT_BINDING_FORMAT,
+        server: state.server,
+        workspace: state.workspace,
+        position: free,
+        generation: state.generation,
+        session: "session-a",
+      }),
+    );
+    const notices = join(home, "retirements");
+    const [file] = readdirSync(notices);
+    expect(JSON.parse(readFileSync(join(notices, file ?? ""), "utf8"))).toEqual({
+      format: 1,
+      server: state.server,
+      workspace: state.workspace,
+      position: worker,
+      generation: 1,
+      session: "session-a",
+      keptAt: NOW,
+    });
+    const compact = await cli(home, start, {}, hookInput);
+    expect(compact.stdout).toContain("it is retired");
+    expect(compact.stdout).toContain(`Carry on as position ${free}`);
+  });
+
+  it("leaves the retired state and stop if the notice cannot be written", async () => {
+    const { home, folder, worker, again } = await retiredHome("told", "blocked");
+    expect(again.stderr).toContain("could not be removed");
+    expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
+    expect((await cli(home, start, {}, hookInput)).stdout).toContain("it is retired");
+  });
+
+  for (const match of [false, true]) {
+    for (const extra of [0, 1]) {
+      it(`sweeps retirement notices at 30 days plus ${extra} ms since ${match ? "matching" : "writing"}`, async () => {
+        const { home, fresh } = await retiredHome("told");
+        const folder = join(home, "retirements");
+        const since = match ? NOW + 1000 : NOW;
+        if (match) expect((await cli(home, start, {}, hookInput, since)).stdout).toContain("it is retired");
+        expect((await cli(home, ["join", fresh], {}, "", since + month + extra)).exit).toBe(EXIT.ok);
+        expect(readdirSync(folder)).toHaveLength(extra === 0 ? 1 : 0);
+      });
+    }
   }
 
   // A second invite for the drain's worker role, as a person issues one once the first is spent.

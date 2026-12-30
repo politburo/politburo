@@ -2,7 +2,7 @@ import { link, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { isFileSystemError, withFileClaim } from "./kept-heartbeat.ts";
-import { errorCode, keepFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
+import { errorCode, keepFile, readKeptFile, readKeptJson, type SessionState, workspaceFolder } from "./state.ts";
 
 // Which harness session a position's state belongs to. A home's state is used
 // by every session that shares the home, so without this a second session
@@ -180,11 +180,6 @@ export async function claimWaits(home: string, session: Session, now: number): P
   return claim !== undefined && sameSession(claim, session) && !lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS);
 }
 
-/** Whether the hooks told any harness session the position, which then reads it to tell a later stop. */
-export async function toldAny(home: string, session: Session): Promise<boolean> {
-  return (await readTold(home, session)).length > 0;
-}
-
 /**
  * Whether a harness session was told the position in this home, at its start
  * or by the call that bound it, in any generation: a session told an earlier
@@ -335,14 +330,30 @@ export async function tidyBindingMoved(home: string, at: At, now: number): Promi
   await removeIfStill(bindingMovedFile(home, at), movedSchema, gone);
 }
 
+/** Cleanup must preserve the evidence when it cannot read who was bound or told. */
+export async function retirementSessions(home: string, session: Session): Promise<ReadonlySet<string> | string> {
+  const boundFile = bindingFile(home, session);
+  const bound = await readKeptFile(boundFile, bindingSchema);
+  if (bound.kind === "unreadable") return boundFile;
+  const toldFile = bindingToldFile(home, session);
+  const told = await readKeptFile(toldFile, toldSchema);
+  if (told.kind === "unreadable") return toldFile;
+  const sessions = new Set<string>();
+  if (bound.kind === "kept" && sameSession(bound.value, session)) sessions.add(bound.value.session);
+  if (told.kind === "kept" && toldHere(told.value, session)) {
+    for (const id of told.value.told) sessions.add(id);
+  }
+  return sessions;
+}
+
+function toldHere(read: KeptBindingTold, session: Session): boolean {
+  return read.server === session.server && read.workspace === session.workspace && read.position === session.position;
+}
+
+/** The harness sessions already told this position, including earlier generations. */
 async function readTold(home: string, session: Session): Promise<readonly string[]> {
   const read = await readKeptJson(bindingToldFile(home, session), toldSchema);
-  const same =
-    read !== undefined &&
-    read.server === session.server &&
-    read.workspace === session.workspace &&
-    read.position === session.position;
-  return same ? read.told : [];
+  return read !== undefined && toldHere(read, session) ? read.told : [];
 }
 
 /** Takes a claim away: for a command that kept one and then failed before printing it. A newer claim kept since is left. */
