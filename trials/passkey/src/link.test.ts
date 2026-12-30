@@ -326,6 +326,48 @@ describe("ending a person's browser sessions", () => {
     expect(opened.cookie).toBeUndefined();
   });
 
+  it("ends a link asked for while the removal runs, which would sign in a person added again with the same id", async () => {
+    const asked: string[] = [];
+    for (let round = 0; round < 10; round += 1) {
+      const id = `quin-${round}`;
+      await addPerson(id, `token-${id}-1`);
+      const [removed, ...links] = await Promise.all([
+        SELF.fetch(`${ORIGIN}/trial/people/${id}`, { method: "DELETE", headers: OWNER }),
+        link(`token-${id}-1`),
+        link(`token-${id}-1`),
+        link(`token-${id}-1`),
+      ]);
+      expect(removed.status).toBe(200);
+      for (const each of links) {
+        if (each.status === 200) asked.push((await each.json<{ url: string }>()).url);
+      }
+      await addPerson(id, `token-${id}-2`);
+    }
+    const opened = await Promise.all(asked.map((url) => open(url)));
+    expect(opened.filter((each) => each.cookie !== undefined)).toEqual([]);
+  });
+
+  it("leaves no user behind when an add fails at the person's row, so the id can be added again", async () => {
+    const stub = env.TRIAL.get(env.TRIAL.idFromName("trial"));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        "CREATE TRIGGER refuse_row BEFORE INSERT ON trial_people BEGIN SELECT RAISE(ABORT, 'refused'); END",
+      );
+    });
+    const failed = await SELF.fetch(`${ORIGIN}/trial/people`, {
+      method: "POST",
+      headers: { ...OWNER, "content-type": "application/json" },
+      body: JSON.stringify({ id: "qed", token: "token-qed-1" }),
+    }).catch((error: unknown) => error);
+    expect(failed).not.toMatchObject({ status: 200 });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DROP TRIGGER refuse_row");
+    });
+    await addPerson("qed", "token-qed-2");
+    const opened = await open(await linkUrl("token-qed-2"));
+    expect(opened.cookie).toBeDefined();
+  });
+
   it("takes away a removed person's passkeys, which would sign them in with no session", async () => {
     await addPerson("fay", "token-fay-1");
     await addPasskey("fay", "credential-fay");

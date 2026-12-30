@@ -112,7 +112,14 @@ export class TrialObject extends DurableObject<Env> {
         // The owner adds a person, as an admin would; no sign-in method makes one.
         { method: "admin" },
       );
-      this.ctx.storage.sql.exec("INSERT INTO trial_people (id, token) VALUES (?, ?)", body.id, body.token);
+      try {
+        this.ctx.storage.sql.exec("INSERT INTO trial_people (id, token) VALUES (?, ?)", body.id, body.token);
+      } catch (error) {
+        // A user left with no row could be neither added again, since its
+        // address is taken, nor removed, since no row names it.
+        await context.internalAdapter.deleteUser(user.id);
+        throw error;
+      }
       return json({ userId: user.id }, 200);
     }
 
@@ -139,6 +146,11 @@ export class TrialObject extends DurableObject<Env> {
       if (known.length === 0) return json({ error: "person_unknown" }, 404);
       await this.forget(context, remove[1]);
       this.ctx.storage.sql.exec("DELETE FROM trial_people WHERE id = ?", remove[1]);
+      // The row admitted the token while the removal awaited the user, so a
+      // link asked for then is ended here, with no await between the row's
+      // delete and this one; the first, in forget, covers a removal that
+      // fails before it gets here.
+      this.endLinks(personEmail(remove[1]));
       return json({ removed: remove[1] }, 200);
     }
 
