@@ -473,7 +473,7 @@ describe("join again after a hand-over, to a position the topology has again", (
   };
 
   // A home that joined with a role invite, its session's position draining, and the worker the drain keeps.
-  async function joinedAndDraining(): Promise<{
+  async function joinedAndDraining(seats: 2 | 3 = 2): Promise<{
     readonly world: ReturnType<typeof server.world>;
     readonly home: string;
     readonly invite: string;
@@ -482,11 +482,18 @@ describe("join again after a hand-over, to a position the topology has again", (
     readonly lead: string;
   }> {
     const world = server.world("acme");
+    const document =
+      seats === 2
+        ? TWO
+        : {
+            topology: "build",
+            teams: { payments: { ...TWO.teams.payments, workerc: { role: "worker" } } },
+          };
     const applied = appliedTopologyAnswer.parse(
       resultOf(
         await world.post(
           "apply_topology",
-          { commandId: "apply", topology: "build", baseVersion: 0, document: TWO },
+          { commandId: "apply", topology: "build", baseVersion: 0, document },
           { ...ADA, now: NOW },
         ),
       ),
@@ -496,7 +503,7 @@ describe("join again after a hand-over, to a position the topology has again", (
       resultOf(
         await world.post(
           "issue_role_invite",
-          { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: 2 },
+          { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: seats },
           { ...ADA, now: NOW },
         ),
       ),
@@ -515,11 +522,9 @@ describe("join again after a hand-over, to a position the topology has again", (
     // The invite takes the first free position by key, so the session holds `payments/worker`.
     expect(worker).toBe(idOf("payments/worker"));
     const free = idOf("payments/workerb");
-    await giveDrain(
-      world,
-      { lead: idOf("payments/lead"), worker, generation: 1, kept: [{ name: "workerb", role: "worker", id: free }] },
-      NOW,
-    );
+    const kept = [{ name: "workerb", role: "worker", id: free }];
+    if (seats === 3) kept.push({ name: "workerc", role: "worker", id: idOf("payments/workerc") });
+    await giveDrain(world, { lead: idOf("payments/lead"), worker, generation: 1, kept }, NOW);
     return { world, home, invite, worker, free, lead: idOf("payments/lead") };
   }
 
@@ -562,6 +567,21 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(readdirSync(join(home, "sessions", "acme")).filter((name) => name.startsWith(worker))).toEqual([]);
     // One state left, so a command with no --position finds it.
     expect(heartbeat.exit).toBe(EXIT.ok);
+  });
+
+  it("names both positions when a new invite follows an end-drain the old session never heard", async () => {
+    const { world, home, worker, free } = await joinedAndDraining();
+    expect((await asAda(["end-drain", "--position", worker])).exit).toBe(EXIT.ok);
+    expect((await cli(home, ["join", await newInvite(world)])).exit).toBe(EXIT.ok);
+    const calls = server.seen.length;
+
+    const unnamed = await cli(home, ["heartbeat"]);
+
+    expect(unnamed.exit).toBe(EXIT.usage);
+    expect(unnamed.stderr).toContain(`(${[worker, free].sort().join(", ")})`);
+    expect(unnamed.stderr).toContain("Name this session's own with --position on each command");
+    expect(server.seen.length).toBe(calls);
+    expect((await cli(home, ["heartbeat", "--position", free])).exit).toBe(EXIT.ok);
   });
 
   for (const ending of ["hand-over", "end-drain"] as const) {
@@ -822,6 +842,163 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+  });
+
+  it("finishes a failed clean-up even when the next position retires before the next join", async () => {
+    const { world, home, invite, worker, free } = await joinedAndDraining(3);
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const stuck = join(folder, `${worker}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+    const failed = await cli(home, ["join", invite]);
+    expect(failed.stderr).toContain("a retired session's state could not be removed");
+    expect(failed.stdout).toContain(`(id ${free}): role`);
+    // The strict format-1 reader from before #299 discards every id on any unknown field.
+    const oldReader = z.strictObject({
+      format: z.literal(1),
+      commands: z.array(
+        z.strictObject({
+          server: z.string(),
+          workspace: z.string(),
+          credential: z.string(),
+          commandId: z.string().min(1),
+          position: z.string().min(1).exactOptional(),
+          afterRetired: z.literal(true).exactOptional(),
+          clearsTold: z.literal(true).exactOptional(),
+        }),
+      ),
+    });
+    const read = oldReader.parse(JSON.parse(readFileSync(join(home, "report-in.json"), "utf8")));
+    expect(read.commands.map((entry) => entry.position)).toEqual([free]);
+    const pending = readdirSync(home).filter((name) => name.startsWith("retired-"));
+    expect(pending).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(home, pending[0] ?? ""), "utf8"))).toEqual({ format: 1, positions: [worker] });
+    // A run interrupted between removing the stop and removing the state.
+    rmSync(stuck, { recursive: true });
+    rmSync(join(folder, `${worker}.stop.json`));
+    const document = {
+      topology: "build",
+      teams: { payments: { lead: { role: "lead" }, workerc: { role: "worker" } } },
+    };
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "remove-second", topology: "build", baseVersion: 2, document },
+        { ...ADA, now: NOW },
+      ),
+    );
+    expect((await asAda(["end-drain", "--position", free])).exit).toBe(EXIT.ok);
+
+    const third = await cli(home, ["join", invite]);
+
+    expect([third.exit, third.stderr]).toEqual([EXIT.ok, ""]);
+    expect(third.stdout).toContain("payments/workerc");
+    expect(readdirSync(home)).not.toContain(pending[0]);
+    expect(readdirSync(folder).filter((name) => name.startsWith(worker) || name.startsWith(free))).toEqual([]);
+    expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.ok);
+  });
+
+  async function pendingWithoutStop() {
+    const { home, invite, worker } = await joinedAndDraining();
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const stuck = join(folder, `${worker}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+    expect((await cli(home, ["join", invite])).stderr).toContain("a retired session's state could not be removed");
+    rmSync(stuck, { recursive: true });
+    rmSync(join(folder, `${worker}.stop.json`));
+    const name = readdirSync(home).find((each) => each.startsWith("retired-"));
+    if (!name) throw new Error("Expected a pending list");
+    return { home, invite, folder, worker, name };
+  }
+
+  it("retries an unreadable retired state after its stop went", async () => {
+    const { home, invite, folder, worker, name } = await pendingWithoutStop();
+    const file = join(folder, `${worker}.json`);
+    const saved = readFileSync(file);
+    writeFileSync(file, "{");
+
+    const failed = await cli(home, ["join", invite]);
+    writeFileSync(file, saved);
+    const pending = readdirSync(home);
+    const again = await cli(home, ["join", invite]);
+
+    expect(readdirSync(folder)).not.toContain(`${worker}.json`);
+    expect(pending).toContain(name);
+    expect(failed.stderr).toContain(file);
+    expect(failed.exit).toBe(EXIT.ok);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(readdirSync(home)).not.toContain(name);
+    expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.ok);
+  });
+
+  it("names the unreadable retirement list and keeps the command id for a retry", async () => {
+    const { home, invite, name } = await pendingWithoutStop();
+    const file = join(home, name);
+    const saved = readFileSync(file);
+    const commands = readFileSync(join(home, "report-in.json"), "utf8");
+    writeFileSync(file, "{");
+    const failed = await cli(home, ["join", invite]);
+    writeFileSync(file, JSON.stringify({ format: 2, positions: [] }));
+    const unknown = await cli(home, ["join", invite]);
+
+    expect(failed.exit).toBe(EXIT.fault);
+    expect(failed.stderr).toContain(file);
+    expect(failed.stderr).toContain("same invite");
+    expect(failed.stderr).toContain("leave report-in.json in place");
+    expect([unknown.exit, unknown.stderr]).toEqual([failed.exit, failed.stderr]);
+    expect(readFileSync(join(home, "report-in.json"), "utf8")).toBe(commands);
+    writeFileSync(file, saved);
+    expect((await cli(home, ["join", invite])).exit).toBe(EXIT.ok);
+    expect(readdirSync(home)).not.toContain(name);
+  });
+
+  it("migrates a clearsTold entry whose named state has lost its stop", async () => {
+    const { home, invite, worker, free } = await joinedAndDraining();
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const stuck = join(folder, `${worker}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+    expect((await cli(home, ["join", invite])).stderr).toContain("a retired session's state could not be removed");
+    rmSync(stuck, { recursive: true });
+
+    // A previous CLI kept the old position beside the new command id while clearing it.
+    const file = join(home, "report-in.json");
+    const written = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...written,
+        commands: written.commands.map((entry: Record<string, unknown>) => ({
+          ...entry,
+          position: worker,
+          afterRetired: true,
+          clearsTold: true,
+        })),
+      }),
+    );
+    for (const name of readdirSync(home)) if (name.startsWith("retired-")) rmSync(join(home, name));
+    toldRetiredAs(folder, worker, "other");
+    rmSync(join(folder, `${worker}.stop.json`));
+    // A bound state is skipped by ordinary cleanup, so only the legacy mark can clear it.
+    const state = JSON.parse(readFileSync(join(folder, "other.json"), "utf8"));
+    writeFileSync(
+      join(folder, `other.binding-${state.generation}.json`),
+      JSON.stringify({
+        format: KEPT_BINDING_FORMAT,
+        server: state.server,
+        workspace: state.workspace,
+        position: "other",
+        generation: state.generation,
+        session: "session-a",
+      }),
+    );
+
+    const again = await cli(home, ["join", invite]);
+
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(again.stdout).toContain(`(id ${free}): role`);
+    expect(readdirSync(folder).filter((name) => name.startsWith(worker) || name.startsWith("other."))).toEqual([]);
   });
 
   it("tries a retired state's clean-up that failed again at the next join", async () => {
