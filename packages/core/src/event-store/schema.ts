@@ -583,4 +583,11 @@ END`,
 ) WITHOUT ROWID`,
     ],
   },
+  {
+    step: 31,
+    name: "request_fingerprint",
+    // The new reader replays older outcome JSON. Rows from before this
+    // step and commands without request binding have a null fingerprint (#641).
+    statements: ["ALTER TABLE command_outcomes ADD COLUMN request_fingerprint TEXT"],
+  },
 ];

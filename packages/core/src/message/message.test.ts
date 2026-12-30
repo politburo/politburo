@@ -877,8 +877,8 @@ describe("sending the same command twice", () => {
   it("stores one message and one body, and returns the same message id", async () => {
     const first = await world.send(send(), sendingAt(5_000));
 
-    // A later time, other new ids and another body: the stored outcome decides.
-    const again = await world.send(send({ body: "something else" }), {
+    // A later time and other new ids: the stored outcome decides.
+    const again = await world.send(send(), {
       now: made(instant(9_000)),
       newId: () => "id-9",
     });
@@ -897,26 +897,54 @@ describe("sending the same command twice", () => {
     expect(world.notices()).toEqual([WORKER, WORKER]);
   });
 
-  it("throws when another sender retries a stored message's command id, and stores nothing", async () => {
-    await world.send(send(), sendingAt(5_000));
-
-    await expect(world.send(send({ sender: { kind: "person", person: "ada" } }), sendingAt(6_000))).rejects.toThrow(
-      /^Command id send was handled for another sender, and sent again by person ada$/,
-    );
-    expect(await world.log()).toHaveLength(GIVEN + 2);
+  it("refuses a different sender or request without changing the original outcome", async () => {
+    const first = await world.send(send(), sendingAt(5000));
+    const changes: Partial<SendMessage>[] = [
+      { body: `${BODY} ` },
+      { kind: "inform" },
+      { reference: "https://example.invalid" },
+      { topology: PROD },
+      { sender: { kind: "person", person: "ada" } },
+      { sender: { kind: "position", position: WORKER, generation: 1 } },
+      { to: { kind: "position", position: LEAD } },
+      { to: { kind: "session", position: WORKER, generation: 1 } },
+    ];
+    for (const change of changes) {
+      expect(await world.send(send(change), sendingAt(6000))).toEqual({
+        ok: false,
+        error: { code: "send_request_changed" },
+      });
+    }
     expect(world.notices()).toEqual([WORKER]);
+    expect(await world.send(send(), sendingAt(7000))).toEqual(first);
+    expect(await world.log()).toHaveLength(GIVEN + 2);
   });
 
-  it("throws when another sender retries a refused send's command id", async () => {
-    await world.given(bound(WORKER, 1));
-    await world.send(
-      send({ sender: { kind: "position", position: WORKER, generation: 1 }, to: { kind: "position", position: LEAD } }),
-      sendingAt(5_000),
-    );
+  it("binds a refusal to the original request, including the recipient generation", async () => {
+    const request = send({ to: { kind: "session", position: WORKER, generation: 5 } });
+    const first = await world.send(request, sendingAt(5000));
+    expect(first.ok).toBe(false);
+    expect(
+      await world.send(send({ to: { kind: "session", position: WORKER, generation: 6 } }), sendingAt(6000)),
+    ).toEqual({
+      ok: false,
+      error: { code: "send_request_changed" },
+    });
+    expect(await world.send(request, sendingAt(7000))).toEqual(first);
+    expect(await world.log()).toHaveLength(GIVEN);
+  });
 
-    await expect(world.send(send(), sendingAt(6_000))).rejects.toThrow(
-      /^Command id send was handled for another sender, and sent again by position position-1$/,
-    );
+  it("reopens a pre-fingerprint workspace and replays its success and refusal", async () => {
+    const empty = send({ commandId: command("empty"), body: "" });
+    const first = await world.send(send(), sendingAt(5000));
+    const refused = await world.send(empty, sendingAt(6000));
+    await world.inTransaction(async (_, tx) => {
+      await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
+      await tx.exec("DELETE FROM schema_migrations WHERE step = 31", []);
+    });
+    expect(await world.send(send(), sendingAt(7000))).toEqual(first);
+    expect(await world.send({ ...empty, body: BODY }, sendingAt(8000))).toEqual(refused);
+    expect(await world.log()).toHaveLength(GIVEN + 2);
   });
 
   it("returns the first outcome to the same position's next session, whose generation differs", async () => {

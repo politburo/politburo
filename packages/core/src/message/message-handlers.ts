@@ -32,6 +32,7 @@ import {
 } from "./message.ts";
 import { countSending } from "./message-counts.ts";
 import { createDeliveries } from "./message-policies.ts";
+import { sendFingerprint } from "./send-fingerprint.ts";
 
 // Sending is a command through `handle`, then a notice to each position the
 // message reached, once the transaction has committed. The handler writes the
@@ -63,6 +64,10 @@ export type SentMessage = { readonly message: MessageId; readonly deliveries: re
 const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
   name: "SendMessage",
   error: sendRefusal,
+  request: {
+    fingerprint: sendFingerprint,
+    changed: ({ sender }) => ({ code: "send_request_changed", sender }),
+  },
   streams: (command) => ({
     reads: [
       Topology.stream(command.topology),
@@ -152,10 +157,10 @@ function recipientPositions(events: readonly StoredEvent[]): readonly PositionId
  * Sends a message, and tells the host's notify that each position it reached
  * has mail, after the send has committed. A person is never notified.
  *
- * A retry of the same command id by the same sender returns the same message
- * and deliveries, or the same refusal, whatever else the retry carries, and
+ * An identical retry returns the same message and deliveries, or the same
+ * refusal. A changed request is refused for ids bound since #641. A retry
  * stores nothing; it notifies again, since a notice is only a hint and the
- * first may have been lost. A retry by another sender throws: the command id
+ * first may have been lost. For older outcomes a retry by another sender throws: the command id
  * is the dedupe key, so its stored outcome belongs to the sender it was judged
  * for, and another sender's message would otherwise be dropped while it was
  * told it had been stored.
@@ -189,6 +194,7 @@ export async function sendMessage(
   });
   if (!handled.ok) {
     const { sender, ...error } = handled.error;
+    if (error.code === "send_request_changed") return err(error);
     if (!sameSender(sender, command.sender)) throw sentByAnother(command);
     // A retry refused once the person lost their role gets nothing of the first
     // send's outcome, but that send's marks are still due: a first call cut off

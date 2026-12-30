@@ -48,6 +48,11 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
   /** Stored with the command's outcome, so a command id reused for another command is caught. */
   readonly name: string;
   readonly error: z.ZodType<E>;
+  /** Bind new outcomes, refusals included. Compute before opening the transaction. */
+  readonly request?: {
+    fingerprint(command: C): Promise<string>;
+    changed(command: C): E;
+  };
   /** Declared before anything is loaded. Loading or appending to any other stream throws. */
   streams(command: C): DeclaredStreams;
   decide(models: ModelLoader, command: C, context: CallContext): Promise<Result<readonly NewEvent[], E>>;
@@ -184,14 +189,26 @@ export interface Policy<Body extends EventBody = EventBody> {
  * event that does not carry the command's id, a policy's refusal, and a
  * command id already used by a command of another name.
  */
-export function handle<C extends Command, E extends DomainError & JsonObject>(
+export async function handle<C extends Command, E extends DomainError & JsonObject>(
   storage: Storage,
   call: { readonly handler: Handler<C, E>; readonly command: C; readonly context: CallContext },
 ): Promise<Result<readonly StoredEvent[], E>> {
   const { handler, command, context } = call;
+  const fingerprint = handler.request ? await handler.request.fingerprint(command) : undefined;
   return storage.transaction(async (tx) => {
     const earlier = await readOutcome(tx, command.commandId);
-    if (earlier !== undefined) return replay(tx, { handler, command, earlier });
+    if (earlier !== undefined) {
+      // Old outcomes lack the request. Preserve their original replay checks.
+      if (
+        earlier.commandName === handler.name &&
+        handler.request &&
+        earlier.fingerprint !== undefined &&
+        earlier.fingerprint !== fingerprint
+      ) {
+        return err(parseError(handler, handler.request.changed(command), "returned"));
+      }
+      return replay(tx, { handler, command, earlier });
+    }
 
     const streams = new StreamAccess(tx, handler.name, handler.streams(command));
     const decided = await handler.decide(streams, command, context);
@@ -211,6 +228,7 @@ export function handle<C extends Command, E extends DomainError & JsonObject>(
     await recordOutcome(tx, {
       commandId: command.commandId,
       commandName: handler.name,
+      ...(fingerprint === undefined ? {} : { fingerprint }),
       outcome: result.ok ? rangeOf(result.value) : { kind: "error", error: result.error },
       recordedAt: context.now,
     });

@@ -170,6 +170,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   message_recipient_session_not_current: { status: 409 },
   position_draining: { status: 409 },
   send_not_authorised: { status: 403 },
+  send_request_changed: { status: 409 },
   message_body_empty: { status: 422 },
   message_body_too_large: { status: 413 },
   message_body_invalid: { status: 422 },

@@ -1,0 +1,30 @@
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
+import { unreachable } from "../unreachable/unreachable.ts";
+import type { SendMessage } from "./message.ts";
+
+/**
+ * The position keeps a send across handover, but addressing a particular
+ * session binds its generation. Hash what was asked for, never the holders
+ * a role resolved to or the new ids the handler allocated. Tuples fix the
+ * order independently of JSON key order and escape even refused text.
+ */
+export function sendFingerprint(command: SendMessage): Promise<string> {
+  const { topology, sender, to, kind, reference, body } = command;
+  const owner = sender.kind === "person" ? ["person", sender.person] : ["position", sender.position];
+  return sha256Hex(JSON.stringify(["send", topology, owner, [recipient(to)], kind, reference ?? null, body]));
+}
+
+function recipient(to: SendMessage["to"]): readonly (string | number)[] {
+  switch (to.kind) {
+    case "position":
+      return [to.kind, to.position];
+    case "session":
+      return [to.kind, to.position, to.generation];
+    case "people":
+      return [to.kind];
+    case "person_role":
+      return [to.kind, to.role];
+    default:
+      return unreachable(to);
+  }
+}

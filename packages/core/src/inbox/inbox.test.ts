@@ -2014,6 +2014,7 @@ describe("the directives a plan reads", () => {
     // generation, and the inbox at version 2.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
         await tx.exec("DROP TABLE group_positions", []);
         await tx.exec("DROP TABLE position_names", []);
         // Step 27's indexes, the parts of a session's unread mail.
@@ -2072,6 +2073,7 @@ describe("the directives a plan reads", () => {
     // index, and the inbox at version 4.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
         await tx.exec("DROP TABLE group_positions", []);
         await tx.exec("DROP TABLE position_names", []);
         // Step 27's indexes, the parts of a session's unread mail.
@@ -2124,6 +2126,7 @@ describe("the directives a plan reads", () => {
     // steps after it, and the inbox at version 1.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
         await tx.exec("DROP TABLE group_positions", []);
         await tx.exec("DROP TABLE position_names", []);
         // Step 27's indexes, the parts of a session's unread mail.

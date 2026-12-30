@@ -842,6 +842,7 @@ describe("refusals", () => {
       | "message_recipient_session_not_current"
       | "position_draining"
       | "send_not_authorised"
+      | "send_request_changed"
       | "message_body_empty"
       | "message_body_too_large"
       | "message_body_invalid"

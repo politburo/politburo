@@ -178,6 +178,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `politburo positions`, inform the positions `politburo positions` lists for it, with `politburo send --to <position> --kind inform`, and owners and admins with `politburo send --to-people` (older servers: `politburo send --to-owners`), who stay open when `politburo positions` lists no one, and run `politburo hand-over` once it has handed over, which retires the position. Only the positions that may direct a draining position, and owners and admins, may send to it. Nothing was done, and no message was sent.",
   send_not_authorised:
     "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `politburo charter` prints again. A message to owners or admins is always an inform. To another position, a directive needs a `may direct` mark in what `politburo positions` prints, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `politburo positions` does not list.",
+  send_request_changed:
+    "This id was used for a different send. Check the original result before sending again with a new id.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
   message_body_too_large:
     "The body is longer than 64 KiB of UTF-8: send a shorter one, or put the rest where a reference can point.",
@@ -375,6 +377,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_recipient_session_not_current: REFUSAL_SENTENCES.message_recipient_session_not_current,
   position_draining:
     "That position is draining, since an apply no longer holds it, and only a topology owner, an admin or a position that may direct it may send to it: an owner's or admin's send to it goes through, so this is the server's fault: report it as a bug.",
+  send_request_changed: REFUSAL_SENTENCES.send_request_changed,
   message_body_empty: REFUSAL_SENTENCES.message_body_empty,
   message_body_too_large: REFUSAL_SENTENCES.message_body_too_large,
   message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,
