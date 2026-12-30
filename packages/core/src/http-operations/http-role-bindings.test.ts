@@ -78,6 +78,24 @@ describe("an owner binds and unbinds a role", () => {
     expect(issuedEnrolmentCodeAnswer.parse(resultOf(await issue(BEA, lead))).position).toBe(lead);
   });
 
+  it("lets another owner unbind a person while the workspace is closed", async () => {
+    world.host.identity.signIn("owner-credential", "olu");
+    world.host.identity.ownDeployment("owner-credential");
+    await applied();
+    resultOf(await bind(ADA, "bea"));
+    resultOf(await world.post("close_workspace", { commandId: "close" }, { person: "owner-credential" }));
+    world.host.identity.signsIn("ada", "removed");
+
+    const unbound = await unbind(BEA, "ada");
+
+    expect(unbound.status).toBe(200);
+    expect((await roleEvents()).at(-1)).toMatchObject({
+      type: "RoleUnbound",
+      assertedBy: { kind: "person", id: "bea" },
+      payload: { person: "ada", role: "owner" },
+    });
+  });
+
   it("unbinds a person, who may then no longer do what an owner does", async () => {
     const lead = await applied();
     resultOf(await bind(ADA, "bea"));

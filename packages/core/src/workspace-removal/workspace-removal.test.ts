@@ -282,8 +282,7 @@ describe("the preview of a removal", () => {
       );
     });
     expect(asked).toEqual(people);
-    expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(6);
+    expect(peak).toBe(6);
     expect(answer.bindingsLeft).toEqual(
       ["build", "docs"].map((topology) => ({ topology, role: "owner", owners: people })),
     );

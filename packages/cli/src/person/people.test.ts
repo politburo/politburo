@@ -677,10 +677,23 @@ describe("person remove", () => {
       },
     });
     const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
-    expect(ran.stdout).toContain("The owners listed can unbind them only while the workspace is open");
+    expect(ran.stdout).toContain("The owners listed can unbind them:");
     expect(ran.stdout).toContain("workspace acme, topology build, admin: bea, cal\\x1b[2J");
     expect(ran.stdout).toContain("workspace acme, topology docs, owner: no owner can sign in");
     expect(world.removed()).toBe(false);
+  });
+
+  it("shows a takeover's previous owner without terminal escapes", async () => {
+    removals({
+      moves: {
+        ...MOVES,
+        workspaces: [
+          { workspace: "acme", takeOvers: [{ topology: "build", from: "ada\u001b[2J", reason: "removed" }] },
+        ],
+      },
+    });
+    const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
+    expect(ran.stdout).toContain("topology build: from ada\\x1b[2J, who is removed");
   });
 
   it("shows a future role safely alongside known roles and still asks for confirmation", async () => {

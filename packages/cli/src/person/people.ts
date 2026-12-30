@@ -788,7 +788,7 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
   const moves = answer.workspaces.flatMap((workspace) =>
     workspace.takeOvers.map(
       (takeOver) =>
-        `  workspace ${visibleLine(workspace.workspace)}, topology ${visibleLine(takeOver.topology)}: from ${takeOver.from}, ${
+        `  workspace ${visibleLine(workspace.workspace)}, topology ${visibleLine(takeOver.topology)}: from ${visibleLine(takeOver.from)}, ${
           takeOver.reason === "removed" ? "who is removed" : "whom the directory never gave"
         }`,
     ),
@@ -801,7 +801,7 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
   );
   const remaining =
     made === "would" && left.length > 0
-      ? ["These bindings would remain. The owners listed can unbind them only while the workspace is open:", ...left]
+      ? ["These bindings would remain. The owners listed can unbind them:", ...left]
       : [];
   const closing =
     closings.length === 0
