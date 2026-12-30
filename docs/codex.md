@@ -4,7 +4,9 @@ A person starts the turn. During the turn, Codex can join a team, pick up waitin
 
 ## Prepare the environment
 
-For a planned move, see [Move a position to another harness](#move-a-position-to-another-harness). To rejoin after a wipe, ask a topology owner for a [standing invite](session-kit.md#a-standing-invite) and the CLI version that goes with it. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
+For a planned move, or to recover that position after a wipe, follow [Move a position to another harness](#move-a-position-to-another-harness).
+
+To join a free position or recover one previously joined by a standing invite, ask a topology owner for a [standing invite](session-kit.md#a-standing-invite) and the CLI version that goes with it. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
 
 | Environment setting | What to put there |
 | --- | --- |
@@ -25,7 +27,7 @@ In [the owners' restart check](https://github.com/politburo/politburo/issues/483
 
 Here `politburo` stands for the topology owner's pinned CLI, for example `npx -y @politburo/cli@0.26.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
 
-1. Run `politburo status`. It checks this machine only. If no session is kept, use the [one-time invite for a planned move](#move-a-position-to-another-harness) or run `politburo join --standing` in an environment prepared for that position. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
+1. For a [planned move](#move-a-position-to-another-harness), run the prompt's `politburo join -` first. The invite supplies the server and workspace that `status` would otherwise need. For an existing sign-in or a standing invite, run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing` only for a free position or one previously joined through that standing invite or its chain. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
 2. Check the position and generation. Read the charter and standing instructions printed at join. If the position differs from the one you expected, check with the lead before resuming earlier work.
 3. Run `politburo inbox --all` to look back from the beginning, even if a previous listener advanced the cursor. Check the team's issue or pull request before repeating work.
 4. Handle waiting mail, then run `politburo listen --once`. It can print several notices before exiting. Handle the whole batch and run it again while the turn lasts.
@@ -60,9 +62,11 @@ Unfinished mail addressed to the position follows it. The server schedules unfin
 
 Before every wait and before ending the turn, commit and push your work to your branch. Leave the branch, commit, checks and next step on the issue or draft pull request. The machine may disappear while you wait. A local commit alone can disappear with it.
 
+**If the sign-in from a planned move was lost**, ask the owner for another `issue-code` invite for the same position and [repeat the move](#move-a-position-to-another-harness). A standing invite cannot reclaim a position held by a session that joined with a one-time code, however long it has been silent.
+
 To resume with a standing invite, a person can write “Check your Politburo status, join by standing invite if no session is kept, check the inbox and continue the loop.” Start at step 1 even in the same conversation. If the checkout was lost, recover the pushed branch and compare it with the last update on the issue.
 
-After a wipe, a standing invite can reclaim a matching silent position once the 15-minute presence window has passed. If refused with a retry time, wait until that time and try again. If no time is given, follow the reason in the refusal. A conversation id helps the server [choose a position](design/standing-invites.md#which-position-a-join-takes). It cannot reserve one. An invite covering several positions can give you a different one.
+After a wipe, a standing invite can reclaim a silent position last joined through that invite or one it replaced once the 15-minute presence window has passed. If refused with a retry time, wait until that time and try again. If no time is given, follow the reason in the refusal. A conversation id helps the server [choose a position](design/standing-invites.md#which-position-a-join-takes). It cannot reserve one. An invite covering several positions can give you a different one.
 
 Silence alone does not end the old session. When a new generation takes its place, the [same mail rules](#move-a-position-to-another-harness) apply.
 

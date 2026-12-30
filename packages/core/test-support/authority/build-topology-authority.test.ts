@@ -36,9 +36,10 @@ async function person(id: string): Promise<PersonParty> {
   return { kind: "person", topology, person: id, roles };
 }
 
-/** The applied topology and four of its positions: two builders, the lead and the reviewer. */
+/** The applied topology, four named parties and a way to reach every recipient. */
 async function build(): Promise<{
   readonly source: AuthoritySource;
+  readonly recipients: () => AsyncIterable<PositionParty>;
   readonly builder: PositionParty;
   readonly otherBuilder: PositionParty;
   readonly lead: PositionParty;
@@ -67,6 +68,9 @@ async function build(): Promise<{
   };
   return {
     source: state,
+    async *recipients() {
+      for (const { key } of state.positions) yield await party(key);
+    },
     builder: await party("politburo/builders-1"),
     otherBuilder: await party("politburo/builders-2"),
     lead: await party("politburo/lead"),
@@ -152,12 +156,12 @@ describe("sends in this project's topology, topology/build.yaml", () => {
 describe("people in this project's topology", () => {
   const owners = { kind: "person_role", topology: made(topologyName("build")), role: "owner" } as const;
 
-  it("lets the person who applied it, its first owner, direct and inform the lead, every builder and the reviewer", async () => {
-    const { source, lead, builder, otherBuilder, reviewer } = await build();
+  it("lets the person who applied it, its first owner, direct and inform every position", async () => {
+    const { source, recipients } = await build();
     const owner = await person("owner");
 
     expect(owner.roles).toEqual(["owner"]);
-    for (const recipient of [lead, builder, otherBuilder, reviewer]) {
+    for await (const recipient of recipients()) {
       for (const kind of ["direct", "inform"] as const) {
         expect(authoriseSend(source, { sender: owner, recipient, kind })).toEqual(
           ok({
