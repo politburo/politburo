@@ -53,7 +53,7 @@ import {
   type SendLimits,
 } from "../send-limit/send-limit.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
-import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
+import type { Topology, TopologyAppliedV7Payload } from "../topology/topology.ts";
 import { storedGroupKey, storedTeamPath } from "../topology-document/topology-document.ts";
 import type { GroupKey, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
@@ -870,7 +870,7 @@ function supervisesAt(
 }
 
 /** The version `version` of `topology`, as the authority check reads it. */
-function sourceAt(topology: Topology, version: number): TopologyAppliedPayload {
+function sourceAt(topology: Topology, version: number): TopologyAppliedV7Payload {
   const applied = topology.at(version);
   if (applied === undefined) {
     throw new Error(`A send is judged at version ${version} of a topology that never applied it`);

@@ -372,6 +372,11 @@ export const storedTopologyName: z.ZodType<TopologyName, string> = storedValue(t
 export const storedRoleName: z.ZodType<RoleName, string> = storedValue(roleName);
 export const storedTeamPath: z.ZodType<TeamPath, string> = storedValue(parseTeamPath);
 export const storedPositionKey: z.ZodType<PositionKey, string> = storedValue(parsePositionKey);
+/** Only a join makes a dotted position key. No file can supply one. */
+export const storedNumberedKey: z.ZodType<PositionKey, string> = storedPositionKey.refine(
+  (key) => !key.includes("."),
+  "a numbered key cannot name a join",
+);
 export const storedGroupKey: z.ZodType<GroupKey, string> = storedValue(parseGroupKey);
 export const storedPositionName: z.ZodType<PositionName, string> = storedValue(positionName);
 
@@ -398,12 +403,12 @@ const storedLimits: z.ZodType<Limits> = z
  * A normalised document as `TopologyApplied` versions 1 to 5 recorded it,
  * before a topology could set limits, so a key for them fails the load.
  */
-export const storedNormalisedTopologyBeforeLimits: z.ZodType<NormalisedTopology> = z.strictObject({
+const beforeLimits = z.strictObject({
   topology: storedTopologyName,
   teams: z.array(z.strictObject({ path: storedTeamPath, parent: storedTeamPath.exactOptional() })),
   positions: z.array(
     z.strictObject({
-      key: storedPositionKey,
+      key: storedNumberedKey,
       team: storedTeamPath,
       name: storedValue(positionName),
       role: storedRoleName,
@@ -412,29 +417,71 @@ export const storedNormalisedTopologyBeforeLimits: z.ZodType<NormalisedTopology>
   roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
 });
 
-/** A normalised document as an event records it, with the limits it sets since `TopologyApplied` version 6. */
-export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = z
-  .strictObject({
-    topology: storedTopologyName,
-    teams: z.array(z.strictObject({ path: storedTeamPath, parent: storedTeamPath.exactOptional() })),
-    positions: z.array(
-      z.strictObject({
-        key: storedPositionKey,
-        team: storedTeamPath,
-        name: storedValue(positionName),
-        role: storedRoleName,
-      }),
-    ),
-    roles: z.array(z.strictObject({ name: storedRoleName, grants: z.array(storedRoleGrant) })),
-    limits: storedLimits.exactOptional(),
-    teamLimits: z
-      .array(z.strictObject({ team: storedTeamPath, limits: storedLimits }))
+export const storedNormalisedTopologyBeforeLimits: z.ZodType<NormalisedTopology> = beforeLimits;
+
+/** Since version 6, a document can set limits on sending. */
+const documentWithLimits = beforeLimits.extend({
+  limits: storedLimits.exactOptional(),
+  teamLimits: z
+    .array(z.strictObject({ team: storedTeamPath, limits: storedLimits }))
+    .min(1)
+    .exactOptional(),
+});
+
+const badTeamLimits = "A document's team limits name each of its teams at most once, in path order, and no other team";
+export const storedNormalisedTopology: z.ZodType<NormalisedTopology> = documentWithLimits.refine(
+  limitsNameItsTeams,
+  badTeamLimits,
+);
+
+/** A group is one entry of the file. A join, not the file, supplies its positions. */
+export type GroupDocument = NormalisedTopology & {
+  readonly groups?: readonly {
+    readonly key: GroupKey;
+    readonly team: TeamPath;
+    readonly name: PositionName;
+    readonly role: RoleName;
+    readonly up_to: number;
+  }[];
+};
+
+export const storedGroupDocument: z.ZodType<GroupDocument> = documentWithLimits
+  .extend({
+    groups: z
+      .array(
+        z.strictObject({
+          key: storedGroupKey,
+          team: storedTeamPath,
+          name: storedPositionName,
+          role: storedRoleName,
+          up_to: z.int().min(1).max(POSITION_COUNT_MAX),
+        }),
+      )
       .min(1)
       .exactOptional(),
   })
-  .refine(limitsNameItsTeams, {
-    message: "A document's team limits name each of its teams at most once, in path order, and no other team",
-  });
+  .refine(limitsNameItsTeams, badTeamLimits)
+  .refine(validGroups, "groups must be distinct entries in key order within the topology's capacity");
+
+function validGroups(document: GroupDocument): boolean {
+  const groups = document.groups ?? [];
+  const teams = new Set(document.teams.map(({ path }) => path));
+  const roles = new Set(document.roles.map(({ name }) => name));
+  const entries = new Set(document.positions.flatMap(({ team, name, key }) => [`${team}/${name}`, key]));
+  return (
+    groups.reduce((count, group) => count + group.up_to, document.positions.length) <= POSITIONS_MAX &&
+    groups.every(({ key, team, name, role }, index) => {
+      const prior = groups[index - 1];
+      return (
+        key === `${team}/${name}` &&
+        teams.has(team) &&
+        roles.has(role) &&
+        !entries.has(key) &&
+        (prior === undefined || prior.key < key)
+      );
+    })
+  );
+}
 
 // As `build` makes them, so a send that looks a team's limits up by its path
 // finds one set or none, never two to choose between.

@@ -143,7 +143,13 @@ describe("applying a topology for the first time", () => {
       payload,
     });
     expect(document.positions.map((position) => position.key)).toEqual(KEYS);
-    expect((await world.load(BUILD)).model.state).toEqual({ status: "applied", ...payload, earlier: [] });
+    expect((await world.load(BUILD)).model.state).toEqual({
+      status: "applied",
+      groups: [],
+      groupsRetired: [],
+      ...payload,
+      earlier: [],
+    });
   });
 
   it("is followed in the same command by the creation of each position, one stream each, then its first owner", async () => {
@@ -1267,7 +1273,7 @@ describe("replaying a topology's stream", () => {
     const { state } = (await world.load(BUILD)).model;
 
     expect(grants).not.toEqual(grantSet(event.payload.document));
-    expect(state).toEqual({ status: "applied", ...event.payload, earlier: [] });
+    expect(state).toEqual({ status: "applied", groups: [], groupsRetired: [], ...event.payload, earlier: [] });
     expect(state.status === "applied" && state.positions.map((entry) => entry.id)).toEqual([
       "earlier-1",
       "earlier-2",
@@ -1283,9 +1289,15 @@ describe("replaying a topology's stream", () => {
 
     const { model } = await world.load(BUILD);
 
-    expect(model.state).toEqual({ status: "applied", ...second.payload, earlier: [first.payload] });
-    expect(model.at(1)).toEqual(first.payload);
-    expect(model.at(2)).toEqual(second.payload);
+    expect(model.state).toEqual({
+      status: "applied",
+      groups: [],
+      groupsRetired: [],
+      ...second.payload,
+      earlier: [{ ...first.payload, groups: [], groupsRetired: [] }],
+    });
+    expect(model.at(1)).toEqual({ ...first.payload, groups: [], groupsRetired: [] });
+    expect(model.at(2)).toEqual({ ...second.payload, groups: [], groupsRetired: [] });
   });
 
   it("keeps a version from the middle of the earlier ones, past the first, and gives it by its number", async () => {
@@ -1296,8 +1308,16 @@ describe("replaying a topology's stream", () => {
 
     const { model } = await world.load(BUILD);
 
-    expect(model.state).toEqual({ status: "applied", ...third.payload, earlier: [first.payload, second.payload] });
-    expect([1, 2, 3].map((version) => model.at(version))).toEqual([first.payload, second.payload, third.payload]);
+    expect(model.state).toEqual({
+      status: "applied",
+      groups: [],
+      groupsRetired: [],
+      ...third.payload,
+      earlier: [first.payload, second.payload].map((payload) => ({ ...payload, groups: [], groupsRetired: [] })),
+    });
+    expect([1, 2, 3].map((version) => model.at(version))).toEqual(
+      [first.payload, second.payload, third.payload].map((payload) => ({ ...payload, groups: [], groupsRetired: [] })),
+    );
   });
 
   it("gives no version it never applied: none before the first, none past the latest, none that is not a whole number", async () => {

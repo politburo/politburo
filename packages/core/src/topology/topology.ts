@@ -19,19 +19,24 @@ import {
 import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import {
   compareText,
+  type GroupDocument,
   LIMIT_NAMES,
   type LimitName,
   type NormalisedTopology,
   normaliseTopology,
+  POSITION_COUNT_MAX,
+  storedGroupDocument,
+  storedGroupKey,
   storedNormalisedTopology,
   storedNormalisedTopologyBeforeLimits,
+  storedNumberedKey,
   storedPositionKey,
   storedTopologyInvalid,
   type TopologyInvalid,
   type TopologyIssueCode,
   topologyIssueCode,
 } from "../topology-document/topology-document.ts";
-import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
+import type { GroupKey, PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { type PlanHash, storedPlanHash } from "./plan-hash.ts";
 import {
@@ -40,6 +45,7 @@ import {
   upcastTopologyAppliedV3,
   upcastTopologyAppliedV4,
   upcastTopologyAppliedV5,
+  upcastTopologyAppliedV6,
 } from "./topology-upcasters.ts";
 
 // The structure of one topology, as applied versions in its own stream. Each
@@ -111,21 +117,31 @@ export type TopologyAppliedPayload = {
   readonly drainEndsBy?: Instant;
 };
 
-/** Asserted by the control plane: applying is its own decision about its own records. */
-export type TopologyApplied = NewEvent<"TopologyApplied", 6, TopologyAppliedPayload>;
-export type TopologyEvent = TopologyApplied;
+/** Numbered keys first in map order, then the open positions a join made, in key order. */
+export type TopologyAppliedV7Payload = Omit<TopologyAppliedPayload, "document" | "kept"> & {
+  readonly document: GroupDocument;
+  readonly groups: readonly { readonly key: GroupKey; readonly ceiling: number }[];
+  readonly kept: readonly (PositionKey | PositionIdEntry)[];
+  readonly groupsRetired: readonly {
+    readonly key: GroupKey;
+    readonly drained: readonly PositionId[];
+    readonly terminated: readonly PositionId[];
+  }[];
+};
 
-const storedPositionIdEntries = z.array(
-  z.strictObject({
-    key: storedPositionKey,
-    id: z.string().transform((input, context) => {
-      const made = positionId(input);
-      if (made.ok) return made.value;
-      context.issues.push({ code: "custom", input, message: made.error.code });
-      return z.NEVER;
-    }),
-  }),
-);
+/** Asserted by the control plane: applying is its own decision about its own records. */
+type TopologyAppliedV7 = NewEvent<"TopologyApplied", 7, TopologyAppliedV7Payload>;
+export type TopologyApplied = NewEvent<"TopologyApplied", 6, TopologyAppliedPayload>;
+export type TopologyEvent = TopologyApplied | TopologyAppliedV7;
+
+const storedId = z.string().transform((input, context) => {
+  const made = positionId(input);
+  if (made.ok) return made.value;
+  context.issues.push({ code: "custom", input, message: made.error.code });
+  return z.NEVER;
+});
+
+const storedPositionIdEntries = z.array(z.strictObject({ key: storedNumberedKey, id: storedId }));
 
 const SPLIT_REFUSED =
   "added and kept are not exactly the map's keys, each once, in its order, or retired repeats a key or holds one of the map's, or terminated is not keys of retired, each once, in its order";
@@ -137,8 +153,10 @@ function limitsADrain(payload: {
   readonly retired: readonly { readonly key: string }[];
   readonly terminated: readonly string[];
   readonly drainEndsBy?: number;
+  readonly groupsRetired?: readonly { readonly drained: readonly string[] }[];
 }): boolean {
-  if (payload.drainEndsBy === undefined) return true;
+  if (payload.drainEndsBy === undefined || payload.groupsRetired?.some((group) => group.drained.length > 0))
+    return true;
   const terminated = new Set(payload.terminated);
   return payload.retired.some(({ key }) => !terminated.has(key));
 }
@@ -147,7 +165,7 @@ const storedApplier = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("person"), id: z.string().min(1) }),
 ]);
 
-const topologyEvents = z.discriminatedUnion("type", [
+const storedApplies = z.discriminatedUnion("type", [
   z.discriminatedUnion("v", [
     z
       .strictObject({
@@ -182,8 +200,8 @@ const topologyEvents = z.discriminatedUnion("type", [
           document: storedNormalisedTopologyBeforeLimits,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
-          added: z.array(storedPositionKey),
-          kept: z.array(storedPositionKey),
+          added: z.array(storedNumberedKey),
+          kept: z.array(storedNumberedKey),
           appliedBy: storedApplier,
         }),
       })
@@ -204,8 +222,8 @@ const topologyEvents = z.discriminatedUnion("type", [
           document: storedNormalisedTopologyBeforeLimits,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
-          added: z.array(storedPositionKey),
-          kept: z.array(storedPositionKey),
+          added: z.array(storedNumberedKey),
+          kept: z.array(storedNumberedKey),
           retired: storedPositionIdEntries,
           appliedBy: storedApplier,
         }),
@@ -225,10 +243,10 @@ const topologyEvents = z.discriminatedUnion("type", [
           document: storedNormalisedTopologyBeforeLimits,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
-          added: z.array(storedPositionKey),
-          kept: z.array(storedPositionKey),
+          added: z.array(storedNumberedKey),
+          kept: z.array(storedNumberedKey),
           retired: storedPositionIdEntries,
-          terminated: z.array(storedPositionKey),
+          terminated: z.array(storedNumberedKey),
           appliedBy: storedApplier,
         }),
       })
@@ -248,10 +266,10 @@ const topologyEvents = z.discriminatedUnion("type", [
             document: storedNormalisedTopologyBeforeLimits,
             grants: storedGrantSet,
             positions: storedPositionIdEntries,
-            added: z.array(storedPositionKey),
-            kept: z.array(storedPositionKey),
+            added: z.array(storedNumberedKey),
+            kept: z.array(storedNumberedKey),
             retired: storedPositionIdEntries,
-            terminated: z.array(storedPositionKey),
+            terminated: z.array(storedNumberedKey),
             appliedBy: storedApplier,
             drainEndsBy: storedInstant.exactOptional(),
           })
@@ -268,18 +286,90 @@ const topologyEvents = z.discriminatedUnion("type", [
           document: storedNormalisedTopology,
           grants: storedGrantSet,
           positions: storedPositionIdEntries,
-          added: z.array(storedPositionKey),
-          kept: z.array(storedPositionKey),
+          added: z.array(storedNumberedKey),
+          kept: z.array(storedNumberedKey),
           retired: storedPositionIdEntries,
-          terminated: z.array(storedPositionKey),
+          terminated: z.array(storedNumberedKey),
           appliedBy: storedApplier,
           drainEndsBy: storedInstant.exactOptional(),
         })
         .refine(splitsTheMap, { message: SPLIT_REFUSED })
         .refine(limitsADrain, { message: LIMIT_REFUSED }),
     }),
+    z.strictObject({
+      type: z.literal("TopologyApplied"),
+      v: z.literal(7),
+      payload: z
+        .strictObject({
+          version: z.int().min(1),
+          document: storedGroupDocument,
+          grants: storedGrantSet,
+          positions: storedPositionIdEntries,
+          added: z.array(storedNumberedKey),
+          kept: z.array(z.union([storedNumberedKey, z.strictObject({ key: storedPositionKey, id: storedId })])),
+          retired: storedPositionIdEntries,
+          terminated: z.array(storedNumberedKey),
+          appliedBy: storedApplier,
+          drainEndsBy: storedInstant.exactOptional(),
+          groups: z.array(z.strictObject({ key: storedGroupKey, ceiling: z.int().min(1).max(POSITION_COUNT_MAX) })),
+          groupsRetired: z.array(
+            z.strictObject({ key: storedGroupKey, drained: z.array(storedId), terminated: z.array(storedId) }),
+          ),
+        })
+        .refine(
+          (payload) => splitsTheMap({ ...payload, kept: payload.kept.filter((entry) => typeof entry === "string") }),
+          SPLIT_REFUSED,
+        )
+        .refine(groupsMatch, "groups, open positions and retirements must match the document and be in order")
+        .refine(limitsADrain, "drainEndsBy needs a numbered or group position left to drain"),
+    }),
   ]),
 ]);
+
+const topologyEvents = storedApplies.transform((body) =>
+  body.v === 7 ? body : { type: body.type, v: 7 as const, payload: upcastTopologyAppliedV6(body.payload) },
+);
+
+function ascending(ids: readonly PositionId[]): boolean {
+  return ids.every((id, index) => {
+    const previous = ids[index - 1];
+    return previous === undefined || previous < id;
+  });
+}
+
+function groupsMatch(payload: TopologyAppliedV7Payload): boolean {
+  const { groups, document, groupsRetired } = payload;
+  const entries = document.groups ?? [];
+  if (
+    groups.length !== entries.length ||
+    !groups.every(({ key, ceiling }, i) => key === entries[i]?.key && ceiling === entries[i]?.up_to)
+  )
+    return false;
+  const active = new Set<string>(groups.map(({ key }) => key));
+  const ids = new Set([...payload.positions, ...payload.retired].map(({ id }) => id));
+  let last: PositionKey | undefined;
+  for (const entry of payload.kept) {
+    if (typeof entry === "string") {
+      if (last !== undefined) return false;
+      continue;
+    }
+    const { key, id } = entry;
+    const dot = key.indexOf(".");
+    if (dot < 0 || !active.has(key.slice(0, dot)) || (last !== undefined && key <= last) || ids.has(id)) return false;
+    last = key;
+    ids.add(id);
+  }
+  for (const [index, { key, drained, terminated }] of groupsRetired.entries()) {
+    const prior = groupsRetired[index - 1];
+    if (active.has(key) || (prior !== undefined && prior.key >= key) || !ascending(drained) || !ascending(terminated))
+      return false;
+    for (const id of [...drained, ...terminated]) {
+      if (ids.has(id)) return false;
+      ids.add(id);
+    }
+  }
+  return true;
+}
 
 /**
  * Whether `added` and `kept` split the map's keys, and `retired` stands apart
@@ -336,8 +426,8 @@ function splitsTheMap(payload: {
  */
 export type TopologyState =
   | { readonly status: "not_applied" }
-  | ({ readonly status: "applied" } & TopologyAppliedPayload & {
-        readonly earlier: readonly TopologyAppliedPayload[];
+  | ({ readonly status: "applied" } & TopologyAppliedV7Payload & {
+        readonly earlier: readonly TopologyAppliedV7Payload[];
       });
 
 export type TopologyError =
@@ -637,11 +727,11 @@ export type ApplyJudgement = {
   readonly currentHash?: PlanHash;
 };
 
-type Decision = Result<readonly TopologyEvent[], TopologyError>;
+type Decision = Result<readonly TopologyApplied[], TopologyError>;
 
 export class Topology {
   static readonly streamKind: string = "topology";
-  static readonly events: z.ZodType<EventBody<TopologyEvent>> = topologyEvents;
+  static readonly events: z.ZodType<EventBody<TopologyAppliedV7>> = topologyEvents;
 
   readonly state: TopologyState;
 
@@ -670,7 +760,7 @@ export class Topology {
   }
 
   /** The version applied as `version`, or undefined for one it never applied. */
-  at(version: number): TopologyAppliedPayload | undefined {
+  at(version: number): TopologyAppliedV7Payload | undefined {
     switch (this.state.status) {
       case "not_applied":
         return undefined;
@@ -961,7 +1051,57 @@ export class Topology {
   #idsGiven(): Set<PositionId> {
     if (this.state.status === "not_applied") return new Set();
     const { status: _status, earlier, ...latest } = this.state;
-    return new Set([...earlier, latest].flatMap((version) => version.positions.map(({ id }) => id)));
+    const ids = new Set<PositionId>();
+    for (const version of [...earlier, latest]) {
+      for (const { id } of version.positions) ids.add(id);
+      for (const entry of version.kept) if (typeof entry !== "string") ids.add(entry.id);
+      for (const group of version.groupsRetired) {
+        for (const id of group.drained) ids.add(id);
+        for (const id of group.terminated) ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  // A join may have opened a position since the previous apply. The
+  // topology knows its group and role, but only the position stream knows
+  // when it joined or left. An empty group removed is still a retirement.
+  #checkGroups(payload: TopologyAppliedV7Payload, at: string, given: ReadonlySet<PositionId>): void {
+    const prior = this.state.status === "applied" ? (this.state.document.groups ?? []) : [];
+    const current = new Map<string, string>(payload.document.groups?.map(({ key, role }) => [key, role]));
+    const removed = prior.filter(({ key }) => !current.has(key));
+    if (
+      removed.length !== payload.groupsRetired.length ||
+      removed.some(({ key }, index) => payload.groupsRetired[index]?.key !== key)
+    ) {
+      throw new Error(`TopologyApplied in ${at} must retire exactly the groups removed from the version before`);
+    }
+    // A join can first appear here, even at retirement. An id already
+    // recorded must still belong to the same open position.
+    const open = new Map<PositionId, PositionKey>();
+    if (this.state.status === "applied") {
+      for (const entry of this.state.kept) if (typeof entry !== "string") open.set(entry.id, entry.key);
+    }
+    for (const group of payload.groupsRetired) {
+      for (const id of [...group.drained, ...group.terminated]) {
+        if (given.has(id) && !open.get(id)?.startsWith(`${group.key}.`)) {
+          throw new Error(`TopologyApplied in ${at} reuses ${id} when retiring ${group.key}`);
+        }
+      }
+    }
+    const previous = new Map<string, string>(prior.map(({ key, role }) => [key, role]));
+    for (const entry of payload.kept) {
+      if (typeof entry === "string") continue;
+      if (given.has(entry.id) && open.get(entry.id) !== entry.key) {
+        throw new Error(`TopologyApplied in ${at} reuses ${entry.id} when keeping ${entry.key}`);
+      }
+      const group = entry.key.slice(0, entry.key.indexOf("."));
+      if (previous.get(group) !== current.get(group)) {
+        throw new Error(
+          `TopologyApplied in ${at} keeps ${entry.key} without its group under the same role in the version before`,
+        );
+      }
+    }
   }
 
   // Never refuses an event: the decision above already did. An event that
@@ -969,7 +1109,9 @@ export class Topology {
   #evolve(event: StoredEvent<TopologyEvent>): Topology {
     switch (event.type) {
       case "TopologyApplied": {
-        const { payload } = event;
+        // A load already upcast the event. Callers of fromEvents can also
+        // fold the decision from apply directly, still v6 until #583.
+        const payload = event.v === 6 ? upcastTopologyAppliedV6(event.payload) : event.payload;
         const at = `topology/${event.stream.id} at stream version ${event.streamVersion}`;
         if (payload.version !== this.version + 1) {
           throw new Error(`TopologyApplied version ${payload.version} cannot follow version ${this.version} in ${at}`);
@@ -983,8 +1125,14 @@ export class Topology {
         // there, so a first apply can keep none.
         const before = new Map(this.state.status === "applied" ? this.state.positions.map((e) => [e.key, e.id]) : []);
         const ids = new Map(payload.positions.map((entry) => [entry.key, entry.id]));
-        // A key the version before lacks gives undefined there, never an id.
-        const strayKept = payload.kept.find((key) => before.get(key) !== ids.get(key));
+        // Only scan history when this apply can introduce a position id.
+        const introducesIds =
+          payload.added.length > 0 ||
+          payload.groupsRetired.length > 0 ||
+          payload.kept.some((entry) => typeof entry !== "string");
+        const given = introducesIds ? this.#idsGiven() : new Set<PositionId>();
+        this.#checkGroups(payload, at, given);
+        const strayKept = payload.kept.find((key) => typeof key === "string" && before.get(key) !== ids.get(key));
         if (strayKept !== undefined) {
           throw new Error(
             `TopologyApplied in ${at} keeps ${strayKept}, which the version before does not hold under the same id`,
@@ -1021,9 +1169,6 @@ export class Topology {
         // A key added is a new position, under an id no earlier version gave,
         // so a key that comes back after it was retired never reaches the
         // retired position's log or mail.
-        // Gathered only for an apply that adds a key, since it costs every id
-        // of every earlier version, and most applies change grants alone.
-        const given = payload.added.length === 0 ? new Set<PositionId>() : this.#idsGiven();
         const reused = payload.added.find((key) => {
           const id = ids.get(key);
           return id !== undefined && given.has(id);
@@ -1169,7 +1314,7 @@ type Judged = {
 
 /** Each key of `before` that `document` does not hold, with its id, in `before`'s order of keys. */
 function removedFrom(
-  before: TopologyAppliedPayload,
+  before: TopologyAppliedV7Payload,
   document: NormalisedTopology,
 ): readonly { readonly key: PositionKey; readonly id: PositionId }[] {
   const kept = new Set(document.positions.map(({ key }) => key));
