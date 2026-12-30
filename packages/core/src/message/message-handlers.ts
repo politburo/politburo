@@ -106,7 +106,10 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     if (sender.kind !== "person") return ok(undefined);
     const storedIn = (event: StoredEvent) => {
       const stored = parseEvent(Message, event);
-      return stored.type === "MessageStored" && stored.payload.stamp.topology === command.topology;
+      const { payload } = stored;
+      return payload.stamp !== undefined
+        ? payload.stamp.topology === command.topology
+        : payload.deliveries.every(({ stamp }) => stamp.topology === command.topology);
     };
     sameCommandRetried({ handler: "SendMessage", command }, earlier, storedIn);
     const { model: bindings } = await models.load(RoleBindings, command.topology);

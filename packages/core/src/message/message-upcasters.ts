@@ -1,11 +1,18 @@
 import type { AuthorityStamp } from "../authority/authority.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { NewEvent } from "../event/event.ts";
-import type { Addressee, DeliveryRecipient, MessageRecipient } from "../message-party/message-party.ts";
+import type { MessageKind } from "../message-kind/message-kind.ts";
+import type {
+  Addressee,
+  DeliveryRecipient,
+  MessageRecipient,
+  MessageSender,
+  RecordedAddressee,
+} from "../message-party/message-party.ts";
 import type { PositionId } from "../position-id/position-id.ts";
-import type { MessageStoredPayload } from "./message.ts";
+import type { DeliveryEntry, MessageStoredPayload } from "./message.ts";
 
-// The released versions of the Message model's events before version 3,
+// The released versions of the Message model's events before version 4,
 // and a pure function from each to the next. The model's `events`
 // schema reads every released version and applies these in turn, so the fold,
 // the policy and every reader of a stored outcome see only the current
@@ -43,7 +50,7 @@ export function upcastMessageStoredV1(payload: MessageStoredV1Payload): MessageS
   };
 }
 
-export type MessageStoredV2Payload = Omit<MessageStoredPayload, "stamp" | "to" | "deliveries"> & {
+export type MessageStoredV2Payload = Omit<MessageStoredV3Payload, "stamp" | "to" | "deliveries"> & {
   readonly stamp: AuthorityStamp<"owner">;
   readonly to: Addressee<"owner">;
   readonly deliveries: readonly { readonly delivery: DeliveryId; readonly recipient: DeliveryRecipient<"owner"> }[];
@@ -51,6 +58,22 @@ export type MessageStoredV2Payload = Omit<MessageStoredPayload, "stamp" | "to" |
 export type MessageStoredV2 = NewEvent<"MessageStored", 2, MessageStoredV2Payload>;
 
 // An owner address stays owner-only. No earlier send addressed all people.
-export function upcastMessageStoredV2(payload: MessageStoredV2Payload): MessageStoredPayload {
+export function upcastMessageStoredV2(payload: MessageStoredV2Payload): MessageStoredV3Payload {
+  return payload;
+}
+
+export type MessageStoredV3Payload = {
+  readonly sender: MessageSender;
+  readonly to: RecordedAddressee;
+  readonly kind: MessageKind;
+  readonly stamp: AuthorityStamp;
+  readonly bodyBytes: number;
+  readonly reference?: string;
+  readonly deliveries: readonly DeliveryEntry[];
+};
+
+// Every earlier address keeps one stamp. The roles on a people address
+// stay as recorded. No earlier message had a collection deadline.
+export function upcastMessageStoredV3(payload: MessageStoredV3Payload): MessageStoredPayload {
   return payload;
 }

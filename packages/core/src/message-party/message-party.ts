@@ -73,6 +73,9 @@ export type RecordedAddressee =
 const position = z.strictObject({ kind: z.literal("position"), position: storedPositionId });
 const session = z.strictObject({ kind: z.literal("session"), position: storedPositionId, generation: z.int().min(1) });
 const owner = z.strictObject({ kind: z.literal("person"), person: storedPerson, role: storedPersonRole });
+export const storedSessionRecipient: z.ZodType<Extract<DeliveryRecipient, { kind: "session" }>> = session;
+export const storedPositionOrSession: z.ZodType<Extract<Addressee, { kind: "position" | "session" }>> =
+  z.discriminatedUnion("kind", [position, session]);
 export const storedAddresseeV2: z.ZodType<Addressee<"owner">> = z.discriminatedUnion("kind", [
   position,
   session,
