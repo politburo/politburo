@@ -83,19 +83,19 @@ const issueRoleInviteHandler: Handler<IssueRoleInviteAs, IssueRoleInviteRefusal>
     const issuer = command.issuedBy.id;
     // An invite of another topology than the retry names is judged by `issueRoleInvite` once the stored outcome is
     // read, since this handler reads only the streams the retry names.
-    return bindings.holds(issuer, "owner") ? ok(undefined) : err({ code: "role_invite_not_owner", issuer });
+    return bindings.mayManage(issuer) ? ok(undefined) : err({ code: "role_invite_not_owner", issuer });
   },
 };
 
 /**
  * Issues a role invite. A retry of the same command id by the same issuer
  * returns the same invite, or the same refusal, and appends nothing, while
- * the issuer still owns the topology. A retry by one who does not own it is
+ * the issuer may still manage the topology. A retry by one who may not manage it is
  * refused as `role_invite_not_owner`, whoever first sent it (#408), and a
- * retry by another owner throws: command ids are not secret, and the stored
+ * retry by another authorised person throws: command ids are not secret, and the stored
  * outcome belongs to the person it was judged for, as an enrolment code's
  * does. A retry naming another topology is given the first invite while the
- * issuer also owns the invite's own topology, and refused as
+ * issuer may also manage the invite's own topology, and refused as
  * `role_invite_not_owner` when they no longer do; `issue-code` prints no
  * invite it did not ask for.
  *
@@ -136,12 +136,12 @@ export async function issueRoleInvite(
     throw issuedForAnother(call.command, event.payload.issuedBy.id);
   }
   // A command id given again for another topology is the caller's, and `issue-code` prints no invite it did not ask
-  // for. The issuer owns the topology the retry names, which `judgeRetry` checked; the invite goes back only while
+  // for. The issuer may manage the topology the retry names, which `judgeRetry` checked; the invite goes back only while
   // they own its own topology too, and one who lost it is refused as a new command of theirs there would be (#408).
   if (event.payload.topology !== call.command.topology) {
     const stored = event.payload.topology;
     const { model: bindings } = await host.storage.transaction((tx) => load(tx, RoleBindings, stored));
-    if (!bindings.holds(call.command.issuedBy.id, "owner")) return err({ code: "role_invite_not_owner" });
+    if (!bindings.mayManage(call.command.issuedBy.id)) return err({ code: "role_invite_not_owner" });
   }
   const id = roleInviteId(event.stream.id);
   if (!id.ok) throw new Error(`RoleInviteIssued is stored in a stream whose id does not parse: ${id.error.code}`);

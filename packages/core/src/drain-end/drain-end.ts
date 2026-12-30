@@ -17,7 +17,7 @@ import type { StorageTransaction } from "../storage/storage.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 
 // A drain ends in one of three ways: the draining session declares that it
-// has handed over, or an owner of the position's topology ends it, whatever
+// has handed over, or an owner or admin ends it, whatever
 // the session has done (23 Dec 2026, #258); or, when its apply gave a limit,
 // the control plane expires it once the limit has run out (25 Dec 2026, #297).
 // Each way the position retires,
@@ -66,10 +66,10 @@ export type EndDrainAs = Command & {
 };
 
 /**
- * Why an owner's end of a drain is refused: the caller is not an owner of the
+ * Why ending a drain is refused: the caller is neither an owner nor an admin of the
  * topology named; the position was never created or is of another topology,
- * which is told alike, so a person who is not an owner learns nothing of it
- * (owners are judged first); it holds its key or has no session, so it is not
+ * which is told alike, so a person who holds neither role learns nothing of it
+ * (permission is judged first); it holds its key or has no session, so it is not
  * draining; or it is retired, its drain ended already or an apply retired it.
  */
 export type EndDrainRefusal =
@@ -179,7 +179,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
   writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
   async judgeRetry(models, command) {
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (bindings.holds(command.endedBy.id, "owner")) return ok(undefined);
+    if (bindings.mayManage(command.endedBy.id)) return ok(undefined);
     return err({
       code: "drain_end_not_owner",
       positionDigest: await positionDigestOf(command.position),
@@ -190,7 +190,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
     const unchecked = { positionDigest: await positionDigestOf(command.position), endedBy: command.endedBy.id };
     const judged = { position: command.position, endedBy: command.endedBy.id };
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (!bindings.holds(command.endedBy.id, "owner")) return err({ code: "drain_end_not_owner", ...unchecked });
+    if (!bindings.mayManage(command.endedBy.id)) return err({ code: "drain_end_not_owner", ...unchecked });
     const { model: position } = await models.load(Position, command.position);
     if (position.state.status === "absent" || position.state.topology !== command.topology) {
       return err({ code: "position_unknown", ...unchecked });

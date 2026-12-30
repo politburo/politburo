@@ -436,7 +436,7 @@ export type TopologyError =
   | TopologyInvalid
   /**
    * The topology exists, and the person applying it is not one of its
-   * owners; or it was never applied, and the host says the person may not
+   * owners or admins; or it was never applied, and the host says the person may not
    * start it (#420, 26 Dec 2026), which reads the same, so the refusal does
    * not say whether the topology exists.
    */
@@ -449,7 +449,7 @@ export type TopologyError =
    */
   | { readonly code: "topology_name_taken" }
   /**
-   * The person is not an owner of the topology, whether it was applied or
+   * The person is neither an owner nor an admin of the topology, whether it was applied or
    * not, and the host cannot tell now whether they may start it, as when
    * what it asks is down: a refusal that passes, which the apply's operation
    * gives before the command and stores nothing for, and a retry's
@@ -779,8 +779,8 @@ export class Topology {
 
   /**
    * Apply a version of this topology. Once the topology exists only one of
-   * its owners, whom `bindings` (its role bindings) name, may apply it; that
-   * is judged first, so a person who is not an owner learns nothing of its
+   * its owners or admins, whom `bindings` (its role bindings) name, may apply it; that
+   * is judged first, so a person who holds neither role learns nothing of its
    * version or of what is wrong with their document. A first apply, which
    * creates the topology and binds its first owner, is open to a person the
    * host says may start it or gives no standing, as `admits` says.
@@ -869,13 +869,13 @@ export class Topology {
    * and for a retry of one (#420, 26 Dec 2026), so a stored answer is given
    * back only where a new command would get past this check, and a stored
    * first apply's refusal reads as a new command's would. Once applied, only
-   * an owner may. Never applied, a person the host gave no standing may, as
+   * an owner or admin may. Never applied, a person the host gave no standing may, as
    * before the host could say; one it says may start it may; and one it
-   * says may not is refused as a person who is not an owner of a topology
+   * says may not is refused as a person who is neither an owner nor an admin of a topology
    * that exists, so nobody learns whether it exists. Wherever a person who
    * may make workspaces is refused, they are told that the name is taken,
    * which they could learn by making one. A person the host cannot judge now
-   * waits unless they own the topology, whether it exists or not, since a
+   * waits unless they may manage the topology, whether it exists or not, since a
    * wait for a name never applied beside a refusal for one that was would
    * tell them which it is.
    */
@@ -893,7 +893,7 @@ export class Topology {
           : ({ code: "topology_not_owner" } as const),
       );
     const starts = applier.standing?.startsTopology ?? "yes";
-    if (this.version > 0 && bindings.holds(applier.id, "owner")) return ok(undefined);
+    if (this.version > 0 && bindings.mayManage(applier.id)) return ok(undefined);
     if (starts === "unknown") return err({ code: "topology_start_unknown" });
     if (this.version > 0) return refused();
     switch (starts) {

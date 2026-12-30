@@ -32,7 +32,7 @@ import {
 } from "./role-invite-upcasters.ts";
 
 // An invitation to hold a role in a team, in a stream of its own whose id is
-// the invite's id. For numbered positions an owner issues it for some
+// the invite's id. For numbered positions an owner or admin issues it for some
 // number of uses, and each redemption takes the first free position
 // and binds it, through a policy, in the same command. The positions are the
 // role's in the team when the invite was issued, recorded in the issue as a
@@ -143,7 +143,7 @@ export type RoleInviteState =
   | ({ readonly status: "issued" } & RoleInviteIssuedPayload & { readonly taken: readonly PositionId[] });
 
 export type RoleInviteIssueError =
-  /** The person issuing is not an owner of the topology the command names. */
+  /** The person issuing is neither an owner nor an admin of the topology the command names. */
   | { readonly code: "role_invite_not_owner" }
   /** The topology was never applied, or holds no position of the role in the team. */
   | { readonly code: "role_unknown" }
@@ -259,7 +259,7 @@ export class RoleInvite {
   /**
    * Issue this invite, with `bindings` and `topology`, the role bindings and
    * the applied topology of the topology the command names. The issuer is
-   * judged first: one who is not an owner is `role_invite_not_owner` and
+   * judged first: one who holds neither role is `role_invite_not_owner` and
    * learns nothing of the topology. An owner is told `role_unknown` for a
    * team or role that holds no position, and for a topology never applied.
    * The uses are judged before the lifetime.
@@ -279,7 +279,7 @@ export class RoleInvite {
         return unreachable(this.state);
     }
     const issuer = command.issuedBy.id;
-    if (!bindings.holds(issuer, "owner")) return err({ code: "role_invite_not_owner", issuer });
+    if (!bindings.mayManage(issuer)) return err({ code: "role_invite_not_owner", issuer });
     const positions = rolePositions(topology, command);
     if (positions.length === 0) return err({ code: "role_unknown", issuer });
     const uses = command.uses ?? 1;

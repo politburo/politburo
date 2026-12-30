@@ -144,7 +144,7 @@ export type TopologyPlan = {
 export type TopologyPlanError =
   | TooLarge
   /**
-   * The person is not an owner of the topology, or the topology was never
+   * The person is neither an owner nor an admin of the topology, or the topology was never
    * applied, so it has no owner: one code for both, so a person learns
    * nothing of a topology they do not own, not even whether it exists.
    */
@@ -162,7 +162,7 @@ export type TopologyPlanError =
 /**
  * A plan of applying the request's document over its topology's current
  * version. The person is judged first, from the topology's role bindings, as
- * listing its positions judges them, so one who is not an owner learns
+ * listing its positions judges them, so one who holds neither role learns
  * nothing of the topology or of what is wrong with their document; then the
  * document, as an apply judges it.
  *
@@ -200,7 +200,7 @@ export function planTopology(
   const { topology, caller, document: given, terminate, drainLimit } = call.request;
   return host.storage.transaction(async (tx) => {
     const { model: bindings } = await load(tx, RoleBindings, topology);
-    if (!bindings.holds(caller.id, "owner")) return err({ code: "topology_plan_not_owner" });
+    if (!bindings.mayManage(caller.id)) return err({ code: "topology_plan_not_owner" });
     const { model: applied } = await load(tx, Topology, topology);
     // Bindings come only from an apply, so an owner's topology is applied.
     const before = applied.at(applied.version);
