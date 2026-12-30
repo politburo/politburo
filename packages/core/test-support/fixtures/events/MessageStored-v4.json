@@ -20,7 +20,6 @@
       "generation": 1
     },
     "kind": "inform",
-    "bodyBytes": 12,
     "stamp": {
       "actedAs": "position",
       "topology": "build",
@@ -31,6 +30,7 @@
       },
       "grantKind": "message"
     },
+    "bodyBytes": 12,
     "to": {
       "kind": "people",
       "roles": [

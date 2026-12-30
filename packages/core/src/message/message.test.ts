@@ -985,6 +985,14 @@ describe("an owner's send", () => {
     expect(delivered?.payload).toMatchObject({ sender: ADA, stamp });
   });
 
+  it("is still stored at version 2, without how the person was sent (#614)", async () => {
+    await world.send(send({ sender: ADA }), sendingAt(5_000));
+
+    const [stored] = (await world.log()).slice(GIVEN);
+    expect(stored).toMatchObject({ type: "MessageStored", v: 2, payload: { sender: ADA } });
+    expect(Object.keys(stored?.payload ?? {})).not.toContain("sentWith");
+  });
+
   it("to a position of another topology is refused, and stores nothing", async () => {
     const result = await world.send(
       send({ sender: ADA, to: { kind: "position", position: ELSEWHERE } }),

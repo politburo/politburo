@@ -92,13 +92,31 @@ type Multicast = {
   }[];
 };
 
-export type MessageStoredPayload =
+/**
+ * How the host verified the person who sent a message: a browser session or a
+ * token, such as the CLI's or a script's. It holds no credential and nothing
+ * a form claims. A message without it says only that how it was sent was not
+ * recorded, never that it came from the CLI.
+ */
+export type PersonSentWith = (typeof PERSON_SENT_WITH)[number];
+const PERSON_SENT_WITH = ["browser_session", "token"] as const;
+
+// Only a person's message may say how it was sent, since a session always
+// sends with its own token. The reader refuses the mark on a session's
+// message; the type does not say so, since the compiler does not narrow a
+// payload by its sender's kind, nested in `sender`, so the upcasters and the
+// fold could not build a payload typed by its sender.
+type SentBy = { readonly sentWith?: PersonSentWith };
+
+export type MessageStoredPayload = (
   | (MessageStoredV3Payload & { readonly collectBy?: never })
   | (MessageStoredV3Payload & {
       readonly to: Extract<RecordedAddressee, { kind: "position" | "session" }>;
       readonly collectBy?: Instant;
     })
-  | (Omit<MessageStoredV3Payload, "stamp" | "to" | "deliveries"> & Multicast);
+  | (Omit<MessageStoredV3Payload, "stamp" | "to" | "deliveries"> & Multicast)
+) &
+  SentBy;
 
 type MessageStoredV4 = NewEvent<"MessageStored", 4, MessageStoredPayload>;
 
@@ -107,7 +125,8 @@ type MessageStoredV4 = NewEvent<"MessageStored", 4, MessageStoredPayload>;
  * its own records, and the sender is named in the payload. It claims only
  * that the message is stored, not that anyone has it. Version 3 also admits
  * admins and records which roles a send to all people counted. Version 4
- * adds multicast and a collection time for position or single-session mail.
+ * adds multicast, a collection time for position or single-session mail and,
+ * for a person's message, how the host verified them.
  */
 export type MessageStored = MessageStoredV2 | MessageStoredV4;
 export type MessageEvent = MessageStored;
@@ -186,24 +205,46 @@ const peopleKinds = z.enum(["person_role", "people"]);
 const singlePositionKinds = z.enum(["position", "session"]);
 const multicastKinds = z.enum(["team", "group", "selection"]);
 const addressKind = z.enum([...peopleKinds.options, ...singlePositionKinds.options, ...multicastKinds.options]);
+const storedPersonSentWith = z.enum(PERSON_SENT_WITH);
+// One branch for each kind of address, with the fields that the kind of
+// sender, lifted beside it, may add: a session's strict payload refuses
+// `sentWith`.
+function byAddress<const S extends "position" | "person">(
+  sender: S,
+  sent: S extends "person" ? { sentWith: z.ZodExactOptional<typeof storedPersonSentWith> } : Record<never, never>,
+) {
+  return z.discriminatedUnion("kind", [
+    z.strictObject({ sender: z.literal(sender), kind: peopleKinds, payload: singleStamp.extend(sent) }),
+    z.strictObject({
+      sender: z.literal(sender),
+      kind: singlePositionKinds,
+      payload: singleStamp.extend({
+        ...sent,
+        to: storedPositionOrSession,
+        collectBy: storedInstant.exactOptional(),
+      }),
+    }),
+    z.strictObject({ sender: z.literal(sender), kind: multicastKinds, payload: multicast.extend(sent) }),
+  ]);
+}
 const messageStoredV4 = z
   .strictObject({
     type: z.literal("MessageStored"),
     v: z.literal(4),
-    payload: z.looseObject({ to: z.looseObject({ kind: addressKind }) }),
+    payload: z.looseObject({
+      sender: z.looseObject({ kind: z.enum(["position", "person"]) }),
+      to: z.looseObject({ kind: addressKind }),
+    }),
   })
-  .transform(({ payload }): { kind: string; payload: unknown } => ({ kind: payload.to.kind, payload }))
+  .transform(({ payload }): { sender: string; kind: string; payload: unknown } => ({
+    sender: payload.sender.kind,
+    kind: payload.to.kind,
+    payload,
+  }))
   .pipe(
-    z.discriminatedUnion("kind", [
-      z.strictObject({ kind: peopleKinds, payload: singleStamp }),
-      z.strictObject({
-        kind: singlePositionKinds,
-        payload: singleStamp.extend({
-          to: storedPositionOrSession,
-          collectBy: storedInstant.exactOptional(),
-        }),
-      }),
-      z.strictObject({ kind: multicastKinds, payload: multicast }),
+    z.discriminatedUnion("sender", [
+      byAddress("position", {}),
+      byAddress("person", { sentWith: storedPersonSentWith.exactOptional() }),
     ]),
   )
   .transform(({ payload }) => ({ type: "MessageStored" as const, v: 4 as const, payload }));

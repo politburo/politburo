@@ -1,0 +1,49 @@
+{
+  "type": "MessageStored",
+  "v": 4,
+  "stream": {
+    "kind": "message",
+    "id": "message-3"
+  },
+  "streamVersion": 1,
+  "sequence": 1,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1000,
+  "recordedAt": 1000,
+  "commandId": "future",
+  "payload": {
+    "sender": {
+      "kind": "person",
+      "person": "sender"
+    },
+    "kind": "inform",
+    "stamp": {
+      "actedAs": "person",
+      "topology": "build",
+      "topologyVersion": 1,
+      "person": "sender",
+      "role": "owner",
+      "grantKind": "message"
+    },
+    "bodyBytes": 12,
+    "to": {
+      "kind": "people",
+      "roles": [
+        "admin"
+      ]
+    },
+    "deliveries": [
+      {
+        "delivery": "delivery-3",
+        "recipient": {
+          "kind": "person",
+          "person": "recipient",
+          "role": "admin"
+        }
+      }
+    ],
+    "sentWith": "browser_session"
+  }
+}
