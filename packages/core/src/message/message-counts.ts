@@ -17,7 +17,13 @@ export async function countSending(tx: StorageTransaction, events: readonly Stor
   for (const event of events) {
     if (event.stream.kind !== Message.streamKind) continue;
     const message = parseEvent(Message, event);
-    await countMessage(tx, { sender: message.payload.sender, to: message.payload.to, at: event.recordedAt });
+    const { sender, to } = message.payload;
+    const at = event.recordedAt;
+    if (to.kind === "people") {
+      for (const role of to.roles) await countMessage(tx, { sender, to: { kind: "person_role", role }, at });
+    } else {
+      await countMessage(tx, { sender, to, at });
+    }
   }
   await countDeliveries(tx, events);
 }

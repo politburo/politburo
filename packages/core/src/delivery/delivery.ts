@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type AuthorityStamp, storedAuthorityStamp } from "../authority/authority.ts";
+import { type AuthorityStamp, storedAuthorityStamp, storedOwnerStamp } from "../authority/authority.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { AssertedBy, NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -18,6 +18,7 @@ import {
   type DeliveryRecipient,
   type MessageSender,
   storedDeliveryRecipient,
+  storedDeliveryRecipientV2,
   storedMessageRecipient,
   storedMessageSender,
   storedPositionId,
@@ -29,8 +30,10 @@ import { err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
+  type DeliveryCreatedV2,
   RETURN_REASONS_V1,
   upcastDeliveryCreatedV1,
+  upcastDeliveryCreatedV2,
   upcastDeliveryReturnedV1,
   upcastDeliveryReturnedV2,
   upcastProcessingAckedV1,
@@ -57,14 +60,16 @@ export type DeliveryCreatedPayload = {
   readonly reference?: string;
 };
 
+type DeliveryCreatedV3 = NewEvent<"DeliveryCreated", 3, DeliveryCreatedPayload>;
+
 /**
  * Asserted by the control plane: creating a delivery is its own decision
  * about its own records. It claims only that the message is stored for the
  * recipient, not that anyone has it. Version 2 lets the recipient be one
  * session of a position (#360); version 1, which named a position or a
- * person, reads as version 2 unchanged.
+ * person, reads as version 2 unchanged. Version 3 also admits admins.
  */
-export type DeliveryCreated = NewEvent<"DeliveryCreated", 2, DeliveryCreatedPayload>;
+export type DeliveryCreated = DeliveryCreatedV2 | DeliveryCreatedV3;
 
 /**
  * How a message was given to its recipient: by a receive, which gives
@@ -244,10 +249,17 @@ const createdFields = {
   message: storedMessageId,
   sender: storedMessageSender,
   kind: storedMessageKind,
-  stamp: storedAuthorityStamp,
+  stamp: storedOwnerStamp,
   bodyBytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
   reference: storedMessageReference.exactOptional(),
 };
+
+// Keep writes on v2 until every server can read v3.
+const writtenDeliveryCreated = z.strictObject({
+  type: z.literal("DeliveryCreated"),
+  v: z.literal(2),
+  payload: z.strictObject({ ...createdFields, recipient: storedDeliveryRecipientV2 }),
+});
 
 const deliveryEvents = z.discriminatedUnion("type", [
   z.discriminatedUnion("v", [
@@ -257,11 +269,20 @@ const deliveryEvents = z.discriminatedUnion("type", [
         v: z.literal(1),
         payload: z.strictObject({ ...createdFields, recipient: storedMessageRecipient }),
       })
-      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastDeliveryCreatedV1(body.payload) })),
+      .transform((body) => ({
+        type: body.type,
+        v: 3 as const,
+        payload: upcastDeliveryCreatedV2(upcastDeliveryCreatedV1(body.payload)),
+      })),
+    writtenDeliveryCreated.transform((body) => ({
+      type: body.type,
+      v: 3 as const,
+      payload: upcastDeliveryCreatedV2(body.payload),
+    })),
     z.strictObject({
       type: z.literal("DeliveryCreated"),
-      v: z.literal(2),
-      payload: z.strictObject({ ...createdFields, recipient: storedDeliveryRecipient }),
+      v: z.literal(3),
+      payload: z.strictObject({ ...createdFields, stamp: storedAuthorityStamp, recipient: storedDeliveryRecipient }),
     }),
   ]),
   z.strictObject({
@@ -476,7 +497,7 @@ type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
 
 export class Delivery {
   static readonly streamKind: string = "delivery";
-  static readonly events: z.ZodType<EventBody<DeliveryEvent>> = deliveryEvents;
+  static readonly events: z.ZodType<EventBody<Exclude<DeliveryEvent, DeliveryCreatedV2>>> = deliveryEvents;
 
   readonly state: DeliveryState;
 
@@ -518,19 +539,17 @@ export class Delivery {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Delivery.events.safeParse({ type: "DeliveryCreated", v: 2, payload });
+    const readBack = writtenDeliveryCreated.safeParse({ type: "DeliveryCreated", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`CreateDelivery decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
-        type: "DeliveryCreated",
-        v: 2,
+        ...readBack.data,
         stream: Delivery.stream(command.delivery),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
         commandId: command.commandId,
-        payload,
       },
     ]);
   }

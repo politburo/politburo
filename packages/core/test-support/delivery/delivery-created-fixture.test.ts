@@ -74,8 +74,8 @@ describe("the stored DeliveryCreated v1", () => {
 });
 
 describe("the stored DeliveryCreated v2", () => {
-  // While v2 is the version the code writes. When v3 arrives, this test moves
-  // to the v3 fixture, and this one is only reopened.
+  // Keep this test on v2 until the v3 writer ships. Then move it to the
+  // v3 fixture and keep reopening this one.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 

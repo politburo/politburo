@@ -414,7 +414,7 @@ describe("a session's own mail (#360)", () => {
   const inTx = <T>(read: (tx: StorageTransaction) => Promise<T>) => world.inTransaction((_core, tx) => read(tx));
 
   /** Mail to the worker's position, to its first session and to its second, in that order of creation. */
-  async function givenMail(...mail: readonly (readonly [string, DeliveryRecipient])[]): Promise<void> {
+  async function givenMail(...mail: readonly (readonly [string, DeliveryRecipient<"owner">])[]): Promise<void> {
     await world.given(...mail.map(([id, recipient]) => deliveryCreated(id, recipient)));
     await rebuildOnNextOpen();
   }
@@ -1107,7 +1107,7 @@ describe("a position's mailbox and a person's", () => {
  * sessions of generation 1 and 2 alone, which each of those reads with the
  * position's (#360).
  */
-const RECIPIENTS: readonly DeliveryRecipient[] = [
+const RECIPIENTS: readonly DeliveryRecipient<"owner">[] = [
   { kind: "position", position: LEAD },
   { kind: "position", position: WORKER },
   { kind: "person", person: LEAD, role: "owner" },
@@ -1462,7 +1462,7 @@ function openOf(page: InboxPage): InboxPage {
   return { entries, next: entries.at(-1)?.cursor ?? 0 };
 }
 
-function recipientOf(event: StoredEvent): DeliveryRecipient {
+function recipientOf(event: StoredEvent): DeliveryRecipient<"owner"> {
   const recipient = RECIPIENTS.find((each) => JSON.stringify(each) === JSON.stringify(event.payload.recipient));
   if (recipient === undefined) throw new Error("An event to a recipient the property does not make");
   return recipient;

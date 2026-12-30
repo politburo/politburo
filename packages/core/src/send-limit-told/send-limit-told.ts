@@ -6,7 +6,7 @@ import { storedPositionId } from "../message-party/message-party.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
-import { storedPersonRole } from "../role-bindings/role-bindings.ts";
+import { type PersonRole, storedPersonRoleWithAdmin } from "../role-bindings/role-bindings.ts";
 import { LIMIT_DAY, type SendLimitReached } from "../send-limit/send-limit.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { notingRefusals, type TellPassedOver } from "../tell-lapse/tell-lapse.ts";
@@ -44,7 +44,7 @@ export type LimitTellRun = { readonly kind: "told"; readonly refusals: number } 
 /** What a limit counts, as the table keys it: the sender's own limits are keyed by `positions` and an empty addressee. */
 type Counted =
   | { readonly kind: "position"; readonly position: PositionId }
-  | { readonly kind: "person_role"; readonly role: "owner" }
+  | { readonly kind: "person_role"; readonly role: PersonRole }
   | { readonly kind: "positions" };
 
 // Every limit and every kind of addressee, written over their unions, so a
@@ -83,7 +83,7 @@ function countedBy(refusal: SendLimitReached): Counted {
     case "pair_per_day":
       return refusal.recipient.kind === "position"
         ? { kind: "position", position: refusal.recipient.position }
-        : { kind: "person_role", role: storedPersonRole.parse(refusal.recipient.role) };
+        : { kind: "person_role", role: storedPersonRoleWithAdmin.parse(refusal.recipient.role) };
     case "sender_per_minute":
     case "sender_per_hour":
     case "sender_per_day":
@@ -111,7 +111,7 @@ function countedOf(row: ToldRow): Counted {
     case "position":
       return { kind: "position", position: storedPositionId.parse(row.addressee) };
     case "person_role":
-      return { kind: "person_role", role: storedPersonRole.parse(row.addressee) };
+      return { kind: "person_role", role: storedPersonRoleWithAdmin.parse(row.addressee) };
     case "positions":
       if (row.addressee !== "") throw new Error(`A sender's own limit is kept with an addressee: ${row.addressee}`);
       return { kind: "positions" };
