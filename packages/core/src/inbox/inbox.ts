@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { type ReliedGrant, reliedGrant, storedReliedGrant } from "../authority/authority.ts";
 import {
+  checkCollectionTime,
   Delivery,
   type DeliveryCreated,
   type DeliveryEvent,
@@ -905,6 +906,7 @@ function senderGeneration(sender: MessageSender): number | null {
 }
 
 async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBody<DeliveryCreated>): Promise<void> {
+  checkCollectionTime(event);
   const { payload } = event;
   const row: Readonly<Record<Column, SqlValue>> = {
     sequence: event.sequence,

@@ -65,7 +65,7 @@ export type DeliveryCreatedPayload = {
   /** The size of the message's body in bytes of UTF-8. The body itself is kept outside the log. */
   readonly bodyBytes: number;
   readonly reference?: string;
-  /** The last instant to ack receipt, if recorded. Read only until the collection decisions ship. */
+  /** The last instant to ack receipt, if recorded. Kept in state. No decision uses it yet (#297). */
   readonly collectBy?: Instant;
 };
 
@@ -570,6 +570,16 @@ type RecipientEventBody =
 /** A delivery's state once it is created. */
 type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
 
+/**
+ * The body parser cannot see the envelope. The fold and inbox both check
+ * against the creation itself, even if the store recorded it later.
+ */
+export function checkCollectionTime(event: StoredEvent & EventBody<DeliveryCreated>): void {
+  if (event.v === 4 && event.payload.collectBy !== undefined && event.payload.collectBy < event.occurredAt) {
+    throw new Error(`DeliveryCreated collectBy precedes creation in delivery/${event.stream.id}`);
+  }
+}
+
 export class Delivery {
   static readonly streamKind: string = "delivery";
   static readonly events: z.ZodType<
@@ -867,11 +877,7 @@ export class Delivery {
     switch (event.type) {
       case "DeliveryCreated":
         if (this.state.status !== "absent") throw cannotFollow(event, this.state);
-        // The event body parser cannot see the envelope. Compare against the
-        // creation itself, even if the store recorded it later.
-        if (event.v === 4 && event.payload.collectBy !== undefined && event.payload.collectBy < event.occurredAt) {
-          throw new Error(`DeliveryCreated collectBy precedes creation in delivery/${event.stream.id}`);
-        }
+        checkCollectionTime(event);
         return new Delivery({ status: "created", ...event.payload });
       case "DeliveryHandedOver": {
         const state = this.#created(event);

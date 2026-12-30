@@ -154,24 +154,31 @@ describe("the stored DeliveryCreated v4", () => {
     expect(fixture.payload).toStrictEqual(payload);
   });
 
-  it("reopens both v4 fixtures and rebuilds the inbox without projecting deadlines", async () => {
-    const unlimited = readEventFixture("DeliveryCreated", 4);
-    const limited = readEventFixture("DeliveryCreated", 4, "limited");
-    for (const fixture of [unlimited, limited]) {
-      const { streamVersion: _v, sequence: _s, recordedAt: at, ...creation } = fixture;
-      await world.record([creation], at);
-      const loaded = await world.loadDelivery(made(deliveryId(creation.stream.id)));
-      expect(loaded.model.state).toStrictEqual({ status: "created", ...creation.payload });
-    }
-    expect(unlimited.payload).not.toHaveProperty("collectBy");
-    expect(limited.payload.collectBy).toBe(collectBy);
+  it.each([undefined, "limited"])("reopens the v4 fixture (%s) alone and rebuilds its inbox row", async (variant) => {
+    const fixture = readEventFixture("DeliveryCreated", 4, variant);
+    const { streamVersion: _v, sequence: _s, recordedAt: at, ...creation } = fixture;
+    await world.record([creation], at);
+    expect(await world.log()).toStrictEqual([{ ...fixture, sequence: 1 }]);
+    const loaded = await world.loadDelivery(made(deliveryId(creation.stream.id)));
+    expect(loaded.model.state).toStrictEqual({ status: "created", ...creation.payload });
+    if (variant === "limited") expect(creation.payload.collectBy).toBe(collectBy);
+    else expect(creation.payload).not.toHaveProperty("collectBy");
     await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
-    const inbox = await world.query("SELECT * FROM inbox ORDER BY sequence", []);
+    const inbox = await world.query("SELECT * FROM inbox", []);
     expect(inbox).toMatchObject([
-      { delivery_id: unlimited.stream.id },
-      { delivery_id: id, created_at: SENT_AT, recipient_generation: 1 },
+      {
+        delivery_id: creation.stream.id,
+        created_at: creation.occurredAt,
+        recipient_generation: variant === "limited" ? 1 : null,
+      },
     ]);
     expect(inbox[0]).not.toHaveProperty("collect_by");
+  });
+
+  it("refuses an unknown v4 payload key", () => {
+    const payload = { ...event.payload, collectBy, other: true };
+    const parsed = Delivery.events.safeParse({ type: event.type, v: 4, payload });
+    expect(parsed.error?.issues).toMatchObject([{ code: "unrecognized_keys", keys: ["other"], path: ["payload"] }]);
   });
 
   it.each([0, 1, 31 * 86_400_000])(
@@ -186,6 +193,8 @@ describe("the stored DeliveryCreated v4", () => {
   it("rejects a deadline before the event occurred", async () => {
     await world.record([{ ...event, v: 4, payload: { ...event.payload, collectBy: SENT_AT - 1 } }], recordedAt);
     await expect(world.loadDelivery(id)).rejects.toThrow(/collectBy/);
+    await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
+    await expect(world.query("SELECT * FROM inbox", [])).rejects.toThrow(/collectBy/);
   });
 
   it.each(["owner", "admin"])("refuses a deadline on mail to a person holding %s", async (role) => {

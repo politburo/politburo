@@ -1627,6 +1627,13 @@ it.each([TO_WORKER, { kind: "session", position: WORKER, generation: 2 } as cons
     expect(handed.ackReceipt(ackReceipt(), WORKER_READING, later)).toEqual(
       original.ackReceipt(ackReceipt(), WORKER_READING, later),
     );
+    const receipt = workerReceipt(2);
+    const acked = deliveryOf(limited, handedOverIn(2), receipt);
+    const unlimited = deliveryOf(created, handedOverIn(2), receipt);
+    expect(acked.state).toMatchObject({ collectBy: CONTEXT.now });
+    expect(acked.ackProcessing(ackProcessing(), WORKER_READING, later)).toEqual(
+      unlimited.ackProcessing(ackProcessing(), WORKER_READING, later),
+    );
     for (const reason of ["hand_over", "owner_ended", "drain_expired"] as const) {
       expect(handed.returnToSender(returnTo({ reason }), later)).toEqual(
         original.returnToSender(returnTo({ reason }), later),
