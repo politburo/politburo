@@ -132,10 +132,10 @@ Wherever the design says "unacked mail", it means mail with no processing ack: t
 | Event | What #297 records | Who shares this version with #297 |
 | --- | --- | --- |
 | `DeliveryReturned` version 4 | [Read since #582](../decisions/582-return-reader.md). A numbered position, a group's position or a named session may give `collection_expired`, the last two only with `taken: false` | [Groups (#559)](https://github.com/politburo/politburo/issues/559) alone |
-| `MessageStored` version 4 | The optional instant `collectBy` | [Team and group sends (#571)](https://github.com/politburo/politburo/issues/571) alone |
+| `MessageStored` version 4 | The optional instant `collectBy` | [Team and group sends (#571)](https://github.com/politburo/politburo/issues/571), and how a person sent ([#614](../decisions/614-how-a-person-sent.md)) |
 | `DeliveryCreated` version 4 | The optional instant `collectBy` that the delivery uses to judge collection | #297 alone |
 
-The control plane asserts the return and its reason together, so no separate time event is needed. Older events upcast without inventing a deadline, and a retry of an old send replays its original outcome. Each shared version's first reader includes both designs' fields. Returns still use version 3 until either groups step 7b or the collection limit switches all returns to version 4. Once deployed and written, a version is permanent.
+The control plane asserts the return and its reason together, so no separate time event is needed. Older events upcast without inventing a deadline, and a retry of an old send replays its original outcome. Each shared version's first reader includes the fields of every design that shares it. Returns still use version 3 until either groups step 7b or the collection limit switches all returns to version 4. Once deployed and written, a version is permanent.
 
 ## Wake methods and the credentials they use
 

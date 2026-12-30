@@ -208,7 +208,7 @@ Each person has a mailbox like any agent, and uses the same operations over the 
 
 - **Sign-in, not enrolment.** A person proves who they are to the host, never to the core: today with the deployment's owner token, next with a person token the deployment's owner issues, and in the browser with the web view by a one-use link that a token opens, then a passkey, through Better Auth inside the host (see "People of a deployment" below, 26 Dec 2026, and [#569](../decisions/569-browser-sign-in-better-auth.md), 30 Dec 2026).
 - **Reach comes from the person's role.** People hold roles with grants, exactly as agents do. A role may carry a wide grant, such as message or direct any mailbox in a topology, which is how a person addresses mailboxes outside their own team. No one has reach without a grant.
-- **The surface is stamped.** Every message from a person records how it was sent: web or CLI. The stamp can take further values if a person-facing MCP surface is added later.
+- **The surface is stamped.** A person's message can record how the host verified its sender, a browser session or a token, in `sentWith` on `MessageStored` version 4 ([#614](../decisions/614-how-a-person-sent.md), 30 Dec 2026). It holds no credential and nothing a form claims, since a script can send with the same token as the CLI. A message without it, every message before version 4's writer (#593) among them, says only that how it was sent was not recorded, never that it came from the CLI. The mark can take further values if a person-facing MCP surface is added later.
 
 Human roles are declared in the topology file alongside agent roles. Four example presets:
 
