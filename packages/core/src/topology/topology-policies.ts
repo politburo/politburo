@@ -202,6 +202,8 @@ function removals(
     id,
     ending: terminated.includes(key) ? ("terminate" as const) : ("drain" as const),
   }));
+  // handle parses the event first. Direct policy calls can pass the
+  // v6 decision, as the tests of the policy in isolation do.
   if (event.v === 6) return numbered;
   return [
     ...numbered,

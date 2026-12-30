@@ -1,0 +1,203 @@
+{
+  "type": "TopologyApplied",
+  "v": 7,
+  "stream": {
+    "kind": "topology",
+    "id": "build"
+  },
+  "streamVersion": 3,
+  "sequence": 3,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1765756800000,
+  "recordedAt": 1765756800000,
+  "commandId": "keep-pool",
+  "payload": {
+    "version": 3,
+    "document": {
+      "topology": "build",
+      "teams": [
+        {
+          "path": "tools"
+        }
+      ],
+      "positions": [
+        {
+          "key": "tools/lead",
+          "team": "tools",
+          "name": "lead",
+          "role": "lead"
+        },
+        {
+          "key": "tools/worker",
+          "team": "tools",
+          "name": "worker",
+          "role": "worker"
+        }
+      ],
+      "roles": [
+        {
+          "name": "lead",
+          "grants": [
+            {
+              "may": "direct",
+              "over": "subtree"
+            },
+            {
+              "may": "message",
+              "over": "parent",
+              "to": [
+                "lead"
+              ]
+            },
+            {
+              "may": "message",
+              "over": "subtree"
+            },
+            {
+              "may": "read_threads",
+              "over": "subtree"
+            }
+          ]
+        },
+        {
+          "name": "worker",
+          "grants": [
+            {
+              "may": "message",
+              "over": "team",
+              "to": [
+                "lead"
+              ]
+            },
+            {
+              "may": "read_threads",
+              "over": "team"
+            }
+          ]
+        }
+      ],
+      "groups": [
+        {
+          "key": "tools/pool",
+          "team": "tools",
+          "name": "pool",
+          "role": "worker",
+          "up_to": 2
+        }
+      ]
+    },
+    "grants": [
+      {
+        "kind": "direct",
+        "holder": {
+          "role": "lead",
+          "team": "tools"
+        },
+        "scope": {
+          "teams": [
+            "tools"
+          ]
+        }
+      },
+      {
+        "kind": "message",
+        "holder": {
+          "role": "lead",
+          "team": "tools"
+        },
+        "scope": {
+          "teams": [
+            "tools"
+          ]
+        }
+      },
+      {
+        "kind": "read_threads",
+        "holder": {
+          "role": "lead",
+          "team": "tools"
+        },
+        "scope": {
+          "teams": [
+            "tools"
+          ]
+        }
+      },
+      {
+        "kind": "message",
+        "holder": {
+          "role": "worker",
+          "team": "tools"
+        },
+        "scope": {
+          "teams": [
+            "tools"
+          ],
+          "roles": [
+            "lead"
+          ]
+        }
+      },
+      {
+        "kind": "read_threads",
+        "holder": {
+          "role": "worker",
+          "team": "tools"
+        },
+        "scope": {
+          "teams": [
+            "tools"
+          ]
+        }
+      }
+    ],
+    "positions": [
+      {
+        "key": "tools/lead",
+        "id": "position-0"
+      },
+      {
+        "key": "tools/worker",
+        "id": "position-1"
+      }
+    ],
+    "added": [],
+    "kept": [
+      "tools/lead",
+      "tools/worker",
+      {
+        "key": "tools/pool.maple-otter",
+        "id": "open-a"
+      },
+      {
+        "key": "tools/pool.oak-hare",
+        "id": "open-b"
+      }
+    ],
+    "retired": [],
+    "terminated": [],
+    "appliedBy": {
+      "kind": "person",
+      "id": "owner"
+    },
+    "groups": [
+      {
+        "key": "tools/pool",
+        "ceiling": 2
+      }
+    ],
+    "groupsRetired": [
+      {
+        "key": "tools/team",
+        "drained": [
+          "draining"
+        ],
+        "terminated": [
+          "ending"
+        ]
+      }
+    ]
+  }
+}

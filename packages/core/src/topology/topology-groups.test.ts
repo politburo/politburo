@@ -1,10 +1,12 @@
 import fc from "fast-check";
 import { expect, it } from "vitest";
-import { readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
+import { eventFixture, readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
 import { bound, messageWorld } from "../../test-support/message/message-world.ts";
-import { at, made, topologyWorld } from "../../test-support/topology/topology-world.ts";
+import { at, command, firstOwnerBound, made, topologyWorld } from "../../test-support/topology/topology-world.ts";
 import { drainDueAt } from "../due/due.ts";
+import { grantSet } from "../grant-set/grant-set.ts";
 import { load, parseEvent } from "../model/model.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { normaliseTopology, POSITION_COUNT_MAX, POSITIONS_MAX } from "../topology-document/topology-document.ts";
 import { Topology } from "./topology.ts";
 import { applyPositionVersions, retirePositions } from "./topology-policies.ts";
@@ -264,4 +266,112 @@ it("retains all open positions even when a ceiling falls below their count", () 
     }),
     { examples: [[1], [POSITION_COUNT_MAX]] },
   );
+});
+
+it("refuses a group named for a numbered position", () => {
+  const document = made(
+    normaliseTopology({
+      topology: "build",
+      teams: { tools: { lead: { role: "lead" }, workers: { role: "worker", count: 2 } } },
+    }),
+  );
+  const positions = document.positions.map(({ key }, index) => ({ key, id: `position-${index}` }));
+  const payload = {
+    ...initial,
+    document: { ...document, groups: [group("workers-1")] },
+    positions,
+    added: positions.map(({ key }) => key),
+    groups: [{ key: "tools/workers-1", ceiling: 2 }],
+    groupsRetired: [],
+  };
+  expect(Topology.events.safeParse(body(payload)).success).toBe(false);
+  expect(
+    Topology.events.safeParse(
+      body({ ...payload, document: { ...document, groups: [pool] }, groups: [{ key: pool.key, ceiling: 2 }] }),
+    ).success,
+  ).toBe(true);
+});
+
+it.each(["kept-id", "drained-id", "terminated-id"])("never gives a new numbered position a group's %s", (id) => {
+  // The position kept at version 3 left before version 4. The two retired positions joined later.
+  const history = [
+    parseEvent(Topology, event(initial, 6)),
+    parseEvent(Topology, event(added)),
+    parseEvent(Topology, event({ ...kept, kept: [...keys, { ...open, id: "kept-id" }] })),
+    parseEvent(
+      Topology,
+      event({
+        ...removed,
+        groupsRetired: [{ ...retired, drained: ["drained-id"], terminated: ["terminated-id"] }, empty],
+      }),
+    ),
+  ];
+  const model = Topology.fromEvents(history);
+  const bindings = RoleBindings.fromEvents([
+    { ...firstOwnerBound("owner"), v: 2, streamVersion: 1, sequence: 1, recordedAt: prior.recordedAt },
+  ]);
+  const apply = (next: string) =>
+    model.apply(
+      {
+        commandId: command("again"),
+        topology: plain.topology,
+        baseVersion: 4,
+        appliedBy: { kind: "person", id: "owner" },
+        document: {
+          topology: "build",
+          teams: { tools: { lead: { role: "lead" }, worker: { role: "worker" }, extra: { role: "worker" } } },
+        },
+        removing: [],
+        addingBack: [],
+      },
+      { bindings, context: { ...at(6000), newId: () => next }, removing: new Map(), addingBack: new Map() },
+    );
+  const [fresh] = made(apply("new-id"));
+  if (!fresh) throw new Error("Expected an apply");
+  const next = { ...fresh, streamVersion: 5, sequence: 5, recordedAt: prior.recordedAt };
+  expect(Topology.fromEvents([...history, next]).version).toBe(5);
+  const reused = {
+    ...next,
+    payload: {
+      ...next.payload,
+      positions: next.payload.positions.map((entry) => (entry.id === "new-id" ? { ...entry, id } : entry)),
+    },
+  };
+  const parsed = parseEvent(Topology, reused);
+  expect
+    .soft(() => Topology.fromEvents([...history, parsed]))
+    .toThrow(/adds tools\/extra under an id an earlier version gave/);
+  expect(() => apply(id)).toThrow(/an id an earlier version or key holds/);
+});
+
+// Before #583 writes v7, pin the grouped shape the schema accepts and the
+// store appends. The base v7 fixture separately pins the upcast from v6.
+it("reopens a stored apply keeping one group and retiring another", async () => {
+  const world = topologyWorld();
+  try {
+    const change = {
+      ...kept,
+      grants: grantSet(plain),
+      document: { ...plain, groups: [pool] },
+      groups: [{ key: pool.key, ceiling: pool.up_to }],
+      groupsRetired: [{ key: team.key, drained: ["draining"], terminated: ["ending"] }],
+    };
+    const prefix = [event(initial, 6), event(added)];
+    const parsed = parseEvent(Topology, { ...event(kept), commandId: command("keep-pool"), payload: change });
+    await world.record([...prefix, parsed], prior.occurredAt);
+    const written = (await world.log()).at(-1);
+    if (written === undefined) throw new Error("Expected a stored apply");
+    const fixture = eventFixture(written, "groups");
+    expect(fixture).toStrictEqual(written);
+    const reopened = topologyWorld();
+    try {
+      await reopened.record([...prefix, fixture], fixture.recordedAt);
+      expect((await reopened.log()).at(-1)).toStrictEqual(fixture);
+      expect((await reopened.load(plain.topology)).model.at(3)).toStrictEqual(change);
+    } finally {
+      reopened.dispose();
+    }
+  } finally {
+    world.dispose();
+  }
 });

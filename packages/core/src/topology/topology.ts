@@ -1051,7 +1051,16 @@ export class Topology {
   #idsGiven(): Set<PositionId> {
     if (this.state.status === "not_applied") return new Set();
     const { status: _status, earlier, ...latest } = this.state;
-    return new Set([...earlier, latest].flatMap((version) => version.positions.map(({ id }) => id)));
+    const ids = new Set<PositionId>();
+    for (const version of [...earlier, latest]) {
+      for (const { id } of version.positions) ids.add(id);
+      for (const entry of version.kept) if (typeof entry !== "string") ids.add(entry.id);
+      for (const group of version.groupsRetired) {
+        for (const id of group.drained) ids.add(id);
+        for (const id of group.terminated) ids.add(id);
+      }
+    }
+    return ids;
   }
 
   // A join may have opened a position since the previous apply. The
@@ -1084,6 +1093,8 @@ export class Topology {
   #evolve(event: StoredEvent<TopologyEvent>): Topology {
     switch (event.type) {
       case "TopologyApplied": {
+        // A load already upcast the event. Callers of fromEvents can also
+        // fold the decision from apply directly, still v6 until #583.
         const payload = event.v === 6 ? upcastTopologyAppliedV6(event.payload) : event.payload;
         const at = `topology/${event.stream.id} at stream version ${event.streamVersion}`;
         if (payload.version !== this.version + 1) {

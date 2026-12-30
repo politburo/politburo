@@ -467,7 +467,7 @@ function validGroups(document: GroupDocument): boolean {
   const groups = document.groups ?? [];
   const teams = new Set(document.teams.map(({ path }) => path));
   const roles = new Set(document.roles.map(({ name }) => name));
-  const entries = new Set(document.positions.map(({ team, name }) => `${team}/${name}`));
+  const entries = new Set(document.positions.flatMap(({ team, name, key }) => [`${team}/${name}`, key]));
   return (
     groups.reduce((count, group) => count + group.up_to, document.positions.length) <= POSITIONS_MAX &&
     groups.every(({ key, team, name, role }, index) => {
