@@ -104,7 +104,10 @@ function personRoles(grants: readonly PersonRoleGrant[], kind: GrantKind): reado
 }
 
 /** How the text names the holders of each person role. */
-const PEOPLE: Readonly<Record<PersonRole, string>> = { owner: "the owners of this topology" };
+const PEOPLE: Readonly<Record<PersonRole, string>> = {
+  owner: "the owners of this topology",
+  admin: "the admins of this topology",
+};
 
 function compareRolesInTeams(a: RoleInTeam, b: RoleInTeam): number {
   return compareText(a.team, b.team) || compareText(a.role, b.role);

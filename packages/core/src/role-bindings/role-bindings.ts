@@ -26,17 +26,14 @@ import {
 // A person is named by the id of the workspace user they sign in as, which
 // need not fit the id syntax, so it is in the payload and never in a stream id.
 
-/** The only role accepted in requests and recorded in messages and deliveries. */
-export type PersonRole = "owner";
-
-/** Bindings can already read the next role, before a command can grant it (#557). */
-type BindingRole = PersonRole | "admin";
+/** Roles the bindings reader can load. Requests and commands still take only owners (#557). */
+export type PersonRole = "owner" | "admin";
 
 /** A person the host identified, acting on a topology's bindings. */
 export type RoleBinder = Extract<Caller, { readonly kind: "person" }>;
 
 /** One role one person holds. */
-export type RoleBinding = { readonly person: string; readonly role: BindingRole };
+export type RoleBinding = { readonly person: string; readonly role: PersonRole };
 
 /** The most bindings one topology holds, counting each role of each person once. */
 export const ROLE_BINDINGS_MAX = 100;
@@ -71,7 +68,7 @@ export type RoleUnbound = RoleUnboundV1 | RoleUnboundV2;
 export type ReassignReason = "removed" | "unknown";
 
 export type RoleReassignedPayload = {
-  readonly role: PersonRole;
+  readonly role: "owner";
   /** The person whose binding ends. */
   readonly from: string;
   /** The person bound in their place: the deployment's owner. */
@@ -92,10 +89,11 @@ type WrittenEvent = RoleBoundV1 | RoleUnboundV1 | RoleReassigned;
 
 const storedPerson = z.string().refine(isPersonId, "not a person's id");
 /** The owner-only schema shared by released events and requests. */
-export const storedPersonRole: z.ZodType<PersonRole> = z.literal("owner");
+export const storedPersonRole = z.literal("owner");
+/** Only event versions that can name admins use this wider schema. */
+export const storedPersonRoleWithAdmin: z.ZodType<PersonRole> = z.enum(["owner", "admin"]);
 const storedBinder = z.strictObject({ kind: z.literal("person"), id: storedPerson });
 
-const storedBindingRole = z.enum(["owner", "admin"]);
 const boundV1 = z.strictObject({
   person: storedPerson,
   role: storedPersonRole,
@@ -111,7 +109,7 @@ const roleBindingsEvents = z.discriminatedUnion("type", [
     z.strictObject({
       type: z.literal("RoleBound"),
       v: z.literal(2),
-      payload: boundV1.extend({ role: storedBindingRole }),
+      payload: boundV1.extend({ role: storedPersonRoleWithAdmin }),
     }),
   ]),
   z.discriminatedUnion("v", [
@@ -121,7 +119,7 @@ const roleBindingsEvents = z.discriminatedUnion("type", [
     z.strictObject({
       type: z.literal("RoleUnbound"),
       v: z.literal(2),
-      payload: unboundV1.extend({ role: storedBindingRole }),
+      payload: unboundV1.extend({ role: storedPersonRoleWithAdmin }),
     }),
   ]),
   z.strictObject({
@@ -195,7 +193,7 @@ export type FirstOwnerError = { readonly code: "role_binding_already_opened" };
 export type BindRole = Command & {
   readonly topology: TopologyName;
   readonly person: string;
-  readonly role: PersonRole;
+  readonly role: "owner";
   readonly boundBy: RoleBinder;
 };
 
@@ -209,7 +207,7 @@ export type BindRole = Command & {
 export type UnbindRole = Command & {
   readonly topology: TopologyName;
   readonly person: string;
-  readonly role: PersonRole;
+  readonly role: "owner";
   readonly unboundBy: RoleBinder;
   readonly counting: readonly string[];
 };
@@ -226,7 +224,7 @@ export type BindFirstOwner = Command & { readonly topology: TopologyName; readon
  */
 export type ReassignRole = Command & {
   readonly topology: TopologyName;
-  readonly role: PersonRole;
+  readonly role: "owner";
   readonly from: string;
   readonly to: string;
   readonly reason: ReassignReason;
@@ -254,7 +252,7 @@ export class RoleBindings {
   }
 
   /** Whether `person` holds `role` in this topology. */
-  holds(person: string, role: BindingRole): boolean {
+  holds(person: string, role: PersonRole): boolean {
     switch (this.state.status) {
       case "absent":
         return false;
@@ -266,7 +264,7 @@ export class RoleBindings {
   }
 
   /** The roles `person` holds in this topology, in the order they were bound: none for a person who holds none. */
-  rolesOf(person: string): readonly BindingRole[] {
+  rolesOf(person: string): readonly PersonRole[] {
     return this.#bindings()
       .filter((binding) => binding.person === person)
       .map((binding) => binding.role);
@@ -278,7 +276,7 @@ export class RoleBindings {
   }
 
   /** The people who hold `role` in this topology, in the order they were bound. */
-  holdersOf(role: BindingRole): readonly string[] {
+  holdersOf(role: PersonRole): readonly string[] {
     return this.#bindings()
       .filter((binding) => binding.role === role)
       .map((binding) => binding.person);
