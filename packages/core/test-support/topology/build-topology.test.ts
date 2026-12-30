@@ -154,6 +154,10 @@ describe("this project's topology, topology/build.yaml", () => {
       const asVersion1 = written.map((event) => {
         // The first owner had the same payload in version 1, before admin bindings.
         if (event.type === "RoleBound") return { ...event, v: 1 };
+        if (event.type === "PositionCreated") {
+          const { origin: _origin, ...payload } = event.payload ?? {};
+          return { ...event, v: 1, payload };
+        }
         if (event.type !== "TopologyApplied") return event;
         const payload = Object.entries(event.payload ?? {}).filter(
           ([key]) => !["added", "kept", "retired", "terminated", "groups", "groupsRetired"].includes(key),

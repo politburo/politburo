@@ -172,7 +172,7 @@ it("plans a role held only by a group as a membership change", async () => {
   expect(plan.changes).toContainEqual({ change: "memberships", mark: "taken" });
 });
 
-it("plans removal but refuses a different role over a recorded group position", async () => {
+it("refuses removal and a different role over a recorded group position", async () => {
   const document = (role: string) => ({ topology: "build", teams: { payments: { pool: { role, up_to: 2 } } } });
   const request = { topology: "build", commandId: "first", baseVersion: 0, document: document("worker") };
   resultOf(await world.post("apply_topology", request, ADA));
@@ -208,7 +208,8 @@ it("plans removal but refuses a different role over a recorded group position", 
     status: 409,
     body: { error: { code: "group_role_changed", key: "payments/pool" } },
   });
-  expect(resultOf(await plan({ topology: "build", teams: { payments: {} } }))).toMatchObject({
-    groups: [{ change: "removed" }],
+  expect(await plan({ topology: "build", teams: { payments: {} } })).toMatchObject({
+    status: 409,
+    body: { error: { code: "group_not_empty", key: "payments/pool" } },
   });
 });

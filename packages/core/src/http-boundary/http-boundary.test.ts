@@ -958,9 +958,11 @@ describe("role invites to a group", () => {
 
   it("checks management before revealing the group, and rejects mixed targets", async () => {
     const missing = { ...body, group: "payments/absent" };
-    expect(refusal(await invite(BEA.person, missing)).error.code).toBe("role_invite_not_owner");
-    expect(refusal(await invite(ADA.person, missing)).error.code).toBe("group_unknown");
-    expect(refusal(await invite(ADA.person, { ...body, role: "worker" })).error.code).toBe("request_invalid");
+    expect(refusal(await invite(BEA.person, missing))).toMatchObject({ error: { code: "role_invite_not_owner" } });
+    expect(refusal(await invite(ADA.person, missing))).toMatchObject({ error: { code: "group_unknown" } });
+    expect(refusal(await invite(ADA.person, { ...body, role: "worker" }))).toMatchObject({
+      error: { code: "request_invalid" },
+    });
   });
 });
 

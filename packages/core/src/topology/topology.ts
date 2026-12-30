@@ -811,6 +811,7 @@ export class Topology {
       grants: grantSet(document),
       previous: before?.positions ?? [],
       previousGroups: before?.groups ?? [],
+      joined: judgement.joined ?? [],
       terminated,
       person: command.appliedBy.id,
       limited: command.drainLimit !== undefined,
@@ -823,6 +824,7 @@ export class Topology {
     // apply makes follow from its document.
     const held = new Map(before?.positions.map((entry) => [entry.key, entry.id]));
     const given = contents.value.added.length > 0 ? this.#idsGiven() : new Set<PositionId>();
+    for (const { id } of judgement.joined ?? []) given.add(id);
     const positions = document.positions.map(({ key }) => {
       const id = held.get(key);
       if (id !== undefined) return { key, id };
@@ -833,7 +835,6 @@ export class Topology {
     });
     const payload: TopologyAppliedV7Payload = {
       ...contents.value,
-      kept: [...contents.value.kept, ...(judgement.joined ?? [])],
       positions,
       ...(command.drainLimit === undefined ? {} : { drainEndsBy: addDuration(context.now, command.drainLimit) }),
     };
@@ -1418,10 +1419,10 @@ function drainHolds(
 export function changedGroupRole(
   before: TopologyAppliedV7Payload,
   after: GroupDocument,
-  joined: readonly PositionIdEntry[] = [],
+  joined?: readonly PositionIdEntry[],
 ): Extract<TopologyError, { code: "group_role_changed" | "group_not_empty" }> | undefined {
   const open = new Set(
-    [...before.kept, ...joined].flatMap((entry) => (typeof entry === "string" ? [] : [entry.key.split(".")[0]])),
+    (joined ?? before.kept).flatMap((entry) => (typeof entry === "string" ? [] : [entry.key.split(".")[0]])),
   );
   const roles = new Map(after.groups?.map(({ key, role }) => [key, role]));
   for (const { key, role } of before.document.groups ?? []) {

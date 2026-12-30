@@ -23,7 +23,7 @@ import {
   storedTeamPath,
   storedTopologyName,
 } from "../topology-document/topology-document.ts";
-import type { GroupKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import type { GroupKey, PositionName, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import { upcastRoleInviteIssuedV1 } from "./role-invite-upcasters.ts";
 
@@ -179,10 +179,10 @@ export type RedeemRoleInviteError =
    * position of the invite is free and an apply retired one of them: the
    * role is not the role it was issued for.
    */
+  | { readonly code: "role_invite_outdated" }
   | { readonly code: "group_joins_closed" }
   | { readonly code: "group_full" }
   | { readonly code: "position_names_exhausted" }
-  | { readonly code: "role_invite_outdated" }
   /**
    * No position of the invite is free, none was retired, and an apply removed
    * one while a session was bound to it: its session is handing over and
@@ -352,6 +352,12 @@ export class RoleInvite {
     command: RedeemRoleInvite,
     positions: readonly Position[],
     context: CallContext,
+    opening?: {
+      readonly topology: Topology;
+      readonly count: number;
+      readonly position: PositionId;
+      readonly name: PositionName | undefined;
+    },
   ): Decision<RedeemRoleInviteRefusal> {
     const invite = command.invite;
     switch (this.state.status) {
@@ -376,7 +382,17 @@ export class RoleInvite {
     }
     if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
     if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
-    if (recorded === undefined) return err({ code: "group_joins_closed", invite });
+    if (this.state.target.kind === "group") {
+      if (opening === undefined) return err({ code: "group_joins_closed", invite });
+      const target = this.state.target;
+      const group = currentGroup(opening.topology, target.group);
+      if (group === undefined || group.role !== target.role || group.appliedIn !== target.appliedIn)
+        return err({ code: "role_invite_outdated", invite });
+      if (opening.count >= group.up_to) return err({ code: "group_full", invite });
+      if (opening.name === undefined) return err({ code: "position_names_exhausted", invite });
+      return this.#take(command, opening.position, context);
+    }
+    if (recorded === undefined) throw new Error("No positions for a numbered invite");
     let free: PositionId | undefined;
     let anyRetired = false;
     let anyDraining = false;
@@ -407,7 +423,12 @@ export class RoleInvite {
         code: anyRetired ? "role_invite_outdated" : anyDraining ? "position_draining" : "role_invite_no_position",
         invite,
       });
-    const payload: RoleInviteRedeemedPayload = { position: free };
+    return this.#take(command, free, context);
+  }
+
+  #take(command: RedeemRoleInvite, position: PositionId, context: CallContext): Decision<RedeemRoleInviteRefusal> {
+    const { invite } = command;
+    const payload: RoleInviteRedeemedPayload = { position };
     const readBack = RoleInvite.events.safeParse({ type: "RoleInviteRedeemed", v: 1, payload });
     if (!readBack.success) {
       throw new Error(`RedeemRoleInvite decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);

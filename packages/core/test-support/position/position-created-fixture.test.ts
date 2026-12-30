@@ -7,10 +7,9 @@ import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
 
-// The stored PositionCreated versions. Version 1 is written as the code
+// The stored PositionCreated versions. Version 2 is written as the code
 // writes it: by the policy that follows an apply, here of a position in a
-// sub-team, so its team path has two names. The reader ships before the
-// writer (#578), so version 2 is written by the upcaster from version 1.
+// sub-team, so its team path has two names. The v1 upcaster produces the same event.
 
 const DOCUMENT = {
   topology: "build",
@@ -41,12 +40,10 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored PositionCreated versions", () => {
-  // While v1 is the version the code writes. When the v2 writer arrives, this
-  // test moves to the v2 fixture, and this one is only reopened.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
-    expect(written.v).toBe(1);
+    expect(written.v).toBe(2);
     expect(eventFixture(written)).toEqual(written);
   });
 

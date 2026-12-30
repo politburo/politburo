@@ -28,6 +28,7 @@ export function checkedContents(given: {
   readonly document: GroupDocument;
   readonly grants: GrantSet;
   readonly previous: readonly PositionIdEntry[];
+  readonly joined?: readonly PositionIdEntry[];
   readonly previousGroups: TopologyAppliedV7Payload["groups"];
   readonly terminated: readonly PositionKey[];
   readonly person: string;
@@ -47,7 +48,7 @@ export function checkedContents(given: {
     document,
     grants,
     added: [...keys].filter((key) => !held.has(key)),
-    kept: [...keys].filter((key) => held.has(key)),
+    kept: [...[...keys].filter((key) => held.has(key)), ...(given.joined ?? [])],
     retired: previous.filter(({ key }) => !keys.has(key)),
     terminated,
     appliedBy: { kind: "person", id: person },
@@ -55,6 +56,8 @@ export function checkedContents(given: {
   const positions = document.positions.map(({ key }) => ({ key, id: held.get(key) ?? longestId }));
   let reached = bytes({
     ...contents,
+    // Reserve a full id for each actual carry, including those over a lowered ceiling.
+    kept: contents.kept.map((entry) => (typeof entry === "string" ? entry : { key: entry.key, id: longestId })),
     document: { ...document, positions: [], roles: [] },
     positions: [],
     grants: [],

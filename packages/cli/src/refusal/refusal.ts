@@ -218,7 +218,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   group_joins_closed: "This release cannot yet end group sessions. Wait for a release that opens group joins.",
   group_full: "The group has reached its ceiling. Wait for a place to open before joining again.",
   position_names_exhausted: "No unused position names remain. Tell a workspace owner.",
-  position_in_group: "This position belongs to a group. Issue an invite with issue-code --group instead.",
+  position_in_group: "This position belongs to a group. Issue an invite with politburo issue-code --group instead.",
   client_too_old_for_group: "Upgrade the CLI to 0.18.0 or later before sending to a group position.",
   group_not_empty: "The group still has open positions. End those sessions before removing the group.",
   group_role_changed:
