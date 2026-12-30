@@ -23,7 +23,7 @@ const NO_LOADS: ModelLoader = {
 
 const ISSUED: StoredEvent<RoleInviteIssued> = {
   type: "RoleInviteIssued",
-  v: 1,
+  v: 2,
   stream: { kind: "role-invite", id: "invite-1" },
   streamVersion: 1,
   sequence: 2,
@@ -38,7 +38,7 @@ const ISSUED: StoredEvent<RoleInviteIssued> = {
     uses: 1,
     expiresAt: made(instant(800 + 3_600_000)),
     issuedBy: { kind: "person", id: "ada" },
-    positions: [made(positionId("position-1"))],
+    target: { kind: "positions", positions: [made(positionId("position-1"))] },
   },
 };
 

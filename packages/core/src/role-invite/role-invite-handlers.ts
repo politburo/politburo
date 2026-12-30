@@ -242,7 +242,7 @@ function invitedPositions(invite: RoleInvite): readonly PositionId[] {
     case "absent":
       return [];
     case "issued":
-      return invite.state.positions;
+      return invite.state.target.kind === "positions" ? invite.state.target.positions : [];
     default:
       return unreachable(invite.state);
   }
