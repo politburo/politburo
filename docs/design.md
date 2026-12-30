@@ -92,6 +92,7 @@ Each large section of the design is a file of its own, under [design/](design/):
 - [Delivery and wake](design/delivery-and-wake.md)
 - [Report-in and the role charter](design/report-in-and-the-role-charter.md)
 - [Standing invites](design/standing-invites.md)
+- [Groups](design/groups.md), a design for the owners to agree
 - [Session descriptors and the directory](design/session-descriptors-and-the-directory.md)
 - [Authority: an example policy](design/authority-an-example-policy.md)
 - [Workspaces, topologies and positions](design/workspaces-topologies-and-positions.md)
