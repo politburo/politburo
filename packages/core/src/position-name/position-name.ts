@@ -5,12 +5,12 @@ import { storedPositionName } from "../topology-document/topology-document.ts";
 import type { PositionName } from "../topology-document/topology-names.ts";
 import { animals, firstWords } from "./words.ts";
 
-// Keep sparse workspaces on point reads. Even at half full only one draw
-// in 256 needs the search if the ids sample the pairs independently.
+// Keep sparse workspaces on point reads. With independent uniform pairs,
+// eight draws at half capacity all clash with probability 1/256.
 const DRAW_LIMIT = 8;
 
-// A host can supply a UUID or a prefixed counter. Mix every character so
-// neither a fixed prefix nor a fixed suffix fixes one of the two words.
+// The spread relies on random ids such as the host’s UUIDs. Sequential
+// ids can yield neighbouring pairs. The search still covers every pair.
 function pair(id: string): number {
   let value = 0;
   for (const character of id) value = (value * 31 + character.charCodeAt(0)) % (firstWords.length * animals.length);

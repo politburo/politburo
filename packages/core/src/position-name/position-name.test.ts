@@ -57,10 +57,17 @@ it("takes a fresh id on a clash, across calls and regardless of group", async ()
   });
 });
 
-it("finds the last name even after repeated clashes, then reports exhaustion", async () => {
+// The last draw, "ba9b", picks (255, 200). Exercise both wraps and
+// keep a case that needs the very last animal of the very last first word.
+it.each([
+  [255, 255],
+  [255, 5],
+  [0, 5],
+  [7, 250],
+] as const)("finds the sole free pair (%i, %i), then reports exhaustion", async (first, second) => {
   await harness.call(names, ({ drawName, recordName }, host) =>
     host.storage.transaction(async (tx) => {
-      const last = made(positionName(`${firstWords.at(-1)}-${animals.at(-1)}`));
+      const last = made(positionName(`${firstWords[first]}-${animals[second]}`));
       await tx.exec(
         `INSERT INTO position_names (name)
          SELECT a.value || '-' || b.value FROM json_each(?) a CROSS JOIN json_each(?) b
@@ -73,7 +80,7 @@ it("finds the last name even after repeated clashes, then reports exhaustion", a
       const ids = {
         newId: () => {
           if (++draws > 8) throw new Error("Expected the search after eight draws");
-          return draws === 8 ? "x" : `draw-${draws}`;
+          return draws === 8 ? "ba9b" : `draw-${draws}`;
         },
       };
       expect(await drawName(tx, ids)).toBe(last);
