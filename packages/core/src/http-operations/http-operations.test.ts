@@ -111,6 +111,11 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "err",
   "ok",
   "unreachable",
+  // How a client shows another party's text, which the CLI and the web view share (#630).
+  "visibleBody",
+  "visibleBodyCounted",
+  "visibleJson",
+  "visibleLine",
   // Pure decisions an operation makes inside itself: normalising a document,
   // computing a grant set and a charter, and the authority check on a send.
   "authoriseSend",

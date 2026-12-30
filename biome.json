@@ -216,11 +216,18 @@
                 "paths": {
                   "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
                   "@politburo/cli": "The core cannot see the CLI.",
+                  "@politburo/web": "The core cannot see the web view. The web view depends on the core, never the reverse.",
                   "yaml": "The core never reads YAML; it takes the parsed document. Only its test support may use this development dependency."
                 },
                 "patterns": [
                   {
-                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "group": [
+                      "@politburo/host-*",
+                      "@politburo/host-*/**",
+                      "@politburo/cli/**",
+                      "@politburo/web/**",
+                      "@politburo/core/**"
+                    ],
                     "message": "The core imports no other package's internals and no host."
                   },
                   {
@@ -233,6 +240,8 @@
                       "**/host-cloudflare/**",
                       "**/cli",
                       "**/cli/**",
+                      "**/web",
+                      "**/web/**",
                       "**/tools/**",
                       "**/packages/**"
                     ],
@@ -294,11 +303,18 @@
                 "paths": {
                   "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
                   "@politburo/cli": "The core cannot see the CLI.",
+                  "@politburo/web": "The core cannot see the web view. The web view depends on the core, never the reverse.",
                   "yaml": "The core never reads YAML; it takes the parsed document. Only its test support may use this development dependency."
                 },
                 "patterns": [
                   {
-                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "group": [
+                      "@politburo/host-*",
+                      "@politburo/host-*/**",
+                      "@politburo/cli/**",
+                      "@politburo/web/**",
+                      "@politburo/core/**"
+                    ],
                     "message": "The core imports no other package's internals and no host."
                   },
                   {
@@ -315,6 +331,8 @@
                       "**/host-cloudflare/**",
                       "**/cli",
                       "**/cli/**",
+                      "**/web",
+                      "**/web/**",
                       "**/tools/**",
                       "**/packages/**"
                     ],

@@ -92,6 +92,17 @@ describe("Biome on the web package", () => {
     });
   }
 
+  it("refuses an import of the web view in the core, by name and by path", () => {
+    for (const from of ["@politburo/web", "../../../web/src/index.ts"]) {
+      const verdict = lint(
+        "packages/core/src/some/some.ts",
+        `import { webApp } from "${from}";\n\nexport const here = webApp;\n`,
+      );
+      expect(verdict.passed, from).toBe(false);
+      expect(verdict.output, from).toMatch(/cannot (see the web view|reach another package by path)/);
+    }
+  });
+
   it("refuses a raw HTML tag outside the design system, opening or self-closing", () => {
     for (const tag of ["<div>words</div>", "<br />"]) {
       const verdict = lint(
@@ -112,11 +123,18 @@ describe("Biome on the web package", () => {
     expect(verdict.passed).toBe(true);
   });
 
-  it("refuses an async component however it is declared, in a page and in the design system", () => {
+  it("refuses an async component however it is declared, in a page and in the design system", {
+    timeout: 60_000,
+  }, () => {
     for (const declared of [
       "export async function Some(): Promise<JSX.Element> {\n  return <Heading level={1} text={await read()} />;\n}\n",
       "export const Some = async (): Promise<JSX.Element> => <Heading level={1} text={await read()} />;\n",
       "export const Some = async function (): Promise<JSX.Element> {\n  return <Heading level={1} text={await read()} />;\n};\n",
+      "export default async function (): Promise<JSX.Element> {\n  return <Heading level={1} text={await read()} />;\n}\n",
+      "export const some = {\n  async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  },\n};\n",
+      "export class Some {\n  async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
+      "export class Some {\n  static async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
+      "export class Some {\n  public override async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
     ]) {
       const source = `import type { JSX } from "hono/jsx/jsx-runtime";\nimport { Heading } from "../design-system/text.tsx";\n\ndeclare function read(): Promise<string>;\n\n${declared}`;
       for (const path of ["packages/web/src/some/some-page.tsx", "packages/web/src/design-system/some.tsx"]) {
@@ -198,10 +216,8 @@ describe("enola on the web package", () => {
 
   it("passes the layers as they are meant to be", { timeout: 60_000 }, () => {
     const verdict = check("allowed", {
-      "packages/web/src/welcome/welcome-page.tsx":
-        'import { Text } from "../design-system/text.tsx";\nimport { value } from "@politburo/core";\n\nexport function WelcomePage(): string {\n  return `${Text()}${value}`;\n}\n',
-      "packages/web/src/welcome/welcome-route.tsx":
-        'import { presentWelcome } from "./welcome-presenter.ts";\nimport { WelcomePage } from "./welcome-page.tsx";\n\nexport function welcomeRoute(): string {\n  return `${presentWelcome()}${WelcomePage()}`;\n}\n',
+      "packages/web/src/welcome/welcome-page.tsx": `import { Text } from "../design-system/text.tsx";\nimport { value } from "@politburo/core";\n\nexport function WelcomePage(): string {\n  return \`$\{Text()}$\{value}\`;\n}\n`,
+      "packages/web/src/welcome/welcome-route.tsx": `import { presentWelcome } from "./welcome-presenter.ts";\nimport { WelcomePage } from "./welcome-page.tsx";\n\nexport function welcomeRoute(): string {\n  return \`$\{presentWelcome()}$\{WelcomePage()}\`;\n}\n`,
     });
     expect(verdict.output).toMatch(/PASS/);
     expect(verdict.passed).toBe(true);

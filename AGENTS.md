@@ -79,7 +79,7 @@ Each event says who asserts it: the control plane, a position, a person or a pro
 - **ripgrep reads standard input when it is given no path and standard input is not a terminal,** which in an agent's shell waits for ever. Give `rg`, which is `node_modules/.bin/rg`, a path, such as `.`.
 - **Classes are fine outside the domain where they fit,** such as the Durable Object and host adapters.
 - **The repository's `.claude/settings.json` hooks run in every Claude Code session in the checkout,** the one changing them included, and a change to them is picked up while a session runs. With `POLITBURO_URL` unset their first shell test ends them before Node starts. An agent changing this repository never sets it in its own shell, only in a test's own environment; a person who exports it for their own commands sees the report-in text at each start of a session here, which says to carry on when the first prompt carries no invite or code. [packages/cli/AGENTS.md](packages/cli/AGENTS.md) has how a hook line is written.
-- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as in `[^\P{Cc}\t\n]` for all but a tab and a newline. What the CLI prints of others' text goes through its `visible/visible.ts`, not such a pattern.
+- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as in `[^\P{Cc}\t\n]` for all but a tab and a newline. What the CLI prints of others' text goes through the core's `visible-text/visible-text.ts`, not such a pattern.
 
 ## Types and modules
 

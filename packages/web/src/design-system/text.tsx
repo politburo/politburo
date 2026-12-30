@@ -16,7 +16,12 @@ export function Paragraph({ text }: { readonly text: string }): JSX.Element {
   return <p>{visibleLine(text)}</p>;
 }
 
-/** A message's body, its tabs and newlines kept. */
+/**
+ * A message's body, its tabs and newlines kept. The text keeps them, and the
+ * stylesheet that shows them as they were written, by its rule for `.body`,
+ * comes with the host's assets (#642); until then a browser folds them into
+ * spaces, and no page shows a body.
+ */
 export function Body({ text }: { readonly text: string }): JSX.Element {
   return <p class="body">{visibleBody(text)}</p>;
 }

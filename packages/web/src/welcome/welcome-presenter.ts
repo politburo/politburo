@@ -17,7 +17,8 @@ export function presentWelcome(): Welcome {
     title: "Politburo",
     lead: "Mail and topology for teams of agents and the people who direct them.",
     command: "politburo web",
-    after: "Run it where you use Politburo, and it opens the web view for you.",
+    after:
+      "Signing in from the web view is still to come. Once it is here, run this where you use Politburo and it opens the web view for you.",
     more: { href: "https://github.com/politburo/politburo", text: "Read how Politburo works" },
   };
 }
