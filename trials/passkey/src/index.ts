@@ -96,9 +96,13 @@ export class TrialObject extends DurableObject<Env> {
 
     if (path === "/trial/people" && request.method === "POST") {
       const body = await request.json<{ id: string; token: string }>();
-      this.ctx.storage.sql.exec("INSERT INTO trial_people (id, token) VALUES (?, ?)", body.id, body.token);
+      // Better Auth lowers an address's case, so "ADA" beside "ada" would
+      // share ada's user, and ADA's token would sign in as ada: an id not in
+      // lower case is refused before anything is written.
+      if (body.id !== body.id.toLowerCase()) return json({ error: "id_not_lower_case" }, 400);
       // Adding a person to the directory is the one place a user is made:
-      // sign-in finds them and never makes one.
+      // sign-in finds them and never makes one. The user comes before the
+      // row, so an add that fails leaves no token that asks for a link.
       const user = await context.internalAdapter.createUser(
         {
           email: personEmail(body.id),
@@ -108,6 +112,7 @@ export class TrialObject extends DurableObject<Env> {
         // The owner adds a person, as an admin would; no sign-in method makes one.
         { method: "admin" },
       );
+      this.ctx.storage.sql.exec("INSERT INTO trial_people (id, token) VALUES (?, ?)", body.id, body.token);
       return json({ userId: user.id }, 200);
     }
 
@@ -143,8 +148,11 @@ export class TrialObject extends DurableObject<Env> {
   // Removing a person ends every way back in. Ending their sessions alone
   // left their passkeys, which signed them in again with no link (the
   // browser run showed it); deleting the user takes its sessions and its
-  // passkeys with it.
+  // passkeys with it. It leaves their unused links, which are keyed by the
+  // address and opened a session for a person added again with the same id,
+  // so those go first, before the lookup, which a retry may find empty.
   private async forget(context: Awaited<ReturnType<typeof makeAuth>["$context"]>, personId: string): Promise<void> {
+    this.endLinks(personEmail(personId));
     const found = await context.internalAdapter.findUserByEmail(personEmail(personId));
     if (found === null) return;
     await context.internalAdapter.deleteUser(found.user.id);
@@ -157,11 +165,7 @@ export class TrialObject extends DurableObject<Env> {
   // person opens a new link with the new token and adds their passkey again.
   private async endWaysIn(context: Awaited<ReturnType<typeof makeAuth>["$context"]>, personId: string): Promise<void> {
     const email = personEmail(personId);
-    // A link's row is keyed by a hash of its token, and holds the address.
-    this.ctx.storage.sql.exec(
-      "DELETE FROM verification WHERE json_extract(value, '$.type') = 'magic-link' AND json_extract(value, '$.email') = ?",
-      email,
-    );
+    this.endLinks(email);
     const found = await context.internalAdapter.findUserByEmail(email);
     if (found === null) return;
     await context.internalAdapter.deleteUserSessions(found.user.id);
@@ -182,11 +186,18 @@ export class TrialObject extends DurableObject<Env> {
     if (owner === undefined || owner.fingerprint === current) return;
     sql.exec('DELETE FROM session WHERE "userId" = ?', owner.user_id);
     sql.exec('DELETE FROM passkey WHERE "userId" = ?', owner.user_id);
-    sql.exec(
-      "DELETE FROM verification WHERE json_extract(value, '$.type') = 'magic-link' AND json_extract(value, '$.email') = ?",
-      OWNER_EMAIL,
-    );
+    this.endLinks(OWNER_EMAIL);
     sql.exec("UPDATE trial_owner SET fingerprint = ?", current);
+  }
+
+  // Deletes every unused link for an address, with no await, so the
+  // owner-token check above stays one step. A link's row is keyed by a hash
+  // of its token, and holds the address.
+  private endLinks(email: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM verification WHERE json_extract(value, '$.type') = 'magic-link' AND json_extract(value, '$.email') = ?",
+      email,
+    );
   }
 }
 

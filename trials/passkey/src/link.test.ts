@@ -220,6 +220,34 @@ describe("ending a person's browser sessions", () => {
     expect(await passkeys("credential-jo")).toBe(0);
   });
 
+  it("adds no id that is not in lower case, and an add that fails leaves no token", async () => {
+    await addPerson("max", "token-max-1");
+    const upper = await SELF.fetch(`${ORIGIN}/trial/people`, {
+      method: "POST",
+      headers: { ...OWNER, "content-type": "application/json" },
+      body: JSON.stringify({ id: "MAX", token: "token-MAX-1" }),
+    });
+    expect(upper.status).toBe(400);
+    expect(await upper.json()).toEqual({ error: "id_not_lower_case" });
+    expect((await link("token-MAX-1")).status).toBe(401);
+
+    // Better Auth refusing the user stands in for any failure of the add.
+    const stub = env.TRIAL.get(env.TRIAL.idFromName("trial"));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER refuse BEFORE INSERT ON "user" BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    });
+    const failed = await SELF.fetch(`${ORIGIN}/trial/people`, {
+      method: "POST",
+      headers: { ...OWNER, "content-type": "application/json" },
+      body: JSON.stringify({ id: "ned", token: "token-ned-1" }),
+    }).catch((error: unknown) => error);
+    expect(failed).not.toMatchObject({ status: 200 });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DROP TRIGGER refuse");
+    });
+    expect((await link("token-ned-1")).status).toBe(401);
+  });
+
   it("refuses to renew or remove an id the directory does not hold", async () => {
     const renewed = await renew("nobody", "token-nobody-2");
     expect(renewed.status).toBe(404);
@@ -284,6 +312,18 @@ describe("ending a person's browser sessions", () => {
     expect(removed.status).toBe(200);
     expect(await session(cookie ?? "")).toBeNull();
     expect((await link("token-eve-1")).status).toBe(401);
+  });
+
+  it("ends a removed person's unused link, which would sign in a person added again with the same id", async () => {
+    await addPerson("pia", "token-pia-1");
+    const unused = await linkUrl("token-pia-1");
+
+    const removed = await SELF.fetch(`${ORIGIN}/trial/people/pia`, { method: "DELETE", headers: OWNER });
+    expect(removed.status).toBe(200);
+    await addPerson("pia", "token-pia-2");
+    const opened = await open(unused);
+    expect(opened.location).toContain("error=INVALID_TOKEN");
+    expect(opened.cookie).toBeUndefined();
   });
 
   it("takes away a removed person's passkeys, which would sign them in with no session", async () => {
