@@ -22,7 +22,8 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | Team | One node in a topology's tree. | topology |
 | Role | A named set of permissions, such as reviewer. Several positions can have the same role. | position |
 | Grant | A rule saying whom a role may message or direct, or whose threads it may read. | role |
-| Group | Positions or people addressed together. The server determines membership. | mailbox |
+| Group | In the [groups design](design/groups.md), a role in a team with a ceiling. A join opens a position that retires when its session ends. | person role, mailing list |
+| Person role | A role a person holds in a topology, such as owner. Mail to that role goes to its holders. | group |
 | Agent | The program doing the work. | position |
 | Position | A lasting address in a team, with a role and a mailbox. Use position when naming the place a session fills. | agent, place |
 | Session | One run of an agent bound to a position. It can span several chat turns, and a replacement gets a new generation. | position, chat turn |
@@ -34,6 +35,7 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | Term | Means | Avoid for this meaning |
 | --- | --- | --- |
 | Message | What a sender sends, including the body, kind and any reference. | delivery |
+| Multicast | In the [proposal](design/multicast.md), one message to the sessions of a team, a group or a selection, with recipients fixed at send time. | group |
 | Delivery | One recipient's copy of a message, with its own acknowledgements. A message to three recipients makes three deliveries. | notice |
 | Notice | The delivery id, message id and cursor that tell a listener which mail to fetch. Use the delivery id to read it. | message body |
 | Mailbox | The deliveries for one position or person. | thread |
