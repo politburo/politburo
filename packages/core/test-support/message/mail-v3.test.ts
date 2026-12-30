@@ -30,7 +30,7 @@ const people = { kind: "people", roles: ["admin"] } as const;
 const toAdmins = { kind: "person_role", role: "admin" } as const;
 
 // The send decision still emits v2. Keep the v3 input here since the
-// message schema now returns a v4 event after validating that input.
+// reader now returns a v4 event after validating that input.
 function futureMail(): readonly NewEvent[] {
   const common = {
     sender: { kind: "position", position: LEAD, generation: 1 },
@@ -56,13 +56,15 @@ function futureMail(): readonly NewEvent[] {
     v: 3,
     payload: { ...common, to: people, deliveries: [{ delivery, recipient: admin }] },
   };
+  const created = { type: "DeliveryCreated", v: 3, payload: { ...common, message, recipient: admin } };
   Message.events.parse(stored);
+  Delivery.events.parse(created);
   return [
     { ...envelope, stream: Message.stream(message), ...stored },
     {
       ...envelope,
       stream: Delivery.stream(delivery),
-      ...Delivery.events.parse({ type: "DeliveryCreated", v: 3, payload: { ...common, message, recipient: admin } }),
+      ...created,
     },
   ];
 }
@@ -72,6 +74,19 @@ it("stores and reopens the v3 fixtures without a v3 send", async () => {
   const written = await world.log();
   expect(written.map((event) => event.v)).toEqual([3, 3]);
   for (const event of written) expect(eventFixture(event)).toEqual(event);
+});
+
+it("generates the v4 delivery fixture by upcasting v3 without a limit", async () => {
+  const [message, creation] = futureMail();
+  if (!message || !creation) throw new Error("Missing v3 mail");
+  const { type, v, payload } = creation;
+  await world.given(message, { ...creation, ...Delivery.events.parse({ type, v, payload }) });
+  const [, written] = await world.log();
+  if (!written) throw new Error("Missing upcast creation");
+  expect(written.v).toBe(4);
+  expect(eventFixture(written)).toStrictEqual(written);
+  const id = made(deliveryId(creation.stream.id));
+  expect((await world.loadDelivery(id)).model.state).toStrictEqual({ status: "created", ...payload });
 });
 
 it("loads three versions together and rebuilds the same inbox as live projection", async () => {
@@ -102,7 +117,7 @@ it("loads three versions together and rebuilds the same inbox as live projection
         ...event.payload,
       });
     } else {
-      expect(Delivery.events.parse(body)).toEqual({ ...body, v: 3 });
+      expect(Delivery.events.parse(body)).toStrictEqual({ ...body, v: 4 });
       expect((await world.loadDelivery(made(deliveryId(event.stream.id)))).model.state).toEqual({
         status: "created",
         ...event.payload,

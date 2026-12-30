@@ -117,7 +117,7 @@ Wherever the design says "unacked mail", it means mail with no processing ack: t
 
 ## A limit on collecting a message
 
-[Agreed 30 Dec 2026](../decisions/297-collection-limit.md), to be built after the admin role. A sender can give `send --collect-within` a whole number of minutes from 15 minutes through 30 days, as for a drain. A position or one named session of it can be the recipient. Refuse a limit on mail to a person role, the people of a topology, a team or a group before storing anything. There is no default, repeat send or change to waking a stopped session.
+[Agreed 30 Dec 2026](../decisions/297-collection-limit.md), with [the delivery reader](../decisions/616-delivery-created-reader.md) built first on 30 Dec 2026 and the remaining work after the admin role. A sender can give `send --collect-within` a whole number of minutes from 15 minutes through 30 days, as for a drain. A position or one named session of it can be the recipient. Refuse a limit on mail to a person role, the people of a topology, a team or a group before storing anything. There is no default, repeat send or change to waking a stopped session.
 
 **What stops the clock.** The send fixes `collectBy` at its call time plus the duration. A receipt ack at that instant still counts. A handover, a fetch and a listener's notice do not stop the clock. Once receipt is acked the deadline no longer applies, however long processing takes. The ordinary rules for a session that ends before processing still apply.
 
@@ -133,7 +133,9 @@ Wherever the design says "unacked mail", it means mail with no processing ack: t
 | --- | --- | --- |
 | `DeliveryReturned` version 4 | [Read since #582](../decisions/582-return-reader.md). A numbered position, a group's position or a named session may give `collection_expired`, the last two only with `taken: false` | [Groups (#559)](https://github.com/politburo/politburo/issues/559) alone |
 | `MessageStored` version 4 | The optional instant `collectBy` | [Team and group sends (#571)](https://github.com/politburo/politburo/issues/571), and how a person sent ([#614](../decisions/614-how-a-person-sent.md)) |
-| `DeliveryCreated` version 4 | The optional instant `collectBy` that the delivery uses to judge collection | #297 alone |
+| `DeliveryCreated` version 4 | [Read since #616](../decisions/616-delivery-created-reader.md). The optional instant `collectBy` stays in delivery state. No decision uses it yet | #297 alone |
+
+The version 4 reader accepts a deadline for a position, including one in a group, or a named session. A group address itself cannot carry a deadline. The delivery and the inbox rebuild reject an instant earlier than the creation’s `occurredAt` and accept equality. The writer must check this before appending the event. The duration bounds belong to the send. The inbox rebuild reads these events without a new column. The writer still emits `DeliveryCreated` version 2. Once any version 4 creation is stored, even without a deadline, a rollback must retain this reader. An older server throws when it loads that delivery, so handover, either ack and a return all fail. Rebuilding the inbox also throws.
 
 The control plane asserts the return and its reason together, so no separate time event is needed. Older events upcast without inventing a deadline, and a retry of an old send replays its original outcome. Each shared version's first reader includes the fields of every design that shares it. Returns still use version 3 until either groups step 7b or the collection limit switches all returns to version 4. Once deployed and written, a version is permanent.
 
