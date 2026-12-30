@@ -18,6 +18,6 @@ or {
   JsMethodObjectMember(),
   JsMethodClassMember()
 } as $function where {
-  $function <: r"(?:(?:static|public|protected|private|override|abstract|declare|accessor)(?:\s|/\*[\s\S]*?\*/)+)*async\b[\s\S]*",
+  $function <: r"(?:(?:static|public|protected|private|override|abstract|declare|accessor)(?:\s|/\*[\s\S]*?\*/|//[^\n]*)+)*async\b[\s\S]*",
   register_diagnostic(span=$function, message="An async function in a component file. Components render props synchronously; the route runs the reads before rendering.")
 }

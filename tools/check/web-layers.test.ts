@@ -226,7 +226,7 @@ describe("Biome on the web package", () => {
       "export class Some {\n  static async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
       "export class Some {\n  public override async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
       "export class Some {\n  static /* the page's */ async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
-      "export class Some {\n  public // the page's\n  async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
+      "export class Some {\n  static // the page's\n  async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
       "export class Some {\n  async *items(): AsyncGenerator<string> {\n    yield await read();\n  }\n}\n",
     ]) {
       const source = `import type { JSX } from "hono/jsx/jsx-runtime";\nimport { Heading } from "../design-system/text.tsx";\n\ndeclare function read(): Promise<string>;\n\n${declared}`;
@@ -235,6 +235,22 @@ describe("Biome on the web package", () => {
         expect(verdict.passed, `${path}: ${declared}`).toBe(false);
         expect(verdict.output, `${path}: ${declared}`).toMatch(/async function in a component file/);
       }
+    }
+  });
+
+  it("allows a synchronous method after its modifiers, with a comment between them or not", { timeout: 60_000 }, () => {
+    for (const declared of [
+      'export class Some {\n  static render(): JSX.Element {\n    return <Heading level={1} text="some" />;\n  }\n}\n',
+      'export class Some {\n  static // the page\'s\n  render(): JSX.Element {\n    return <Heading level={1} text="some" />;\n  }\n}\n',
+      'export class Some {\n  static /* the page\'s */ render(): JSX.Element {\n    return <Heading level={1} text="some" />;\n  }\n}\n',
+      "export const Some = (asyncValue: string): JSX.Element => <Heading level={1} text={asyncValue} />;\n",
+    ]) {
+      const verdict = lint(
+        "packages/web/src/some/some-page.tsx",
+        `import type { JSX } from "hono/jsx/jsx-runtime";\nimport { Heading } from "../design-system/text.tsx";\n\n${declared}`,
+      );
+      expect(verdict.output, declared).not.toMatch(/async function in a component file/);
+      expect(verdict.passed, declared).toBe(true);
     }
   });
 
