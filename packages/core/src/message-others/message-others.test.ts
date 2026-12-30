@@ -56,6 +56,44 @@ it("holds the deliveries less one for every message, rebuilt from versions 2 to 
   expect(await others("none")).toBeUndefined();
 });
 
+async function rows(on: MessageWorld): Promise<readonly unknown[]> {
+  return on.query("SELECT message, others FROM message_others ORDER BY message", []);
+}
+
+async function rebuild(on: MessageWorld): Promise<void> {
+  await on.exec("DELETE FROM projector_versions WHERE projector = 'message_others'");
+  await on.openProjections(() => [messageOthersProjector], GIVEN_AT);
+}
+
+const messages = [stored("one", single), stored("people", people), multicast("two", 2), multicast("thirty", 30)];
+
+it("holds the same rows for the same messages in another arrival order", async () => {
+  // Each message is a stream of one event, so any order of them is one a log could hold.
+  await world.given(...messages);
+  await rebuild(world);
+  const reversed = messageWorld();
+  try {
+    await reversed.given(...[...messages].reverse());
+    await rebuild(reversed);
+    expect(await rows(world)).toHaveLength(4);
+    expect(await rows(reversed)).toEqual(await rows(world));
+  } finally {
+    reversed.dispose();
+  }
+});
+
+it("rebuilds the same rows over the rows it holds and after they are deleted", async () => {
+  await world.given(...messages);
+  await rebuild(world);
+  const kept = await rows(world);
+  expect(kept).toHaveLength(4);
+  await rebuild(world);
+  expect(await rows(world)).toEqual(kept);
+  await world.exec("DELETE FROM message_others");
+  await rebuild(world);
+  expect(await rows(world)).toEqual(kept);
+});
+
 it("is kept for every command's events and rebuilt on open, as a projector of the core", () => {
   expect(PROJECTORS).toContain(messageOthersProjector);
 });
