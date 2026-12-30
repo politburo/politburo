@@ -433,7 +433,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             remove positions, and change the teams, memberships and
             roles. A kept key keeps its role. To change roles, add a
             position with the new role under another key and remove
-            the old position. Its session can hand over first.
+            the old position. After the apply, the old session can hand
+            over during the drain before the new session joins.
             A key removed that no session holds retires at once, the mail
             no session collected going back to its senders. One a session
             holds is left to drain, its session handing its mail over and
