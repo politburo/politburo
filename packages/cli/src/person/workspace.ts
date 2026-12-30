@@ -1,6 +1,8 @@
 import {
   type TakeOverAnswer,
   takeOverAnswer,
+  visibleJson,
+  visibleLine,
   type WorkspacePositionAnswer,
   type WorkspacePositionsAnswer,
   workspaceClosedAnswer,
@@ -16,7 +18,6 @@ import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { WORKSPACE_SENTENCES } from "../refusal/refusal.ts";
 import { when } from "../time-text/time-text.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { type Owner, openOwner } from "./owner.ts";
 
 // `politburo workspace close` and `politburo workspace open`: the deployment's

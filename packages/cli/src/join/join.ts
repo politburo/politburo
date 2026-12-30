@@ -8,6 +8,7 @@ import {
   Secret,
   topologyName,
   unreachable,
+  visibleLine,
 } from "@politburo/core";
 import type { Options } from "../arguments/arguments.ts";
 import { call } from "../client/client.ts";
@@ -64,7 +65,6 @@ import {
   type StandingKeeping,
 } from "../state/kept-standing.ts";
 import { errorCode, findState, type SessionState } from "../state/state.ts";
-import { visibleLine } from "../visible/visible.ts";
 
 // `politburo join <invite>`: what `enrol` and `hook session-start` do
 // together, for a session that has nothing of Politburo but one pasted

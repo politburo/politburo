@@ -1,4 +1,13 @@
-import { listedUnackedAnswer, ok, type Result, receivedAnswer, type TopologyName, unreachable } from "@politburo/core";
+import {
+  listedUnackedAnswer,
+  ok,
+  type Result,
+  receivedAnswer,
+  type TopologyName,
+  unreachable,
+  visibleJson,
+  visibleLine,
+} from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { type Credential, callRetrying } from "../client/client.ts";
 import { type Server, type UsageError, usage } from "../configuration/configuration.ts";
@@ -9,7 +18,6 @@ import { cursorOf, type Mail, mailInOrder, type Notice, type Returned } from "..
 import { printAnswer } from "../output/output.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, type Mailbox, openMailbox } from "./mailbox.ts";
 
 // `politburo inbox`: lists the notices in the session's mailbox after its

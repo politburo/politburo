@@ -2,17 +2,18 @@
 
 Rules for anyone, person or agent, changing Politburo. The reasons behind them are in [docs/design.md](docs/design.md) and its files under [docs/design/](docs/design/); the sections named below are the source, and this file is the short form. If the two disagree, the design document wins and this file needs fixing.
 
-A package's own traps are in its own `AGENTS.md`: [packages/core/AGENTS.md](packages/core/AGENTS.md), [packages/cli/AGENTS.md](packages/cli/AGENTS.md), [packages/host-cloudflare/AGENTS.md](packages/host-cloudflare/AGENTS.md), and [tools/check/AGENTS.md](tools/check/AGENTS.md) for the checks: `biome.json`, `lint/`, `enola-intent.yaml` and `tools/ripgrep`. Read the one for the package you change before changing it. An agent may load it on its own when it first opens a file there with its file tools, but a read through the shell loads nothing, so do not count on that.
+A package's own traps are in its own `AGENTS.md`: [packages/core/AGENTS.md](packages/core/AGENTS.md), [packages/cli/AGENTS.md](packages/cli/AGENTS.md), [packages/host-cloudflare/AGENTS.md](packages/host-cloudflare/AGENTS.md), [packages/web/AGENTS.md](packages/web/AGENTS.md), and [tools/check/AGENTS.md](tools/check/AGENTS.md) for the checks: `biome.json`, `lint/`, `enola-intent.yaml` and `tools/ripgrep`. Read the one for the package you change before changing it. An agent may load it on its own when it first opens a file there with its file tools, but a read through the shell loads nothing, so do not count on that.
 
 When you learn something non-obvious while working here (a trap, a subtle contract, a check that works), record it in this file, the package's own `AGENTS.md` or the closest doc, as part of the same change. This file stays at 40 KB or less, and the core's and the CLI's at 50 KB, which `tools/check/agents-size.test.ts` checks: what only one package needs goes in that package's file.
 
 ## Layout
 
-The server is TypeScript, split into two parts. The CLI is TypeScript as well and shares types with the server. Each is a pnpm workspace package under `packages/`, with a folder named after the package: `@politburo/core`, `@politburo/host-cloudflare` and `@politburo/cli`.
+The server is TypeScript, split into two parts. The CLI and the web view are TypeScript as well and share types with the server. Each is a pnpm workspace package under `packages/`, with a folder named after the package: `@politburo/core`, `@politburo/host-cloudflare`, `@politburo/cli` and `@politburo/web`.
 
 - **Core** (`@politburo/core`). Every domain rule: grants, mailboxes, acks, topology plan and apply. It knows nothing about the platform it runs on.
 - **Host** (`@politburo/host-cloudflare`). Supplies the core with eight things: storage, wake, notify, identity, secrets, a runner, a way to tell people and the providers that wake a position. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
 - **CLI** (`@politburo/cli`). A client of the HTTP boundary, run from source; [packages/cli/AGENTS.md](packages/cli/AGENTS.md#layout) has its folders, its dispatch and how a test runs a command.
+- **Web** (`@politburo/web`). The web view, rendered on the server with Hono's JSX and mounted by a host; [packages/web/AGENTS.md](packages/web/AGENTS.md) has its layers.
 
 ## Portability guardrails
 

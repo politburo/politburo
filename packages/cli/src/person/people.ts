@@ -17,6 +17,8 @@ import {
   renewPersonRequest,
   Secret,
   setAllowanceRequest,
+  visibleJson,
+  visibleLine,
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arguments.ts";
@@ -27,7 +29,6 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import { shellWord } from "../hook/shell-word.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { givenCommandId, openOwner } from "./owner.ts";
 
 // `politburo person add <name>`, `politburo person list` and `politburo

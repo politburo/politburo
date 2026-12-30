@@ -1,0 +1,20 @@
+// A component renders its props synchronously (#630): it fetches nothing and
+// waits for nothing, since its route ran every read before rendering, and
+// Hono would otherwise render an async component and hide the wait. Every
+// kind of function is matched by its text, which begins `async` only when it
+// is one: an arrow with one parameter named `asyncValue` has a word character
+// after `async`, which `\b` refuses. biome.json applies it to the web
+// package's .tsx but its routes, which do the reads, and its tests.
+language js
+
+or {
+  JsArrowFunctionExpression(),
+  JsFunctionDeclaration(),
+  JsFunctionExpression(),
+  JsFunctionExportDefaultDeclaration(),
+  JsMethodObjectMember(),
+  JsMethodClassMember()
+} as $function where {
+  $function <: r"async\b[\s\S]*",
+  register_diagnostic(span=$function, message="An async function in a component file. Components render props synchronously; the route runs the reads before rendering.")
+}

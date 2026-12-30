@@ -1,7 +1,7 @@
+import { visibleLine } from "@politburo/core";
 import { ENV } from "../configuration/configuration.ts";
 import { INVITE_DELIMITER } from "../invite/invite.ts";
 import { reportInAgain } from "../refusal/refusal.ts";
-import { visibleLine } from "../visible/visible.ts";
 import { INSTALLED_CLI } from "./shell-word.ts";
 // The standing instructions: what every enrolled session is told at every
 // start, resume and compaction, beside its charter. They are the CLI's own

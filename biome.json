@@ -27,6 +27,7 @@
       "path": "./lint/no-type-assertion.grit",
       "includes": [
         "packages/**/*.ts",
+        "packages/**/*.tsx",
         "tools/**/*.ts",
         "trials/**/*.ts",
         "vitest.config.ts",
@@ -44,6 +45,14 @@
     {
       "path": "./lint/core-no-aliased-clock.grit",
       "includes": ["packages/core/src/**/*.ts"]
+    },
+    {
+      "path": "./lint/web-no-raw-tag.grit",
+      "includes": ["packages/web/src/**/*.tsx", "!packages/web/src/design-system/**"]
+    },
+    {
+      "path": "./lint/web-no-async-component.grit",
+      "includes": ["packages/web/src/**/*.tsx", "!packages/web/src/**/*-route.tsx", "!packages/web/src/**/*.test.tsx"]
     }
   ],
   "linter": {
@@ -310,6 +319,50 @@
                       "**/packages/**"
                     ],
                     "message": "The core cannot reach another package by path."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/web/src/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error",
+            "noProcessGlobal": "error"
+          },
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@politburo/host-cloudflare": "The web view cannot see a host. The host mounts it and supplies the operations through an interface.",
+                  "@politburo/cli": "The web view cannot see the CLI."
+                },
+                "patterns": [
+                  {
+                    "group": ["cloudflare:*", "node:*", "bun:*", "deno:*", "@cloudflare/**", "wrangler", "wrangler/**"],
+                    "message": "The web view cannot import a platform module; the host supplies what it needs through an interface."
+                  },
+                  {
+                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "message": "The web view imports no other package's internals and no host."
+                  },
+                  {
+                    "group": [
+                      "**/host-cloudflare",
+                      "**/host-cloudflare/**",
+                      "**/cli",
+                      "**/cli/**",
+                      "**/core/src/**",
+                      "**/tools/**",
+                      "**/packages/**"
+                    ],
+                    "message": "The web view cannot reach another package by path."
                   }
                 ]
               }

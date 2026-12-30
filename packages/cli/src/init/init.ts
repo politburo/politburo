@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, parse, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -13,7 +14,6 @@ import { type Io, utf8Text } from "../io/io.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
 import { isFileSystemError } from "../state/kept-heartbeat.ts";
 import { isAbsent } from "../state/state.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 // `politburo init`: the session kit's hooks for a repository's Claude Code
 // settings, so a session there that joined from a paste is told again who it

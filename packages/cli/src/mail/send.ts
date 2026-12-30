@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { ok, positionId, type Result, type SendRequest, sentAnswer } from "@politburo/core";
+import { ok, positionId, type Result, type SendRequest, sentAnswer, visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
@@ -9,7 +9,6 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { errorCode } from "../state/state.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
 
 // `politburo send`: sends a message from the session, or with `--as-person`

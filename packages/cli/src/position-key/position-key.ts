@@ -1,10 +1,9 @@
-import { listedPositionsAnswer, type PositionId, positionId, type TopologyName } from "@politburo/core";
+import { listedPositionsAnswer, type PositionId, positionId, type TopologyName, visibleLine } from "@politburo/core";
 import { callRetrying } from "../client/client.ts";
 import type { Server } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { CallFailure } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { visibleLine } from "../visible/visible.ts";
 
 // A position named by its key, `<team path>/<segment>`, where a command takes
 // its id (25 Dec 2026, the owners' ruling on #374). The CLI turns the key into

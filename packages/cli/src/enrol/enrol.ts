@@ -8,6 +8,8 @@ import {
   reportedInAnswer,
   Secret,
   type TopologyName,
+  visibleJson,
+  visibleLine,
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, SERVER_OPTIONS } from "../arguments/arguments.ts";
@@ -44,7 +46,6 @@ import {
   workspaceFolder,
   writeState,
 } from "../state/state.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = { ...SERVER_OPTIONS, "take-from-session-at-work": { type: "boolean" } } as const;
 

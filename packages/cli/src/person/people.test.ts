@@ -11,6 +11,7 @@ import {
   removePersonRequest,
   renewPersonRequest,
   setAllowanceRequest,
+  visibleLine,
 } from "@politburo/core";
 import {
   type Interception,
@@ -23,7 +24,6 @@ import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
-import { visibleLine } from "../visible/visible.ts";
 import { ALLOWANCE_MEANING, PEOPLE_SENTENCES } from "./people.ts";
 
 // `person add`, `person list` and `person renew` against the deployment's own

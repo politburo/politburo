@@ -1,4 +1,4 @@
-import { ok, type Result, unreachable } from "@politburo/core";
+import { ok, type Result, unreachable, visibleLine } from "@politburo/core";
 import type { Credential } from "../client/client.ts";
 import { ENV, type Server, serverFrom, stateHome, type UsageError, usage } from "../configuration/configuration.ts";
 import type { PrintingIo } from "../io/io.ts";
@@ -15,7 +15,7 @@ import {
   type StateError,
   unreadableStateWhere,
 } from "../state/state.ts";
-import { unmatchedNamed, visibleLine } from "../visible/visible.ts";
+import { unmatchedNamed } from "../visible/visible.ts";
 
 // What every command a session runs starts with: the server from the flags
 // or the environment, and the state `enrol` kept for one of its positions,

@@ -1,5 +1,5 @@
 import { link } from "node:fs/promises";
-import { unreachable } from "@politburo/core";
+import { unreachable, visibleLine } from "@politburo/core";
 import { z } from "zod";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { ENV, type Server, serverFrom, stateHome } from "../configuration/configuration.ts";
@@ -59,7 +59,6 @@ import {
   type SessionState,
   unreadableStateWhere,
 } from "../state/state.ts";
-import { visibleLine } from "../visible/visible.ts";
 import {
   atWorkParagraph,
   boundHomeLine,

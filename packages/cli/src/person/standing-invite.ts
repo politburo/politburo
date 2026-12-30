@@ -7,6 +7,8 @@ import {
   Secret,
   type StandingInviteCoversAnswer,
   type TopologyName,
+  visibleJson,
+  visibleLine,
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arguments.ts";
@@ -20,7 +22,6 @@ import { printAnswer } from "../output/output.ts";
 import type { OwnSentences } from "../refusal/refusal.ts";
 import { STANDING_INVITE } from "../standing/standing.ts";
 import { when } from "../time-text/time-text.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner, topologyFrom } from "./owner.ts";
 
 // An owner's side of a standing invite (#491): `issue-code --standing`, which
