@@ -177,7 +177,7 @@ describe("the first apply of a topology", () => {
     ]);
     expect(result.ok && result.value.at(-1)).toEqual({
       type: "RoleBound",
-      v: 1,
+      v: 2,
       stream: { kind: "role-bindings", id: "build" },
       streamVersion: 1,
       sequence: 3,
@@ -252,7 +252,7 @@ describe("binding a person to a role", () => {
       value: [
         {
           type: "RoleBound",
-          v: 1,
+          v: 2,
           stream: { kind: "role-bindings", id: "build" },
           streamVersion: 2,
           sequence: 2,
@@ -392,7 +392,7 @@ describe("unbinding a person from a role", () => {
       value: [
         {
           type: "RoleUnbound",
-          v: 1,
+          v: 2,
           stream: { kind: "role-bindings", id: "build" },
           streamVersion: 3,
           sequence: 3,
@@ -635,7 +635,7 @@ describe("deciding a binding", () => {
   it("throws when it would record an event its own schema refuses, such as a role no person holds", () => {
     const bindings = RoleBindings.fromEvents(stored([firstOwner()]));
     // A caller outside the compiler's reach could send any role at all.
-    const role = JSON.parse('"admin"');
+    const role = JSON.parse('"operator"');
 
     expect(() => bindings.bind(bind("bea", ADA, { role }), at(5_000))).toThrow(
       /A role binding decided an event its own schema refuses/,
@@ -827,7 +827,7 @@ describe("replaying a topology's role bindings", () => {
   });
 });
 
-describe("reading version 2 bindings while still writing version 1 (#557)", () => {
+describe("reading both versions and writing version 2 bindings (#553)", () => {
   function admin(person: string) {
     const event = bound(person, ADA, `admin-${person}`);
     return { ...event, v: 2, payload: { ...event.payload, role: "admin" } } as const;
@@ -862,12 +862,12 @@ describe("reading version 2 bindings while still writing version 1 (#557)", () =
     await expect(world.loadRoleBindings(BUILD)).rejects.toThrow(/leaves the topology with no owner/);
   });
 
-  it("can still bind and unbind an admin as an owner at version 1", async () => {
+  it("can still bind and unbind an admin as an owner at version 2", async () => {
     await world.given(firstOwner(), admin("bea"));
     const added = await world.bind(bind("bea"), noNewIds(5000));
     const removed = await world.unbind(unbind("bea"), noNewIds(6000));
-    expect(added.ok && added.value).toMatchObject([{ type: "RoleBound", v: 1, payload: { role: "owner" } }]);
-    expect(removed.ok && removed.value).toMatchObject([{ type: "RoleUnbound", v: 1, payload: { role: "owner" } }]);
+    expect(added.ok && added.value).toMatchObject([{ type: "RoleBound", v: 2, payload: { role: "owner" } }]);
+    expect(removed.ok && removed.value).toMatchObject([{ type: "RoleUnbound", v: 2, payload: { role: "owner" } }]);
     expect((await world.loadRoleBindings(BUILD)).model.rolesOf("bea")).toEqual(["admin"]);
   });
 
@@ -878,5 +878,49 @@ describe("reading version 2 bindings while still writing version 1 (#557)", () =
     const { model } = await world.loadRoleBindings(BUILD);
     expect(model.rolesOf("ada")).toEqual(["admin"]);
     expect(model.rolesOf(OWNER)).toEqual(["admin", "owner"]);
+  });
+});
+
+describe("an owner alone binds and unbinds either role (#553)", () => {
+  it.each(["owner", "admin"] as const)(
+    "lets an owner grant and remove %s, but neither an admin nor a stranger",
+    async (role) => {
+      await world.given(firstOwner());
+      const grant = await world.bind(bind("bea", ADA, { role: "admin", commandId: command("admin") }), noNewIds(5000));
+      expect(grant.ok && grant.value).toMatchObject([
+        { type: "RoleBound", v: 2, payload: { person: "bea", role: "admin" } },
+      ]);
+      for (const actor of [BEA, CAL]) {
+        const refused = await world.bind(
+          bind("dan", actor, { role, commandId: command(`bind-${actor.id}`) }),
+          noNewIds(6000),
+        );
+        expect(refused).toEqual(err({ code: "role_binding_not_owner" }));
+      }
+      const added = await world.bind(bind("dan", ADA, { role }), noNewIds(7000));
+      expect(added.ok && added.value).toMatchObject([{ type: "RoleBound", v: 2, payload: { role } }]);
+      for (const actor of [BEA, CAL]) {
+        const refused = await world.unbind(
+          unbind("dan", actor, { role, commandId: command(`unbind-${actor.id}`) }),
+          noNewIds(8000),
+        );
+        expect(refused).toEqual(err({ code: "role_binding_not_owner" }));
+      }
+      const removed = await world.unbind(
+        unbind("dan", ADA, { role, counting: role === "owner" ? ["ada"] : [] }),
+        noNewIds(9000),
+      );
+      expect(removed.ok && removed.value).toMatchObject([{ type: "RoleUnbound", v: 2, payload: { role } }]);
+      expect((await world.loadRoleBindings(BUILD)).model.rolesOf("dan")).toEqual([]);
+    },
+  );
+
+  it("removing one's own admin role does not excuse a retry after losing ownership", async () => {
+    await world.given(firstOwner(), bound("bea"));
+    expect((await world.bind(bind("ada", ADA, { role: "admin" }), noNewIds(5000))).ok).toBe(true);
+    const remove = unbind("ada", ADA, { role: "admin", counting: [] });
+    expect((await world.unbind(remove, noNewIds(6000))).ok).toBe(true);
+    expect((await world.unbind(unbind("ada", BEA, { commandId: command("lose") }), noNewIds(7000))).ok).toBe(true);
+    expect(await world.unbind(remove, noNewIds(8000))).toEqual(err({ code: "role_binding_not_owner" }));
   });
 });

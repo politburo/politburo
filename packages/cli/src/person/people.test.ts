@@ -660,6 +660,28 @@ const MOVES: RemovalAnswer = {
 };
 
 describe("person remove", () => {
+  it("names each binding left and who can unbind it before asking for confirmation", async () => {
+    const world = removals({
+      moves: {
+        ...MOVES,
+        workspaces: [
+          {
+            workspace: "acme",
+            takeOvers: [],
+            bindingsLeft: [
+              { topology: "build", role: "admin", owners: ["bea", "cal\u001b[2J"] },
+              { topology: "docs", role: "owner", owners: [] },
+            ],
+          },
+        ],
+      },
+    });
+    const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
+    expect(ran.stdout).toContain("workspace acme, topology build, admin: bea, cal\\x1b[2J");
+    expect(ran.stdout).toContain("workspace acme, topology docs, owner: no owner can sign in");
+    expect(world.removed()).toBe(false);
+  });
+
   it("shows what removing a person would move, and on a plain yes removes them and says what moved", async () => {
     const world = removals({ moves: MOVES });
 

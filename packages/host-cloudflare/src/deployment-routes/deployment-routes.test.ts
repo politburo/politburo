@@ -846,7 +846,11 @@ describe("removing a person (#462 part 4)", () => {
       ).status,
     ).toBe(200);
 
-    expect(ofWorkspace(await preview(pia.person), "pia-ws")).toEqual({ workspace: "pia-ws", takeOvers: [] });
+    expect(ofWorkspace(await preview(pia.person), "pia-ws")).toEqual({
+      workspace: "pia-ws",
+      takeOvers: [],
+      bindingsLeft: [{ topology: "t", role: "owner", owners: [quin.person] }],
+    });
     expect(ofWorkspace(await remove(pia.person, "remove-pia"), "pia-ws")).toEqual({
       workspace: "pia-ws",
       takeOvers: [],
@@ -862,7 +866,10 @@ describe("removing a person (#462 part 4)", () => {
     await sql("UPDATE workspaces SET maker = ? WHERE name = 'rio-joined'", [sol.person]);
     const closes = { workspace: "rio-made", takeOvers: [], closes: { positionsHeard: 0 } };
 
-    expect(ofWorkspace(await preview(rio.person), "rio-made")).toEqual(closes);
+    expect(ofWorkspace(await preview(rio.person), "rio-made")).toEqual({
+      ...closes,
+      bindingsLeft: [{ topology: "t", role: "owner", owners: [] }],
+    });
     const removed = await remove(rio.person, "remove-rio");
 
     expect(ofWorkspace(removed, "rio-made")).toEqual(closes);

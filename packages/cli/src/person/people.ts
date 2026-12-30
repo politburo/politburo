@@ -793,6 +793,16 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
         }`,
     ),
   );
+  const left = answer.workspaces.flatMap(({ workspace, bindingsLeft }) =>
+    (bindingsLeft ?? []).map(
+      ({ topology, role, owners }) =>
+        `  workspace ${visibleLine(workspace)}, topology ${visibleLine(topology)}, ${role}: ${owners.length === 0 ? "no owner can sign in" : owners.map(visibleLine).join(", ")}`,
+    ),
+  );
+  const remaining =
+    made === "would" && left.length > 0
+      ? ["These bindings would remain. The owners listed can unbind them:", ...left]
+      : [];
   const closing =
     closings.length === 0
       ? []
@@ -829,7 +839,7 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
           `These workspaces did not answer, and may hold more: ${answer.unanswered.map(visibleLine).join(", ")}.`,
           ...(made === "did" ? ["Run person remove again to finish there."] : []),
         ];
-  return [...head, ...moves, ...unanswered, ""].join("\n");
+  return [...head, ...moves, ...remaining, ...unanswered, ""].join("\n");
 }
 
 // How many of a closing workspace's positions have a session heard from in the last day.

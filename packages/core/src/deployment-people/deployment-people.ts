@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { commandId } from "../event/event.ts";
 import { PERSON_TOKEN_PREFIX } from "../person-token/person-token.ts";
-import type { ReassignReason } from "../role-bindings/role-bindings.ts";
+import { type PersonRole, type ReassignReason, storedPersonRoleWithAdmin } from "../role-bindings/role-bindings.ts";
 
 // The deployment's own operations, its owner's people (#462 part 2). They
 // belong to no workspace, and the core serves neither: a host serves them at
@@ -277,6 +277,12 @@ export type WorkspaceTakeOversAnswer = {
   readonly workspace: string;
   readonly takeOvers: readonly TakeOverAnswer[];
   readonly closes?: { readonly positionsHeard: number };
+  /** Only a preview from a server with #553 names the bindings left behind. */
+  readonly bindingsLeft?: readonly {
+    readonly topology: string;
+    readonly role: PersonRole;
+    readonly owners: readonly string[];
+  }[];
 };
 
 /**
@@ -305,6 +311,9 @@ export const removalAnswer: z.ZodType<RemovalAnswer> = z.object({
       workspace: z.string(),
       takeOvers: z.array(takeOverAnswer),
       closes: z.object({ positionsHeard: count }).exactOptional(),
+      bindingsLeft: z
+        .array(z.object({ topology: z.string(), role: storedPersonRoleWithAdmin, owners: z.array(z.string()) }))
+        .exactOptional(),
     }),
   ),
   unanswered: z.array(z.string()),

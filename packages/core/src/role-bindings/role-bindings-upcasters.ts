@@ -3,7 +3,7 @@ import type { RecordedPerson } from "../identity/identity.ts";
 import type { RoleBoundPayload, RoleUnboundPayload } from "./role-bindings.ts";
 
 // Version 1 records the same facts as version 2, but only for owners.
-// Keep that restriction on writes until every deployment can read version 2.
+// Version 1 remains owner-only on replay. New bindings use version 2 (#553).
 type OwnerBinding = { readonly person: string; readonly role: "owner" };
 export type RoleBoundV1Payload = OwnerBinding & {
   readonly boundBy: { readonly kind: "control_plane" } | RecordedPerson;

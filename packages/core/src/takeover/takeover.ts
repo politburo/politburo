@@ -5,7 +5,7 @@ import { handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import type { PersonSignIn } from "../identity/identity.ts";
 import { load } from "../model/model.ts";
-import { type ReassignReason, RoleBindings } from "../role-bindings/role-bindings.ts";
+import { type PersonRole, type ReassignReason, RoleBindings } from "../role-bindings/role-bindings.ts";
 import { reassignRole } from "../role-bindings/role-bindings-handlers.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import { type TopologyName, topologyName } from "../topology-document/topology-names.ts";
@@ -16,6 +16,13 @@ export type TakeOver = {
   /** The owner whose binding ends: the first bound of those who cannot sign in. */
   readonly from: string;
   readonly reason: ReassignReason;
+};
+
+/** A role the person being removed holds, with all owners who could unbind it after removal, before any takeover. */
+export type RemovalBinding = {
+  readonly topology: TopologyName;
+  readonly role: PersonRole;
+  readonly owners: readonly string[];
 };
 
 const REASONS: Readonly<Record<Exclude<PersonSignIn, "signs_in">, ReassignReason>> = {
@@ -51,10 +58,14 @@ export async function takeOversNeeded(
  */
 export async function ownersJudged(
   host: Pick<Host, "storage" | "identity">,
-  given: { readonly to: string; readonly removing?: string },
-): Promise<{ readonly needed: readonly TakeOver[]; readonly kept: number }> {
-  const { needed, kept } = await judged(host, given);
-  return { needed: needed.map(({ topology, from, reason }) => ({ topology, from, reason })), kept };
+  given: { readonly to: string; readonly removing?: string; readonly preview?: boolean },
+): Promise<{
+  readonly bindings: readonly RemovalBinding[];
+  readonly needed: readonly TakeOver[];
+  readonly kept: number;
+}> {
+  const { needed, kept, bindings } = await judged(host, given);
+  return { bindings, needed: needed.map(({ topology, from, reason }) => ({ topology, from, reason })), kept };
 }
 
 // A takeover as judged, with the owners it was judged on, which its command
@@ -63,19 +74,28 @@ type Judged = TakeOver & { readonly owners: readonly string[] };
 
 async function judged(
   host: Pick<Host, "storage" | "identity">,
-  given: { readonly to: string; readonly removing?: string },
-): Promise<{ readonly needed: readonly Judged[]; readonly kept: number }> {
+  given: { readonly to: string; readonly removing?: string; readonly preview?: boolean },
+): Promise<{
+  readonly bindings: readonly RemovalBinding[];
+  readonly needed: readonly Judged[];
+  readonly kept: number;
+}> {
   const { to, removing } = given;
   const owned = await host.storage.transaction(async (tx) => {
     const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
       RoleBindings.streamKind,
     ]);
-    const all: { readonly topology: TopologyName; readonly owners: readonly string[] }[] = [];
+    const all: {
+      readonly topology: TopologyName;
+      readonly owners: readonly string[];
+      readonly roles: readonly PersonRole[];
+    }[] = [];
     for (const row of rows) {
       const named = topologyName(String(row.stream_id));
       if (!named.ok) throw new Error("A role bindings stream has an id that is not a topology's name");
       const { model } = await load(tx, RoleBindings, named.value);
-      all.push({ topology: named.value, owners: model.holdersOf("owner") });
+      const roles = given.preview && removing !== undefined ? model.rolesOf(removing) : [];
+      all.push({ topology: named.value, owners: model.holdersOf("owner"), roles });
     }
     return all;
   });
@@ -91,12 +111,22 @@ async function judged(
     return answer;
   };
   const needed: Judged[] = [];
-  for (const { topology, owners } of owned) {
-    if (owners.includes(to)) continue;
-    const lost = await firstLost(owners, signIn);
-    if (lost !== undefined) needed.push({ topology, ...lost, owners });
+  const bindings: RemovalBinding[] = [];
+  for (const { topology, owners, roles } of owned) {
+    if (!owners.includes(to)) {
+      const lost = await firstLost(owners, signIn);
+      if (lost !== undefined) needed.push({ topology, ...lost, owners });
+    }
+    // Only a preview needs every counting owner, and only for the topologies
+    // where this person holds a binding. Reuse the same snapshot and answers.
+    if (roles.length === 0) continue;
+    const counting: string[] = [];
+    for (const owner of owners) {
+      if (owner === to || (await signIn(owner)) === "signs_in") counting.push(owner);
+    }
+    for (const role of roles) bindings.push({ topology, role, owners: counting });
   }
-  return { needed, kept: owned.length - needed.length };
+  return { bindings, needed, kept: owned.length - needed.length };
 }
 
 // The first owner who cannot sign in, once every owner was asked and none

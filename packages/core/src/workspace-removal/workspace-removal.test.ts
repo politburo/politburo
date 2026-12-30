@@ -232,12 +232,104 @@ describe("a removal in a workspace someone else made", () => {
   });
 });
 
+// The public request still accepts only owner. Exercise the core command directly.
+async function admin(topology: string, person: string): Promise<void> {
+  await world.core(async (core, host, context) => {
+    const id = core.commandId(`admin-${topology}-${person}`);
+    const name = core.topologyName(topology);
+    if (!id.ok || !name.ok) throw new Error("A test's ids parse");
+    const added = await core.handle(host.storage, {
+      handler: core.bindRole,
+      command: {
+        commandId: id.value,
+        topology: name.value,
+        person,
+        role: "admin",
+        boundBy: { kind: "person", id: "ada" },
+      },
+      context,
+    });
+    if (!added.ok) throw new Error(added.error.code);
+  });
+}
+
 describe("the preview of a removal", () => {
+  const closedBindings = [{ topology: "build", role: "owner", owners: [] }];
+  it("names both bindings left, with all and only the owners who can sign in", async () => {
+    await applied("build");
+    await admin("build", "ada");
+    for (const id of ["bea", "cal", "dan", OWNER]) await bind("build", id);
+    world.host.identity.signsIn("cal", "removed");
+    await applied("docs");
+    await admin("docs", "ada");
+    const before = await world.log();
+    expect(await preview()).toEqual({
+      kind: "takes_over",
+      takeOvers: [{ topology: "docs", from: "ada", reason: "removed" }],
+      bindingsLeft: [
+        { topology: "build", role: "owner", owners: ["bea", "dan", OWNER] },
+        { topology: "build", role: "admin", owners: ["bea", "dan", OWNER] },
+        { topology: "docs", role: "admin", owners: [OWNER] },
+      ],
+    });
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("keeps the removed person's owner binding if a takeover replaces an earlier lost owner", async () => {
+    await applied("build");
+    await bind("build", "bea");
+    world.host.identity.signsIn("ada", "never_held");
+    const answer = await world.core((core, host, context) =>
+      core.previewWorkspaceRemoval(host, { to: OWNER, removing: "bea", maker: "someone_else", context }),
+    );
+    expect(answer).toEqual({
+      kind: "takes_over",
+      takeOvers: [{ topology: "build", from: "ada", reason: "unknown" }],
+      bindingsLeft: [{ topology: "build", role: "owner", owners: [OWNER] }],
+    });
+  });
+
+  it("shows only the removed admin's binding, even where the deployment's owner already owns the topology", async () => {
+    await applied("build");
+    await bind("build", OWNER);
+    await admin("build", "bea");
+    await applied("docs");
+    const answer = await world.core((core, host, context) =>
+      core.previewWorkspaceRemoval(host, { to: OWNER, removing: "bea", maker: "someone_else", context }),
+    );
+    expect(answer).toEqual({
+      kind: "takes_over",
+      takeOvers: [],
+      bindingsLeft: [{ topology: "build", role: "admin", owners: ["ada", OWNER] }],
+    });
+  });
+
+  it("admins cannot keep a workspace open or prevent a takeover, and remain admins", async () => {
+    await applied("build");
+    await admin("build", "ada");
+    await admin("build", "bea");
+    await admin("build", OWNER);
+    expect(await preview()).toEqual({
+      kind: "closes",
+      positionsHeard: 0,
+      bindingsLeft: [...closedBindings, { topology: "build", role: "admin", owners: [] }],
+    });
+    expect(await removed("run", "someone_else")).toEqual({
+      kind: "takes_over",
+      takeOvers: [{ topology: "build", from: "ada", reason: "removed" }],
+    });
+    await world.core(async (core, host) => {
+      const { model } = await host.storage.transaction((tx) => core.load(tx, core.RoleBindings, "build"));
+      expect(model.holdersOf("owner")).toEqual([OWNER]);
+      expect(model.holdersOf("admin")).toEqual(["ada", "bea", OWNER]);
+    });
+  });
+
   it("names the closing, with no takeover, and writes nothing", async () => {
     await applied("build");
     const [log, outcomes] = [await world.log(), await world.outcomeIds()];
 
-    expect(await preview()).toEqual({ kind: "closes", positionsHeard: 0 });
+    expect(await preview()).toEqual({ kind: "closes", bindingsLeft: closedBindings, positionsHeard: 0 });
     expect(await world.log()).toEqual(log);
     expect(await world.outcomeIds()).toEqual(outcomes);
   });
@@ -254,13 +346,21 @@ describe("the preview of a removal", () => {
   it("counts a bound session heard from a day ago, at the bound", async () => {
     await reportedIn(APPLIED_AT);
 
-    expect(await preview("removed_person", APPLIED_AT + DAY)).toEqual({ kind: "closes", positionsHeard: 1 });
+    expect(await preview("removed_person", APPLIED_AT + DAY)).toEqual({
+      kind: "closes",
+      bindingsLeft: closedBindings,
+      positionsHeard: 1,
+    });
   });
 
   it("does not count one heard from a millisecond longer ago, past the bound", async () => {
     await reportedIn(APPLIED_AT);
 
-    expect(await preview("removed_person", APPLIED_AT + DAY + 1)).toEqual({ kind: "closes", positionsHeard: 0 });
+    expect(await preview("removed_person", APPLIED_AT + DAY + 1)).toEqual({
+      kind: "closes",
+      bindingsLeft: closedBindings,
+      positionsHeard: 0,
+    });
   });
 });
 
