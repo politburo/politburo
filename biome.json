@@ -402,7 +402,13 @@
                     "message": "The web view writes no markup from a string: Hono's utilities include `raw`, which puts text on the page unescaped."
                   },
                   {
-                    "group": ["hono/jsx/dom", "hono/jsx/dom/**"],
+                    "group": [
+                      "hono/jsx/dom",
+                      "hono/jsx/dom/**",
+                      "hono/jsx/streaming",
+                      "hono/jsx/signal",
+                      "hono/jsx-renderer"
+                    ],
                     "message": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
                   }
                 ]

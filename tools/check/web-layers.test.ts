@@ -130,6 +130,9 @@ describe("Biome on the web package", () => {
       ['import { jsxDEV } from "hono/jsx/jsx-dev-runtime";', /builds elements only as JSX/],
       ['import { createElement } from "hono/jsx/dom";', /builds elements only as JSX/],
       ['import { jsx } from "hono/jsx/dom/jsx-runtime";', /builds elements only as JSX/],
+      ['import { renderToReadableStream } from "hono/jsx/streaming";', /builds elements only as JSX/],
+      ['import { signal } from "hono/jsx/signal";', /builds elements only as JSX/],
+      ['import { jsxRenderer } from "hono/jsx-renderer";', /builds elements only as JSX/],
       ['import * as hono from "hono/jsx";', /builds elements only as JSX/],
       ['import hono from "hono/jsx";', /builds elements only as JSX/],
       ['import * as runtime from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
@@ -222,6 +225,9 @@ describe("Biome on the web package", () => {
       "export class Some {\n  async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
       "export class Some {\n  static async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
       "export class Some {\n  public override async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
+      "export class Some {\n  static /* the page's */ async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
+      "export class Some {\n  public // the page's\n  async render(): Promise<JSX.Element> {\n    return <Heading level={1} text={await read()} />;\n  }\n}\n",
+      "export class Some {\n  async *items(): AsyncGenerator<string> {\n    yield await read();\n  }\n}\n",
     ]) {
       const source = `import type { JSX } from "hono/jsx/jsx-runtime";\nimport { Heading } from "../design-system/text.tsx";\n\ndeclare function read(): Promise<string>;\n\n${declared}`;
       for (const path of ["packages/web/src/some/some-page.tsx", "packages/web/src/design-system/some.tsx"]) {

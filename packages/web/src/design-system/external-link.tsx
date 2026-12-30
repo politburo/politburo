@@ -13,8 +13,11 @@ export type ExternalLinkProps = {
  * no credentials in it becomes a link, opened with no opener and no
  * referrer, and its host is shown beside the text so the text cannot pass for
  * another site. Any other address is never followed, but it is shown beside
- * the text as text, since a reference in mail is often the point of it; one
- * that may hold a credential is not shown, so the page never prints a secret.
+ * the text as text, since a reference in mail is often the point of it, but
+ * for one that `mayHoldCredential` withholds: a credential the parser finds,
+ * or text before an at sign after `//`. A secret written any other way, such
+ * as after a single slash in an address that does not parse, is shown as
+ * written.
  */
 export function ExternalLink({ href, text }: ExternalLinkProps): JSX.Element {
   const url = URL.parse(href);
