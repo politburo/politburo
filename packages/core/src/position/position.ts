@@ -425,13 +425,25 @@ const storedSessionSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("standing_invite"), id: storedStandingInviteId }),
 ]);
 
-const positionCreatedV1 = z.strictObject({
+const positionCreatedFields = z.strictObject({
   topology: storedTopologyName,
   topologyVersion: z.int().min(1),
   key: storedPositionKey,
   team: storedTeamPath,
   role: storedRoleName,
 });
+
+// Only a join makes a key whose last part holds a dot, a group's entry name
+// and the name drawn, since no name in the id syntax holds one; so an apply's
+// key with a dot was never written, at either version.
+function isGroupsKey(key: string): boolean {
+  return key.slice(key.lastIndexOf("/") + 1).includes(".");
+}
+
+const positionCreatedV1 = positionCreatedFields.refine(
+  (payload) => !isGroupsKey(payload.key),
+  "an apply's key holds no group's name",
+);
 
 const storedPositionOrigin = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("apply") }),
@@ -448,14 +460,15 @@ const storedPositionOrigin = z.discriminatedUnion("kind", [
 
 // A join's position is keyed by its group and the name drawn, and sits in the
 // group's team, so a key or team that says otherwise was never written.
-const positionCreatedV2 = positionCreatedV1
+const positionCreatedV2 = positionCreatedFields
   .extend({ origin: storedPositionOrigin })
   .refine(
     (payload) =>
-      payload.origin.kind === "apply" ||
-      (payload.key === groupPositionKey(payload.origin.group, payload.origin.name) &&
-        payload.origin.group.slice(0, payload.origin.group.lastIndexOf("/")) === payload.team),
-    "a join's key is its group's and its drawn name, in the group's team",
+      payload.origin.kind === "apply"
+        ? !isGroupsKey(payload.key)
+        : payload.key === groupPositionKey(payload.origin.group, payload.origin.name) &&
+          payload.origin.group.slice(0, payload.origin.group.lastIndexOf("/")) === payload.team,
+    "an apply's key holds no group's name, and a join's is its group's and its drawn name, in the group's team",
   );
 
 const positionEvents = z.discriminatedUnion("type", [

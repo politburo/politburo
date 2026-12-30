@@ -12,7 +12,6 @@ import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { CommandId, StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
-import { parseEvent } from "../model/model.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
@@ -2691,7 +2690,7 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
     return { ...retired(positionIdText, topologyVersion), v: 2, payload: { topologyVersion, ended } };
   }
 
-  function replay(events: readonly PositionEvent[]): Position {
+  function replay(events: Parameters<typeof stored>[0]): Position {
     return Position.fromEvents(stored(events));
   }
 
@@ -2732,7 +2731,6 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
             ]);
             expect(position.state).toEqual({
               ...initial.payload,
-              origin: APPLY,
               origin: APPLY,
               status: "retired",
               retiredBy: "drain_end",
@@ -2897,10 +2895,41 @@ describe("reading PositionCreated v2 before writing it (#578)", () => {
       { v: 2, payload: { ...join, origin: { kind: "apply", extra: true } } },
       { v: 2, payload: withoutOrigin },
       { v: 1, payload: { ...created("position-1").payload, origin: APPLY } },
+      // A group's key from an apply, which no apply makes: version 1 refused
+      // it before version 2 existed, and version 2 refuses it too.
+      { v: 1, payload: { ...created("position-1").payload, key: "payments/builders.maple-otter" } },
+      { v: 2, payload: { ...join, origin: APPLY } },
     ];
     for (const { v, payload } of refused) {
       expect(Position.events.safeParse({ type: "PositionCreated", v, payload }).success).toBe(false);
     }
+  });
+
+  it("reads a join to a group in a sub-team, whose team is the group's path up to its last slash", () => {
+    const { type, v, payload } = joined("position-1", {
+      key: made(parsePositionKey("payments/api/builders.maple-otter")),
+      team: made(parseTeamPath("payments/api")),
+      origin: {
+        kind: "join",
+        group: made(parseGroupKey("payments/api/builders")),
+        name: NAME,
+        credential: { kind: "standing_invite", id: made(standingInviteId("invite-1")) },
+      },
+    });
+
+    expect(Position.events.parse({ type, v, payload })).toEqual({ type, v, payload });
+    expect(Position.events.safeParse({ type, v, payload: { ...payload, team: "payments" } }).success).toBe(false);
+  });
+
+  it("keeps a join's origin through each way of retiring", () => {
+    const { origin } = joined("position-1").payload;
+    const byApply = Position.fromEvents(stored([joined("position-1"), retired("position-1", 2)]));
+    const byDrainEnd = Position.fromEvents(
+      stored([joined("position-1"), bound("position-1", 1), drained("position-1", 2, 1), retired("position-1", 2)]),
+    );
+
+    expect(byApply.state).toMatchObject({ status: "retired", retiredBy: "apply", origin });
+    expect(byDrainEnd.state).toMatchObject({ status: "retired", retiredBy: "drain_end", origin });
   });
 
   it("still writes version 1 for a position an apply creates", () => {
