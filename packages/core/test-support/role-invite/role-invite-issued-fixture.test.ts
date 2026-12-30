@@ -160,3 +160,19 @@ it.each([false, true])("checks spent before expiry and expiry before group suppo
   ).toEqual({ ok: false, error: { code: spent ? "role_invite_used" : "role_invite_expired" } });
   expect(await world.log()).toEqual(before);
 });
+
+it.each([false, true])("checks numbered positions before expiry and use (spent %s)", async (spent) => {
+  const issue = readEventFixture("RoleInviteIssued", 1);
+  const redemption = readEventFixture("RoleInviteRedeemed", 1);
+  const expiresAt = made(instant(ISSUED_AT + 3_600_000));
+  await world.record(
+    [{ ...issue, payload: { ...issue.payload, expiresAt, uses: 1 } }, ...(spent ? [redemption] : [])],
+    issue.recordedAt,
+  );
+  const invite = made(roleInviteId(issue.stream.id));
+  const { model } = await world.load(invite);
+  const attempt = { commandId: command("attempt"), invite, positions: [] };
+  expect(() => model.redeem(attempt, [], { now: expiresAt, newId: () => "unused" })).toThrow(
+    "names other positions than invite",
+  );
+});

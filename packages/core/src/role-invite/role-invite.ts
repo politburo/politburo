@@ -353,19 +353,20 @@ export class RoleInvite {
       default:
         return unreachable(this.state);
     }
+    const recorded = this.state.target.kind === "positions" ? this.state.target.positions : undefined;
+    if (
+      recorded !== undefined &&
+      (command.positions.length !== recorded.length ||
+        positions.length !== recorded.length ||
+        command.positions.some((each, index) => each !== recorded[index]))
+    ) {
+      throw new Error(`RedeemRoleInvite names other positions than invite ${invite} recorded`);
+    }
     if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
     if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
     // A rollback to this reader can encounter group invites. Only the group
     // join can create a position, so never try to bind one here.
-    if (this.state.target.kind === "group") return err({ code: "role_invite_outdated", invite });
-    const recorded = this.state.target.positions;
-    if (
-      command.positions.length !== recorded.length ||
-      positions.length !== recorded.length ||
-      command.positions.some((each, index) => each !== recorded[index])
-    ) {
-      throw new Error(`RedeemRoleInvite names other positions than invite ${invite} recorded`);
-    }
+    if (recorded === undefined) return err({ code: "role_invite_outdated", invite });
     let free: PositionId | undefined;
     let anyRetired = false;
     let anyDraining = false;
