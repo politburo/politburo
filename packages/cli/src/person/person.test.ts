@@ -1061,6 +1061,22 @@ describe("apply", () => {
     expect(drain.slice(0, drain.indexOf(". Shown as a removal"))).not.toContain("not built yet");
   });
 
+  it("explains a stored refusal and a deferred update when a re-apply gives no detail", async () => {
+    const path = file("team.yaml", YAML_TEAM);
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 409,
+      body: JSON.stringify({ error: { code: "topology_reapply_not_supported" } }),
+    }));
+
+    const ran = await cli(["apply", path, "--base-version", "1", "--fresh"]);
+
+    expect(ran.exit).toBe(EXIT.refused);
+    expect(ran.stderr).toContain("With no detail, the server may be replaying a stored refusal");
+    expect(ran.stderr).toContain("after a deploy, the workspace may still be running the previous version");
+    expect(ran.stderr).toContain("Wait a few minutes for the update, then try again with --fresh");
+  });
+
   it("shows a replayed conflict's version as at the first run, plan the version now, and --fresh a new try whose sentence does not call it the first run's", async () => {
     await applied();
     const stale = file("stale.yaml", `${YAML_TEAM}    reviewer: { role: worker }\n`);
