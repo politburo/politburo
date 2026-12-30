@@ -22,7 +22,7 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | Team | One node in a topology's tree. | topology |
 | Role | A named set of permissions, such as reviewer. Several positions can have the same role. | position |
 | Grant | A rule saying whom a role may message or direct, or whose threads it may read. | role |
-| Group | In the [groups design](design/groups.md), a role in a team with a ceiling. A join opens a position that retires when its session ends. | person role, mailing list |
+| Group | In the [groups design](design/groups.md), a role in a team with a ceiling and no numbered positions. A join opens a position in it, and the position retires when its session ends. | pool, place, person role, mailing list |
 | Person role | A role a person holds in a topology, such as owner. Mail to that role goes to its holders. | group |
 | Agent | The program doing the work. | position |
 | Position | A lasting address in a team, with a role and a mailbox. Use position when naming the place a session fills. | agent, place |
