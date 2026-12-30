@@ -206,7 +206,7 @@ describe("issuing an invite", () => {
     await issued({ team: made(parseTeamPath("payments/web")) });
 
     const { model } = await world.load(INVITE_1);
-    expect(model.state.status === "issued" && model.state.positions).toEqual([DEV]);
+    expect(model.state.status === "issued" && model.state.target).toEqual({ kind: "positions", positions: [DEV] });
   });
 
   it("records only the issuer's kind and id, whatever else the command's issuer carries", async () => {

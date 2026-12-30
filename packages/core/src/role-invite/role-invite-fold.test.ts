@@ -5,7 +5,7 @@ import type { StoredEvent } from "../event/event.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { instant } from "../time/time.ts";
-import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import { parseGroupKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import { RoleInvite, type RoleInviteEvent, type RoleInviteIssued, type RoleInviteRedeemed } from "./role-invite.ts";
 
 // The fold over an invite's events, as a pure function: given events, then
@@ -16,7 +16,7 @@ const INVITE = made(roleInviteId("invite-1"));
 function issued(positions: readonly PositionId[], uses: number): StoredEvent<RoleInviteIssued> {
   return {
     type: "RoleInviteIssued",
-    v: 1,
+    v: 2,
     stream: RoleInvite.stream(INVITE),
     streamVersion: 1,
     sequence: 1,
@@ -31,7 +31,7 @@ function issued(positions: readonly PositionId[], uses: number): StoredEvent<Rol
       uses,
       expiresAt: made(instant(9_000)),
       issuedBy: { kind: "person", id: "ada" },
-      positions,
+      target: { kind: "positions", positions },
     },
   };
 }
@@ -138,4 +138,27 @@ describe("the fold over an invite's events", () => {
       /cannot follow an invite that is issued/,
     );
   });
+});
+
+it("each group redemption opens a fresh position and consumes a use", () => {
+  const [a, b, c] = ids(3);
+  if (!a || !b || !c) throw new Error("Three positions");
+  const first = issued([a, b], 2);
+  const group = {
+    ...first,
+    payload: {
+      ...first.payload,
+      target: {
+        kind: "group",
+        group: made(parseGroupKey("payments/builders")),
+        role: first.payload.role,
+        appliedIn: 1,
+      },
+    },
+  } as const;
+  const once = [group, redeemed(a, 2)];
+  expect(() => RoleInvite.fromEvents([...once, redeemed(a, 3)])).toThrow(/twice/);
+  const twice = [...once, redeemed(b, 3)];
+  expect(RoleInvite.fromEvents(twice).state).toMatchObject({ taken: [a, b] });
+  expect(() => RoleInvite.fromEvents([...twice, redeemed(c, 4)])).toThrow(/uses are taken/);
 });

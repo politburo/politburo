@@ -17,13 +17,23 @@ import type { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import type { Topology } from "../topology/topology.ts";
-import { storedRoleName, storedTeamPath, storedTopologyName } from "../topology-document/topology-document.ts";
-import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import {
+  storedGroupKey,
+  storedRoleName,
+  storedTeamPath,
+  storedTopologyName,
+} from "../topology-document/topology-document.ts";
+import type { GroupKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import {
+  type RoleInviteIssuedV1,
+  type RoleInviteIssuedV1Payload,
+  upcastRoleInviteIssuedV1,
+} from "./role-invite-upcasters.ts";
 
 // An invitation to hold a role in a team, in a stream of its own whose id is
-// the invite's id. An owner issues it for some number of uses, and each
-// redemption takes the first of the role's positions that no session holds
+// the invite's id. For numbered positions an owner issues it for some
+// number of uses, and each redemption takes the first free position
 // and binds it, through a policy, in the same command. The positions are the
 // role's in the team when the invite was issued, recorded in the issue as a
 // computed fact, so a redemption declares their streams from the invite and
@@ -33,17 +43,18 @@ export type RoleInviteIssuedPayload = {
   readonly topology: TopologyName;
   readonly team: TeamPath;
   readonly role: RoleName;
-  /** How many redemptions the invite allows: 1 to the number of `positions`. */
+  /** How many redemptions the invite allows: bounded by the position list only for a numbered role. */
   readonly uses: number;
   /** The first instant at which the invite is no longer accepted. */
   readonly expiresAt: Instant;
   readonly issuedBy: RecordedPerson;
-  /** The positions of the role in the team at the time of issue, in the topology's order: the ones a redemption may take. */
-  readonly positions: readonly PositionId[];
+  readonly target:
+    | { readonly kind: "positions"; readonly positions: readonly PositionId[] }
+    | { readonly kind: "group"; readonly group: GroupKey; readonly role: RoleName; readonly appliedIn: number };
 };
 
 /** Asserted by the person who issued the invite: issuing is their act, which the control plane records. */
-export type RoleInviteIssued = NewEvent<"RoleInviteIssued", 1, RoleInviteIssuedPayload>;
+export type RoleInviteIssued = NewEvent<"RoleInviteIssued", 2, RoleInviteIssuedPayload>;
 
 export type RoleInviteRedeemedPayload = {
   /** The position this redemption took, which the policy that follows binds. */
@@ -61,23 +72,57 @@ const storedPositionId = z.string().transform((input, context) => {
   return z.NEVER;
 });
 
-const roleInviteEvents = z.discriminatedUnion("type", [
+const issueFields = {
+  topology: storedTopologyName,
+  team: storedTeamPath,
+  role: storedRoleName,
+  uses: z.int().min(1),
+  expiresAt: storedInstant,
+  issuedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("person"), id: z.string().min(1) })]),
+};
+const positions = z
+  .array(storedPositionId)
+  .min(1)
+  .refine((ids) => new Set(ids).size === ids.length, "a position named twice");
+const target = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("positions"), positions }),
   z.strictObject({
-    type: z.literal("RoleInviteIssued"),
-    v: z.literal(1),
-    payload: z
-      .strictObject({
-        topology: storedTopologyName,
-        team: storedTeamPath,
-        role: storedRoleName,
-        uses: z.int().min(1),
-        expiresAt: storedInstant,
-        issuedBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("person"), id: z.string().min(1) })]),
-        positions: z.array(storedPositionId).min(1),
-      })
-      .refine((payload) => payload.uses <= payload.positions.length, "more uses than positions")
-      .refine((payload) => new Set(payload.positions).size === payload.positions.length, "a position named twice"),
+    kind: z.literal("group"),
+    // A group entry never has the dotted suffix of a position opened at join.
+    group: storedGroupKey,
+    role: storedRoleName,
+    appliedIn: z.int().min(1),
   }),
+]);
+
+const roleInviteEvents = z.discriminatedUnion("type", [
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("RoleInviteIssued"),
+        v: z.literal(1),
+        payload: z
+          .strictObject({ ...issueFields, positions })
+          .refine((payload) => payload.uses <= payload.positions.length, "more uses than positions"),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastRoleInviteIssuedV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("RoleInviteIssued"),
+      v: z.literal(2),
+      payload: z
+        .strictObject({ ...issueFields, target })
+        .refine(
+          ({ target, uses }) => target.kind !== "positions" || uses <= target.positions.length,
+          "more uses than positions",
+        )
+        .refine(({ target, role }) => target.kind !== "group" || target.role === role, "group has another role")
+        .refine(
+          ({ target, team }) =>
+            target.kind !== "group" || target.group.slice(0, target.group.lastIndexOf("/")) === team,
+          "group belongs to another team",
+        ),
+    }),
+  ]),
   z.strictObject({
     type: z.literal("RoleInviteRedeemed"),
     v: z.literal(1),
@@ -88,7 +133,7 @@ const roleInviteEvents = z.discriminatedUnion("type", [
 /**
  * Each status carries only what exists in it: an invite never issued has no
  * role, and `taken` lists the positions its redemptions took, in order.
- * A position can appear in it twice: redeeming takes a position with no
+ * A numbered position can appear in it twice: redeeming takes a position with no
  * binding now, and one released after an earlier redemption took it (issue
  * #126) is free again, so the fold accepts a repeat rather than refuse a
  * history the decision can make.
@@ -190,7 +235,7 @@ export type IssueRoleInviteAs = IssueRoleInvite & { readonly invite: RoleInviteI
  */
 export type RedeemRoleInvite = Command & { readonly invite: RoleInviteId; readonly positions: readonly PositionId[] };
 
-type Decision<E extends DomainError> = Result<readonly RoleInviteEvent[], E>;
+type Decision<E extends DomainError> = Result<readonly (RoleInviteIssuedV1 | RoleInviteRedeemed)[], E>;
 
 export class RoleInvite {
   static readonly streamKind: string = "role-invite";
@@ -244,7 +289,7 @@ export class RoleInvite {
     if (lifetime < ENROLMENT_CODE_LIFETIME_MIN || lifetime > ENROLMENT_CODE_LIFETIME_MAX) {
       return err({ code: "role_invite_lifetime_out_of_range", issuer });
     }
-    const payload: RoleInviteIssuedPayload = {
+    const payload: RoleInviteIssuedV1Payload = {
       topology: command.topology,
       team: command.team,
       role: command.role,
@@ -306,7 +351,10 @@ export class RoleInvite {
       default:
         return unreachable(this.state);
     }
-    const recorded = this.state.positions;
+    // A rollback to this reader can encounter group invites. Only the group
+    // join can create a position, so never try to bind one here.
+    if (this.state.target.kind === "group") return err({ code: "role_invite_outdated", invite });
+    const recorded = this.state.target.positions;
     if (
       command.positions.length !== recorded.length ||
       positions.length !== recorded.length ||
@@ -382,7 +430,11 @@ export class RoleInvite {
         if (this.state.taken.length >= this.state.uses) {
           throw new Error(`RoleInviteRedeemed follows an invite whose ${this.state.uses} uses are taken, ${at}`);
         }
-        if (!this.state.positions.includes(position)) {
+        const { target } = this.state;
+        if (target.kind === "group" && this.state.taken.includes(position)) {
+          throw new Error(`RoleInviteRedeemed takes group position ${position} twice, ${at}`);
+        }
+        if (target.kind === "positions" && !target.positions.includes(position)) {
           throw new Error(`RoleInviteRedeemed takes position ${position}, which the invite does not name, ${at}`);
         }
         return new RoleInvite({ ...this.state, taken: [...this.state.taken, position] });

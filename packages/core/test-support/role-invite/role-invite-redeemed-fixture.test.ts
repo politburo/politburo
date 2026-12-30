@@ -67,6 +67,12 @@ describe("the stored RoleInviteRedeemed v1", () => {
       { ...fixture, sequence: 2 },
     ]);
     const { state } = (await world.load(made(roleInviteId(fixture.stream.id)))).model;
-    expect(state).toEqual({ status: "issued", ...issued.payload, taken: [fixture.payload.position] });
+    const { positions, ...fields } = issued.payload;
+    expect(state).toEqual({
+      status: "issued",
+      ...fields,
+      target: { kind: "positions", positions },
+      taken: [fixture.payload.position],
+    });
   });
 });
