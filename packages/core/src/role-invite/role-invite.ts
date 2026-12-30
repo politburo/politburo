@@ -33,7 +33,8 @@ import { upcastRoleInviteIssuedV1 } from "./role-invite-upcasters.ts";
 // and binds it, through a policy, in the same command. The positions are the
 // role's in the team when the invite was issued, recorded in the issue as a
 // computed fact, so a redemption declares their streams from the invite and
-// never reads the topology's stream.
+// never reads the topology's stream. A group redemption reads the current
+// topology to check the ceiling and the uninterrupted run of the role.
 
 export type RoleInviteIssuedPayload = {
   readonly topology: TopologyName;

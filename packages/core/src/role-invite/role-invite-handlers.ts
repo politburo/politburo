@@ -16,8 +16,13 @@ import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-i
 import type { Secret } from "../secret/secret.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
-import type { GroupKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
-import { groupPositionKey } from "../topology-document/topology-names.ts";
+import {
+  type GroupKey,
+  groupPositionKey,
+  type RoleName,
+  type TeamPath,
+  type TopologyName,
+} from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type IssueRoleInvite,
