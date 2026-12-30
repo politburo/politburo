@@ -1,10 +1,11 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { constants, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { type FileHandle, open } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
 import { type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -793,36 +794,53 @@ type Started = {
 };
 
 /**
- * Starts `node` with these arguments, as `politburo` does, without waiting for it; with `fifo`, its standard input is
- * that FIFO, which a test writes to whenever it likes: Node ends the pipe it gives a child when the child ends, which
- * would end the input of the CLI started again with it.
+ * Starts `node` with these arguments, as `politburo` does, without waiting for it; with `feed`, its standard input is
+ * one that `feedForWriting` made, which a test writes to whenever it likes.
  */
 function start(given: {
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string>>;
-  readonly fifo?: string;
+  readonly feed?: Feed;
   readonly stdin?: string;
 }): Started {
-  const { args, env, fifo, stdin } = given;
+  const { args, env, feed, stdin } = given;
   let ended: (how: NodeJS.Signals | number | null) => void = () => {};
   const endedPromise = new Promise<NodeJS.Signals | number | null>((resolve) => {
     ended = resolve;
   });
   let child: ChildProcess | undefined;
+  const environment = { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env };
   const closed = new Promise<Exited>((resolve) => {
+    if (feed?.kind === "pipe") {
+      // `execFile` gives every child a pipe of its own for standard input, so this one is started with `spawn`, its
+      // output gathered as `execFile` would, and ended as `execFile` ends one that runs past its timeout.
+      const started = spawn(process.execPath, args, { env: environment, stdio: [feed.from, "pipe", "pipe"] });
+      // The child holds the pipe now; this process lets its own end go, so it cannot read what is meant for the child.
+      feed.from.destroy();
+      let stdout = "";
+      let stderr = "";
+      started.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      started.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      const timer = setTimeout(() => started.kill("SIGTERM"), 30_000);
+      started.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ exit: code ?? -1, stdout, stderr: withoutNodeWarnings(stderr) });
+      });
+      child = started;
+      return;
+    }
     const [file, argv] =
-      fifo === undefined
+      feed === undefined
         ? [process.execPath, args]
-        : ["/bin/sh", ["-c", 'input=$1; shift; exec "$@" < "$input"', "sh", fifo, process.execPath, ...args]];
-    child = execFile(
-      file,
-      argv,
-      { env: { PATH: process.env.PATH ?? "", HOME: join(folder, "user-home"), ...env }, timeout: 30_000 },
-      (error, stdout, stderr) => {
-        const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
-        resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
-      },
-    );
+        : ["/bin/sh", ["-c", 'input=$1; shift; exec "$@" < "$input"', "sh", feed.path, process.execPath, ...args]];
+    child = execFile(file, argv, { env: environment, timeout: 30_000 }, (error, stdout, stderr) => {
+      const exit = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+      resolve({ exit, stdout, stderr: withoutNodeWarnings(stderr) });
+    });
   });
   if (child === undefined) throw new Error("execFile started nothing");
   const started = child;
@@ -898,11 +916,39 @@ function startTime(pid: string, read: (path: string) => string = (path) => readF
   }
 }
 
+/** Standard input for `start`, that `feedForWriting` made. */
+type Feed = { readonly kind: "fifo"; readonly path: string } | { readonly kind: "pipe"; readonly from: Readable };
+
 /**
- * A FIFO made at `path`, and its end opened for writing, which teardown closes however the test ended. An open for
- * writing waits for a reader, so teardown opens the reading end without waiting, which lets an open no reader met end.
+ * Standard input that the test writes to whenever it likes, and that does not end when the process `start` started
+ * ends: Node ends the pipe it gives a child when the child ends, which would end the input of the CLI started again
+ * with it. `write` writes the text and ends the input. Elsewhere it is a FIFO made at `path`, which the shell opens.
+ * On macOS, Node 26's `process.stdin` never ends on a FIFO opened so, while a blocking read of it and the pipe Node
+ * gives a child work (#622), so there it is the pipe Node gave a `cat` this test starts, open until `cat` ends.
  */
-function fifoForWriting(path: string): Promise<FileHandle> {
+function feedForWriting(path: string): { readonly feed: Feed; readonly write: (text: string) => Promise<void> } {
+  if (process.platform === "darwin") {
+    const cat = spawn("cat", [], { stdio: ["pipe", "pipe", "ignore"] });
+    closers.push(async () => {
+      if (cat.exitCode === null && cat.signalCode === null) cat.kill("SIGKILL");
+    });
+    return {
+      feed: { kind: "pipe", from: cat.stdout },
+      write: (text) =>
+        new Promise((resolve, reject) =>
+          cat.stdin.end(text, (error?: Error | null) => (error ? reject(error) : resolve())),
+        ),
+    };
+  }
+  return { feed: { kind: "fifo", path }, write: fifoForWriting(path) };
+}
+
+/**
+ * A FIFO made at `path`, its end opened for writing, which teardown closes however the test ended, and a function that
+ * writes the text and closes it. An open for writing waits for a reader, so teardown opens the reading end without
+ * waiting, which lets an open no reader met end.
+ */
+function fifoForWriting(path: string): (text: string) => Promise<void> {
   execFileSync("mkfifo", [path]);
   const writing = open(path, "w");
   closers.push(async () => {
@@ -913,7 +959,11 @@ function fifoForWriting(path: string): Promise<FileHandle> {
       await reading.close();
     }
   });
-  return writing;
+  return async (text) => {
+    const writer = await writing;
+    await writer.writeFile(text);
+    await writer.close();
+  };
 }
 
 /** A server that holds a receive for 20 seconds, and a promise of the first hold, with a session enrolled at it. */
@@ -1085,22 +1135,19 @@ describe("the CLI started again for a proxy", () => {
       expect((await politburo(["enrol"], { ...env, POLITBURO_ENROLMENT_CODE: code })).exit).toBe(EXIT.ok);
 
       // It waits for its body on standard input, so the process that started it can go first.
-      const input = join(folder, "input");
-      // Opening its end for writing lets the shell open its own, and start the CLI.
-      const writing = fifoForWriting(input);
+      // Made before the CLI starts: on Linux the shell opens the FIFO only once this has opened its end for writing.
+      const input = feedForWriting(join(folder, "input"));
       const outer = start({
         args: [MAIN, "send", "--to-owners", "--kind", "inform"],
         env: { ...env, ...RESTART },
-        fifo: input,
+        feed: input.feed,
       });
       await startedBy(outer.child);
       if (parent === "gone") {
         outer.child.kill("SIGKILL");
         expect(await outer.ended).toBe("SIGKILL");
       }
-      const writer = await writing;
-      await writer.writeFile("Blocked: needs a person.");
-      await writer.close();
+      await input.write("Blocked: needs a person.");
       const sent = await outer.closed;
 
       expect([sent.exit, sent.stderr]).toEqual([parent === "open" ? EXIT.ok : -1, ""]);
@@ -1117,18 +1164,15 @@ describe("the CLI started again for a proxy", () => {
       const env = { POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme", POLITBURO_TOPOLOGY: "build" };
 
       // It waits for the owner token on standard input, so the process that started it can go first.
-      const input = join(folder, "input");
-      // Opening its end for writing lets the shell open its own, and start the CLI.
-      const writing = fifoForWriting(input);
-      const outer = start({ args: [MAIN, "apply", file], env: { ...env, ...RESTART }, fifo: input });
+      // Made before the CLI starts: on Linux the shell opens the FIFO only once this has opened its end for writing.
+      const input = feedForWriting(join(folder, "input"));
+      const outer = start({ args: [MAIN, "apply", file], env: { ...env, ...RESTART }, feed: input.feed });
       await startedBy(outer.child);
       if (parent === "gone") {
         outer.child.kill("SIGKILL");
         expect(await outer.ended).toBe("SIGKILL");
       }
-      const writer = await writing;
-      await writer.writeFile(`${token}\n`);
-      await writer.close();
+      await input.write(`${token}\n`);
       const applied = await outer.closed;
 
       expect([applied.exit, applied.stderr]).toEqual([parent === "open" ? EXIT.ok : -1, ""]);
