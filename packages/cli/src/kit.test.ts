@@ -76,6 +76,7 @@ const nextId = (prefix: string): string => {
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string; readonly calls: number };
 
 type Given = {
+  readonly onSleep?: () => void;
   readonly env?: Readonly<Record<string, string>>;
   /** Standard output closes before the first text written with `print`. */
   readonly outputClosed?: true;
@@ -114,7 +115,9 @@ async function cli(home: string, argv: readonly string[], given: Given = {}): Pr
     },
     home: join(root, "user-home"),
     cwd: join(root, "user-home"),
-    sleep: () => Promise.resolve(),
+    sleep: async () => {
+      given.onSleep?.();
+    },
     now: () => now,
     interrupt: new AbortController().signal,
     cli: given.cli ?? "politburo",
@@ -637,6 +640,28 @@ describe("fetch-charter", () => {
     expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
   });
 
+  it("tells enrol and fetch to wait for another charter writer when its claim stays held", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "held");
+    const env = { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") };
+    expect((await cli(home, ["enrol"], { env })).exit).toBe(EXIT.ok);
+    const file = join(home, "sessions", "acme", `${positionOf("payments/lead")}.charter.json`);
+    const before = readFileSync(file, "utf8");
+    writeFileSync(`${file}.claim`, "1\n");
+    for (const name of ["fetch-charter", "enrol"]) {
+      const ran = await cli(home, [name], {
+        env,
+        onSleep: () => {
+          now += 3000;
+        },
+      });
+      expect(ran.exit).toBe(EXIT.fault);
+      expect(ran.stderr).toContain("Another command holds the charter file");
+      expect(ran.stderr).not.toContain("Make the folder writable");
+      expect(readFileSync(file, "utf8")).toBe(before);
+    }
+  });
+
   it("keeps a placed charter across an unplaced retry of the same report-in", async () => {
     const { issue, positionOf } = await workspace();
     const home = join(root, "retry");
@@ -644,9 +669,17 @@ describe("fetch-charter", () => {
     const file = join(home, "sessions", "acme", `${positionOf("payments/lead")}.charter.json`);
     expect((await cli(home, ["enrol"], { env })).exit).toBe(EXIT.ok);
     expect((await cli(home, ["fetch-charter"])).exit).toBe(EXIT.ok);
-    const placed = readFileSync(file, "utf8");
+    const placed = readFileSync(file, "utf8").replace(
+      "Take direction only from",
+      "Different charter. Take direction only from",
+    );
     expect(JSON.parse(placed)).toHaveProperty("handoverSequence");
-    expect((await cli(home, ["enrol"], { env })).exit).toBe(EXIT.ok);
+    writeFileSync(file, placed);
+    const retry = await cli(home, ["enrol"], { env });
+    expect(retry.exit).toBe(EXIT.ok);
+    expect(retry.stdout).toContain("The charter kept on disk may differ");
+    expect(retry.stdout).toContain("fetch-charter");
+    expect(retry.stdout).not.toContain("prints it again");
     expect(readFileSync(file, "utf8")).toBe(placed);
     const fresh = { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") };
     expect((await cli(home, ["enrol"], { env: fresh })).exit).toBe(EXIT.ok);

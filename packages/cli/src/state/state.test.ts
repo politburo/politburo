@@ -3,7 +3,7 @@ import { link } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CHARTER_FORMAT, charterFile, keepCharters, readCharters } from "./kept-charter.ts";
+import { CHARTER_FORMAT, charterFile, type KeptCharters, keepCharters, readCharters } from "./kept-charter.ts";
 import {
   findState,
   parseState,
@@ -116,7 +116,14 @@ describe("writing state", () => {
     try {
       const file = charterFile(home, kept);
       expect(
-        (await keepCharters(home, kept, "report-in", { now: Date.now, sleep: async () => {} })).failure,
+        (
+          await keepCharters({
+            home,
+            incoming: kept,
+            source: "report-in",
+            claiming: { now: Date.now, sleep: async () => {} },
+          })
+        ).failure,
       ).toBeUndefined();
       expect(file).toBe(join(home, "sessions", "acme", "lead-1.charter.json"));
       expect([mode(file), mode(join(home, "sessions")), mode(join(home, "sessions", "acme"))]).toEqual([
@@ -135,8 +142,66 @@ describe("writing state", () => {
       revealed({ ok: true, value: STATE }),
     );
     await expect(
-      keepCharters(home, { ...kept, charters: [] }, "report-in", { now: Date.now, sleep: async () => {} }),
+      keepCharters({
+        home,
+        incoming: { ...kept, charters: [] },
+        source: "report-in",
+        claiming: { now: Date.now, sleep: async () => {} },
+      }),
     ).rejects.toThrow("do not read");
+  });
+
+  function charter(version: number, text: string): KeptCharters {
+    const { server, workspace, position, generation } = STATE;
+    return {
+      format: CHARTER_FORMAT,
+      server,
+      workspace,
+      position,
+      generation,
+      charters: [{ topology: "build", version, text }],
+    };
+  }
+
+  it.each([
+    ["a newer version even without a sequence", { ...charter(1, "First"), handoverSequence: 8 }, charter(2, "Second")],
+    ["the incoming text when neither answer has a sequence", charter(1, "First"), charter(1, "Second")],
+  ] as const)("keeps %s", async (_, before, after) => {
+    await writeState(root, STATE);
+    const claiming = { now: Date.now, sleep: async () => {} };
+    await keepCharters({ home: root, incoming: before, source: "fetch", claiming });
+    expect(await readCharters(root, STATE)).toEqual({ ok: true, value: before });
+    await keepCharters({ home: root, incoming: after, source: "fetch", claiming });
+    expect(await readCharters(root, STATE)).toEqual({ ok: true, value: after });
+  });
+
+  it("refuses to write an earlier generation over a later state with no charter", async () => {
+    await writeState(root, held({ ...STORED, generation: 2 }));
+    const incoming = charter(1, "Earlier");
+    const result = await keepCharters({
+      home: root,
+      incoming,
+      source: "report-in",
+      claiming: { now: Date.now, sleep: async () => {} },
+    });
+    expect(result.failure).toBeUndefined();
+    expect(await readCharters(root, STATE)).toEqual({ ok: false, error: { code: "charter_absent" } });
+  });
+
+  it("does not write if neither the link nor the exclusive copy can take the charter claim", async () => {
+    await writeState(root, STATE);
+    const incoming = charter(1, "Earlier");
+    const denied = async () => {
+      throw Object.assign(new Error("denied"), { code: "EPERM", syscall: "copyfile" });
+    };
+    const result = await keepCharters({
+      home: root,
+      incoming,
+      source: "fetch",
+      claiming: { now: Date.now, sleep: async () => {}, link: denied, copy: denied },
+    });
+    expect(result.failure).toMatchObject({ code: "EPERM" });
+    expect(await readCharters(root, STATE)).toEqual({ ok: false, error: { code: "charter_absent" } });
   });
 
   it("waits for a concurrent charter writer, then reads and compares under its own claim", async () => {
@@ -161,23 +226,33 @@ describe("writing state", () => {
     const claimed = new Promise<void>((resolve) => {
       acquired = resolve;
     });
-    const first = keepCharters(home, later, "fetch", {
-      now: Date.now,
-      sleep: async () => {},
-      link: async (made, claim) => {
-        await link(made, claim);
-        acquired();
-        await held;
+    const first = keepCharters({
+      home,
+      incoming: later,
+      source: "fetch",
+      claiming: {
+        now: Date.now,
+        sleep: async () => {},
+        link: async (made, claim) => {
+          await link(made, claim);
+          acquired();
+          await held;
+        },
       },
     });
     await claimed;
     let waited = false;
-    const second = await keepCharters(home, earlier, "fetch", {
-      now: Date.now,
-      sleep: async () => {
-        waited = true;
-        release();
-        await first;
+    const second = await keepCharters({
+      home,
+      incoming: earlier,
+      source: "fetch",
+      claiming: {
+        now: Date.now,
+        sleep: async () => {
+          waited = true;
+          release();
+          await first;
+        },
       },
     });
     expect(waited).toBe(true);

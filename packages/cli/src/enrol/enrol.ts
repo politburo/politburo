@@ -22,7 +22,7 @@ import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim } from "../state/kept-binding.ts";
-import { CHARTER_FORMAT, charterText, keepCharters } from "../state/kept-charter.ts";
+import { CHARTER_FORMAT, charterKeepingFix, charterText, keepCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import {
   type KeptBeside,
@@ -168,7 +168,9 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
     if (json) io.stderr(`${JSON.stringify({ bindingClaim: claim })}\n`);
     else output = `${claimLine(claim, { cli: io.cli, position: state.position })}\n`;
   }
-  output += json ? `${visibleJson(withoutTokens(answer))}\n` : describe(io.cli, answer, state, file);
+  output += json
+    ? `${visibleJson(withoutTokens(answer))}\n`
+    : describe(io.cli, { answer, state, file, otherCharter: redeemed.otherCharter });
   // Not `join --again`, which prints no binding claim, and finds no server
   // where enrol was given its own by --url and --workspace, since enrol keeps
   // no record of where it reported in. The code's command id is kept, so enrol
@@ -200,6 +202,8 @@ export type Redeemed = Enrolled | { readonly kind: "ended"; readonly exit: ExitC
 
 /** A session reported in and kept, with report-in's answer as it came: its first page of returns alone. */
 export type Enrolled = {
+  /** Report-in returned an answer that did not replace a later kept charter. */
+  readonly otherCharter: boolean;
   readonly kind: "enrolled";
   readonly server: Server;
   readonly answer: SessionAnswer;
@@ -652,10 +656,11 @@ export async function redeem(
   const {
     now: kept,
     later: laterCharter,
+    standing,
     failure,
-  } = await keepCharters(
+  } = await keepCharters({
     home,
-    {
+    incoming: {
       format: CHARTER_FORMAT,
       server: state.value.server,
       workspace: state.value.workspace,
@@ -663,9 +668,9 @@ export async function redeem(
       generation: state.value.generation,
       charters: answer.charters.map(({ topology: named, version, text }) => ({ topology: named, version, text })),
     },
-    "report-in",
-    io,
-  );
+    source: "report-in",
+    claiming: io,
+  });
   const later =
     laterCharter ||
     (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation);
@@ -725,7 +730,7 @@ export async function redeem(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "state_not_kept", reason } })}\n`
-        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). Make the folder writable and ${sameAgain}${sameBack}.\n`,
+        : `politburo: the session reported in, but its state could not be kept in ${home} (${reason}). ${charterKeepingFix(error)} and ${sameAgain}${sameBack}.\n`,
     );
     return ended(EXIT.fault);
   }
@@ -850,6 +855,7 @@ export async function redeem(
     home,
     file,
     earlier: command.earlier,
+    otherCharter: standing !== undefined,
     ...(claim === undefined ? {} : { claim }),
   };
 }
@@ -864,7 +870,10 @@ function withoutTokens(answer: SessionAnswer): object {
 // the mail waiting. The names come from a topology file a person wrote, so
 // every control in them is shown, as `charter --json` shows it; the charter
 // keeps its own newlines and tabs.
-function describe(cli: string, answer: SessionAnswer, state: SessionState, file: string): string {
+function describe(
+  cli: string,
+  { answer, state, file, otherCharter }: Pick<Enrolled, "answer" | "state" | "file" | "otherCharter">,
+): string {
   return [
     visibleLine(
       `Reported in as position ${answer.position} (${answer.key}): role ${answer.role} in team ${answer.team} of topology ${state.topology}, generation ${answer.generation}.`,
@@ -875,7 +884,9 @@ function describe(cli: string, answer: SessionAnswer, state: SessionState, file:
     ...waitingLines(answer.mail, state.cursor),
     `State kept in ${file}.`,
     // Named, so the command still works once another position is kept in the same home.
-    `The charter is kept beside it: \`${sessionCommand(cli, "charter", answer.position)}\` prints it again.`,
+    otherCharter
+      ? `The charter kept on disk may differ from this report-in. Run \`${sessionCommand(cli, "charter", answer.position)}\` to read it or \`${sessionCommand(cli, "fetch-charter", answer.position)}\` to fetch the current one.`
+      : `The charter is kept beside it: \`${sessionCommand(cli, "charter", answer.position)}\` prints it again.`,
     "",
   ].join("\n");
 }

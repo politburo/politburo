@@ -5,8 +5,15 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { CallFailure } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
-import { CHARTER_FORMAT, type KeptCharters, keepCharters, markCharterDue } from "../state/kept-charter.ts";
+import {
+  CHARTER_FORMAT,
+  charterKeepingFix,
+  type KeptCharters,
+  keepCharters,
+  markCharterDue,
+} from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
+import { isClaimWaitEnded } from "../state/kept-standing.ts";
 import { errorCode, type SessionState } from "../state/state.ts";
 
 // Fetching a session's charter and keeping it, for `fetch-charter` and for
@@ -118,7 +125,9 @@ export async function obtainCharter(
     charters: result.value.charters.map(({ topology, version, text }) => ({ topology, version, text })),
   };
   const { version } = result.value;
-  const { now, later, standing, failure } = await keepCharters(home, kept, "fetch", io);
+  const { now, later, standing, failure } = await keepCharters({ home, incoming: kept, source: "fetch", claiming: io });
+  if (attempts.kind === "single" && attempts.signal.aborted && isClaimWaitEnded(failure))
+    return { kind: "ended", exit: EXIT.ok };
   const replaced = async (): Promise<ObtainedCharter> => {
     // The reason tells the JSON reader which of three it met: a state that now holds another session, counted as
     // `keepCursor` counts it, so `listen` stops here as it stops there, while a command run once says to run it again; a later session's charter beside this
@@ -198,7 +207,7 @@ export async function obtainCharter(
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "charter_not_kept", reason } })}\n`
-        : `politburo: the charter was fetched, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
+        : `politburo: the charter was fetched, but it could not be kept in ${home} (${reason}). ${charterKeepingFix(failure)} and run the command again.\n`,
     );
     return { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched", state: "read", ...drain };
   }

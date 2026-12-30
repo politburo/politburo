@@ -26,6 +26,13 @@ import {
 /** The version of the file's shape. */
 export const CHARTER_FORMAT: 1 = 1;
 
+/** A held claim is not a permissions failure. */
+export function charterKeepingFix(error: unknown): string {
+  return isClaimWaitEnded(error)
+    ? "Another command holds the charter file. Wait for it to finish"
+    : "Make the folder writable";
+}
+
 /** The charters as the file holds them, with the session they were given to. */
 export type KeptCharters = {
   readonly handoverSequence?: number;
@@ -146,12 +153,13 @@ async function compare(home: string, incoming: KeptCharters): Promise<Comparison
 
 /** All fetch and report-in writers hold the same claim from the read through the
  * rename. A failed claim permits a read for diagnostics, never an unlocked write. */
-export async function keepCharters(
-  home: string,
-  incoming: KeptCharters,
-  source: "fetch" | "report-in",
-  claiming: Claiming,
-): Promise<Comparison & { readonly failure: unknown }> {
+export async function keepCharters(given: {
+  readonly home: string;
+  readonly incoming: KeptCharters;
+  readonly source: "fetch" | "report-in";
+  readonly claiming: Claiming;
+}): Promise<Comparison & { readonly failure: unknown }> {
+  const { home, incoming, source, claiming } = given;
   if (!keptSchema.safeParse(incoming).success) throw new Error("The charters do not read as kept charters");
   const file = charterFile(home, incoming);
   try {

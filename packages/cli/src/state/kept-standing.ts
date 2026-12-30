@@ -72,6 +72,9 @@ export function standingFile(home: string, given: StandingFor): string {
 export type Claiming = {
   readonly now: () => number;
   readonly sleep: (milliseconds: number) => Promise<void>;
+  readonly interrupt?: AbortSignal;
+  /** Test seam for a file system that refuses the exclusive copy too. */
+  readonly copy?: typeof copyFile;
   readonly link?: (made: string, claim: string) => Promise<void>;
 };
 
@@ -156,7 +159,7 @@ export async function underFileClaim<T>(
       await linking(made, at);
     } catch (error) {
       if (!makesNoLinks(error)) throw error;
-      await copyFile(made, at, constants.COPYFILE_EXCL);
+      await (given.claiming.copy ?? copyFile)(made, at, constants.COPYFILE_EXCL);
     }
   };
   let watchedClaim: Watched | undefined;
@@ -174,7 +177,10 @@ export async function underFileClaim<T>(
       link: claimBy,
     });
     if (claimed.kind === "decided") return claimed.decision;
-    await sleep(CLAIM_PAUSE);
+    if (!given.claiming.interrupt?.aborted) await sleep(CLAIM_PAUSE);
+    if (given.claiming.interrupt?.aborted) {
+      throw Object.assign(new Error("Interrupted while waiting for a file claim"), { code: CLAIM_WAIT_ENDED });
+    }
     const at = now();
     const counts = at >= last && at - last < CLAIM_STEP_MAX;
     const step = counts ? at - last : 0;

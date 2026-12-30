@@ -396,3 +396,23 @@ describe("a standing join's file", () => {
     },
   );
 });
+
+it("never removes a watched claim when taking its companion claim fails", async () => {
+  const claim = join(home, "file.claim");
+  writeFileSync(claim, "123\n");
+  const identity = await claimIdentity(claim);
+  if (identity === undefined) throw new Error("Missing claim");
+  const denied = Object.assign(new Error("copy denied"), { code: "EPERM", syscall: "copyfile" });
+  await expect(
+    takeOver({
+      claim,
+      taking: `${claim}.taking`,
+      identity,
+      now: 10_000,
+      link: async () => {
+        throw denied;
+      },
+    }),
+  ).rejects.toBe(denied);
+  expect(await claimIdentity(claim)).toBe(identity);
+});
