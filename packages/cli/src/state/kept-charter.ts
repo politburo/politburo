@@ -1,10 +1,11 @@
-import { access, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { access, readdir, readFile, rename, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { err, ok, type Result } from "@politburo/core";
 import { z } from "zod";
 import { visibleBody } from "../visible/visible.ts";
 import { isFileSystemError } from "./kept-heartbeat.ts";
-import { type Claiming, isClaimWaitEnded, underFileClaim } from "./kept-standing.ts";
+import { CLAIM_WAIT_ENDED, type Claiming, claimIdentity, isClaimWaitEnded, underFileClaim } from "./kept-standing.ts";
 import {
   isAbsent,
   keepFile,
@@ -151,6 +152,32 @@ async function compare(home: string, incoming: KeptCharters): Promise<Comparison
   return { now, later, standing };
 }
 
+// A writer stalled at rename can outlive the claim. Each writer therefore
+// stages once, then invalidates previous candidates before reading the winner.
+// A displaced rename either finishes before that read or loses its source.
+// Only our own staging names for this position can be removed.
+async function invalidatePrevious(given: {
+  readonly file: string;
+  readonly staged: string;
+  readonly owner: string | undefined;
+}): Promise<void> {
+  const { file, staged, owner } = given;
+  const prefix = `${basename(file)}.`;
+  const folder = dirname(file);
+  const others = (await readdir(folder)).filter(
+    (name) =>
+      name !== basename(staged) &&
+      name.startsWith(prefix) &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.pending$/.test(name.slice(prefix.length)),
+  );
+  // A stall during staging may have let another writer take over. Check
+  // after listing so we never remove that writer’s candidate on resuming.
+  if (owner === undefined || (await claimIdentity(`${file}.claim`)) !== owner) {
+    throw Object.assign(new Error("Charter claim changed while staging"), { code: CLAIM_WAIT_ENDED });
+  }
+  for (const name of others) await rm(join(folder, name), { force: true });
+}
+
 /** All fetch and report-in writers hold the same claim from the read through the
  * rename. A failed claim permits a read for diagnostics, never an unlocked write. */
 export async function keepCharters(given: {
@@ -158,6 +185,8 @@ export async function keepCharters(given: {
   readonly incoming: KeptCharters;
   readonly source: "fetch" | "report-in";
   readonly claiming: Claiming;
+  /** Test seam for a writer stalled after comparing, just before committing. */
+  readonly beforeCommit?: () => Promise<void>;
 }): Promise<Comparison & { readonly failure: unknown }> {
   const { home, incoming, source, claiming } = given;
   if (!keptSchema.safeParse(incoming).success) throw new Error("The charters do not read as kept charters");
@@ -167,17 +196,26 @@ export async function keepCharters(given: {
     return await underFileClaim(`${file}.claim`, {
       claiming,
       decide: async () => {
-        const result = await compare(home, incoming);
-        const { now, later, standing } = result;
-        const sameServer = now.ok && now.value.server === incoming.server;
-        const blocked =
-          source === "fetch"
-            ? !sameServer || now.value.generation !== incoming.generation
-            : sameServer && now.value.generation > incoming.generation;
-        if (!later && !blocked && standing === undefined) {
-          await replaceFile(file, `${JSON.stringify(incoming, null, 2)}\n`);
+        const owner = await claimIdentity(`${file}.claim`);
+        const staged = `${file}.${randomUUID()}.pending`;
+        try {
+          await replaceFile(staged, `${JSON.stringify(incoming, null, 2)}\n`);
+          await invalidatePrevious({ file, staged, owner });
+          const result = await compare(home, incoming);
+          const { now, later, standing } = result;
+          const sameServer = now.ok && now.value.server === incoming.server;
+          const blocked =
+            source === "fetch"
+              ? !sameServer || now.value.generation !== incoming.generation
+              : sameServer && now.value.generation > incoming.generation;
+          if (!later && !blocked && standing === undefined) {
+            await given.beforeCommit?.();
+            await rename(staged, file);
+          }
+          return { ...result, failure: undefined };
+        } finally {
+          await rm(staged, { force: true });
         }
-        return { ...result, failure: undefined };
       },
     });
   } catch (error) {
