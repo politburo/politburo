@@ -296,8 +296,9 @@ describe("the rows a call writes", () => {
       // its primary key's index and `due_by_time`, as a drain's end's mark counts. Two more are the counts the
       // limits on sending read (#381, part 2): the minute's row of `send_counts` and the delivery's place in
       // `send_not_taken`, each a table without a rowid, so one row each with no index beside it. One more is the
-      // delivery's entry in `inbox_unreceipted`, the partial index of mail no receipt was acked for (#523).
-      "a send to one position": 19,
+      // delivery's entry in `inbox_unreceipted`, the partial index of mail no receipt was acked for (#523), and
+      // one the message's row in `message_others`, its number of other recipients, a table without a rowid (#592).
+      "a send to one position": 20,
       // One of them is the delivery's entry in `inbox_unreceipted`, written again since its condition reads the
       // state the handover changes (#523).
       "a receive that hands over a notice": 7,
@@ -501,14 +502,15 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
     const second = await readBy(`Bearer ${(await reportIn("second")).token}`);
 
     expect({ before, after, second }).toEqual({
-      // Most of a call's reads are its caller's: the session, its binding and the topology.
-      before: { rows: 94, listed: 1 },
+      // Most of a call's reads are its caller's: the session, its binding and the topology. Four of
+      // them are #592's, at the open: its schema step and its projector's version, read and sought.
+      before: { rows: 98, listed: 1 },
       // Four more, the seeks that find the receipts' generation and step past it, whatever the
-      // run's length: a run of 20 reads the same 98.
-      after: { rows: 98, listed: 1 },
+      // run's length: a run of 20 reads the same 102.
+      after: { rows: 102, listed: 1 },
       // The first session's receipts are listed to the second as not acked by it: a row read for
       // each, at most a page of them for each earlier session that left receipts open.
-      second: { rows: 161, listed: RUN + 1 },
+      second: { rows: 165, listed: RUN + 1 },
     });
   });
 });

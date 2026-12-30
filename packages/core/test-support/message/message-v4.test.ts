@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { recordOutcome } from "../../src/handler/command-outcome.ts";
+import type { JsonObject, JsonValue } from "../../src/json/json.ts";
 import { Message } from "../../src/message/message.ts";
 import { countSending } from "../../src/message/message-counts.ts";
 import { createDeliveries } from "../../src/message/message-policies.ts";
@@ -8,7 +9,7 @@ import { messageId } from "../../src/message-id/message-id.ts";
 import { parseEvent } from "../../src/model/model.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { firstOwnerBound, GIVEN_AT, made } from "../topology/topology-world.ts";
-import { BUILD, type MessageWorld, messageWorld, sendingAt, WORKER } from "./message-world.ts";
+import { BUILD, type MessageWorld, messageWorld, retired, sendingAt, WORKER } from "./message-world.ts";
 
 let world: MessageWorld;
 beforeEach(() => {
@@ -165,10 +166,80 @@ it.each(addresses)("refuses a $kind message that crosses topologies", (to) => {
   expect(Message.events.safeParse(body({ ...multicast, to, deliveries })).success).toBe(false);
 });
 
-it("fails a multicast rebuild until #592 can count every delivery", async () => {
-  await world.given({ ...prior, v: 4, payload: multicast });
-  const log = await world.log();
-  await expect(world.inTransaction((_core, tx) => countSending(tx, log))).rejects.toThrow(/multicast.*#592/);
+// Given multicast mail in the log, when the counts are rebuilt, then each
+// recorded entry counts as a send to its session's position, as the single
+// sends the live code counts do, whatever the topology says by then (#592).
+const lead = { kind: "position", position: "position-1", generation: 1 };
+const leadStamp = fixtureStamp();
+function fixtureStamp(): JsonValue {
+  const { stamp: written } = readEventFixture("MessageStored", 2).payload;
+  if (written === undefined) throw new Error("The version 2 fixture holds no stamp");
+  return written;
+}
+const fromLead = { ...common, sender: lead, kind: "direct" };
+function session(position: string) {
+  return { kind: "session", position, generation: 1 };
+}
+function stored(id: string, payload: JsonObject) {
+  return { ...prior, stream: { kind: "message", id }, v: 4, payload };
+}
+/** A message from the lead to one session, in the form a single send records. */
+function single(id: string, position: string) {
+  const to = session(position);
+  return stored(id, { ...fromLead, stamp: leadStamp, to, deliveries: [{ delivery: `d-${id}`, recipient: to }] });
+}
+function multicastTo(id: string, ...positions: readonly string[]) {
+  const deliveries = positions.map((position) => ({
+    delivery: `d-${id}-${position}`,
+    recipient: session(position),
+    stamp: leadStamp,
+  }));
+  return stored(id, { ...fromLead, to: team, deliveries });
+}
+
+/** The rows the count rebuild writes for the log, in an order that does not depend on how they were written. */
+async function rebuiltCounts(on: MessageWorld): Promise<readonly unknown[]> {
+  const log = await on.log();
+  return on.inTransaction(async (_core, tx) => {
+    await tx.exec("DELETE FROM send_counts", []);
+    await countSending(tx, log);
+    return tx.query("SELECT * FROM send_counts ORDER BY sender, recipient_kind, recipient, minute", []);
+  });
+}
+
+it("counts each multicast entry as the single send to its position the live code counts", async () => {
+  await world.given(multicastTo("many", "position-2", "position-3"));
+  const singles = messageWorld();
+  try {
+    await singles.given(single("to-2", "position-2"), single("to-3", "position-3"));
+    const counts = await rebuiltCounts(world);
+    expect(counts).toHaveLength(2);
+    expect(counts).toEqual(await rebuiltCounts(singles));
+  } finally {
+    singles.dispose();
+  }
+});
+
+it("rebuilds a mixed log of versions 2, 3 and 4 into the rows of the same sends made one at a time", async () => {
+  const written = readEventFixture("MessageStored", 2);
+  const { streamVersion: _version, sequence: _sequence, recordedAt: _at, ...older } = written;
+  const people = { ...prior, stream: { kind: "message", id: "people" } };
+  await world.given(older, people, multicastTo("many", "position-3", "position-4"));
+  const singles = messageWorld();
+  try {
+    await singles.given(older, people, single("to-3", "position-3"), single("to-4", "position-4"));
+    expect(await rebuiltCounts(world)).toHaveLength(4);
+    expect(await rebuiltCounts(world)).toEqual(await rebuiltCounts(singles));
+  } finally {
+    singles.dispose();
+  }
+});
+
+it("rebuilds the same counts after a membership change, resolving no team again", async () => {
+  await world.given(multicastTo("many", "position-2", "position-3"));
+  const before = await rebuiltCounts(world);
+  await world.given(retired("position-2"), retired("position-3"));
+  expect(await rebuiltCounts(world)).toEqual(before);
 });
 
 const unexpected = (): never => {

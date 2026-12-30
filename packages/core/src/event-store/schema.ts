@@ -549,4 +549,19 @@ END`,
       "CREATE INDEX inbox_receipted ON inbox (mailbox, receipt_generation, sequence) WHERE state = 'receipt_acked'",
     ],
   },
+  {
+    step: 28,
+    name: "message_others",
+    statements: [
+      // How many others each message went to besides one recipient, the
+      // entries of its deliveries less one, a query model over the message
+      // streams alone (#592). Without a rowid, so a send writes one row for
+      // it, not two. Its projector has no version recorded before
+      // this step, so the open that runs it fills the table from the log.
+      `CREATE TABLE message_others (
+  message TEXT PRIMARY KEY,
+  others INTEGER NOT NULL CHECK (others >= 0)
+) WITHOUT ROWID`,
+    ],
+  },
 ];

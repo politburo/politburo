@@ -1,4 +1,5 @@
 import { inboxProjector } from "../inbox/inbox.ts";
+import { messageOthersProjector } from "../message-others/message-others.ts";
 import { positionListProjector } from "../position-list/position-list.ts";
 import type { Projector } from "../projection/projection.ts";
 import { standingInviteListProjector } from "../standing-invite-list/standing-invite-list.ts";
@@ -8,4 +9,9 @@ import { standingInviteListProjector } from "../standing-invite-list/standing-in
 // changed, so a projector left out of this list is never kept up to date.
 
 /** The projectors of the core's query models. */
-export const PROJECTORS: readonly Projector[] = [inboxProjector, positionListProjector, standingInviteListProjector];
+export const PROJECTORS: readonly Projector[] = [
+  inboxProjector,
+  messageOthersProjector,
+  positionListProjector,
+  standingInviteListProjector,
+];

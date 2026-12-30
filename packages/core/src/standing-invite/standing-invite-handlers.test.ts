@@ -171,6 +171,7 @@ describe("issuing a standing invite that replaces another", () => {
         await tx.exec("ALTER TABLE standing_invites DROP COLUMN replaced_at", []);
         await tx.exec("ALTER TABLE standing_invites DROP COLUMN replaced_by", []);
         await tx.exec("UPDATE standing_invites SET revoked_at = 2000 WHERE invite = ?", [first.id]);
+        await tx.exec("DROP TABLE message_others", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 26", []);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'standing_invites'", []);
       }),

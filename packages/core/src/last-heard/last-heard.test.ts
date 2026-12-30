@@ -627,6 +627,7 @@ describe("a workspace written before the ask was kept", () => {
         // Step 25's column and table, the standing invites'.
         await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
         await tx.exec("DROP TABLE standing_invites", []);
+        await tx.exec("DROP TABLE message_others", []);
         await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
       }),
     );
