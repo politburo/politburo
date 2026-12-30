@@ -210,11 +210,12 @@ function standIn(locked: Locked): Buffer {
 
 /** A registry on the loopback: the package's own record and tarball, and every other package from the lockfile. */
 async function registry(given: {
+  readonly locked: ReadonlyMap<string, ReadonlyMap<string, Locked>>;
   readonly packed: Buffer;
   readonly manifest: Readonly<Record<string, unknown>>;
   readonly hasShrinkwrap: boolean;
 }): Promise<{ readonly url: string; readonly asked: readonly Asked[]; readonly server: Server }> {
-  const locked = lockedPackages();
+  const { locked } = given;
   const asked: Asked[] = [];
   const made = new Map<string, Buffer>();
   const standInFor = (each: Locked): Buffer => {
@@ -334,6 +335,9 @@ function outcome(
   );
 }
 
+// The lockfile is parsed once, here, for the registry and every test: parsing it again for each request
+// a test counts took long enough, once the lockfile grew, to pass the test's time limit.
+let locked: ReadonlyMap<string, ReadonlyMap<string, Locked>> = new Map();
 let asked: readonly Asked[] = [];
 let installed: { readonly code: number; readonly output: string } = { code: -1, output: "" };
 let npmCache = "";
@@ -359,7 +363,9 @@ beforeAll(async () => {
   const filename = String(Reflect.get(Object(result), "filename"));
   const paths = Array.isArray(files) ? files.map((file: unknown) => String(Reflect.get(Object(file), "path"))) : [];
   const manifest = record(JSON.parse(readFileSync(join(out, "package.json"), "utf8")));
+  locked = lockedPackages();
   const served = await registry({
+    locked,
     packed: readFileSync(join(destination, filename)),
     manifest,
     hasShrinkwrap: paths.includes("npm-shrinkwrap.json"),
@@ -405,7 +411,6 @@ describe("an install of the host's package from a registry", () => {
   });
 
   it("fetches no package for another platform, and the ones for this platform it needs", () => {
-    const locked = lockedPackages();
     const tarballs = asked.filter((each) => each.kind === "tarball");
     const platformOf = (each: Asked) => locked.get(each.name)?.get(each.version ?? "");
     const foreign = tarballs.filter((each) => {
@@ -433,9 +438,7 @@ describe("an install of the host's package from a registry", () => {
   // Under a shrinkwrap this test fails for a reason of its own: the shrinkwrap carries each package's real
   // integrity, which the stand-in tarballs do not match, so npm ends with 1. Only the test above shows the bug.
   it("asks for nothing the registry does not hold, and runs the package's command with the package's Wrangler", () => {
-    expect(
-      asked.filter((each) => each.kind === "other" || !(each.name === NAME || lockedPackages().has(each.name))),
-    ).toEqual([]);
+    expect(asked.filter((each) => each.kind === "other" || !(each.name === NAME || locked.has(each.name)))).toEqual([]);
     expect(installed.code, installed.output).toBe(0);
     // The command finds the package's own Wrangler from its folder: here, the stand-in, which builds nothing and ends with 0.
     expect(installed.output).toContain(`Built ${NAME} ${VERSION} as registry-check, without deploying it.`);
