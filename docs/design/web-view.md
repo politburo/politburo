@@ -4,7 +4,7 @@ A person opens an inbox on a phone, chooses a message and answers it in place. O
 
 [Package 14](../plan.md#dependency-graph), [#601](https://github.com/politburo/politburo/issues/601). The maintainer chose the views and sign-in on 29 and 30 Dec 2026. The owners [settled inspection and send scope](https://github.com/politburo/politburo/issues/601#issuecomment-8214793878). They also chose one inbox across workspaces. The [owners’ review](https://github.com/politburo/politburo/pull/603#issuecomment-8214949776) settles the mechanisms and order, subject to the maintainer’s review. Nothing here adds a browser route yet.
 
-The owners agreed to deliberate receipt, replacing the audience on the first `@` choice and the [one exception to suspended work on closure](../decisions/601-closed-membership.md). The maintainer chose the [stack](../decisions/601-stack.md), [layers](../decisions/601-layers.md) and atomic reply on 30 Dec 2026. Whether to add a workflow layer for the combined inbox remains open.
+The owners agreed to deliberate receipt, replacing the audience on the first `@` choice and the [one exception to suspended work on closure](../decisions/601-closed-membership.md). The maintainer chose the [stack](../decisions/601-stack.md), [layers](../decisions/601-layers.md) and atomic reply on 30 Dec 2026. The combined inbox belongs in the web package.
 
 ## Opening mail
 
@@ -85,18 +85,24 @@ Hono renders JSX on the server. Use a version that meets pnpm’s three-day mini
 | Part | Responsibility |
 | --- | --- |
 | Core | Check access and return state, reasons for attention and the actions available to this caller. Return no display wording, colours or HTML. Check again when the caller acts. |
-| Route | Read the request, call one operation and choose a page. Fetch before rendering. Leave grants, mail and status to the core. |
+| Route | Read the request, call one operation or the inbox reader and choose a page. Fetch before rendering. |
+| Inbox reader | Ask the workspaces for mail within the time limits and pass their answers to the combined inbox. |
+| Combined inbox | Apply the rules for a page of mail across workspaces. |
 | Presenter | Turn an answer into wording, relative times and display groups with a pure function. Pass the current time as input. |
 | Component | Render props to HTML synchronously. Components see no request, fetch nothing and decide no rules. |
 | Stimulus | Handle behaviour such as focus and keyboard navigation. Build no HTML and repeat no domain rule. |
 
 A presenter includes Reply or End session when the answer allows it. It never infers those permissions from a role. Today `list_positions` returns `unattended` and the [CLI](../../packages/cli/src/positions/positions.ts) infers a reason from `oldestUnreadAt`. Have the core distinguish waiting mail without a listener from a listener that has not asked since mail lapsed. Both clients can then put the same reason into words.
 
-**Open with the maintainer.** Should the web package have a small workflow layer solely to coordinate operations across workspaces for the one inbox? The route takes one combined answer either way. Each workspace still judges access locally. A reply stays one operation in one workspace.
+**The combined inbox belongs to `@politburo/web`.** Each workspace decides whether a message is unread and what the viewer may do. Only the web view needs to combine the answers. Keep the I/O in one thin function the route calls. This reader applies the [concurrency and time limits](#one-inbox-across-workspaces) and reports which reads timed out or never started.
+
+Model the inbox as an immutable class in the style of the core. Construct it from the requested scope, the status of the initial reports and the workspaces’ answers. Its methods order the rows, identify missing workspaces and decide whether coverage is complete. While coverage is incomplete, show only a subtotal labelled “Unread in workspaces that answered”. Even a subtotal of zero cannot establish that the viewer has no unread mail. Use each workspace’s unread count for the requested scope, regardless of which rows fit on the page.
+
+Taking a later answer returns a new inbox. Replace that workspace’s contribution, including its count, and recompute the order and coverage. A refusal removes its mail and count. Test a timeout followed by a successful retry and then a repeated answer. The count must include that workspace only once and the original inbox must stay unchanged.
 
 ### Checks that enforce the layers
 
-Add strict import rules in [`enola-intent.yaml`](../../enola-intent.yaml). The web package cannot import the host and the core cannot import the web package. Only routes can call operations. Presenters cannot import operations. The design system cannot import operations, routes or presenters. Keep Stimulus scripts out of the operation and rendering modules and forbid HTML construction in scripts. Reject cycles. Keep operation handles out of props and presenter inputs. Prove each rule with a deliberate breach that fails the check. Pinned enola 0.5.7 reads `.tsx` but excludes test files, so run the breach checks on production-shaped paths.
+Add strict import rules in [`enola-intent.yaml`](../../enola-intent.yaml). The web package cannot import the host and the core cannot import the web package. Only routes and the inbox reader can call operations. The inbox class does no I/O. Forbid imports of Hono, JSX and operations in the web domain, including indirect imports through rendering or request code. Presenters cannot import operations or the inbox reader. The design system cannot import operations, the inbox reader, routes or presenters. Keep Stimulus scripts out of the operation and rendering modules and forbid HTML construction in scripts. Reject cycles. Keep operation handles out of props and presenter inputs. Prove each rule with a deliberate breach that fails the check. Pinned enola 0.5.7 reads `.tsx` but excludes test files, so run the breach checks on production-shaped paths.
 
 Use a Biome GritQL plugin to reject raw HTML tags outside `design-system/`. Cover both `JsxOpeningElement` and `JsxSelfClosingElement`. A second plugin rejects async components. Prove both checks fail on a violation and accept a page composed of synchronous components. Run these checks in `pnpm check` from the first web change.
 
