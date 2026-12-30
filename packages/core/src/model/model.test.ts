@@ -115,7 +115,8 @@ describe("load, for any history", () => {
         }
       }),
     );
-    // A hundred histories took 42 s alone (#625). Each cut adds a fresh
-    // core and connection. Allow 150 s for longer histories and a busy runner.
+    // A hundred histories took 16.27 s on CI (#626), 46.47 s alone here and
+    // 76 s beside a full check. Each cut adds a fresh core and connection.
+    // Allow roughly twice the busiest run for longer histories and runner load.
   }, 150_000);
 });
