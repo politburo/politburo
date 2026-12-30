@@ -58,12 +58,12 @@ it("takes a fresh id on a clash, across calls and regardless of group", async ()
 });
 
 // The last draw, "ba9b", picks (255, 200). Exercise both wraps and
-// keep a case that needs the very last animal of the very last first word.
+// reach the last animal of a full row after wrapping to first word 7.
 it.each([
   [255, 255],
   [255, 5],
   [0, 5],
-  [7, 250],
+  [7, 255],
 ] as const)("finds the sole free pair (%i, %i), then reports exhaustion", async (first, second) => {
   await harness.call(names, ({ drawName, recordName }, host) =>
     host.storage.transaction(async (tx) => {
