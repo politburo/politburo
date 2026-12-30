@@ -23,9 +23,9 @@ import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-
 import { attendanceOf, lapseStands } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
-// Listing a topology's positions, for an owner or for a session of the
+// Listing a topology's positions, for an owner, an admin or a session of the
 // topology: the position list, joined at read time with when each was last
-// heard from, and whether each is present. An owner is given every position;
+// heard from, and whether each is present. An owner or admin is given every position;
 // a session is given its own and those its charter says it may direct or
 // message, each saying which. A read, not a command: it takes no command id,
 // appends nothing and stores no outcome.
@@ -47,7 +47,7 @@ export type ListPositions = {
  */
 export type Addressing = "self" | "direct" | "message";
 
-/** One position as an owner sees it, and as a session sees it with how it may address it. */
+/** One position as an owner or admin sees it, and as a session sees it with how it may address it. */
 export type ListedPosition = {
   readonly id: PositionId;
   readonly key: PositionKey;
@@ -60,7 +60,7 @@ export type ListedPosition = {
   /** The last instant of its drain, where the apply gave the drain a limit; absent otherwise (#297). */
   readonly drainEndsBy?: Instant;
   /**
-   * For a position whose drain ended, the version it retired in; absent for one not retired. Given to an owner
+   * For a position whose drain ended, the version it retired in; absent for one not retired. Given to an owner or admin
    * alone, until a later position of its topology and key has a row (see `readPositionList`).
    */
   readonly retiredIn?: number;
@@ -73,31 +73,31 @@ export type ListedPosition = {
   readonly lastHeardAt?: Instant;
   /** Whether the time kept is within `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more of the call's time (see `presenceOf`). */
   readonly present: boolean;
-  /** How the session that asked may address the position; absent for an owner, who may direct every one. */
+  /** How the session that asked may address the position; absent for an owner or admin. */
   readonly addressing?: Addressing;
-  /** Whether the position's mail is being read, for an owner alone; absent for a session (see {@link MailWatch}). */
+  /** Whether the position's mail is being read, for an owner or admin; absent for a session (see {@link MailWatch}). */
   readonly mail?: MailWatch;
   /**
-   * The web address the current binding's session gave, for an owner alone, so they can go to a session whose
+   * The web address the current binding's session gave, for an owner or admin, so they can go to a session whose
    * mail waits; absent for a session, for a position no session is bound to, and when the session bound now gave
    * none, though an earlier one did (see `recordContact`).
    */
   readonly link?: SessionLink;
   /**
    * How many deliveries the position made to positions in the last 24 hours, as its day's limit counts them,
-   * for an owner alone; absent for a session. Three positions with the same count and nothing to show for it are
+   * for an owner or admin; absent for a session. Three positions with the same count and nothing to show for it are
    * a slow ring, which no limit ends (#381, step 4; see `readDeliveriesInDay`).
    */
   readonly sentInDay?: number;
   /**
-   * The standing invite the current binding's session joined by, for an owner alone; absent for a session, and
+   * The standing invite the current binding's session joined by, for an owner or admin; absent for a session, and
    * for a binding made by any other credential (#490).
    */
   readonly joinedBy?: StandingInviteId;
 };
 
 /**
- * What an owner is shown of a position's mail, beside its presence: how
+ * What an owner or admin is shown of a position's mail, beside its presence: how
  * many deliveries wait with no receipt ack from the session now bound and
  * since when the oldest has, when
  * the current binding's session last asked for mail, and whether it still
@@ -140,7 +140,7 @@ export type PositionList = {
 
 export type PositionListError =
   /**
-   * The person is not an owner of the topology, or the topology was never
+   * The person is neither an owner nor an admin of the topology, or the topology was never
    * applied, so it has no owner: one code for both, so a person learns
    * nothing of a topology they do not own, not even whether it exists.
    */
@@ -232,8 +232,8 @@ function drainedAddressingOf(
  * drained, when its drain was recorded.
  *
  * The caller is judged first. A person, from the topology's role bindings,
- * as issuing a code judges its issuer: one who is not an owner is
- * `position_list_not_owner` and learns nothing of the positions, and an owner
+ * as issuing a code judges its issuer: one who holds neither role is
+ * `position_list_not_owner` and learns nothing of the positions, and an owner or admin
  * is given every position. A session, from its position: one of another
  * topology is `position_list_session_unknown`, one whose position was
  * retired since its token was checked is `session_position_retired`, and one
@@ -241,7 +241,7 @@ function drainedAddressingOf(
  * its position has since retired: only the last session of a drain that
  * ended is told it retired. A position
  * retired with no session is in no one's list, and one whose drain ended is
- * in an owner's alone, with the version it retired in, until a later position
+ * in the list for an owner or admin alone, with the version it retired in, until a later position
  * of its topology and key has a row. A session is
  * given its own position and each its charter says it may direct or message
  * (see {@link addressingOf}), each with how. A draining session, whose
@@ -330,7 +330,7 @@ export function listPositions(
 }
 
 /**
- * What an owner is shown of `position`'s mail at `now`, for a position whose
+ * What an owner or admin is shown of `position`'s mail at `now`, for a position whose
  * current binding is `generation`, whose binding's recorded lapse is `lapse`
  * and whose last contact is `heard`, marked unattended as {@link attendanceOf}
  * judges it, which wake's alarm shares, or while the lapse stands, as
@@ -356,12 +356,12 @@ async function mailWatchOf(
   return { unread: unread.count, oldestUnreadAt: unread.oldestAt, ...listening, unattended };
 }
 
-/** Whether a position is given to the caller, and with what addressing: `given` with none for an owner. */
+/** Whether a position is given to the caller, and with what addressing: `given` with none for an owner or admin. */
 type Choice = { readonly kind: "given"; readonly addressing?: Addressing } | { readonly kind: "passed_over" };
 
 type Chooser = (entry: PositionListEntry) => Choice;
 
-/** How the caller is given positions, once judged: every one for an owner, the reached ones for a session. */
+/** How the caller is given positions, once judged: every one for an owner or admin, the reached ones for a session. */
 async function chooserFor(
   tx: StorageTransaction,
   judged: { readonly topology: TopologyName; readonly caller: ListPositions["caller"] },
@@ -370,7 +370,7 @@ async function chooserFor(
   switch (caller.kind) {
     case "person": {
       const { model: bindings } = await load(tx, RoleBindings, topology);
-      if (!bindings.holds(caller.id, "owner")) return err({ code: "position_list_not_owner" });
+      if (!bindings.mayManage(caller.id)) return err({ code: "position_list_not_owner" });
       return ok(() => ({ kind: "given" }));
     }
     case "position": {

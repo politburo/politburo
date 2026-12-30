@@ -292,14 +292,14 @@ function replacedOf(at: Instant | null, by: StandingInviteId | null): Pick<Stand
 /** Why an owner's list is refused. */
 export type StandingInviteListError =
   /**
-   * The person is not an owner of the topology, or the topology was never
+   * The person is neither an owner nor an admin of the topology, or the topology was never
    * applied: one code for both, so a person learns nothing of a topology
    * they do not own.
    */
   { readonly code: "standing_invite_list_not_owner" };
 
 /**
- * A page of `topology`'s standing invites for `caller`, an owner of it now,
+ * A page of `topology`'s standing invites for `caller`, an owner or admin of it now,
  * from the cursor `after`, at most {@link STANDING_INVITE_LIST_PAGE_MAX}.
  * The caller is judged from the topology's role bindings, in the same
  * transaction as the read. Throws as {@link readStandingInviteList} does
@@ -312,7 +312,7 @@ export function listStandingInvites(
   const { topology, caller, after } = request;
   return host.storage.transaction(async (tx) => {
     const { model: bindings } = await load(tx, RoleBindings, topology);
-    if (!bindings.holds(caller.id, "owner")) return err({ code: "standing_invite_list_not_owner" });
+    if (!bindings.mayManage(caller.id)) return err({ code: "standing_invite_list_not_owner" });
     return ok(await readStandingInviteList(tx, { topology, after, limit: STANDING_INVITE_LIST_PAGE_MAX }));
   });
 }

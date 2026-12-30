@@ -112,22 +112,22 @@ const issueStandingInviteHandler: Handler<IssueStandingInviteAs, IssueStandingIn
   },
   policies: [revokeReplacedInvite],
   async judgeRetry(models, command) {
-    // As for a role invite's retry (#408): one who does not own the topology the retry names is refused, whoever
+    // As for a role invite's retry (#408): one who may not manage the topology the retry names is refused, whoever
     // first sent it. An invite of another topology than the retry names is judged once the stored outcome is read.
     const { model: bindings } = await models.load(RoleBindings, command.topology);
     const issuer = command.issuedBy.id;
-    return bindings.holds(issuer, "owner") ? ok(undefined) : err({ code: "standing_invite_not_owner", issuer });
+    return bindings.mayManage(issuer) ? ok(undefined) : err({ code: "standing_invite_not_owner", issuer });
   },
 };
 
 /**
  * Issues a standing invite. A retry of the same command id by the same
  * issuer returns the same invite, with the same text, or the same refusal,
- * and appends nothing, while the issuer still owns the topology, as a role
- * invite's retry does: one who does not own it is refused as
- * `standing_invite_not_owner`, a retry by another owner throws, and a retry
+ * and appends nothing, while the issuer may still manage the topology, as a role
+ * invite's retry does: one who may not manage it is refused as
+ * `standing_invite_not_owner`, a retry by another authorised person throws, and a retry
  * naming another topology is given the first invite only while the issuer
- * also owns the invite's own topology.
+ * may also manage the invite's own topology.
  *
  * Every call takes a new id from the call context for the invite, and a
  * retry leaves it unused: the id returned is the stored stream's.
@@ -191,7 +191,7 @@ export async function issueStandingInvite(
   if (event.payload.topology !== call.command.topology) {
     const own = event.payload.topology;
     const { model: bindings } = await host.storage.transaction((tx) => load(tx, RoleBindings, own));
-    if (!bindings.holds(call.command.issuedBy.id, "owner")) return err({ code: "standing_invite_not_owner" });
+    if (!bindings.mayManage(call.command.issuedBy.id)) return err({ code: "standing_invite_not_owner" });
   }
   const id = standingInviteId(event.stream.id);
   if (!id.ok) throw new Error(`StandingInviteIssued is stored in a stream whose id does not parse: ${id.error.code}`);
@@ -239,10 +239,10 @@ const revokeStandingInviteHandler: Handler<RevokeStandingInvite, RevokeStandingI
     return invite.revoke(command, bindings, context);
   },
   async judgeRetry(models, command) {
-    // A revoke retried by one who no longer owns the topology is refused, as an issue's retry is.
+    // A revoke retried by one who may no longer manage the topology is refused, as an issue's retry is.
     const issuer = command.revokedBy.id;
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    return bindings.holds(issuer, "owner")
+    return bindings.mayManage(issuer)
       ? ok(undefined)
       : err({ code: "standing_invite_not_owner", invite: command.invite, issuer });
   },
@@ -250,10 +250,10 @@ const revokeStandingInviteHandler: Handler<RevokeStandingInvite, RevokeStandingI
 
 /**
  * Revokes a standing invite of the command's topology for new joins, by an
- * owner of that topology now; an invite of another is refused as
+ * owner or admin of that topology now; an invite of another is refused as
  * `standing_invite_invalid`, as one never issued is.
  * The sessions that joined by it stay. A retry of the same command id by the
- * same person returns the same answer while they own the topology; a retry
+ * same person returns the same answer while they may manage the topology; a retry
  * by another person, or for another invite, throws, since the stored outcome
  * was judged for the first.
  */
@@ -397,7 +397,7 @@ export async function joinStandingInvite(
   }));
   const read = joinReads(model, context);
   // A retry replays its first outcome, and the invite refuses a revoked or expired join before it reads the issuer,
-  // so neither asks the directory. Every other join asks it, one whose issuer no longer owns the topology included,
+  // so neither asks the directory. Every other join asks it, one whose issuer may no longer manage the topology included,
   // since the bindings that tell are read only inside the handler: that join throws while the directory is down.
   const issuer =
     read === undefined || read.refused || earlier !== undefined

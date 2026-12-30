@@ -17,22 +17,22 @@ import type { StorageTransaction } from "../storage/storage.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 
 // A drain ends in one of three ways: the draining session declares that it
-// has handed over, or an owner of the position's topology ends it, whatever
+// has handed over, or an owner or admin ends it, whatever
 // the session has done (23 Dec 2026, #258); or, when its apply gave a limit,
 // the control plane expires it once the limit has run out (25 Dec 2026, #297).
 // Each way the position retires,
 // and its last session's tokens stop by that state at their next call. Each
-// is a command through `handle` on the position's one stream; the owner's
-// reads the topology's role bindings too, to judge the owner. Once the
+// is a command through `handle` on the position's one stream; `endDrain`
+// reads the topology's role bindings too, to judge the caller. Once the
 // position has retired, its uncollected mail goes back to its senders, each
 // return a command of its own after the drain's end (#259); an end refused as
 // already done finishes the returns too, since that is what a retry after a
 // lost answer, or a run cut off partway, meets. A session's retry over HTTP
 // never meets it: its token is refused by the position's state before the
 // operation, so a hand-over cut off partway is finished by the alarm its mark
-// of work due asks for (#297), or by an owner's end of the drain, whose
+// of work due asks for (#297), or by a call to `endDrain`, whose
 // refusal as `position_retired` runs the returns; on a host with no alarm,
-// only by the owner's end.
+// only by `endDrain`.
 
 /** The draining session `generation` of `position` declares its hand-over. Its token was checked before. */
 export type HandOver = Command & { readonly position: PositionId; readonly generation: number };
@@ -58,7 +58,7 @@ export type HandOverRefusal =
 /** What a hand-over records: the topology version the position retires in, the one whose apply began the drain. */
 export type HandedOver = { readonly retiredIn: number };
 
-/** An owner, `endedBy`, ends the drain of `position`, of the topology `topology` names. */
+/** An owner or admin, `endedBy`, ends the drain of `position`, of the topology `topology` names. */
 export type EndDrainAs = Command & {
   readonly topology: TopologyName;
   readonly position: PositionId;
@@ -66,10 +66,10 @@ export type EndDrainAs = Command & {
 };
 
 /**
- * Why an owner's end of a drain is refused: the caller is not an owner of the
+ * Why ending a drain is refused: the caller is neither an owner nor an admin of the
  * topology named; the position was never created or is of another topology,
- * which is told alike, so a person who is not an owner learns nothing of it
- * (owners are judged first); it holds its key or has no session, so it is not
+ * which is told alike, so a person who holds neither role learns nothing of it
+ * (permission is judged first); it holds its key or has no session, so it is not
  * draining; or it is retired, its drain ended already or an apply retired it.
  */
 export type EndDrainRefusal =
@@ -78,7 +78,7 @@ export type EndDrainRefusal =
   | { readonly code: "position_not_draining" }
   | { readonly code: "position_retired" };
 
-/** What an owner's end of a drain records: the position, and the topology version it retires in. */
+/** What `endDrain` records: the position, and the topology version it retires in. */
 export type DrainEnded = { readonly position: PositionId; readonly retiredIn: number };
 
 // A refusal is stored with what it was judged for, which a retry is checked
@@ -86,10 +86,10 @@ export type DrainEnded = { readonly position: PositionId; readonly retiredIn: nu
 type StoredHandOverRefusal = HandOverRefusal & { readonly position: PositionId; readonly generation: number };
 
 /**
- * The position an owner's end of a drain was judged for, as it is stored: its
+ * The position `endDrain` was judged for, as it is stored: its
  * id, once the position was found of the topology named, and the digest of the
- * id the request gave when the owner was refused first or no such position was
- * found, since that id is the owner's own text and nothing checked it (#413).
+ * id the request gave when the caller was refused first or no such position was
+ * found, since that id is the caller's own text and nothing checked it (#413).
  * A refusal stored before #413 keeps the id whatever it named, and is checked
  * against it as before.
  */
@@ -165,7 +165,7 @@ const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
   },
 };
 
-// The owner is judged first, from the bindings of the topology the command
+// The caller is judged first, from the bindings of the topology the command
 // names, then that the position is of that topology, and then the position
 // decides. Read keyed by the command's topology, since streams are declared
 // before anything is loaded.
@@ -179,7 +179,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
   writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
   async judgeRetry(models, command) {
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (bindings.holds(command.endedBy.id, "owner")) return ok(undefined);
+    if (bindings.mayManage(command.endedBy.id)) return ok(undefined);
     return err({
       code: "drain_end_not_owner",
       positionDigest: await positionDigestOf(command.position),
@@ -190,7 +190,7 @@ const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
     const unchecked = { positionDigest: await positionDigestOf(command.position), endedBy: command.endedBy.id };
     const judged = { position: command.position, endedBy: command.endedBy.id };
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (!bindings.holds(command.endedBy.id, "owner")) return err({ code: "drain_end_not_owner", ...unchecked });
+    if (!bindings.mayManage(command.endedBy.id)) return err({ code: "drain_end_not_owner", ...unchecked });
     const { model: position } = await models.load(Position, command.position);
     if (position.state.status === "absent" || position.state.topology !== command.topology) {
       return err({ code: "position_unknown", ...unchecked });
@@ -242,11 +242,11 @@ export async function handOver(
 }
 
 /**
- * End a drain by an owner's command, which retires the position, then return
+ * End a drain at the request of an owner or admin, which retires the position, then return
  * its uncollected mail. A retry with
  * the same command id replays it, or its refusal; one by another person, or
  * for another position, throws, since a command id is not secret and is no
- * proof of being an owner. The boundary scopes the id to the person and the
+ * proof of permission. The boundary scopes the id to the person and the
  * position, so at the boundary such a retry is a bug.
  */
 export async function endDrain(
@@ -285,7 +285,7 @@ export async function endDrain(
 export type ExpireDrainFor = { readonly position: PositionId };
 
 /**
- * Why an expiry is refused: the drain ended first, by a hand-over, an owner or
+ * Why an expiry is refused: the drain ended first, by a hand-over, a person or
  * an expiry before, so the position is retired; its time has not run out, or
  * its apply gave no limit; or it holds its key, which no mark of a drain finds.
  */
@@ -328,13 +328,13 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
  * receive told, so its next ask meets the stop, then the uncollected mail
  * returned, giving `drain_expired`. A drain that ended first, refused as
  * `position_retired`, tells its session through notify and finishes its
- * returns, as an owner's end refused does the returns: an expiry cut off after
- * its commit told no session, and a drain a hand-over or an owner ended told
+ * returns, as a refused `endDrain` does: an expiry cut off after
+ * its commit told no session, and a hand-over or a call to `endDrain` told
  * none either. The notice ends a receive only if it is still held when the run
  * comes: so a run of the alarm's retry, `DUE_RETRY` after an expiry it cut off,
  * ends one only where the host holds a receive longer than that, while the
  * drain's own mark, already due for an expiry a late call began and was cut
- * off in, or falling due soon after a hand-over or an owner's end, may come well
+ * off in, or falling due soon after a hand-over or `endDrain`, may come well
  * within the hold; otherwise the session's next receive meets the stop;
  * every other refusal leaves the log as it is. Either way the position's
  * mark that its drain is due (`due`, kind `drain`) is taken away last, in a
@@ -363,10 +363,10 @@ export async function expireDrain(
     const { position: judged, ...error } = handled.error;
     if (judged !== position) throw new Error(`A new command id ${made.value} was handled for another position`);
     if (error.code === "position_retired") {
-      // An expiry cut off after its commit told no session, nor did a hand-over or an owner's end, so the run that
+      // An expiry cut off after its commit told no session, nor did a hand-over or `endDrain`, so the run that
       // finds the position retired tells it; that ends a receive still held when the run comes, as when the drain's
-      // own mark is already due after an expiry a late call began, or falls due soon after a hand-over or an owner's
-      // end, but not, past the host's hold, at the retry a minute after one the alarm ran. A notice is a hint that may come twice.
+      // own mark is already due after an expiry a late call began, or falls due soon after a hand-over or
+      // `endDrain`, but not, past the host's hold, at the retry a minute after one the alarm ran. A notice is a hint that may come twice.
       await host.notify.mailWaiting(position);
       await returnUncollected(host, { position, context });
     }
@@ -424,8 +424,8 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // command commits, finds no mark and asks for nothing. The second ask costs a
 // read where the first still stands. What is left takes both: that alarm
 // spends the first ask before the commit, and the run is then cut off before
-// the second ask; either alone leaves a time waiting. Such a mark waits for an
-// owner's end of the drain, or for the next time wake is asked for in the
+// the second ask; either alone leaves a time waiting. Such a mark waits for
+// `endDrain`, or for the next time wake is asked for in the
 // workspace, whose alarm finds it due.
 function markReturnsDue(
   tx: StorageTransaction,

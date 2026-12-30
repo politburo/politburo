@@ -22,7 +22,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // it is redeemed, not an event. Redeeming it is the control plane's decision,
 // recorded once: a code is used up by its first report-in.
 
-/** Who issued a code: a person the host identified, who must be an owner of the position's topology. */
+/** Who issued a code: a person the host identified, who must be an owner or admin of the position's topology. */
 export type Issuer = Extract<Caller, { readonly kind: "person" }>;
 
 export type EnrolmentCodeIssuedPayload = {
@@ -79,7 +79,7 @@ export type EnrolmentCodeState =
   | ({ readonly status: "redeemed" } & EnrolmentCodeIssuedPayload);
 
 export type EnrolmentCodeError =
-  /** The person issuing is not an owner of the topology the command names. */
+  /** The person issuing is neither an owner nor an admin of the topology the command names. */
   | { readonly code: "enrolment_code_not_owner" }
   /** The position named was never created, or is not a position of the topology the command names. */
   | { readonly code: "position_unknown" }
@@ -176,7 +176,7 @@ export const ENROLMENT_CODE_LIFETIME_MAX: Duration = minutes(7 * 24 * 60);
  * `lifetime` from the call's time, or {@link ENROLMENT_CODE_LIFETIME_DEFAULT}
  * when absent. The code's text is returned once, by `issueEnrolmentCode`, and
  * again on a retry. The command names the topology so the handler can declare
- * the stream of its role bindings before anything is loaded: only an owner
+ * the stream of its role bindings before anything is loaded: only an owner or admin
  * of the topology may issue a code for one of its positions.
  */
 export type IssueEnrolmentCode = Command & {
@@ -220,9 +220,9 @@ export class EnrolmentCode {
   /**
    * Issue this code for the position the command names, which `position` is,
    * loaded from its stream, with `bindings`, the role bindings of the topology
-   * the command names. The issuer is judged first: one who is not an owner of
+   * the command names. The issuer is judged first: one who is neither an owner nor an admin of
    * that topology is `enrolment_code_not_owner`, and learns nothing of the
-   * position. An owner is told `position_unknown` for a position never
+   * position. An owner or admin is told `position_unknown` for a position never
    * created and for one of another topology alike, so an owner of one
    * topology learns nothing of another's positions.
    */
@@ -242,7 +242,7 @@ export class EnrolmentCode {
         return unreachable(this.state);
     }
     const issuer = command.issuedBy.id;
-    if (!bindings.holds(issuer, "owner")) return err({ code: "enrolment_code_not_owner", issuer });
+    if (!bindings.mayManage(issuer)) return err({ code: "enrolment_code_not_owner", issuer });
     switch (position.state.status) {
       case "absent":
         return err({ code: "position_unknown", issuer });

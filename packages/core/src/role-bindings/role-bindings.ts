@@ -262,6 +262,12 @@ export class RoleBindings {
     }
   }
 
+  /** May run this topology, including issuing and revoking invites.
+   * Changing its person bindings still requires an owner. */
+  mayManage(person: string): boolean {
+    return this.holds(person, "owner") || this.holds(person, "admin");
+  }
+
   /** The roles `person` holds in this topology, in the order they were bound: none for a person who holds none. */
   rolesOf(person: string): readonly PersonRole[] {
     return this.#bindings()

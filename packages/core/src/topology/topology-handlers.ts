@@ -116,7 +116,7 @@ export type AppliedTopology = {
   /**
    * The deliveries still uncollected at the positions the apply retired, once
    * its returns ran: 0 unless a return was refused by a race, which the
-   * same apply sent again, or an owner's end of a drain, runs once more.
+   * same apply sent again, or a call to `endDrain`, runs once more.
    */
   readonly unreturned: number;
 };

@@ -35,7 +35,7 @@ import {
 import type { StandingInviteIssuedV1, StandingInviteIssuedV1Payload } from "./standing-invite-upcasters.ts";
 
 // An invitation that lasts, for a harness whose machine may be wiped between
-// turns (docs/design/standing-invites.md). An owner issues it for one
+// turns (docs/design/standing-invites.md). An owner or admin issues it for one
 // position or for a role in a team up to a number of seats, and a join takes
 // a seat by four rules: the session's own silent seat, else a free one, else
 // the seat of this invite's session silent longest, never a present session
@@ -128,7 +128,7 @@ export type StandingInviteAsked =
   | {
       readonly kind: "position";
       readonly position: PositionKey;
-      /** The owner's word that the position's role may direct: needed only for a role that holds a `direct` grant. */
+      /** The issuer's word that the position's role may direct: needed only for a role that holds a `direct` grant. */
       readonly direct?: "allowed";
     }
   | {
@@ -137,7 +137,7 @@ export type StandingInviteAsked =
       readonly role: RoleName;
       /** The most of the role's positions the invite's chain may hold at once: 1 when absent. */
       readonly seats?: number;
-      /** The owner's word that the role may direct: needed only for a role that holds a `direct` grant, and only with one seat. */
+      /** The issuer's word that the role may direct: needed only for a role that holds a `direct` grant, and only with one seat. */
       readonly direct?: "allowed";
     };
 
@@ -178,7 +178,7 @@ export type StandingReplaced = {
 };
 
 export type StandingInviteIssueError =
-  /** The person issuing is not an owner of the topology the command names. */
+  /** The person issuing is neither an owner nor an admin of the topology the command names. */
   | { readonly code: "standing_invite_not_owner" }
   /** The invite named to replace was never issued, or is another topology's, which the answer does not tell apart. */
   | { readonly code: "standing_invite_unknown" }
@@ -226,7 +226,7 @@ export type StandingInviteIssueError =
   /** The lifetime asked for is outside a minute to 365 days. */
   | { readonly code: "standing_invite_lifetime_out_of_range" }
   /**
-   * The role holds a `direct` grant and the owner did not give the word for
+   * The role holds a `direct` grant and the issuer did not give the word for
    * it, `direct: "allowed"`, on either kind of cover.
    */
   | { readonly code: "standing_invite_direct_not_allowed" };
@@ -289,7 +289,7 @@ export type RevokeStandingInvite = Command & {
 export type RevokeStandingInviteError =
   /** No invite of that id was issued, or the invite is another topology's, which the answer does not tell apart. */
   | { readonly code: "standing_invite_invalid" }
-  /** The person revoking is not an owner of the invite's topology now. */
+  /** The person revoking is neither an owner nor an admin of the invite's topology now. */
   | { readonly code: "standing_invite_not_owner" }
   /** The invite was revoked already. */
   | { readonly code: "standing_invite_revoked" };
@@ -356,13 +356,13 @@ export type JoinStandingInviteError =
   | { readonly code: "standing_invite_revoked" }
   /** The call's time is at or past the invite's expiry. */
   | { readonly code: "standing_invite_expired" }
-  /** The issuer no longer owns the topology, or no longer counts as a person who can sign in. */
+  /** The issuer may no longer manage the topology, or no longer counts as a person who can sign in. */
   | { readonly code: "standing_invite_issuer_gone" }
   /** The session the CLI keeps is this invite's current session of the same harness: nothing is bound. */
   | { readonly code: "standing_invite_already_joined"; readonly position: PositionId; readonly generation: number }
   /** Every position the invite covers is retired, or the topology no longer has it. */
   | { readonly code: "standing_invite_outdated" }
-  /** The role may direct now, by a later apply, and the invite was issued without the owner's word for that. */
+  /** The role may direct now, by a later apply, and the invite was issued without the issuer's word for that. */
   | { readonly code: "standing_invite_direct_not_allowed" }
   /**
    * No seat is left by the rules, and the refusal says when or why: the first
@@ -443,7 +443,7 @@ export class StandingInvite {
    * Issue this invite, with `bindings` and `topology`, the role bindings and
    * the applied topology the command names, and `replaced`, the invite it
    * replaces as read, given exactly when the command names one. Judged as a
-   * role invite is: one who is not an owner is `standing_invite_not_owner`
+   * role invite is: one who holds neither role is `standing_invite_not_owner`
    * and learns nothing of the topology; then the invite it replaces, never
    * issued or another topology's, then replaced already (one its owner
    * revoked is judged as an expired one is), so an owner learns of it before anything is judged of what they
@@ -482,7 +482,7 @@ export class StandingInvite {
       );
     }
     const issuer = command.issuedBy.id;
-    if (!bindings.holds(issuer, "owner")) return err({ code: "standing_invite_not_owner", issuer });
+    if (!bindings.mayManage(issuer)) return err({ code: "standing_invite_not_owner", issuer });
     const old = replaced === undefined ? undefined : replaced.invite.#replaceable(command, replaced, context.now);
     if (old !== undefined && !old.ok) return err({ ...old.error, issuer });
     const covered = coveredBy(topology, command.covers);
@@ -672,7 +672,7 @@ export class StandingInvite {
   }
 
   /**
-   * Revoke this invite for new joins, by an owner of its topology now. The
+   * Revoke this invite for new joins, by an owner or admin of its topology now. The
    * sessions that joined by it stay: ending them is for the second step.
    */
   revoke(
@@ -690,10 +690,10 @@ export class StandingInvite {
       default:
         return unreachable(this.state);
     }
-    // Another topology's invite is not one this topology's owners may judge,
+    // Another topology's invite is not one this topology's owners or admins may judge,
     // and the answer does not say that it exists.
     if (this.state.topology !== command.topology) return err({ code: "standing_invite_invalid", invite, issuer });
-    if (!bindings.holds(issuer, "owner")) return err({ code: "standing_invite_not_owner", invite, issuer });
+    if (!bindings.mayManage(issuer)) return err({ code: "standing_invite_not_owner", invite, issuer });
     if (this.state.revoked !== undefined) return err({ code: "standing_invite_revoked", invite, issuer });
     const payload = { revokedBy: { kind: "person", id: issuer } } as const;
     readBack({ type: "StandingInviteRevoked", v: 1, payload }, "RevokeStandingInvite");
@@ -713,11 +713,11 @@ export class StandingInvite {
   /**
    * Join by this invite at the call's time, by the design's rules. Judged in
    * this order: an invite never issued or another topology's, then revoked, then expired, then an
-   * issuer who no longer owns the topology or cannot sign in, so a credential
+   * issuer who may no longer manage the topology or cannot sign in, so a credential
    * that admits nobody tells nothing of the seats; then the kept session,
    * which binds nothing when it is still this invite's current session of
    * the same harness; then an invite whose every position is retired or gone;
-   * then a role that may direct now without the owner's word; then the seat:
+   * then a role that may direct now without the issuer's word; then the seat:
    *
    * 1. the seat whose session this invite bound under the same harness id
    *    from the same variable, silent past the presence window, the one heard
@@ -771,7 +771,7 @@ export class StandingInvite {
     }
     if (state.revoked !== undefined) return err({ code: "standing_invite_revoked", invite });
     if (context.now >= state.expiresAt) return err({ code: "standing_invite_expired", invite });
-    if (!reads.bindings.holds(state.issuedBy.id, "owner") || reads.issuer !== "signs_in") {
+    if (!reads.bindings.mayManage(state.issuedBy.id) || reads.issuer !== "signs_in") {
       return err({ code: "standing_invite_issuer_gone", invite });
     }
     // Until the standing group writer, no join can open a group position.
@@ -1191,7 +1191,7 @@ function coveredRole(
   return state === undefined || state.status === "absent" ? undefined : state;
 }
 
-/** Whether the owner gave their word that the invite may cover a role that directs, which a role cover carries only with one seat. */
+/** Whether the issuer gave their word that the invite may cover a role that directs, which a role cover carries only with one seat. */
 function directAllowed(covers: StandingInviteCovers): boolean {
   return covers.direct === "allowed";
 }
