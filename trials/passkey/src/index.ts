@@ -123,12 +123,17 @@ export class TrialObject extends DurableObject<Env> {
 
     const remove = /^\/trial\/people\/([^/]+)$/.exec(path);
     if (remove?.[1] !== undefined && request.method === "DELETE") {
-      // The user goes before the row, so a removal that fails between the
-      // two is retried in full: with the row gone first, the retry found no
-      // person and left the user, whose passkey still signed them in.
+      // The row is looked up by its exact id before anything goes: the user
+      // is found by an address whose case Better Auth lowers, so removing
+      // "ADA" would otherwise end ada's sign-in and answer that no such
+      // person exists. The user then goes before the row, so a removal that
+      // fails between the two is retried in full: with the row gone first,
+      // the retry found no person and left the user, whose passkey still
+      // signed them in.
+      const known = this.ctx.storage.sql.exec("SELECT 1 FROM trial_people WHERE id = ?", remove[1]).toArray();
+      if (known.length === 0) return json({ error: "person_unknown" }, 404);
       await this.forget(context, remove[1]);
-      const removed = this.ctx.storage.sql.exec("DELETE FROM trial_people WHERE id = ?", remove[1]);
-      if (removed.rowsWritten === 0) return json({ error: "person_unknown" }, 404);
+      this.ctx.storage.sql.exec("DELETE FROM trial_people WHERE id = ?", remove[1]);
       return json({ removed: remove[1] }, 200);
     }
 

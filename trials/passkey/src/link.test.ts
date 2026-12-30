@@ -244,17 +244,35 @@ describe("ending a person's browser sessions", () => {
     expect(ownerAdmits(owner("token"), "token")).toBe(true);
   });
 
-  it("finishes a removal that failed after the person's row went", async () => {
+  it("finishes a removal that failed partway when it is retried", async () => {
     await addPerson("kit", "token-kit-1");
     await addPasskey("kit", "credential-kit");
     const stub = env.TRIAL.get(env.TRIAL.idFromName("trial"));
     await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec("DELETE FROM trial_people WHERE id = 'kit'");
+      state.storage.sql.exec(`CREATE TRIGGER refuse BEFORE DELETE ON "user" BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    });
+    const failed = await SELF.fetch(`${ORIGIN}/trial/people/kit`, { method: "DELETE", headers: OWNER }).catch(
+      (error: unknown) => error,
+    );
+    expect(failed).not.toMatchObject({ status: 200 });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DROP TRIGGER refuse");
     });
 
     const retried = await SELF.fetch(`${ORIGIN}/trial/people/kit`, { method: "DELETE", headers: OWNER });
-    expect(retried.status).toBe(404);
+    expect(retried.status).toBe(200);
     expect(await passkeys("credential-kit")).toBe(0);
+  });
+
+  it("removes nobody for an id that differs from a person's only in case", async () => {
+    await addPerson("ola", "token-ola-1");
+    await addPasskey("ola", "credential-ola");
+
+    const removed = await SELF.fetch(`${ORIGIN}/trial/people/OLA`, { method: "DELETE", headers: OWNER });
+    expect(removed.status).toBe(404);
+    expect(await passkeys("credential-ola")).toBe(1);
+    const { cookie } = await open(await linkUrl("token-ola-1"));
+    expect(await session(cookie ?? "")).not.toBeNull();
   });
 
   it("ends them when the person is removed from the directory", async () => {
@@ -313,14 +331,18 @@ describe("the deployment owner's ways in, when the owner token changes", () => {
     expect(await passkeys("credential-owner-from-session")).toBe(0);
   });
 
-  it("keeps the owner signed in while the token stays the same, and leaves people's passkeys", async () => {
+  it("keeps the owner signed in while the token stays the same, and leaves people's passkeys and sessions", async () => {
     await addPerson("lou", "token-lou-1");
     await addPasskey("lou", "credential-lou");
+    const lou = await open(await linkUrl("token-lou-1"));
     const { cookie } = await open(await ownerLinkUrl());
     expect(await session(cookie ?? "")).not.toBeNull();
     await changeOwnerToken();
-    expect(await passkeys("credential-lou")).toBe(1);
     const again = await open(await ownerLinkUrl());
     expect(await session(again.cookie ?? "")).toMatchObject({ user: { email: OWNER_EMAIL } });
+    // Counted after the requests that ran the owner's deletion, so a
+    // deletion that took everyone's records fails here.
+    expect(await passkeys("credential-lou")).toBe(1);
+    expect(await session(lou.cookie ?? "")).not.toBeNull();
   });
 });
