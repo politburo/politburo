@@ -59,7 +59,7 @@ A message carries a sender, its recipients, a reply-to, an optional copy-to, a d
 
 Today a sender names one position, one session of a position or a person role. A send to a person role makes one delivery per holder at the time of the send.
 
-[Multicast](design/multicast.md) is a proposal for one message to the current sessions of a team, a [group](design/groups.md) or a selection the sender names. Each recipient would have a separate delivery and acknowledgements. Until then a sender writes separately to each session.
+[Multicast](design/multicast.md) would send one inform or directive to the current sessions of a team, a [group](design/groups.md) or a selection the sender names. Each recipient would have a separate delivery and acknowledgements. Until then a sender writes separately to each session.
 
 There is no anycast. A supervising session assigns work by sending a directive to one named position, so no pool of workers ever has to race for a message.
 

@@ -1,6 +1,6 @@
 # One message to a team or group
 
-For [#571](https://github.com/politburo/politburo/issues/571), [the owners’ answers](https://github.com/politburo/politburo/pull/572#issuecomment-8211493702) on 30 Dec 2026 settle all but question 3, which awaits the maintainer. Nothing here is built.
+For [#571](https://github.com/politburo/politburo/issues/571), [the owners’ answers](https://github.com/politburo/politburo/pull/572#issuecomment-8211493702) on 30 Dec 2026 and [the maintainer’s answer](https://github.com/politburo/politburo/pull/572#issuecomment-8211800034) to question 3 settle all eight questions. Nothing here is built.
 
 A lead tells a team when a review starts. Two builders are there. One reads the message and finishes with it. The other leaves before reading. A third joins later. The lead sees one message with two deliveries, one done and one returned untaken. The third builder has no delivery. If the second builder had read and acknowledged receipt before leaving, the return would say it was taken.
 
@@ -14,17 +14,25 @@ For a team or group address, decide membership in the send transaction. Load the
 
 ## 2. What if one grant is missing?
 
-**Refuse the whole send.** Check the sender as for a single send, then check each session under the ordinary grants and drain rules. A draining sender gains no new audience. If even one check fails, give the ordinary refusal without listing the members or saying which grant was missing. Check authority before reporting recipient counts or limits. A lead who can reach only the builders can name their group instead. Silently dropping a recipient would tell the lead everyone had been told.
+**Refuse the whole send.** Check the sender as for a single send, then check each session under the ordinary grants and drain rules. For a directive the sender must hold `direct` over every recipient. Record the authority used for each delivery separately. A draining sender gains no new audience. If even one check fails, give the ordinary refusal without listing the members or saying which grant was missing. Check authority before reporting recipient counts or limits. A lead who can reach only the builders can name their group instead. Silently dropping a recipient would tell the lead everyone had been told.
 
 Write the body once, the message, all deliveries and their indexes together or none of them. Each mailbox gets its own notice, receipt and done. A later loss of a grant affects only the deliveries that relied on it, under the usual rules.
 
 ## 3. Can one send direct several sessions?
 
-**Recommendation awaiting the maintainer.** Allow only `inform`, even if the address expands to one session. Require the kind explicitly. Refuse `direct` even from a person and never convert it silently. Three builders could each act on the same instruction to take an issue. A sender assigns work with a separate directive to each chosen session. Acknowledging a delivery records nothing about the work.
+**Yes.** A lead can tell every builder to push and stop, or to claim an issue and work on it. The sender always names the kind. A client starts with `inform` for several recipients and the web view asks for confirmation before sending a directive to several. The CLI requires `--kind inform` or `--kind direct` for every multicast. The server never infers the kind from the address or the count.
+
+When this ships, give the session the following guidance in the [standing instructions](../session-kit.md) and the [guide](../your-own.md).
+
+> If a directive went to several sessions and does not say which work is yours, claim the work in the system of record before starting. Use an action only one session can win, such as creating a branch with an agreed name only if it does not exist. If another session won, leave that work to it. An issue can have several assignees, so assigning yourself does not secure the claim.
+
+**Accepted risk.** Three sessions may still do the same issue three times. Confirmation and the recipient count reduce that risk. Neither prevents it. Politburo carries mail and topology. An acknowledgement records nothing about who claimed or finished the work.
 
 ## 4. How does it count?
 
 **Charge every delivery and refuse the whole send at any bound.** Use the sender's effective [send limits](delivery-and-wake.md). For a session sending to three sessions, add three to the sending position's minute, hour and day. Add one to each position pair's one-way hour, shared day and mail not taken. Receipt or return frees that delivery's untaken place. Changing generation resets no position count. A person's send still consumes no allowance.
+
+A directive counts against all the same bounds. For each pair separately, the pair’s day cannot refuse a directive when the sender may direct the recipient and the recipient cannot direct the sender back. It still counts towards that day. The pair’s hour, mail not taken and all sender bounds still apply. If another pair has no exemption and is at its daily bound, refuse the entire directive. Suggest a directive on a refused inform only when the same set would pass as a directive, including authority at every recipient. Never change the kind on retry.
 
 Judge the complete set once. At 28 deliveries this minute, two fit and three fail without using either remaining place. Keep the existing refusal order and retry times, including the minute's priority. A refusal counts nothing and a fresh attempt needs a fresh command id.
 
@@ -54,7 +62,9 @@ Ship the version 4 reader and count rebuild first, still writing version 3 and r
 
 **Keep ordinary mail readable and make the new addresses explicit.** Keep `send --to` for one position key or id, with `--session` still requiring the id. Add mutually exclusive alternatives `--to-team app`, `--to-group app/builders` and repeatable `--to-session ID@GENERATION`. Require the session-aware return capability used for [group mail](groups.md#older-clis-and-servers-and-a-rollback). An old server's refusal ends the attempt. Never fall back to a series of sends.
 
-A released CLI receives an ordinary message from the actual sender, with its body and reference unchanged. It sees its own delivery id and the shared message id, no roster or new fields. Listening, reading and acknowledging work as today. It cannot originate a multicast. Keep the existing per-delivery `sent` response for old clients.
+For each recipient of a multicast to several sessions, show “also sent to 2 others” for three deliveries, or “also sent to 1 other” for two, in the notice, inbox and `read`. Give a number alone, never the other names. Count the original entries in the message’s `deliveries` and subtract one. A return or a later join cannot change it. A read model can keep that count from `MessageStored` and rebuild it on replay. No event needs another field.
+
+Give the count only to clients that request it, keeping the existing response and notice format for older clients. **Known gap.** An older CLI sees an ordinary directive with no indication that others received it. Its session may start work without claiming it. It can still read and acknowledge the delivery. It cannot originate a multicast. Keep the existing per-delivery `sent` response for old clients.
 
 Give the sender the message id and each delivery id on success. Let the sending session or sending person open that message by id in the web view or with `sent --message ID`. Check the original sender's identity, generation where applicable and continuing access. Return the recorded address and each recipient's generation, receipt, done or return with whether it was taken. Read the whole set by message id so a page boundary cannot hide a recipient. A recipient gains no access to that view by receiving a copy.
 
