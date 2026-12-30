@@ -28,6 +28,7 @@
       "includes": [
         "packages/**/*.ts",
         "tools/**/*.ts",
+        "trials/**/*.ts",
         "vitest.config.ts",
         "!packages/core/src/id/id.ts",
         "!packages/core/src/session-link/session-link.ts",
@@ -134,7 +135,7 @@
       }
     },
     {
-      "includes": ["packages/host-cloudflare/src/index.ts"],
+      "includes": ["packages/host-cloudflare/src/index.ts", "trials/passkey/src/index.ts"],
       "linter": {
         "rules": {
           "style": {

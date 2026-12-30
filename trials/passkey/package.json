@@ -1,0 +1,24 @@
+{
+  "name": "@politburo/trial-passkey",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A trial, not shipped: Better Auth with passkeys on the Workers runtime (issue #569).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.config.json"
+  },
+  "dependencies": {
+    "@better-auth/passkey": "1.7.32",
+    "@simplewebauthn/browser": "13.3.0",
+    "better-auth": "1.7.32",
+    "kysely": "0.29.10"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "@cloudflare/workers-types": "5.20261207.1",
+    "@types/node": "22.20.7",
+    "vitest": "5.1.2",
+    "wrangler": "4.173.1"
+  }
+}

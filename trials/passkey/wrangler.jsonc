@@ -1,0 +1,13 @@
+// The trial's Worker, for its tests and `wrangler dev` alone. It is never
+// deployed: it names no account and no route.
+{
+  "name": "politburo-trial-passkey",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "TRIAL", "class_name": "TrialObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TrialObject"] }],
+  "vars": {
+    "OWNER_TOKEN": "trial-owner-token-for-tests-only-00001",
+    "AUTH_SECRET": "trial-auth-secret-for-tests-only-000000001"
+  }
+}

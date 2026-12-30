@@ -8,6 +8,7 @@ const config: ViteUserConfig = defineConfig({
       "packages/host-cloudflare/vitest.tools.config.ts",
       "packages/cli",
       "tools/check",
+      "trials/passkey",
     ],
     allowOnly: false,
   },
