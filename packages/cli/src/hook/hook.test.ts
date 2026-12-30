@@ -4812,7 +4812,9 @@ describe("a home that keeps several positions, none named", () => {
 
     const started = await start(home, "session-a");
 
-    expect(started.stdout).toBe(`${retiredLine(lead.position)}politburo: This session holds no active position here.\n`);
+    expect(started.stdout).toBe(
+      `${retiredLine(lead.position)}politburo: This session holds no active position here.\n`,
+    );
     expect(started.stdout).not.toContain(worker.charter);
   });
 
