@@ -5,7 +5,7 @@ import { OWNER_TOKEN_MIN_BYTES, OwnerIdentity } from "./owner-identity.ts";
 
 const TOKEN = "an-owner-token-of-thirty-six-bytes!!";
 const NOBODY: Caller = { kind: "none" };
-const OWNER: Caller = { kind: "person", id: "owner" };
+const OWNER: Caller = { kind: "person", verifiedWith: "token", id: "owner" };
 
 // Absent arguments are the test's owner; a set-up names `undefined` itself.
 function ownerIdentity(...set: [token?: string | undefined, personId?: string | undefined]): OwnerIdentity {
@@ -23,7 +23,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describeIdentityContract("the owner token", () => ({
   identity: ownerIdentity(),
-  signedIn: { request: () => requestWith(`Owner ${TOKEN}`), personId: "owner" },
+  signedIn: { verifiedWith: "token", request: () => requestWith(`Owner ${TOKEN}`), personId: "owner" },
   refused: () => requestWith(`Owner ${TOKEN.slice(0, -1)}?`),
 }));
 

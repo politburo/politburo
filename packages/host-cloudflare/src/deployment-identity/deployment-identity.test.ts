@@ -12,11 +12,13 @@ const ALICE = "p-0b6d3c1e-7a2f-4e9b-8c5d-1f2e3a4b5c6d";
 const NOBODY: Caller = { kind: "none" };
 const OWNER: Caller = {
   kind: "person",
+  verifiedWith: "token",
   id: "owner",
   standing: { startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" },
 };
 const ALICE_CALLER: Caller = {
   kind: "person",
+  verifiedWith: "token",
   id: ALICE,
   standing: { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "no" },
 };
@@ -150,6 +152,7 @@ const aliceToken = await tokenOf(ALICE, 1);
 describeIdentityContract("the deployment's people", () => ({
   identity: identityWith(directoryOf({ [ALICE]: { generation: 1, removed: false, ...NO_ALLOWANCE } })),
   signedIn: {
+    verifiedWith: "token",
     request: () => requestWith(`Person ${aliceToken}`),
     personId: ALICE,
     standing: { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "no" },
@@ -160,6 +163,7 @@ describeIdentityContract("the deployment's people", () => ({
 describeIdentityContract("the deployment's owner", () => ({
   identity: identityWith(directoryOf({})),
   signedIn: {
+    verifiedWith: "token",
     request: () => requestWith(`Owner ${OWNER_TOKEN}`),
     personId: "owner",
     standing: { startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" },
@@ -467,6 +471,7 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
       );
     const starts = (startsTopology: "yes" | "no"): Caller => ({
       kind: "person",
+      verifiedWith: "token",
       id: "owner",
       standing: { startsTopology, makesWorkspaces: "yes", raisesLimits: startsTopology },
     });
@@ -485,6 +490,7 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
     const identity = identityWith(DOWN);
     const unknown: Caller = {
       kind: "person",
+      verifiedWith: "token",
       id: "owner",
       standing: { startsTopology: "unknown", makesWorkspaces: "yes", raisesLimits: "unknown" },
     };
@@ -541,6 +547,7 @@ describe("the deployment owner's standing from the directory (#420 part 3b)", ()
 
     expect(await identityWith(theirs).identify(requestWith(`Person ${aliceToken}`, "apply_topology"))).toEqual({
       kind: "person",
+      verifiedWith: "token",
       id: ALICE,
       standing: { startsTopology: "yes", makesWorkspaces: "no", raisesLimits: "no" },
     });
@@ -676,6 +683,7 @@ describe("a person's standing to make workspaces, from their number and their cl
     ).identify(requestWith(`Person ${aliceToken}`, "apply_topology"));
     expect(caller).toEqual({
       kind: "person",
+      verifiedWith: "token",
       id: ALICE,
       standing: { startsTopology: "no", makesWorkspaces: "no", raisesLimits: "yes" },
     });

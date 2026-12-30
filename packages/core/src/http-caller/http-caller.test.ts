@@ -119,6 +119,13 @@ describe("a route that takes a person", () => {
     await expect(ask({ rule: "PERSON", authorization: "Person broken-credential" })).rejects.toThrow(/not one/);
   });
 
+  it("refuses an unknown verification method from the host", async () => {
+    world.host.identity.signIn("broken-credential", "person-1", JSON.parse('"other"'));
+    await expect(ask({ rule: "PERSON", authorization: "Person broken-credential" })).rejects.toThrow(
+      /unknown verification method/,
+    );
+  });
+
   it("passes on the standing the identity gave, field by field", async () => {
     world.host.identity.signIn("ada-credential", "ada");
     world.host.identity.standing("ada-credential", {

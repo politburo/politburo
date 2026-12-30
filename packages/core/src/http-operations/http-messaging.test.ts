@@ -1242,6 +1242,51 @@ describe("a re-apply's grants judge the next send (#207)", () => {
   });
 });
 
+it.each(["token", "browser_session"] as const)(
+  "records only the host's %s verification on a person's send",
+  async (verifiedWith) => {
+    world.host.identity.signIn(ADA.person, "person-1", verifiedWith);
+    const { worker } = await staffed();
+    // A token-only host can identify its owner without giving a standing.
+    if (verifiedWith === "browser_session")
+      world.host.identity.standing(ADA.person, { startsTopology: "yes", makesWorkspaces: "yes", raisesLimits: "yes" });
+    const to = toPosition(worker.position);
+    const before = await world.log();
+    for (const field of [{ sentWith: "browser_session" }, { verifiedWith: "token" }, { collectBy: 60_000 }]) {
+      expect(refusal(await send(ADA, to, field))).toMatchObject({
+        error: { code: "request_invalid" },
+      });
+    }
+    expect(await world.log()).toEqual(before);
+    const sent = resultOf(await send(ADA, to));
+    const log = await world.log();
+    const [stored, delivered] = log.slice(before.length);
+    expect(stored).toMatchObject({ type: "MessageStored", v: 4, payload: { sentWith: verifiedWith } });
+    expect(stored?.payload.sender).toEqual({ kind: "person", person: "person-1" });
+    expect(stored?.payload).not.toHaveProperty("collectBy");
+    expect(JSON.stringify(log)).not.toContain("verifiedWith");
+    expect(delivered).toMatchObject({ type: "DeliveryCreated", v: 4 });
+    expect(delivered?.payload).not.toHaveProperty("sentWith");
+    world.host.identity.signIn(ADA.person, "person-1", verifiedWith === "token" ? "browser_session" : "token");
+    expect(resultOf(await send(ADA, to))).toEqual(sent);
+    expect(await world.log()).toEqual(log);
+  },
+);
+
+it.each(
+  [
+    { kind: "team", team: "payments" },
+    { kind: "group", group: "payments/builders" },
+    { kind: "selection", sessions: [{ position: "id-2", generation: 1 }] },
+    [{ kind: "session", position: "id-2", generation: 1 }],
+  ].map((to) => ({ to })),
+)("still refuses multicast address %j before writing any message", async ({ to }) => {
+  const { lead } = await staffed();
+  const before = await world.log();
+  expect(refusal(await send(as(lead.token), to))).toMatchObject({ error: { code: "request_invalid" } });
+  expect(await world.log()).toEqual(before);
+});
+
 it.each([
   { kind: "people", roles: ["owner"] },
   { kind: "person_role", role: "people" },

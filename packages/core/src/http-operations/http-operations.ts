@@ -1208,7 +1208,13 @@ const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> 
     const { caller, input, context } = call;
     const { commandId: _given, reference, ...named } = input;
     const stored = await byOwner(call);
-    const command = { commandId: stored, ...named, readsSessions: call.readsSessions, sender: senderOf(caller) };
+    const command = {
+      commandId: stored,
+      ...named,
+      readsSessions: call.readsSessions,
+      sender: senderOf(caller),
+      ...(caller.kind === "person" && caller.verifiedWith !== undefined ? { sentWith: caller.verifiedWith } : {}),
+    };
     const sent = await sendMessage(host, {
       command: reference === undefined ? command : { ...command, reference },
       context,

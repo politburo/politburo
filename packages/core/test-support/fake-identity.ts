@@ -1,4 +1,4 @@
-import type { Caller, Identity, PersonSignIn, PersonStanding } from "../src/identity/identity.ts";
+import type { Caller, Identity, PersonSentWith, PersonSignIn, PersonStanding } from "../src/identity/identity.ts";
 
 const PERSON = /^Person (\S+)$/;
 
@@ -33,8 +33,12 @@ export class FakeIdentity implements Identity {
   }
 
   /** From now on, a request carrying `credential` comes from the person `personId`. */
-  signIn(credential: string, personId: string): void {
-    this.#people.set(credential, { kind: "person", id: personId });
+  signIn(credential: string, personId: string, verifiedWith?: PersonSentWith): void {
+    this.#people.set(credential, {
+      kind: "person",
+      id: personId,
+      ...(verifiedWith === undefined ? {} : { verifiedWith }),
+    });
   }
 
   /**
@@ -45,7 +49,7 @@ export class FakeIdentity implements Identity {
   standing(credential: string, standing: PersonStanding): void {
     const caller = this.#people.get(credential);
     if (caller?.kind !== "person") throw new Error("A standing is given to a credential signed in");
-    this.#people.set(credential, { kind: "person", id: caller.id, standing: { ...standing } });
+    this.#people.set(credential, { ...caller, standing: { ...standing } });
   }
 
   /** From now on, `credential` is not accepted. */
@@ -75,10 +79,10 @@ export class FakeIdentity implements Identity {
     const caller = credential === undefined ? undefined : this.#people.get(credential);
     // A copy each time, so nothing the core is given is the object kept here.
     if (caller?.kind !== "person") return Promise.resolve({ kind: "none" });
-    const { id, standing } = caller;
-    return Promise.resolve(
-      standing === undefined ? { kind: "person", id } : { kind: "person", id, standing: { ...standing } },
-    );
+    return Promise.resolve({
+      ...caller,
+      ...(caller.standing === undefined ? {} : { standing: { ...caller.standing } }),
+    });
   }
 }
 

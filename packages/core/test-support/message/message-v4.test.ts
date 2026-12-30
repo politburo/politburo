@@ -58,7 +58,7 @@ function body(payload: unknown, v = 4) {
   return { type: "MessageStored", v, payload };
 }
 
-it("reopens the v4 fixture made by upcasting v3 before any v4 writer ships", async () => {
+it("reopens the v4 fixture made by upcasting v3 before the v4 writer shipped", async () => {
   const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = prior;
   await world.record([{ ...event, ...Message.events.parse(body(event.payload, 3)) }], recordedAt);
   const [written] = await world.log();
