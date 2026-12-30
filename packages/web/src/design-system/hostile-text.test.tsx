@@ -36,7 +36,6 @@ describe("text from mail", () => {
       "mailto:person@example.org",
       "//evil.example/path",
       "/a/path/here",
-      "https://person@evil.example/",
       "not a url",
       `mailto:${HOSTILE}`,
     ]) {
@@ -46,14 +45,45 @@ describe("text from mail", () => {
     }
   });
 
-  it("never shows an address that holds a password, with a user name or without one", () => {
+  it("never shows an address that may hold a credential, whether it parses or not", () => {
     for (const href of [
       "https://person:secret@evil.example/",
       "https://:secret@evil.example/",
       "ftp://:secret@evil.example/",
+      "https://ghp_token@github.com/o/r",
+      "https://person:secret@evil.example:99999/",
+      "https://person:secret@exa mple.org/",
+      "//person:secret@evil.example/",
+      "jdbc:postgresql://user:secret@db.example/app",
+      "https:ghp_token@evil.example/",
+      "http:/token@evil.example/",
+      "https:\\\\token@evil.example/",
+      "https::secret@evil.example/",
+      "//ghp_token@evil.example/",
+      "mysql://user:p#ss@db.example/app",
+      "jdbc:postgresql://user:pa?ss@db.example/app",
+      "redis://:p/ss@cache.example",
+      "https://user:p#ss@db.example/app",
+      "ssh://git@github.com/o/r.git",
     ]) {
       const link = rendered(<ExternalLink href={href} text="Read more" />);
-      expect(link, href).toBe("<span>Read more <small>(an address holding a password, not shown)</small></span>");
+      expect(link, href).toBe(
+        "<span>Read more <small>(an address that may hold a credential, not shown)</small></span>",
+      );
+    }
+  });
+
+  it("still shows an address with an at sign outside its authority, a web address read as the parser reads it", () => {
+    for (const href of [
+      "mailto:person@example.org",
+      "/a/path/with@sign",
+      "see person@example.org",
+      "ftp://files.example/pub//v2@latest",
+      "wss://chat.example/room/@person",
+      "ws://chat.example/room/@person",
+      "file:///home/notes/@person",
+    ]) {
+      expect(rendered(<ExternalLink href={href} text="x" />), href).toContain(`(${visibleLine(href)})`);
     }
   });
 

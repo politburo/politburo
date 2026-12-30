@@ -366,17 +366,15 @@
                   "@politburo/cli": "The web view cannot see the CLI.",
                   "hono/html": "The web view writes no markup from a string: `raw` and `html` put text on the page unescaped. Compose the page of the design system's components.",
                   "hono/jsx": {
-                    "importNames": ["jsx", "createElement", "cloneElement"],
-                    "message": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
+                    "allowImportNames": ["Child"],
+                    "message": "The web view builds elements only as JSX, so the lint rules see each tag, and takes only the types a component names from Hono. Write the element as JSX."
                   },
                   "hono/jsx/jsx-runtime": {
-                    "importNames": ["jsx", "jsxs", "jsxTemplate", "jsxAttr", "jsxEscape"],
-                    "message": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
+                    "allowImportNames": ["JSX"],
+                    "message": "The web view builds elements only as JSX, so the lint rules see each tag, and takes only the types a component names from Hono. Write the element as JSX."
                   },
-                  "hono/jsx/jsx-dev-runtime": {
-                    "importNames": ["jsxDEV"],
-                    "message": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
-                  }
+                  "hono/css": "The web view writes no markup from a string: `Style` puts its text on the page unescaped. The stylesheet is an asset the host serves.",
+                  "hono/jsx/jsx-dev-runtime": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
                 },
                 "patterns": [
                   {
@@ -402,6 +400,10 @@
                   {
                     "group": ["hono/utils/*", "hono/utils/**"],
                     "message": "The web view writes no markup from a string: Hono's utilities include `raw`, which puts text on the page unescaped."
+                  },
+                  {
+                    "group": ["hono/jsx/dom", "hono/jsx/dom/**"],
+                    "message": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
                   }
                 ]
               }

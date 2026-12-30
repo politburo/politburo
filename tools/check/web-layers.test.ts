@@ -118,15 +118,28 @@ describe("Biome on the web package", () => {
       ['import { raw } from "hono/html";', /writes no markup from a string/],
       ['import { html } from "hono/html";', /writes no markup from a string/],
       ['import { raw } from "hono/utils/html";', /writes no markup from a string/],
+      ['import { Style } from "hono/css";', /writes no markup from a string/],
+      ['import { rawCssString } from "hono/css";', /writes no markup from a string/],
       ['import { jsx } from "hono/jsx";', /builds elements only as JSX/],
       ['import { createElement } from "hono/jsx";', /builds elements only as JSX/],
       ['import { cloneElement } from "hono/jsx";', /builds elements only as JSX/],
       ['import { jsxs } from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
       ['import { jsxTemplate } from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
+      ['import { jsxAttr } from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
+      ['import { jsxEscape } from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
       ['import { jsxDEV } from "hono/jsx/jsx-dev-runtime";', /builds elements only as JSX/],
+      ['import { createElement } from "hono/jsx/dom";', /builds elements only as JSX/],
+      ['import { jsx } from "hono/jsx/dom/jsx-runtime";', /builds elements only as JSX/],
+      ['import * as hono from "hono/jsx";', /builds elements only as JSX/],
+      ['import hono from "hono/jsx";', /builds elements only as JSX/],
+      ['import * as runtime from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
+      ['import runtime from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
+      ['import * as dev from "hono/jsx/jsx-dev-runtime";', /builds elements only as JSX/],
     ] as const) {
+      const name = /^import (?:\* as |\{ )?(\w+)/.exec(imported)?.[1];
+      expect(name, imported).toBeDefined();
       for (const path of ["packages/web/src/some/some.ts", "packages/web/src/design-system/some.tsx"]) {
-        const verdict = lint(path, `${imported}\n\nexport const here = [${imported.split(" ")[2]}];\n`);
+        const verdict = lint(path, `${imported}\n\nexport const here = [${name}];\n`);
         expect(verdict.passed, `${path}: ${imported}`).toBe(false);
         expect(verdict.output, `${path}: ${imported}`).toMatch(said);
       }
@@ -157,6 +170,8 @@ describe("Biome on the web package", () => {
         "packages/web/src/some/some.ts",
         "declare const dangerouslySetInnerHTML: { readonly __html: string };\n\nexport const set = { dangerouslySetInnerHTML };\n",
       ],
+      ["packages/web/src/some/some.ts", 'export const set = { ["dangerouslySetInnerHTML"]: { __html: "words" } };\n'],
+      ["packages/web/src/some/some.ts", 'export const set = { [`dangerouslySetInnerHTML`]: { __html: "words" } };\n'],
     ] as const) {
       const verdict = lint(path, source);
       expect(verdict.passed, source).toBe(false);

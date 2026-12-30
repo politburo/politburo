@@ -14,7 +14,7 @@ export type ExternalLinkProps = {
  * referrer, and its host is shown beside the text so the text cannot pass for
  * another site. Any other address is never followed, but it is shown beside
  * the text as text, since a reference in mail is often the point of it; one
- * holding a password is not shown, so the page never prints a secret.
+ * that may hold a credential is not shown, so the page never prints a secret.
  */
 export function ExternalLink({ href, text }: ExternalLinkProps): JSX.Element {
   const url = URL.parse(href);
@@ -28,7 +28,7 @@ export function ExternalLink({ href, text }: ExternalLinkProps): JSX.Element {
       </span>
     );
   }
-  const shown = url !== null && url.password !== "" ? "an address holding a password, not shown" : visibleLine(href);
+  const shown = mayHoldCredential(href, url) ? "an address that may hold a credential, not shown" : visibleLine(href);
   return (
     <span>
       {visibleLine(text)} <small>({shown})</small>
@@ -40,3 +40,30 @@ function followable(url: URL): boolean {
   if (url.protocol !== "https:" && url.protocol !== "http:") return false;
   return url.username === "" && url.password === "";
 }
+
+/**
+ * The parser reads the authority of a web address as a browser does, so for
+ * one that parses with a web scheme its word is taken, and an at sign later
+ * in the path, as in `https://example.org/@person`, shows the address. Any
+ * other address is asked of its raw text as well: one that does not parse,
+ * such as one with a bad port or a password holding `#`, `?` or `/`, or one
+ * that parses as something else, such as `//person:secret@host` or
+ * `jdbc:postgresql://user:secret@host`, still carries its credentials before
+ * an at sign after `//`. A token is often given as the user name alone, so a
+ * user name hides an address too. An at sign hidden from the pattern by an
+ * invisible character between the slashes is left, as the sender's text is
+ * shown as written, its hidden characters escaped.
+ */
+function mayHoldCredential(href: string, url: URL | null): boolean {
+  if (url !== null && (url.username !== "" || url.password !== "")) return true;
+  if (url !== null && WEB_SCHEMES.has(url.protocol)) return false;
+  return AT_SIGN_AFTER_SLASHES.test(href);
+}
+
+/**
+ * The schemes whose authority the URL standard parses, so its reading stands.
+ * An HTTP or HTTPS address with no user name is a link and never asks.
+ */
+const WEB_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file:"]);
+
+const AT_SIGN_AFTER_SLASHES = /\/\/\S*@/;

@@ -17,8 +17,8 @@ Rules for changing `@politburo/web`, the web view. The design is [docs/design/we
 
 ## Text and links
 
-- **Text from another party goes through the core's visible rules,** `visibleLine` and `visibleBody`, before it is rendered, and Hono's JSX escapes it. A component never sets `dangerouslySetInnerHTML` or builds markup from a string: `lint/web-no-inner-html.grit` refuses the one, as an attribute or a key in props, and `biome.json` bars the imports of Hono's `raw`, `html`, `jsx` and `createElement` that would do the other.
-- **`ExternalLink` is the only way to link outside the web view.** It follows only an `http` or `https` address with no username or password, opens it with no opener and no referrer, and shows its host beside the words, so a link cannot pass for another. Any other address is shown beside the words as text, but one holding a password, which is not shown at all.
+- **Text from another party goes through the core's visible rules,** `visibleLine` and `visibleBody`, before it is rendered, and Hono's JSX escapes it. A component never sets `dangerouslySetInnerHTML` or builds markup from a string: `lint/web-no-inner-html.grit` refuses the one, as an attribute or a key in props, and `biome.json` bars Hono's `raw`, `html` and `hono/css`, and all of its JSX modules but the types `Child` and `JSX`, that would do the other. A route's `context.html()` and an element named through a variable are past the lint: [the design](../../docs/design/web-view.md#checks-that-enforce-the-layers) says what to look for.
+- **`ExternalLink` is the only way to link outside the web view.** It follows only an `http` or `https` address with no username or password, opens it with no opener and no referrer, and shows its host beside the words, so a link cannot pass for another. Any other address is shown beside the words as text, but one that may hold a credential, a user name alone included, which is not shown at all: a web address as the parser reads it, any other by an at sign after `//`.
 
 ## Types
 
