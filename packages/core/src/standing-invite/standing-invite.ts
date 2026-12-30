@@ -25,11 +25,14 @@ import {
   type StandingInviteCovers,
   type StandingInviteEvent,
   type StandingInviteIssuedPayload,
+  type StandingInviteRedeemed,
   type StandingInviteRedeemedPayload,
   type StandingInviteRevoked,
+  type StandingInviteTarget,
   type StandingJoinHarness,
   standingInviteEvents,
 } from "./standing-invite-events.ts";
+import type { StandingInviteIssuedV1, StandingInviteIssuedV1Payload } from "./standing-invite-upcasters.ts";
 
 // An invitation that lasts, for a harness whose machine may be wiped between
 // turns (docs/design/standing-invites.md). An owner issues it for one
@@ -413,7 +416,10 @@ export const joinStandingInviteRefusal: z.ZodType<JoinStandingInviteRefusal> = z
   ]),
 ]);
 
-type Decision<E extends DomainError> = Result<readonly StandingInviteEvent[], E>;
+type Decision<
+  V extends StandingInviteIssuedV1 | StandingInviteRedeemed | StandingInviteRevoked,
+  E extends DomainError,
+> = Result<readonly V[], E>;
 
 export class StandingInvite {
   static readonly streamKind: string = "standing-invite";
@@ -458,7 +464,7 @@ export class StandingInvite {
       replaced,
     }: { readonly bindings: RoleBindings; readonly topology: Topology; readonly replaced?: StandingReplaced },
     context: CallContext,
-  ): Decision<IssueStandingInviteRefusal> {
+  ): Decision<StandingInviteIssuedV1, IssueStandingInviteRefusal> {
     switch (this.state.status) {
       case "absent":
         break;
@@ -502,7 +508,7 @@ export class StandingInvite {
       const held = seats.flatMap((seat) => (seat.kind === "ours" ? [positionKeyOf(seat.position)] : []));
       if (held.length > seatLimit(covers)) return err({ code: "standing_invite_seats_held", issuer, positions: held });
     }
-    const payload: StandingInviteIssuedPayload = {
+    const payload: StandingInviteIssuedV1Payload = {
       topology: command.topology,
       covers,
       expiresAt: addDuration(context.now, lifetime),
@@ -512,7 +518,7 @@ export class StandingInvite {
       replaces: old === undefined ? [] : [old.value.id, ...old.value.chain],
     };
     readBack({ type: "StandingInviteIssued", v: 1, payload }, "IssueStandingInvite");
-    const issued: StandingInviteEvent = {
+    const issued: StandingInviteIssuedV1 = {
       type: "StandingInviteIssued",
       v: 1,
       stream: StandingInvite.stream(command.invite),
@@ -541,7 +547,7 @@ export class StandingInvite {
       readonly revokedBy: RecordedPerson;
     },
     context: CallContext,
-  ): Decision<StandingInviteReplaceRefusal> {
+  ): Decision<StandingInviteRevoked, StandingInviteReplaceRefusal> {
     const state = this.state;
     switch (state.status) {
       case "absent":
@@ -589,7 +595,7 @@ export class StandingInvite {
     {
       readonly id: StandingInviteId;
       readonly chain: readonly StandingInviteId[];
-      readonly covers: StandingInviteCovers;
+      readonly covers: StandingInviteTarget;
       readonly seats: readonly Seat[];
     },
     StandingInviteReplaceRefusal
@@ -673,7 +679,7 @@ export class StandingInvite {
     command: RevokeStandingInvite,
     bindings: RoleBindings,
     context: CallContext,
-  ): Decision<RevokeStandingInviteRefusal> {
+  ): Decision<StandingInviteRevoked, RevokeStandingInviteRefusal> {
     const invite = command.invite;
     const issuer = command.revokedBy.id;
     switch (this.state.status) {
@@ -729,7 +735,7 @@ export class StandingInvite {
     command: JoinStandingInvite,
     reads: StandingJoinReads,
     context: CallContext,
-  ): Decision<JoinStandingInviteRefusal> {
+  ): Decision<StandingInviteRedeemed, JoinStandingInviteRefusal> {
     const invite = command.invite;
     switch (this.state.status) {
       case "absent":
@@ -768,6 +774,8 @@ export class StandingInvite {
     if (!reads.bindings.holds(state.issuedBy.id, "owner") || reads.issuer !== "signs_in") {
       return err({ code: "standing_invite_issuer_gone", invite });
     }
+    // Until the standing group writer, no join can open a group position.
+    if (state.covers.kind === "group") return err({ code: "standing_invite_outdated", invite });
     const seats = reads.seats.map((seat, index) => this.#seat(seat, recorded[index], context.now, reads.chain));
     const kept = command.kept;
     if (kept !== undefined) {
@@ -1043,7 +1051,10 @@ export class StandingInvite {
           throw new Error(`StandingInviteRedeemed cannot follow an invite that is absent, ${at}`);
         }
         const { position, generation } = event.payload;
-        if (!coveredPositions(this.state.covers).includes(position)) {
+        // A group issue records no positions. Its stream alone cannot check
+        // membership. Step 9 must check the position's origin against the
+        // invite's group when deciding the join, before recording it.
+        if (this.state.covers.kind !== "group" && !coveredPositions(this.state.covers).includes(position)) {
           throw new Error(`StandingInviteRedeemed takes position ${position}, which the invite does not cover, ${at}`);
         }
         if (this.state.revoked !== undefined || event.occurredAt >= this.state.expiresAt) {
@@ -1165,7 +1176,8 @@ function appliedPositions(topology: Topology): readonly {
 }
 
 /** The positions an invite covers, in the order its issue recorded. */
-export function coveredPositions(covers: StandingInviteCovers): readonly PositionId[] {
+export function coveredPositions(covers: StandingInviteTarget): readonly PositionId[] {
+  if (covers.kind === "group") return [];
   return covers.kind === "position" ? [covers.position] : covers.positions;
 }
 
@@ -1206,8 +1218,10 @@ export function mayDirect(
 }
 
 /** Whether a replacement covers the same places as the invite it replaces: the same position, or the same team and role. */
-function samePlaces(old: StandingInviteCovers, asked: StandingInviteCovers): boolean {
+function samePlaces(old: StandingInviteTarget, asked: StandingInviteCovers): boolean {
   switch (old.kind) {
+    case "group":
+      return false;
     case "position":
       return asked.kind === "position" && asked.position === old.position;
     case "role":

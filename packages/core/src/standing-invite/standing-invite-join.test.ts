@@ -25,6 +25,7 @@ import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
+  coveredPositions,
   type JoinStandingInvite,
   joinStandingInviteRefusal,
   StandingInvite,
@@ -71,7 +72,7 @@ function workers(seats = 3): StandingInviteCovers {
 function covering(covers: StandingInviteCovers = workers(), expiresAt = NOW + HOUR): GivenEvent {
   return {
     type: "StandingInviteIssued",
-    v: 1,
+    v: 2,
     assertedBy: { kind: "person", id: "ada" },
     occurredAt: at(5_000),
     recordedAt: at(5_000),
@@ -132,7 +133,7 @@ function joining(
   } = {},
 ) {
   const covers = model.state.status === "issued" ? model.state.covers : undefined;
-  const positions = covers === undefined ? [] : covers.kind === "position" ? [covers.position] : covers.positions;
+  const positions = covers === undefined ? [] : coveredPositions(covers);
   return model.join(
     {
       commandId: command("join"),

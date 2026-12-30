@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { commandId, type NewEvent, type StoredEvent } from "../../src/event/event.ts";
+import { parseEvent } from "../../src/model/model.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { StandingInvite } from "../../src/standing-invite/standing-invite.ts";
 import {
@@ -201,7 +202,7 @@ function decidedOk<E>(
 function redeemedByTheModel(): NewEvent {
   const issue: StoredEvent<StandingInviteEvent> = {
     type: "StandingInviteIssued",
-    v: 1,
+    v: 2,
     stream,
     streamVersion: 1,
     sequence: 1,
@@ -310,7 +311,10 @@ describe("the stored standing invite events v1", () => {
     const written = await writtenByThisVersion();
 
     expect(written.map((event) => event.type)).toEqual(TYPES);
-    for (const event of written) expect(eventFixture(event)).toEqual(event);
+    for (const event of written) {
+      expect(event.v).toBe(1);
+      expect(eventFixture(event)).toStrictEqual(event);
+    }
   });
 
   it("reopen: they append to a fresh log unchanged and read back as they were written", async () => {
@@ -322,7 +326,7 @@ describe("the stored standing invite events v1", () => {
 
     expect(await world.log()).toEqual(fixtures);
     expect(fixtures.map(({ type, v, payload }) => standingInviteEvents.parse({ type, v, payload }))).toEqual([
-      { type: "StandingInviteIssued", v: 1, payload: issued },
+      { type: "StandingInviteIssued", v: 2, payload: issued },
       { type: "StandingInviteRedeemed", v: 1, payload: redeemed },
       { type: "StandingInviteRevoked", v: 1, payload: revoked },
     ]);
@@ -331,6 +335,7 @@ describe("the stored standing invite events v1", () => {
   it("keep the issue of an invite to one position, the other shape of what it covers, as the code writes it", async () => {
     const written = await issuedToPositionByThisVersion();
 
+    expect(written.v).toBe(1);
     expect(eventFixture(written, "position")).toEqual(written);
   });
 
@@ -342,8 +347,63 @@ describe("the stored standing invite events v1", () => {
     expect(await world.log()).toEqual([fixture]);
     expect(standingInviteEvents.parse({ type: fixture.type, v: fixture.v, payload: fixture.payload })).toEqual({
       type: "StandingInviteIssued",
-      v: 1,
+      v: 2,
       payload: issuedToPosition,
+    });
+  });
+});
+
+// The test supplies the group cover because no v1 issue can upcast to it.
+// The schema and store write the fixture until step 9 can regenerate it from
+// the actual issue decision, before the first v2 write reaches a deployment.
+// A second issue must have its own stream.
+describe("StandingInviteIssued v2", () => {
+  const covers = {
+    kind: "group",
+    group: "payments/web/workers",
+    role: "worker",
+    appliedIn: 2,
+    seats: 2,
+    direct: "not_allowed",
+  };
+  it("stores the group target with its replacement chain", async () => {
+    const prior = readEventFixture("StandingInviteIssued", 1);
+    const owner = { kind: "person", id: "owner" } as const;
+    const event = parseEvent(StandingInvite, {
+      ...prior,
+      v: 2,
+      assertedBy: owner,
+      payload: { ...issued, issuedBy: owner, covers },
+    });
+    await world.record([event], event.recordedAt);
+    const [stored] = await world.log();
+    if (!stored) throw new Error("Expected a stored group issue");
+    expect(stored.payload).toStrictEqual({ ...issued, issuedBy: owner, covers });
+    expect(eventFixture(stored)).toStrictEqual(stored);
+  });
+
+  it("reopens both issue versions and a group's redemption and revoke in one log", async () => {
+    const position = readEventFixture("StandingInviteIssued", 1, "position");
+    const group = readEventFixture("StandingInviteIssued", 2);
+    const fixtures = [
+      group,
+      readEventFixture("StandingInviteRedeemed", 1),
+      readEventFixture("StandingInviteRevoked", 1),
+      position,
+    ];
+    for (const event of fixtures) await world.record([event], event.recordedAt);
+    const log = await world.log();
+    expect(log).toStrictEqual([...fixtures.slice(0, 3), { ...position, sequence: 4 }]);
+    const model = (id: string) =>
+      StandingInvite.fromEvents(
+        log.filter((each) => each.stream.id === id).map((each) => parseEvent(StandingInvite, each)),
+      );
+    expect(model(position.stream.id).state).toMatchObject(issuedToPosition);
+    expect(model(group.stream.id).state).toMatchObject({
+      covers,
+      replaces: issued.replaces,
+      lastJoins: { [redeemed.position]: redeemed },
+      revoked: { kind: "replaced" },
     });
   });
 });

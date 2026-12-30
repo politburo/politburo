@@ -644,3 +644,66 @@ describe("the position list", () => {
     ]);
   });
 });
+
+it("reads a stored group issue on retry and in the list, but opens no position and cannot replace it with a role", async () => {
+  const invite = made(standingInviteId("group-invite"));
+  const stream = StandingInvite.stream(invite);
+  const numbered = await issued();
+  const request = issueCommand("group-issue");
+  const covers = {
+    kind: "group",
+    group: "payments/builders",
+    role: "lead",
+    appliedIn: 1,
+    seats: 1,
+    direct: "not_allowed",
+  } as const;
+  const handler: Handler<Command, { readonly code: "never" }> = {
+    name: "IssueStandingInvite",
+    error: z.strictObject({ code: z.literal("never") }),
+    streams: () => ({ reads: [stream], writes: [stream] }),
+    decide: async (models, call, context) => {
+      await models.load(StandingInvite, invite);
+      return ok([
+        {
+          type: "StandingInviteIssued",
+          v: 2,
+          commandId: call.commandId,
+          stream,
+          assertedBy: request.issuedBy,
+          occurredAt: context.now,
+          payload: {
+            topology: BUILD,
+            covers,
+            issuedBy: request.issuedBy,
+            expiresAt: made(instant(9000)),
+            replaces: [],
+          },
+        },
+      ]);
+    },
+  };
+  await world.within((host) => handle(host.storage, { handler, command: request, context: at(1000) }));
+  const log = await world.log();
+  const retry = await world.issue(request, at(2000));
+  expect(retry.ok && retry.value.covers).toStrictEqual(covers);
+  expect((await world.load(invite)).model.state).toMatchObject({ covers });
+  expect((await world.invites(BUILD)).entries).toMatchObject([
+    { invite: numbered.id, covers: numbered.covers },
+    { invite, covers, refused: "direct_not_allowed" },
+  ]);
+  expect((await world.load(numbered.id)).model.state).toMatchObject({ covers: numbered.covers });
+  expect(await world.join({ commandId: command("join-group"), invite }, at(3000))).toMatchObject({
+    ok: false,
+    error: { code: "standing_invite_outdated" },
+  });
+  expect(await world.issue({ ...issueCommand("replace-group"), replaces: invite }, at(4000))).toMatchObject({
+    ok: false,
+    error: { code: "standing_invite_replacement_elsewhere" },
+  });
+  expect(await world.join({ commandId: command("late-group"), invite }, at(9000))).toMatchObject({
+    ok: false,
+    error: { code: "standing_invite_expired" },
+  });
+  expect(await world.log()).toStrictEqual(log);
+});

@@ -35,8 +35,25 @@ teams:
     worker-1: { role: worker }
     worker-2: { role: worker }
 `;
-const TEXT = "pbsi_inv-1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TEXT = "pbsi_inv-1.0123456789abcdef0123456789abcdef0123456789abcdeffedcba9876543210";
 const DAY = 86_400_000;
+
+function printsInvitePart({ stdout, stderr }: { readonly stdout: string; readonly stderr: string }): boolean {
+  const output = stdout + stderr;
+  for (let start = 0; start + 16 <= TEXT.length; start += 1) {
+    const part = TEXT.slice(start, start + 16);
+    if (output.includes(part)) return true;
+  }
+  return false;
+}
+
+it("detects a partial invite on either output stream", () => {
+  for (const part of [TEXT.slice(0, 16), TEXT.slice(14, 34), TEXT.slice(-16)]) {
+    expect(printsInvitePart({ stdout: `answer: ${part}\n`, stderr: "" })).toBe(true);
+    expect(printsInvitePart({ stdout: "", stderr: `error: ${part}\n` })).toBe(true);
+    expect(printsInvitePart({ stdout: part.slice(0, 8), stderr: part.slice(8) })).toBe(true);
+  }
+});
 
 let server: LoopbackServer;
 let root: string;
@@ -376,22 +393,40 @@ describe("issue-code --standing", () => {
       }),
     ],
     [
+      "a group",
+      (): Partial<IssuedStandingInviteAnswer> => ({
+        covers: {
+          kind: "group",
+          group: "payments/builders",
+          role: "worker",
+          appliedIn: 2,
+          seats: 1,
+          direct: "not_allowed",
+        },
+      }),
+    ],
+    [
       "another topology",
       (worker: string): Partial<IssuedStandingInviteAnswer> => ({
         topology: "other",
         covers: { kind: "position", position: worker, direct: "not_allowed" },
       }),
     ],
-  ] as const)("refuses an answer for %s, as a command id reused gives, and prints no invite", async (_, fields) => {
-    const positions = await applied();
-    answer("issue_standing_invite", issuedAnswer(fields(positions["payments/worker-1"] ?? "")));
+  ] as const)(
+    "refuses an answer for %s, as a command id reused gives, and prints no invite",
+    async (reason, fields) => {
+      const positions = await applied();
+      answer("issue_standing_invite", issuedAnswer(fields(positions["payments/worker-1"] ?? "")));
 
-    const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "reused"]);
+      const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "reused"]);
 
-    expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stderr).toContain("issued a standing invite for other positions");
-    expect(ran.stdout + ran.stderr).not.toContain(TEXT);
-  });
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toContain(
+        reason === "a group" ? "issued a standing invite for a group" : "issued a standing invite for other positions",
+      );
+      expect(printsInvitePart(ran)).toBe(false);
+    },
+  );
 
   it("refuses an answer for another number of a role's seats", async () => {
     await applied();
@@ -412,7 +447,7 @@ describe("issue-code --standing", () => {
     const ran = await cli(["issue-code", "--standing", "--team", "payments", "--role", "worker", "--seats", "2"]);
 
     expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stdout + ran.stderr).not.toContain(TEXT);
+    expect(printsInvitePart(ran)).toBe(false);
   });
 
   it.each([
@@ -431,7 +466,7 @@ describe("issue-code --standing", () => {
 
     expect(ran.exit).toBe(EXIT.usage);
     expect(ran.stderr).toContain(said);
-    expect(ran.stderr).not.toContain(TEXT);
+    expect(printsInvitePart(ran)).toBe(false);
     expect(server.seen).toEqual([]);
   });
 });
@@ -668,7 +703,7 @@ describe("revoke-invite", () => {
 
     expect(ran.exit).toBe(EXIT.usage);
     expect(ran.stderr).toContain("Give the invite's id");
-    expect(ran.stderr).not.toContain("0123456789abcdef");
+    expect(printsInvitePart(ran)).toBe(false);
     expect(server.seen).toEqual([]);
   });
 
@@ -680,4 +715,19 @@ describe("revoke-invite", () => {
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toContain("standing_invite_unknown");
   });
+});
+
+it("lists a group by its key, role, seats and permission to direct", async () => {
+  const covers = {
+    kind: "group",
+    group: "payments/web/builders",
+    role: "lead",
+    seats: 1,
+    direct: "allowed",
+    appliedIn: 2,
+  } as const;
+  answer("list_standing_invites", { invites: [listedOne("inv-1", { covers })], next: 1, more: false });
+  const ran = await cli(["standing-invites"]);
+  expect(ran.exit, ran.stderr).toBe(EXIT.ok);
+  expect(ran.stdout).toContain("group payments/web/builders, role lead, one seat, may direct");
 });

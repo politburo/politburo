@@ -53,6 +53,8 @@ export type StandingPlace =
 /** The issued invite, its text wrapped as it is read, so nothing but the one line meant for it can print it. */
 type Issued = Omit<IssuedStandingInviteAnswer, "code"> & { readonly code: Secret<string> };
 
+type NumberedCover = Exclude<StandingInviteCoversAnswer, { kind: "group" }>;
+
 const issued: z.ZodType<Issued, unknown> = issuedStandingInviteAnswer.transform(
   ({ code, ...rest }): Issued => ({ ...rest, code: new Secret(code) }),
 );
@@ -90,10 +92,7 @@ function seatsOf(seats: number): string {
 }
 
 /** Whether the server's answer covers the places asked, with the owner's word as given: a command id reused for others gives back the first one's invite. */
-function coversAsked(
-  covers: StandingInviteCoversAnswer,
-  asked: StandingPlace & { readonly allowDirect: boolean },
-): boolean {
+function coversAsked(covers: NumberedCover, asked: StandingPlace & { readonly allowDirect: boolean }): boolean {
   if (covers.direct !== (asked.allowDirect ? "allowed" : "not_allowed")) return false;
   if (asked.kind === "position") return covers.kind === "position" && covers.position === asked.position;
   return (
@@ -152,10 +151,15 @@ export async function issueStanding(
   if (result.kind !== "ok")
     return failCall(io, { json, failure: result, caller: "person", sentences: ISSUE_SENTENCES });
   const invite = result.value;
-  if (invite.topology !== topology || !coversAsked(invite.covers, { ...place, allowDirect: given.allowDirect })) {
+  const { covers } = invite;
+  if (
+    invite.topology !== topology ||
+    covers.kind === "group" ||
+    !coversAsked(covers, { ...place, allowDirect: given.allowDirect })
+  ) {
     return failUsage(io, {
       json,
-      message: "That --command-id issued a standing invite for other positions: give a new id, or none.",
+      message: `That --command-id issued a standing invite for ${covers.kind === "group" ? "a group" : "other positions"}. Give a new id, or none.`,
     });
   }
   // The code goes into a setting's line, so one that would break the line, or
@@ -169,7 +173,7 @@ export async function issueStanding(
   const text =
     call.version === undefined
       ? `${visibleJson({ ...invite, code: invite.code.reveal() })}\n`
-      : settingsText({ server, topology, invite, place, version: call.version });
+      : settingsText({ server, topology, invite: { ...invite, covers }, place, version: call.version });
   const written = await io.print(text);
   if (written !== "written") {
     io.stderr(
@@ -200,7 +204,7 @@ export async function issueStanding(
 function settingsText(given: {
   readonly server: Server;
   readonly topology: TopologyName;
-  readonly invite: Issued;
+  readonly invite: Issued & { readonly covers: NumberedCover };
   readonly place: StandingPlace;
   readonly version: string;
 }): string {
@@ -238,6 +242,8 @@ export const STANDING_INVITES_OPTIONS: Options = LIST_OPTIONS;
 /** An invite's covered places on a line of the list. */
 function placesOf(covers: StandingInviteCoversAnswer): string {
   const word = covers.direct === "allowed" ? ", may direct" : "";
+  if (covers.kind === "group")
+    return `group ${visibleLine(covers.group)}, role ${visibleLine(covers.role)}, ${seatsOf(covers.seats)}${word}`;
   return covers.kind === "position"
     ? `position ${visibleLine(covers.position)}${word}`
     : `role ${visibleLine(covers.role)} in team ${visibleLine(covers.team)}, ${seatsOf(covers.seats)}${word}  positions ${covers.positions.map(visibleLine).join(", ")}`;

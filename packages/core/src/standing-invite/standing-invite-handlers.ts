@@ -38,7 +38,7 @@ import {
   type StandingSeat,
   standingInviteText,
 } from "./standing-invite.ts";
-import type { StandingInviteCovers, StandingInviteRedeemedPayload } from "./standing-invite-events.ts";
+import type { StandingInviteRedeemedPayload, StandingInviteTarget } from "./standing-invite-events.ts";
 import { bindStandingSession, revokeReplacedInvite } from "./standing-invite-policies.ts";
 
 // Issuing, revoking and joining are commands through `handle`. Issuing then
@@ -62,7 +62,7 @@ export type StandingInviteJoinHost = Pick<Host, "storage" | "identity">;
 export type IssuedStandingInvite = {
   readonly id: StandingInviteId;
   readonly topology: TopologyName;
-  readonly covers: StandingInviteCovers;
+  readonly covers: StandingInviteTarget;
   readonly expiresAt: Instant;
   /** The invite's text: put it in an environment's settings, and nowhere else. */
   readonly text: Secret<string>;

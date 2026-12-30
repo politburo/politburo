@@ -538,8 +538,16 @@ export const issueStandingInviteRequest: z.ZodType<IssueStandingInviteRequest> =
   replaces: idOf(standingInviteId).exactOptional(),
 });
 
-/** What a standing invite covers, as an answer gives it: the positions it records by id. */
+/** What a standing invite covers, as an answer gives it: numbered positions or a group. */
 export type StandingInviteCoversAnswer =
+  | {
+      readonly kind: "group";
+      readonly group: string;
+      readonly role: string;
+      readonly appliedIn: number;
+      readonly seats: number;
+      readonly direct: "allowed" | "not_allowed";
+    }
   | { readonly kind: "position"; readonly position: string; readonly direct: "allowed" | "not_allowed" }
   | {
       readonly kind: "role";
@@ -551,6 +559,14 @@ export type StandingInviteCoversAnswer =
     };
 
 const standingInviteCoversAnswer: z.ZodType<StandingInviteCoversAnswer> = z.discriminatedUnion("kind", [
+  answerObject({
+    kind: z.literal("group"),
+    group: z.string(),
+    role: z.string(),
+    appliedIn: z.int(),
+    seats: z.int(),
+    direct: z.enum(["allowed", "not_allowed"]),
+  }),
   answerObject({ kind: z.literal("position"), position: z.string(), direct: z.enum(["allowed", "not_allowed"]) }),
   answerObject({
     kind: z.literal("role"),
