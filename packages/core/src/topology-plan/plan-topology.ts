@@ -16,6 +16,7 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type LimitRaiseRefusal, limitRaiseRefusal } from "../send-limit/send-limit.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Duration, Instant } from "../time/time.ts";
+import { checkedContents, type TooLarge } from "../topology/applied-size.ts";
 import { heldKeys, type PlanHash, planHash } from "../topology/plan-hash.ts";
 import {
   addedBackHolds,
@@ -141,6 +142,7 @@ export type TopologyPlan = {
 };
 
 export type TopologyPlanError =
+  | TooLarge
   /**
    * The person is not an owner of the topology, or the topology was never
    * applied, so it has no owner: one code for both, so a person learns
@@ -232,8 +234,22 @@ export function planTopology(
     // A key held and not terminated drains, as the apply decides it, so a plan gives no hash for a limit the apply
     // refuses. The apply judges the changes first, so a change marked refused is the refusal a plan shows.
     const drains = held.some((key) => key.generation === undefined);
-    if (drainLimit !== undefined && !drains && changes.every(({ mark }) => mark === "taken")) {
+    const applicable = changes.every(({ mark }) => mark === "taken");
+    if (drainLimit !== undefined && !drains && applicable) {
       return err({ code: "topology_drain_limit_unused" });
+    }
+    // A refused change takes precedence in apply. Show its mark here too.
+    if (applicable) {
+      const contents = checkedContents({
+        version: applied.version + 1,
+        document: document.value,
+        grants,
+        previous: before.positions,
+        terminated: held.filter((entry) => entry.generation !== undefined).map(({ key }) => key),
+        person: caller.id,
+        limited: drainLimit !== undefined,
+      });
+      if (!contents.ok) return contents;
     }
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];

@@ -50,7 +50,7 @@ describe("the advice to report in again", () => {
     const left = sentences.map((sentence) => sentence.replaceAll(REPORT_IN_AGAIN, ""));
 
     expect(sentences.filter((sentence) => sentence.includes(REPORT_IN_AGAIN))).toHaveLength(5);
-    expect(left.filter((sentence) => /\benrol(s|ling)? again\b/.test(sentence))).toEqual([]);
+    expect(left.filter((sentence) => /\benrol(s|ling)? again\b/i.test(sentence))).toEqual([]);
   });
 });
 
