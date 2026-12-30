@@ -35,8 +35,25 @@ teams:
     worker-1: { role: worker }
     worker-2: { role: worker }
 `;
-const TEXT = "pbsi_inv-1.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TEXT = "pbsi_inv-1.0123456789abcdef0123456789abcdef0123456789abcdeffedcba9876543210";
 const DAY = 86_400_000;
+
+function printsInvitePart({ stdout, stderr }: { readonly stdout: string; readonly stderr: string }): boolean {
+  const output = stdout + stderr;
+  for (let start = 0; start + 16 <= TEXT.length; start += 1) {
+    const part = TEXT.slice(start, start + 16);
+    if (output.includes(part)) return true;
+  }
+  return false;
+}
+
+it("detects a partial invite on either output stream", () => {
+  for (const part of [TEXT.slice(0, 16), TEXT.slice(14, 34), TEXT.slice(-16)]) {
+    expect(printsInvitePart({ stdout: `answer: ${part}\n`, stderr: "" })).toBe(true);
+    expect(printsInvitePart({ stdout: "", stderr: `error: ${part}\n` })).toBe(true);
+    expect(printsInvitePart({ stdout: part.slice(0, 8), stderr: part.slice(8) })).toBe(true);
+  }
+});
 
 let server: LoopbackServer;
 let root: string;
@@ -407,7 +424,7 @@ describe("issue-code --standing", () => {
       expect(ran.stderr).toContain(
         reason === "a group" ? "issued a standing invite for a group" : "issued a standing invite for other positions",
       );
-      expect(ran.stdout + ran.stderr).not.toContain(TEXT);
+      expect(printsInvitePart(ran)).toBe(false);
     },
   );
 
@@ -430,7 +447,7 @@ describe("issue-code --standing", () => {
     const ran = await cli(["issue-code", "--standing", "--team", "payments", "--role", "worker", "--seats", "2"]);
 
     expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stdout + ran.stderr).not.toContain(TEXT);
+    expect(printsInvitePart(ran)).toBe(false);
   });
 
   it.each([
@@ -449,7 +466,7 @@ describe("issue-code --standing", () => {
 
     expect(ran.exit).toBe(EXIT.usage);
     expect(ran.stderr).toContain(said);
-    expect(ran.stderr).not.toContain(TEXT);
+    expect(printsInvitePart(ran)).toBe(false);
     expect(server.seen).toEqual([]);
   });
 });
@@ -686,7 +703,7 @@ describe("revoke-invite", () => {
 
     expect(ran.exit).toBe(EXIT.usage);
     expect(ran.stderr).toContain("Give the invite's id");
-    expect(ran.stderr).not.toContain("0123456789abcdef");
+    expect(printsInvitePart(ran)).toBe(false);
     expect(server.seen).toEqual([]);
   });
 
