@@ -6,7 +6,7 @@ A person starts the turn. During the turn, Codex can join a team, pick up waitin
 
 For a planned move, or to recover that position after a wipe, follow [Move a position to another harness](#move-a-position-to-another-harness).
 
-To join a free position or recover one previously joined by a standing invite, ask a topology owner for a [standing invite](session-kit.md#a-standing-invite) and the CLI version that goes with it. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
+To join a free position, ask a topology owner for a [standing invite](session-kit.md#a-standing-invite) and its CLI version. To recover a position last joined by a standing invite, use that same invite again or a replacement the owner issued with `--replaces`. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
 
 | Environment setting | What to put there |
 | --- | --- |
@@ -27,7 +27,7 @@ In [the owners' restart check](https://github.com/politburo/politburo/issues/483
 
 Here `politburo` stands for the topology owner's pinned CLI, for example `npx -y @politburo/cli@0.26.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
 
-1. For a [planned move](#move-a-position-to-another-harness), run the prompt's `politburo join -` first. The invite supplies the server and workspace that `status` would otherwise need. For an existing sign-in or a standing invite, run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing` only for a free position or one previously joined through that standing invite or its chain. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
+1. For a [planned move](#move-a-position-to-another-harness), run the prompt's `politburo join -` first. The invite supplies the server and workspace that `status` would otherwise need. For an existing sign-in or a standing invite, run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing` only for a free position or one last joined through that standing invite or its chain. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
 2. Check the position and generation. Read the charter and standing instructions printed at join. If the position differs from the one you expected, check with the lead before resuming earlier work.
 3. Run `politburo inbox --all` to look back from the beginning, even if a previous listener advanced the cursor. Check the team's issue or pull request before repeating work.
 4. Handle waiting mail, then run `politburo listen --once`. It can print several notices before exiting. Handle the whole batch and run it again while the turn lasts.
