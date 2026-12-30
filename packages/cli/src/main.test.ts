@@ -813,7 +813,8 @@ function start(given: {
   const closed = new Promise<Exited>((resolve) => {
     if (feed?.kind === "pipe") {
       // `execFile` gives every child a pipe of its own for standard input, so this one is started with `spawn`, its
-      // output gathered as `execFile` would, and ended as `execFile` ends one that runs past its timeout.
+      // output gathered as `execFile` would. Past the timeout it is only signalled: unlike `execFile`, this does not
+      // close its own ends of the output, so a CLI started again that hangs holds `closed` open until the test's limit.
       const started = spawn(process.execPath, args, { env: environment, stdio: [feed.from, "pipe", "pipe"] });
       // The child holds the pipe now; this process lets its own end go, so it cannot read what is meant for the child.
       feed.from.destroy();
@@ -922,9 +923,10 @@ type Feed = { readonly kind: "fifo"; readonly path: string } | { readonly kind: 
 /**
  * Standard input that the test writes to whenever it likes, and that does not end when the process `start` started
  * ends: Node ends the pipe it gives a child when the child ends, which would end the input of the CLI started again
- * with it. `write` writes the text and ends the input. Elsewhere it is a FIFO made at `path`, which the shell opens.
- * On macOS, Node 26's `process.stdin` never ends on a FIFO opened so, while a blocking read of it and the pipe Node
- * gives a child work (#622), so there it is the pipe Node gave a `cat` this test starts, open until `cat` ends.
+ * with it. `write` writes the text and ends the input. On every platform but macOS it is a FIFO made at `path`, which
+ * the shell opens. On macOS, Node 26.15.0's `process.stdin` never ends on a FIFO opened so, while a blocking read of it
+ * and the pipe Node gives a child work (#622), so there it is the pipe Node gave a `cat` this test starts, open until
+ * `cat` ends. Every Node on macOS gets the pipe, though only 26.15.0 was tried there.
  */
 function feedForWriting(path: string): { readonly feed: Feed; readonly write: (text: string) => Promise<void> } {
   if (process.platform === "darwin") {
