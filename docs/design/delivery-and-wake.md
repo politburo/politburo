@@ -127,9 +127,15 @@ Wherever the design says "unacked mail", it means mail with no processing ack: t
 
 **One alarm per workspace.** The send transaction adds a `collection` mark in `due` per limited delivery, keyed by delivery id where the other kinds use a position id. Use the existing earliest-time `Wake.callAt`, paged `runDue` and retry after interruption. Receipt or any return removes the mark in the same transaction. A repeated run finds the work done. A late alarm or a host without one cannot extend the limit. Judge it on the next relevant call, including fetch, receipt and handover, and finish outstanding returns there. The inbox projects a nullable `collect_by`. Exclude expired uncollected mail before counting or paging, without skipping available mail at a cursor. With no limit, omit the field and add no row, SQL call or host call, including on cleanup.
 
-**Shared event versions.** After the admin mail reader's version 3, `MessageStored` and `DeliveryCreated` version 4 carry optional `collectBy`. The delivery's copy governs collection. `DeliveryReturned` version 4 adds `collection_expired` for both position and session recipients, always with `taken: false` for a session. The control plane asserts the return and its reason together, so no separate time event is needed. Older events upcast without inventing a deadline, and a retry of an old send replays its original outcome.
+**Event versions.** The [owners’ correction on #297](https://github.com/politburo/politburo/issues/297#issuecomment-8211877313) settles what collection adds to each event. Neither #559 nor #571 needs to wait for the other or for #297.
 
-Share `MessageStored` version 4 with [team and group sends](https://github.com/politburo/politburo/issues/571) and `DeliveryReturned` version 4 with [groups](https://github.com/politburo/politburo/issues/559). The first reader of each includes the other design's fields. Settle all three designs before any writer ships. Once deployed and written, a version is permanent. If one design would hold up the others, ask the owners whether to move it to a later version.
+| Event | What #297 records | Who shares this version with #297 |
+| --- | --- | --- |
+| `DeliveryReturned` version 4 | The reason `collection_expired` for a position or a named session, always with `taken: false` for a session | [Groups (#559)](https://github.com/politburo/politburo/issues/559) alone |
+| `MessageStored` version 4 | The optional instant `collectBy` | [Team and group sends (#571)](https://github.com/politburo/politburo/issues/571) alone |
+| `DeliveryCreated` version 4 | The optional instant `collectBy` that the delivery uses to judge collection | #297 alone |
+
+The control plane asserts the return and its reason together, so no separate time event is needed. Older events upcast without inventing a deadline, and a retry of an old send replays its original outcome. Each shared version's first reader includes both designs' fields. Once deployed and written, a version is permanent.
 
 ## Wake methods and the credentials they use
 
