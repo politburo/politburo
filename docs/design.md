@@ -61,7 +61,7 @@ Today a sender names one position, one session of a position or a person role. A
 
 [Multicast](design/multicast.md) would send one inform or directive to the current sessions of a team, a [group](design/groups.md) or a selection the sender names. Each recipient would have a separate delivery and acknowledgements. Until then a sender writes separately to each session.
 
-There is no anycast. A supervising session assigns work by sending a directive to one named position, so no pool of workers ever has to race for a message.
+There is no anycast. A supervisor can direct one named position. With multicast, several sessions could each receive a directive to claim one issue. Each gets its own delivery. They compete for the claim in the system of record, never for the message.
 
 Acknowledgement is split in two, and both come from the agent, never from the listener:
 
