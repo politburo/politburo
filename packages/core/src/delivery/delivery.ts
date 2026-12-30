@@ -27,15 +27,19 @@ import { storedMessageReference } from "../message-reference/message-reference.t
 import type { EventBody } from "../model/model.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import { type Instant, storedInstant } from "../time/time.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type DeliveryCreatedV2,
+  type DeliveryCreatedV3,
+  type DeliveryCreatedV3Payload,
   type DeliveryReturnedV3,
   type DeliveryReturnedV3Payload,
   RETURN_REASONS_V1,
   upcastDeliveryCreatedV1,
   upcastDeliveryCreatedV2,
+  upcastDeliveryCreatedV3,
   upcastDeliveryReturnedV1,
   upcastDeliveryReturnedV2,
   upcastDeliveryReturnedV3,
@@ -61,9 +65,11 @@ export type DeliveryCreatedPayload = {
   /** The size of the message's body in bytes of UTF-8. The body itself is kept outside the log. */
   readonly bodyBytes: number;
   readonly reference?: string;
+  /** The last instant to ack receipt, if recorded. Read only until the collection decisions ship. */
+  readonly collectBy?: Instant;
 };
 
-type DeliveryCreatedV3 = NewEvent<"DeliveryCreated", 3, DeliveryCreatedPayload>;
+type DeliveryCreatedV4 = NewEvent<"DeliveryCreated", 4, DeliveryCreatedPayload>;
 
 /**
  * Asserted by the control plane: creating a delivery is its own decision
@@ -71,8 +77,9 @@ type DeliveryCreatedV3 = NewEvent<"DeliveryCreated", 3, DeliveryCreatedPayload>;
  * recipient, not that anyone has it. Version 2 lets the recipient be one
  * session of a position (#360); version 1, which named a position or a
  * person, reads as version 2 unchanged. Version 3 also admits admins.
+ * Version 4 permits a collection limit for a position or named session.
  */
-export type DeliveryCreated = DeliveryCreatedV2 | DeliveryCreatedV3;
+export type DeliveryCreated = DeliveryCreatedV2 | DeliveryCreatedV3 | DeliveryCreatedV4;
 
 /**
  * How a message was given to its recipient: by a receive, which gives
@@ -270,6 +277,15 @@ const writtenDeliveryCreated = z.strictObject({
   payload: z.strictObject({ ...createdFields, recipient: storedDeliveryRecipientV2 }),
 });
 
+const createdV3 = z.strictObject({ ...createdFields, stamp: storedAuthorityStamp, recipient: storedDeliveryRecipient });
+const createdV4 = createdV3
+  .extend({ collectBy: storedInstant.exactOptional() })
+  .refine(
+    ({ recipient, collectBy }) =>
+      collectBy === undefined || recipient.kind === "position" || recipient.kind === "session",
+    { path: ["collectBy"], message: "Only a position or named session may have a collection limit" },
+  );
+
 const writtenDeliveryReturned = z.strictObject({
   type: z.literal("DeliveryReturned"),
   v: z.literal(3),
@@ -323,19 +339,22 @@ const deliveryEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 3 as const,
-        payload: upcastDeliveryCreatedV2(upcastDeliveryCreatedV1(body.payload)),
+        v: 4 as const,
+        payload: upcastDeliveryCreatedV3(upcastDeliveryCreatedV2(upcastDeliveryCreatedV1(body.payload))),
       })),
     writtenDeliveryCreated.transform((body) => ({
       type: body.type,
-      v: 3 as const,
-      payload: upcastDeliveryCreatedV2(body.payload),
+      v: 4 as const,
+      payload: upcastDeliveryCreatedV3(upcastDeliveryCreatedV2(body.payload)),
     })),
-    z.strictObject({
-      type: z.literal("DeliveryCreated"),
-      v: z.literal(3),
-      payload: z.strictObject({ ...createdFields, stamp: storedAuthorityStamp, recipient: storedDeliveryRecipient }),
-    }),
+    z
+      .strictObject({
+        type: z.literal("DeliveryCreated"),
+        v: z.literal(3),
+        payload: createdV3,
+      })
+      .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastDeliveryCreatedV3(body.payload) })),
+    z.strictObject({ type: z.literal("DeliveryCreated"), v: z.literal(4), payload: createdV4 }),
   ]),
   z.strictObject({
     type: z.literal("DeliveryHandedOver"),
@@ -534,7 +553,7 @@ export type ReturnDelivery = Command & {
 export type ReturnError = { readonly code: "delivery_already_returned" };
 
 /** Create the delivery `delivery` of a message stored. Issued by the message's policy, never by a caller. */
-export type CreateDelivery = Command & { readonly delivery: DeliveryId } & DeliveryCreatedPayload;
+export type CreateDelivery = Command & { readonly delivery: DeliveryId } & DeliveryCreatedV3Payload;
 
 type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError | ReturnError> = Result<
   readonly DeliveryEvent[],
@@ -553,8 +572,9 @@ type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
 
 export class Delivery {
   static readonly streamKind: string = "delivery";
-  static readonly events: z.ZodType<EventBody<Exclude<DeliveryEvent, DeliveryCreatedV2 | DeliveryReturnedV3>>> =
-    deliveryEvents;
+  static readonly events: z.ZodType<
+    EventBody<Exclude<DeliveryEvent, DeliveryCreatedV2 | DeliveryCreatedV3 | DeliveryReturnedV3>>
+  > = deliveryEvents;
 
   readonly state: DeliveryState;
 
@@ -847,6 +867,11 @@ export class Delivery {
     switch (event.type) {
       case "DeliveryCreated":
         if (this.state.status !== "absent") throw cannotFollow(event, this.state);
+        // The event body parser cannot see the envelope. Compare against the
+        // creation itself, even if the store recorded it later.
+        if (event.v === 4 && event.payload.collectBy !== undefined && event.payload.collectBy < event.occurredAt) {
+          throw new Error(`DeliveryCreated collectBy precedes creation in delivery/${event.stream.id}`);
+        }
         return new Delivery({ status: "created", ...event.payload });
       case "DeliveryHandedOver": {
         const state = this.#created(event);

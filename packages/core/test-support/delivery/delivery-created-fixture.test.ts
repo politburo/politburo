@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Delivery } from "../../src/delivery/delivery.ts";
 import { deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
+import { Message } from "../../src/message/message.ts";
+import { instant } from "../../src/time/time.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import {
   BUILD,
@@ -117,5 +120,92 @@ describe("the stored DeliveryCreated v2", () => {
     await expect(world.loadDelivery(made(deliveryId(fixture.stream.id)))).rejects.toThrow(
       /Event DeliveryCreated v1 in delivery\/.+ does not parse:\n.+Expected 'position' \| 'person'\n.+at payload\.recipient\.kind$/,
     );
+  });
+});
+
+// Version 4 has a reader before it has a writer. Use the real store to
+// record a limited delivery in the shape the reader accepts.
+describe("the stored DeliveryCreated v4", () => {
+  const prior = readEventFixture("DeliveryCreated", 2);
+  const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = prior;
+  const id = made(deliveryId(event.stream.id));
+  const collectBy = SENT_AT + 15 * 60_000;
+
+  it("records the limited fixture after the message to a named session", async () => {
+    const message = readEventFixture("MessageStored", 2);
+    const sent = Message.events.parse({ type: message.type, v: 4, payload: { ...message.payload, collectBy } });
+    const { sender, stamp, bodyBytes, to: recipient } = sent.payload;
+    if (!stamp || recipient.kind !== "session") throw new Error("Expected mail to a session");
+    const payload = { ...event.payload, sender, stamp, bodyBytes, recipient, collectBy };
+    const body = Delivery.events.parse({ type: event.type, v: 4, payload });
+    await world.record(
+      [
+        { ...message, ...sent },
+        { ...event, ...body },
+      ],
+      recordedAt,
+    );
+    const [, written] = await world.log();
+    if (!written) throw new Error("Missing creation");
+    const fixture = eventFixture(written, "limited");
+    expect(fixture).toStrictEqual(written);
+    expect(fixture.v).toBe(4);
+    expect(fixture.sequence).toBe(2);
+    expect(fixture.payload).toStrictEqual(payload);
+  });
+
+  it("reopens both v4 fixtures and rebuilds the inbox without projecting deadlines", async () => {
+    const unlimited = readEventFixture("DeliveryCreated", 4);
+    const limited = readEventFixture("DeliveryCreated", 4, "limited");
+    for (const fixture of [unlimited, limited]) {
+      const { streamVersion: _v, sequence: _s, recordedAt: at, ...creation } = fixture;
+      await world.record([creation], at);
+      const loaded = await world.loadDelivery(made(deliveryId(creation.stream.id)));
+      expect(loaded.model.state).toStrictEqual({ status: "created", ...creation.payload });
+    }
+    expect(unlimited.payload).not.toHaveProperty("collectBy");
+    expect(limited.payload.collectBy).toBe(collectBy);
+    await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
+    const inbox = await world.query("SELECT * FROM inbox ORDER BY sequence", []);
+    expect(inbox).toMatchObject([
+      { delivery_id: unlimited.stream.id },
+      { delivery_id: id, created_at: SENT_AT, recipient_generation: 1 },
+    ]);
+    expect(inbox[0]).not.toHaveProperty("collect_by");
+  });
+
+  it.each([0, 1, 31 * 86_400_000])(
+    "accepts an instant %i ms after creation regardless of the send's range",
+    async (delay) => {
+      const payload = { ...event.payload, collectBy: SENT_AT + delay };
+      await world.record([{ ...event, v: 4, payload }], made(instant(SENT_AT + 100)));
+      expect((await world.loadDelivery(id)).model.state).toStrictEqual({ status: "created", ...payload });
+    },
+  );
+
+  it("rejects a deadline before the event occurred", async () => {
+    await world.record([{ ...event, v: 4, payload: { ...event.payload, collectBy: SENT_AT - 1 } }], recordedAt);
+    await expect(world.loadDelivery(id)).rejects.toThrow(/collectBy/);
+  });
+
+  it.each(["owner", "admin"])("refuses a deadline on mail to a person holding %s", async (role) => {
+    const recipient = { kind: "person", person: "bea", role };
+    const payload = { ...event.payload, recipient };
+    expect(Delivery.events.parse({ type: event.type, v: 4, payload }).payload).toStrictEqual(payload);
+    await world.record([{ ...event, v: 4, payload: { ...payload, collectBy } }], recordedAt);
+    await expect(world.loadDelivery(id)).rejects.toThrow(/does not parse/);
+  });
+
+  it("keeps older versions strict and accepts only an instant in v4", () => {
+    for (const v of [1, 2, 3]) {
+      expect(Delivery.events.safeParse({ type: event.type, v, payload: { ...event.payload, collectBy } }).success).toBe(
+        false,
+      );
+    }
+    for (const value of [undefined, null, "later", SENT_AT + 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(
+        Delivery.events.safeParse({ type: event.type, v: 4, payload: { ...event.payload, collectBy: value } }).success,
+      ).toBe(false);
+    }
   });
 });

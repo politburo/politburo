@@ -1609,3 +1609,28 @@ describe("a return of a delivery a person sent", () => {
     );
   });
 });
+
+it.each([TO_WORKER, { kind: "session", position: WORKER, generation: 2 } as const])(
+  "keeps collectBy on a $kind without changing decisions after it",
+  (recipient) => {
+    const created = createdEvent(recipient);
+    const later = { ...CONTEXT, now: made(instant(CONTEXT.now + 1)) };
+    const limited = { ...created, v: 4, payload: { ...created.payload, collectBy: CONTEXT.now } } as const;
+    const plain = deliveryOf(created);
+    const timed = deliveryOf(limited);
+    const handed = deliveryOf(limited, handedOverIn(2));
+    const original = deliveryOf(created, handedOverIn(2));
+    expect(handed.state).toMatchObject({ collectBy: CONTEXT.now });
+    expect(timed.handOver(handOver(), WORKER_READING, later)).toEqual(
+      plain.handOver(handOver(), WORKER_READING, later),
+    );
+    expect(handed.ackReceipt(ackReceipt(), WORKER_READING, later)).toEqual(
+      original.ackReceipt(ackReceipt(), WORKER_READING, later),
+    );
+    for (const reason of ["hand_over", "owner_ended", "drain_expired"] as const) {
+      expect(handed.returnToSender(returnTo({ reason }), later)).toEqual(
+        original.returnToSender(returnTo({ reason }), later),
+      );
+    }
+  },
+);

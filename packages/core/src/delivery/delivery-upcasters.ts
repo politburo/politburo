@@ -45,14 +45,22 @@ export function upcastDeliveryCreatedV1(payload: DeliveryCreatedV1Payload): Deli
   };
 }
 
-export type DeliveryCreatedV2Payload = Omit<DeliveryCreatedPayload, "stamp" | "recipient"> & {
+export type DeliveryCreatedV2Payload = Omit<DeliveryCreatedV3Payload, "stamp" | "recipient"> & {
   readonly stamp: AuthorityStamp<"owner">;
   readonly recipient: DeliveryRecipient<"owner">;
 };
 export type DeliveryCreatedV2 = NewEvent<"DeliveryCreated", 2, DeliveryCreatedV2Payload>;
 
 // Version 3 adds roles, without changing any recipient or stamp already recorded.
-export function upcastDeliveryCreatedV2(payload: DeliveryCreatedV2Payload): DeliveryCreatedPayload {
+export function upcastDeliveryCreatedV2(payload: DeliveryCreatedV2Payload): DeliveryCreatedV3Payload {
+  return payload;
+}
+
+export type DeliveryCreatedV3Payload = Omit<DeliveryCreatedPayload, "collectBy">;
+export type DeliveryCreatedV3 = NewEvent<"DeliveryCreated", 3, DeliveryCreatedV3Payload>;
+
+// Version 3 had no collection limit. Its absence stays an absent key.
+export function upcastDeliveryCreatedV3(payload: DeliveryCreatedV3Payload): DeliveryCreatedPayload {
   return payload;
 }
 
