@@ -60,6 +60,8 @@ export type DeliveryCreatedPayload = {
   readonly reference?: string;
 };
 
+type DeliveryCreatedV3 = NewEvent<"DeliveryCreated", 3, DeliveryCreatedPayload>;
+
 /**
  * Asserted by the control plane: creating a delivery is its own decision
  * about its own records. It claims only that the message is stored for the
@@ -67,7 +69,6 @@ export type DeliveryCreatedPayload = {
  * session of a position (#360); version 1, which named a position or a
  * person, reads as version 2 unchanged. Version 3 also admits admins.
  */
-type DeliveryCreatedV3 = NewEvent<"DeliveryCreated", 3, DeliveryCreatedPayload>;
 export type DeliveryCreated = DeliveryCreatedV2 | DeliveryCreatedV3;
 
 /**

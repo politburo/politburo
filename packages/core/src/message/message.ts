@@ -86,12 +86,14 @@ export type MessageStoredPayload = {
   readonly deliveries: readonly DeliveryEntry[];
 };
 
+type MessageStoredV3 = NewEvent<"MessageStored", 3, MessageStoredPayload>;
+
 /**
  * Asserted by the control plane: storing a message is its own decision about
  * its own records, and the sender is named in the payload. It claims only
- * that the message is stored, not that anyone has it.
+ * that the message is stored, not that anyone has it. Version 3 also admits
+ * admins and records which roles a send to all people counted.
  */
-type MessageStoredV3 = NewEvent<"MessageStored", 3, MessageStoredPayload>;
 export type MessageStored = MessageStoredV2 | MessageStoredV3;
 export type MessageEvent = MessageStored;
 
