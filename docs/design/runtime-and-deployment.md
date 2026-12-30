@@ -89,7 +89,7 @@ Built 17 Dec 2026, with no account: everything a deployment needs from the repos
   | An empty receive with no wait | 1 | 0, 1 since #256 |
   | An empty held receive | 3 | 0 |
   | A heartbeat | 1 | 0 |
-  | A send to one position | 13 | 12, 13 since #348, 16 since #14's step 2, change 3, 18 since #381's part 2, 19 since #523 |
+  | A send to one position | 13 | 12, 13 since #348, 16 since #14's step 2, change 3, 18 since #381's part 2, 19 since #523, 20 since #592 |
   | A receive that hands over a notice | 7 | 6, 7 since #523 |
   | A fetch, of a delivery the receive before it gave the session | 5 | 4, 0 since #417 |
   | A receive again from the cursor before that notice | 6 | 0 since #417 |

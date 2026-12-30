@@ -1,14 +1,29 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { grantSet } from "../../src/grant-set/grant-set.ts";
 import { recordOutcome } from "../../src/handler/command-outcome.ts";
+import type { JsonObject, JsonValue } from "../../src/json/json.ts";
 import { Message } from "../../src/message/message.ts";
 import { countSending } from "../../src/message/message-counts.ts";
 import { createDeliveries } from "../../src/message/message-policies.ts";
 import { messageId } from "../../src/message-id/message-id.ts";
 import { parseEvent } from "../../src/model/model.ts";
+import { positionId } from "../../src/position-id/position-id.ts";
+import { normaliseTopology } from "../../src/topology-document/topology-document.ts";
+import { parsePositionKey } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
-import { firstOwnerBound, GIVEN_AT, made } from "../topology/topology-world.ts";
-import { BUILD, type MessageWorld, messageWorld, sendingAt, WORKER } from "./message-world.ts";
+import { command, firstOwnerBound, GIVEN_AT, made } from "../topology/topology-world.ts";
+import {
+  BUILD,
+  created,
+  deliveryCreated,
+  type MessageWorld,
+  messageWorld,
+  retired,
+  sendingAt,
+  teamApplied,
+  WORKER,
+} from "./message-world.ts";
 
 let world: MessageWorld;
 beforeEach(() => {
@@ -165,10 +180,151 @@ it.each(addresses)("refuses a $kind message that crosses topologies", (to) => {
   expect(Message.events.safeParse(body({ ...multicast, to, deliveries })).success).toBe(false);
 });
 
-it("fails a multicast rebuild until #592 can count every delivery", async () => {
-  await world.given({ ...prior, v: 4, payload: multicast });
-  const log = await world.log();
-  await expect(world.inTransaction((_core, tx) => countSending(tx, log))).rejects.toThrow(/multicast.*#592/);
+// Given multicast mail in the log, when the counts are rebuilt, then each
+// recorded entry counts as a send to its session's position, as the single
+// sends the live code counts do, whatever the topology says by then (#592).
+const lead = { kind: "position", position: "position-1", generation: 1 };
+const leadStamp = fixtureStamp();
+function fixtureStamp(): JsonValue {
+  const { stamp: written } = readEventFixture("MessageStored", 2).payload;
+  if (written === undefined) throw new Error("The version 2 fixture holds no stamp");
+  return written;
+}
+const fromLead = { ...common, sender: lead, kind: "direct" };
+function session(position: string) {
+  return { kind: "session", position, generation: 1 };
+}
+function stored(id: string, payload: JsonObject) {
+  return { ...prior, stream: { kind: "message", id }, v: 4, payload };
+}
+/** A message from the lead to one session, in the form a single send records. */
+function single(id: string, position: string) {
+  const to = session(position);
+  return stored(id, { ...fromLead, stamp: leadStamp, to, deliveries: [{ delivery: `d-${id}`, recipient: to }] });
+}
+function multicastTo(id: string, positions: readonly string[], to: JsonObject = team) {
+  const deliveries = positions.map((position) => ({
+    delivery: `d-${id}-${position}`,
+    recipient: session(position),
+    stamp: leadStamp,
+  }));
+  return stored(id, { ...fromLead, to, deliveries });
+}
+/** The DeliveryCreated events the send of `multicastTo(id, positions)` would have appended. */
+function createdFor(id: string, positions: readonly string[]) {
+  return positions.map((position) =>
+    deliveryCreated(
+      `d-${id}-${position}`,
+      { kind: "session", position: made(positionId(position)), generation: 1 },
+      id,
+    ),
+  );
+}
+
+/** Both tables the count rebuild writes for the log, emptied first and read in an order that does not depend on how they were written. */
+async function rebuilt(
+  on: MessageWorld,
+): Promise<{ readonly counts: readonly unknown[]; readonly notTaken: readonly unknown[] }> {
+  const log = await on.log();
+  return on.inTransaction(async (_core, tx) => {
+    await tx.exec("DELETE FROM send_counts", []);
+    await tx.exec("DELETE FROM send_not_taken", []);
+    await countSending(tx, log);
+    return {
+      counts: await tx.query("SELECT * FROM send_counts ORDER BY sender, recipient_kind, recipient, minute", []),
+      notTaken: await tx.query("SELECT * FROM send_not_taken ORDER BY sender, recipient, delivery_id", []),
+    };
+  });
+}
+async function rebuiltCounts(on: MessageWorld): Promise<readonly unknown[]> {
+  return (await rebuilt(on)).counts;
+}
+
+it("counts each multicast entry as the single send to its position the live code counts", async () => {
+  await world.given(multicastTo("many", ["position-2", "position-3"]));
+  const singles = messageWorld();
+  try {
+    await singles.given(single("to-2", "position-2"), single("to-3", "position-3"));
+    const counts = await rebuiltCounts(world);
+    expect(counts).toHaveLength(2);
+    expect(counts).toEqual(await rebuiltCounts(singles));
+  } finally {
+    singles.dispose();
+  }
+});
+
+it("rebuilds a mixed log of versions 2, 3 and 4 into the rows of the same sends made one at a time", async () => {
+  const written = readEventFixture("MessageStored", 2);
+  const { streamVersion: _version, sequence: _sequence, recordedAt: _at, ...older } = written;
+  const people = { ...prior, stream: { kind: "message", id: "people" } };
+  const many = ["position-3", "position-4"];
+  await world.given(older, people, multicastTo("many", many));
+  const singles = messageWorld();
+  try {
+    await singles.given(older, people, single("to-3", "position-3"), single("to-4", "position-4"));
+    // The message alone takes no place among the mail not taken: only its deliveries' creations do.
+    const alone = await rebuilt(world);
+    expect(alone.counts).toHaveLength(4);
+    expect(alone.notTaken).toEqual([]);
+    expect(alone).toEqual(await rebuilt(singles));
+    await world.given(...createdFor("many", many));
+    const withDeliveries = await rebuilt(world);
+    expect(withDeliveries.counts).toEqual(alone.counts);
+    expect(withDeliveries.notTaken).toEqual(
+      many.map((position) => ({ sender: "position-1", recipient: position, delivery_id: `d-many-${position}` })),
+    );
+    // A second rebuild over the same log writes the same rows.
+    expect(await rebuilt(world)).toEqual(withDeliveries);
+  } finally {
+    singles.dispose();
+  }
+});
+
+it("rebuilds the same counts after a membership change, resolving no team again", async () => {
+  // build/payments holds position-2 and position-3 when the lead's message goes to the team.
+  const applied = teamApplied("build", { lead: "position-2", worker: "position-3" });
+  await world.given(applied, created("position-2", "lead"), created("position-3", "worker"));
+  const sent = ["position-2", "position-3"];
+  await world.given(multicastTo("many", sent, { kind: "team", team: "build/payments" }));
+  const named = sent.map((position) => expect.objectContaining({ recipient_kind: "position", recipient: position }));
+  const before = await rebuiltCounts(world);
+  expect(before).toEqual(expect.arrayContaining(named));
+  // A re-apply replaces the team's worker with a helper of the same role: position-3 is retired and position-4 joins.
+  const document = normaliseTopology({
+    topology: "build",
+    teams: { payments: { lead: { role: "lead" }, helper: { role: "worker" } } },
+  });
+  if (!document.ok) throw new Error("The re-applied topology does not normalise");
+  const lead = made(parsePositionKey("payments/lead"));
+  const helper = made(parsePositionKey("payments/helper"));
+  const worker = made(parsePositionKey("payments/worker"));
+  const joined = created("position-4", "worker");
+  await world.given(
+    {
+      ...applied,
+      commandId: command("apply-build-2"),
+      payload: {
+        ...applied.payload,
+        version: 2,
+        document: document.value,
+        grants: grantSet(document.value),
+        positions: [
+          { key: helper, id: made(positionId("position-4")) },
+          { key: lead, id: made(positionId("position-2")) },
+        ],
+        added: [helper],
+        kept: [lead],
+        retired: [{ key: worker, id: made(positionId("position-3")) }],
+      },
+    },
+    retired("position-3"),
+    { ...joined, commandId: command("apply-build-2"), payload: { ...joined.payload, topologyVersion: 2, key: helper } },
+  );
+  const members = (await world.loadTopology(BUILD)).model.state;
+  expect(members.status === "applied" && members.positions.map(({ id }) => id)).toEqual(["position-4", "position-2"]);
+  const after = await rebuiltCounts(world);
+  expect(after).toEqual(before);
+  expect(after).not.toContainEqual(expect.objectContaining({ recipient: "position-4" }));
 });
 
 const unexpected = (): never => {
