@@ -8,8 +8,8 @@ import {
   type TopologyWorld,
   topologyWorld,
 } from "../../test-support/topology/topology-world.ts";
-import type { StoredEvent } from "../event/event.ts";
 import { PERSON_ID_MAX_LENGTH, type RecordedPerson } from "../identity/identity.ts";
+import { parseEvent } from "../model/model.ts";
 import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
@@ -494,13 +494,15 @@ describe("unbinding a person from a role", () => {
 });
 
 /** Events as the log would hold them, one stream from version 1, so the model can be folded without storage. */
-function stored(events: readonly RoleBindingsEvent[]): readonly StoredEvent<RoleBindingsEvent>[] {
-  return events.map((event, index) => ({
-    ...event,
-    streamVersion: index + 1,
-    sequence: index + 1,
-    recordedAt: made(instant(500)),
-  }));
+function stored(events: readonly RoleBindingsEvent[]) {
+  return events.map((event, index) =>
+    parseEvent(RoleBindings, {
+      ...event,
+      streamVersion: index + 1,
+      sequence: index + 1,
+      recordedAt: made(instant(500)),
+    }),
+  );
 }
 
 describe("reassigning a lost owner's binding to the deployment's owner", () => {
@@ -768,12 +770,17 @@ describe("replaying a topology's role bindings", () => {
       { ...first, payload: { ...first.payload, boundBy: { kind: "none" } } },
       { ...first, payload: { ...first.payload, boundBy: { kind: "person", id: "" } } },
       { ...first, payload: { ...first.payload, boundBy: { ...ADA, via: "token" } } },
-      { ...first, v: 2 },
+      { ...first, v: 2, payload: { ...first.payload, role: "operator" } },
+      { ...first, v: 2, payload: { ...first.payload, extra: true } },
+      { ...first, v: 3 },
     ];
     const refusedLater = [
       { ...later, payload: { ...later.payload, unboundBy: { kind: "control_plane" } } },
       { ...later, payload: { ...later.payload, boundBy: ADA } },
-      { ...later, v: 2 },
+      { ...later, payload: { ...later.payload, role: "admin" } },
+      { ...later, v: 2, payload: { ...later.payload, role: "operator" } },
+      { ...later, v: 2, payload: { ...later.payload, extra: true } },
+      { ...later, v: 3 },
     ];
     const takeover = reassigned("ada");
     const refusedTakeover = [
@@ -789,7 +796,7 @@ describe("replaying a topology's role bindings", () => {
       try {
         await each.given(raw);
         await expect(each.loadRoleBindings(BUILD)).rejects.toThrow(
-          /Event RoleBound v[12] in role-bindings\/build at stream version 1 does not parse/,
+          /Event RoleBound v[123] in role-bindings\/build at stream version 1 does not parse/,
         );
       } finally {
         each.dispose();
@@ -800,7 +807,7 @@ describe("replaying a topology's role bindings", () => {
       try {
         await each.given(firstOwner(), bound("bea"), raw);
         await expect(each.loadRoleBindings(BUILD)).rejects.toThrow(
-          /Event RoleUnbound v[12] in role-bindings\/build at stream version 3 does not parse/,
+          /Event RoleUnbound v[123] in role-bindings\/build at stream version 3 does not parse/,
         );
       } finally {
         each.dispose();
@@ -817,5 +824,59 @@ describe("replaying a topology's role bindings", () => {
         each.dispose();
       }
     }
+  });
+});
+
+describe("reading version 2 bindings while still writing version 1 (#557)", () => {
+  function admin(person: string) {
+    const event = bound(person, ADA, `admin-${person}`);
+    return { ...event, v: 2, payload: { ...event.payload, role: "admin" } } as const;
+  }
+
+  it("keeps both roles in binding order and removes only the named role", async () => {
+    await world.given(firstOwner(), admin("bea"), admin("ada"), bound("bea"), admin("cal"));
+    const { model } = await world.loadRoleBindings(BUILD);
+    expect(model.rolesOf("ada")).toEqual(["owner", "admin"]);
+    expect(model.rolesOf("bea")).toEqual(["admin", "owner"]);
+    expect(model.rolesForSend("ada")).toEqual(["owner"]);
+    expect(model.rolesForSend("bea")).toEqual(["owner"]);
+    expect(model.rolesForSend("cal")).toEqual([]);
+    expect(model.holdersOf("owner")).toEqual(["ada", "bea"]);
+    expect(model.holdersOf("admin")).toEqual(["bea", "ada", "cal"]);
+    expect(model.holds("cal", "owner")).toBe(false);
+    expect(model.holds("cal", "admin")).toBe(true);
+
+    const remove = unbound("ada");
+    await world.given({ ...remove, v: 2, payload: { ...remove.payload, role: "admin" } }, unbound("bea"));
+    const after = (await world.loadRoleBindings(BUILD)).model;
+    expect(after.rolesOf("ada")).toEqual(["owner"]);
+    expect(after.rolesOf("bea")).toEqual(["admin"]);
+    expect(after.holdersOf("admin")).toEqual(["bea", "cal"]);
+  });
+
+  it("does not count an admin as an owner by decision or on replay", async () => {
+    await world.given(firstOwner(), admin("bea"));
+    expect(await world.bind(bind("cal", BEA), noNewIds(5000))).toEqual(err({ code: "role_binding_not_owner" }));
+    expect(await world.unbind(unbind("ada"), noNewIds(6000))).toEqual(err({ code: "role_binding_last_owner" }));
+    await world.given(unbound("ada"));
+    await expect(world.loadRoleBindings(BUILD)).rejects.toThrow(/leaves the topology with no owner/);
+  });
+
+  it("can still bind and unbind an admin as an owner at version 1", async () => {
+    await world.given(firstOwner(), admin("bea"));
+    const added = await world.bind(bind("bea"), noNewIds(5000));
+    const removed = await world.unbind(unbind("bea"), noNewIds(6000));
+    expect(added.ok && added.value).toMatchObject([{ type: "RoleBound", v: 1, payload: { role: "owner" } }]);
+    expect(removed.ok && removed.value).toMatchObject([{ type: "RoleUnbound", v: 1, payload: { role: "owner" } }]);
+    expect((await world.loadRoleBindings(BUILD)).model.rolesOf("bea")).toEqual(["admin"]);
+  });
+
+  it("moves only the owner binding in a takeover, even if both people are admins", async () => {
+    await world.given(firstOwner(), admin("ada"), admin(OWNER));
+    const moved = await world.reassign(reassign("ada", ["ada"]), noNewIds(5000));
+    expect(moved.ok && moved.value).toMatchObject([{ type: "RoleReassigned", v: 1 }]);
+    const { model } = await world.loadRoleBindings(BUILD);
+    expect(model.rolesOf("ada")).toEqual(["admin"]);
+    expect(model.rolesOf(OWNER)).toEqual(["admin", "owner"]);
   });
 });

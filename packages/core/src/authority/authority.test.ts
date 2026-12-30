@@ -389,6 +389,19 @@ describe("a send from a person", () => {
   };
   const memberships = [member("lead", "a"), member("worker", "a"), member("worker", "a/b")];
 
+  it("only the owner role grants a send, in either binding order (#557)", () => {
+    const source = applied(teams);
+    const recipient = party([member("worker", "a")]);
+    const from = (roles: readonly PersonRole[]) =>
+      authoriseSend(source, { sender: person(roles), recipient, kind: "direct" });
+    expect(from(["admin"])).toEqual(refused("direct"));
+    expect(from(["owner", "admin"])).toEqual(asOwner("direct"));
+    expect(from(["admin", "owner"])).toEqual(asOwner("direct"));
+    expect(
+      authoriseSend(source, { sender: recipient, recipient: { ...owners(), role: "admin" }, kind: "inform" }),
+    ).toEqual(refused("message"));
+  });
+
   it("is allowed from an owner to every position of the topology, of either kind, with a stamp naming the person and the role", () => {
     const source = applied(teams);
 

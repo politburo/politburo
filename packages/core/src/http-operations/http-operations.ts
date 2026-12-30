@@ -92,12 +92,7 @@ import {
 } from "../report-in/report-in.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { countingOwners } from "../role-bindings/counting-owners.ts";
-import {
-  type PersonRole,
-  RoleBindings,
-  type RoleBindingsError,
-  storedPersonRole,
-} from "../role-bindings/role-bindings.ts";
+import { RoleBindings, type RoleBindingsError, storedPersonRole } from "../role-bindings/role-bindings.ts";
 import { bindRole, unbindRole } from "../role-bindings/role-bindings-handlers.ts";
 import type { RoleInviteIssueError } from "../role-invite/role-invite.ts";
 import { type IssuedRoleInvite, issueRoleInvite } from "../role-invite/role-invite-handlers.ts";
@@ -1037,7 +1032,7 @@ export type RoleBindingRequest = {
   readonly topology: TopologyName;
   /** The person's workspace user id, as the host's identity names them. */
   readonly person: string;
-  readonly role: PersonRole;
+  readonly role: "owner";
 };
 
 const roleBindingRequest: z.ZodType<RoleBindingRequest> = z.strictObject({

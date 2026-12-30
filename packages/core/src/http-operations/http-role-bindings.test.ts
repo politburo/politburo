@@ -152,6 +152,18 @@ describe("refusals", () => {
     }
   });
 
+  it("still refuses admin on both binding requests", async () => {
+    await applied();
+    const log = await world.log();
+    for (const request of [bind, unbind]) {
+      expect(refusal(await request(ADA, "bea", { role: "admin" }))).toEqual({
+        status: 400,
+        error: { code: "request_invalid", path: ["role"] },
+      });
+    }
+    expect(await world.log()).toEqual(log);
+  });
+
   it("refuses a role that is not built in, saying where, and stores nothing", async () => {
     await applied();
     const log = await world.log();

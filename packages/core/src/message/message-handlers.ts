@@ -100,7 +100,7 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
       context,
     );
   },
-  // A session's retry is judged by its token; a person's by whether they still hold a role, as the decision judges first.
+  // A session's retry is judged by its token; a person's by the same roles as a new send.
   async judgeRetry(models, command, earlier) {
     const { sender } = command;
     if (sender.kind !== "person") return ok(undefined);
@@ -110,7 +110,7 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     };
     sameCommandRetried({ handler: "SendMessage", command }, earlier, storedIn);
     const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (bindings.rolesOf(sender.person).length > 0) return ok(undefined);
+    if (bindings.rolesForSend(sender.person).length > 0) return ok(undefined);
     return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind), sender });
   },
   policies: [createDeliveries],

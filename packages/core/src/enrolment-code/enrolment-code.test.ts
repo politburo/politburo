@@ -470,7 +470,7 @@ describe("deciding an issue", () => {
   it("throws when it would record an event its own schema refuses, such as an empty issuer id", () => {
     // Bindings naming the empty id as an owner, which a load would refuse, so the decision gets past the owner check.
     const bindings = RoleBindings.fromEvents([
-      { ...firstOwnerBound(""), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
+      { ...firstOwnerBound(""), v: 2, streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
     ]);
     const decide = () =>
       EnrolmentCode.fromEvents([]).issue(
@@ -499,7 +499,7 @@ describe("deciding an issue", () => {
       },
     ]);
     const OWNED = RoleBindings.fromEvents([
-      { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
+      { ...firstOwnerBound("ada"), v: 2, streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
     ]);
 
     it("refuses one of the topology named as position_retired, with the issuer", () => {
@@ -528,7 +528,7 @@ describe("deciding an issue", () => {
   describe("for a draining position", () => {
     const DRAINING = Position.fromEvents(drainingEvents());
     const OWNED = RoleBindings.fromEvents([
-      { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
+      { ...firstOwnerBound("ada"), v: 2, streamVersion: 1, sequence: 2, recordedAt: made(instant(500)) },
     ]);
 
     it("refuses one of the topology named as position_draining, since a code would bind a second session", () => {

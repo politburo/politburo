@@ -83,7 +83,7 @@ function countedBy(refusal: SendLimitReached): Counted {
     case "pair_per_day":
       return refusal.recipient.kind === "position"
         ? { kind: "position", position: refusal.recipient.position }
-        : { kind: "person_role", role: refusal.recipient.role };
+        : { kind: "person_role", role: storedPersonRole.parse(refusal.recipient.role) };
     case "sender_per_minute":
     case "sender_per_hour":
     case "sender_per_day":

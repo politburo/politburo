@@ -6,6 +6,7 @@ import { deliveryId } from "../delivery-id/delivery-id.ts";
 import type { NewEvent, StoredEvent } from "../event/event.ts";
 import type { CallerReading, MailboxCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { messageId } from "../message-id/message-id.ts";
+import { parseEvent } from "../model/model.ts";
 import { Position, type PositionEvent } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { RoleBindings, type RoleBindingsEvent } from "../role-bindings/role-bindings.ts";
@@ -130,7 +131,7 @@ function positionOf(...events: readonly PositionEvent[]): Position {
 }
 
 function bindingsOf(...events: readonly RoleBindingsEvent[]): RoleBindings {
-  return RoleBindings.fromEvents(events.map((event, index) => stored(event, index + 1)));
+  return RoleBindings.fromEvents(events.map((event, index) => parseEvent(RoleBindings, stored(event, index + 1))));
 }
 
 /** The worker of build, bound twice: generation 2 is its current session. */
