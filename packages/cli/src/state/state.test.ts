@@ -3,7 +3,14 @@ import { link } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CHARTER_FORMAT, charterFile, type KeptCharters, keepCharters, readCharters } from "./kept-charter.ts";
+import {
+  CHARTER_FORMAT,
+  charterFile,
+  charterKeepingFix,
+  type KeptCharters,
+  keepCharters,
+  readCharters,
+} from "./kept-charter.ts";
 import {
   findState,
   parseState,
@@ -204,34 +211,38 @@ describe("writing state", () => {
     expect(await readCharters(root, STATE)).toEqual({ ok: false, error: { code: "charter_absent" } });
   });
 
-  it("cannot rename a stalled answer over the charter that took its claim", async () => {
-    await writeState(root, STATE);
-    const earlier = { ...charter(1, "Earlier"), handoverSequence: 20 };
-    const later = { ...charter(1, "Later"), handoverSequence: 30 };
-    let now = 1000;
-    const claiming = {
-      now: () => now,
-      sleep: async () => {
-        now += 1000;
-      },
-    };
-    const stalled = await keepCharters({
-      home: root,
-      incoming: earlier,
-      source: "fetch",
-      claiming,
-      beforeCommit: async () => {
-        // Paused after comparing, even after the file has synced, until
-        // another process has taken the claim and finished its own write.
-        const winner = await keepCharters({ home: root, incoming: later, source: "fetch", claiming });
-        expect(now).toBeGreaterThan(11000);
-        expect(winner.failure).toBeUndefined();
-        expect(await readCharters(root, STATE)).toEqual({ ok: true, value: later });
-      },
-    });
-    expect(await readCharters(root, STATE)).toEqual({ ok: true, value: later });
-    expect(stalled.standing).toEqual(later);
-  });
+  it.each(["fetch", "report-in"] as const)(
+    "cannot rename a stalled %s over the charter that took its claim",
+    async (source) => {
+      await writeState(root, STATE);
+      const earlier = { ...charter(1, "Earlier"), handoverSequence: 20 };
+      const later = { ...charter(1, "Later"), handoverSequence: 30 };
+      let now = 1000;
+      const claiming = {
+        now: () => now,
+        sleep: async () => {
+          now += 1000;
+        },
+      };
+      const stalled = await keepCharters({
+        home: root,
+        incoming: earlier,
+        source,
+        claiming,
+        beforeCommit: async () => {
+          // Paused after comparing, even after the file has synced, until
+          // another process has taken the claim and finished its own write.
+          const winner = await keepCharters({ home: root, incoming: later, source: "fetch", claiming });
+          expect(now).toBeGreaterThan(11000);
+          expect(winner.failure).toBeUndefined();
+          expect(await readCharters(root, STATE)).toEqual({ ok: true, value: later });
+        },
+      });
+      expect(await readCharters(root, STATE)).toEqual({ ok: true, value: later });
+      expect(stalled.standing).toEqual(later);
+      expect(charterKeepingFix(stalled.failure)).toContain("Wait for it to finish");
+    },
+  );
 
   it("waits for a concurrent charter writer, then reads and compares under its own claim", async () => {
     const home = join(root, "shared");

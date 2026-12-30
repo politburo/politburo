@@ -30,7 +30,7 @@ export const CHARTER_FORMAT: 1 = 1;
 /** A held claim is not a permissions failure. */
 export function charterKeepingFix(error: unknown): string {
   return isClaimWaitEnded(error)
-    ? "Another command holds the charter file. Wait for it to finish"
+    ? "Another command holds the charter file or took over the write. Wait for it to finish"
     : "Make the folder writable";
 }
 
@@ -210,7 +210,13 @@ export async function keepCharters(given: {
               : sameServer && now.value.generation > incoming.generation;
           if (!later && !blocked && standing === undefined) {
             await given.beforeCommit?.();
-            await rename(staged, file);
+            try {
+              await rename(staged, file);
+            } catch (error) {
+              // A new holder removes our staged file before comparing its answer.
+              if (!isAbsent(error) || (await claimIdentity(`${file}.claim`)) === owner) throw error;
+              throw Object.assign(new Error("Charter claim changed before rename"), { code: CLAIM_WAIT_ENDED });
+            }
           }
           return { ...result, failure: undefined };
         } finally {
