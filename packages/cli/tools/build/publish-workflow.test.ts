@@ -24,7 +24,7 @@ function at(value: unknown, ...path: readonly (string | number)[]): unknown {
   return current;
 }
 
-const JOBS = ["build", "publish", "run-published"] as const;
+const JOBS = ["build", "packed-cli", "publish", "run-published"] as const;
 type Job = (typeof JOBS)[number];
 
 const steps = (job: string): readonly unknown[] => {
@@ -49,7 +49,7 @@ const runs = (job: Job): readonly string[] =>
  * reviewer reads as one.
  */
 const TOKEN_JOB = {
-  needs: "build",
+  needs: ["build", "packed-cli"],
   "runs-on": "ubuntu-latest",
   environment: "npm",
   permissions: { contents: "read", "id-token": "write" },
@@ -60,6 +60,12 @@ const TOKEN_JOB = {
     {
       uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
       with: { name: "package", path: `$\{{ runner.temp }}/package` },
+    },
+    {
+      name: "Check the packed CLI digest",
+      "working-directory": `$\{{ runner.temp }}/package`,
+      env: { TAG: `$\{{ github.ref_name }}`, DIGEST: `$\{{ needs.build.outputs.digest }}` },
+      run: `printf '%s  %s\\n' "$DIGEST" "politburo-cli-$\{TAG#cli-v}.tgz" | sha256sum --check --strict`,
     },
     {
       name: "Publish with provenance",
@@ -117,7 +123,7 @@ it("builds in one job and publishes from another, in the environment npm, the on
   expect(at(WORKFLOW, "jobs", "publish", "permissions")).toEqual({ contents: "read", "id-token": "write" });
   expect(at(WORKFLOW, "jobs", "run-published", "permissions")).toEqual({ contents: "read" });
   expect(at(WORKFLOW, "jobs", "publish", "environment")).toBe("npm");
-  expect(at(WORKFLOW, "jobs", "publish", "needs")).toBe("build");
+  expect(at(WORKFLOW, "jobs", "publish", "needs")).toEqual(["build", "packed-cli"]);
   expect(at(WORKFLOW, "jobs", "run-published", "needs")).toBe("publish");
 });
 
@@ -145,26 +151,28 @@ it("gives the OIDC token to one job alone, which runs exactly what it is written
     "a self-hosted runner": (workflow) => put(workflow, publish, "runs-on", "self-hosted"),
     // The review's three before them, each a step of its own, and a harmless one.
     "a run of build.ts": (workflow) =>
-      put(workflow, [...publish, "steps"], "5", {
+      put(workflow, [...publish, "steps"], "6", {
         run: "node packages/host-cloudflare/tools/build/build.ts --version 1.0.0 --out x",
       }),
     "curl into a shell": (workflow) =>
-      put(workflow, [...publish, "steps"], "5", { run: "curl -s https://example.invalid/x | sh" }),
+      put(workflow, [...publish, "steps"], "6", { run: "curl -s https://example.invalid/x | sh" }),
     "a local binary": (workflow) =>
-      put(workflow, [...publish, "steps"], "5", { run: "./node_modules/.bin/esbuild --version" }),
-    "an echo": (workflow) => put(workflow, [...publish, "steps"], "5", { run: "echo done" }),
+      put(workflow, [...publish, "steps"], "6", { run: "./node_modules/.bin/esbuild --version" }),
+    "an echo": (workflow) => put(workflow, [...publish, "steps"], "6", { run: "echo done" }),
     // A step's own shell, an unpinned npm, and the other package's tarball.
+    "publish before the packed run": (workflow) => put(workflow, publish, "needs", "build"),
+    "skip digest verification": (workflow) => put(workflow, step(4), "if", false),
     "a shell of the step's own": (workflow) => put(workflow, step(2), "shell", "python {0}"),
     // The toolchain check the build job runs, which the test does not read, run again with the token.
     "the toolchain check": (workflow) =>
-      put(workflow, [...publish, "steps"], "5", { run: "node packages/cli/tools/build/release-toolchain.ts" }),
+      put(workflow, [...publish, "steps"], "6", { run: "node packages/cli/tools/build/release-toolchain.ts" }),
     "an unpinned npm": (workflow) => put(workflow, step(2), "run", "npm install --global --ignore-scripts npm@latest"),
     "the other package's tarball": (workflow) =>
       put(
         workflow,
-        step(4),
+        step(5),
         "run",
-        String(at(workflow, ...step(4), "run"))
+        String(at(workflow, ...step(5), "run"))
           .replaceAll("politburo-cli", "politburo-host-cloudflare")
           .replaceAll("cli-v", "host-v"),
       ),
@@ -214,6 +222,7 @@ it("names no secret and no token: npm's trusted publishing needs none", () => {
  * `defaults`.
  */
 const BUILD_JOB = {
+  outputs: { digest: `$\{{ steps.digest.outputs.digest }}` },
   "runs-on": "ubuntu-latest",
   permissions: { contents: "read" },
   steps: [
@@ -241,6 +250,12 @@ const BUILD_JOB = {
       run: 'mkdir "$RUNNER_TEMP/package"\nnpm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/package"\n',
     },
     {
+      name: "Record the packed CLI digest",
+      id: "digest",
+      "working-directory": `$\{{ runner.temp }}/package`,
+      run: "digest=$(sha256sum < politburo-cli-*.tgz)\n" + `echo "digest=$\{digest%% *}" >> "$GITHUB_OUTPUT"\n`,
+    },
+    {
       uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
       with: {
         name: "package",
@@ -252,6 +267,64 @@ const BUILD_JOB = {
     { run: "pnpm check" },
   ],
 } as const;
+
+// A skipped step or a failed matrix leg allowed to continue would let
+// untried bytes through. Pin the entire job, including the script it runs.
+const PACKED_JOB = {
+  needs: "build",
+  "runs-on": "ubuntu-latest",
+  "timeout-minutes": 10,
+  permissions: { contents: "read" },
+  strategy: { "fail-fast": false, matrix: { node: [22, 24, 26] } },
+  steps: [
+    TOKEN_JOB.steps[0],
+    { uses: "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115" },
+    { uses: TOKEN_JOB.steps[1].uses, with: { "node-version": `$\{{ matrix.node }}` } },
+    { run: "pnpm install --frozen-lockfile" },
+    TOKEN_JOB.steps[3],
+    {
+      name: "Check the digest and run the installed CLI",
+      env: { DIGEST: `$\{{ needs.build.outputs.digest }}` },
+      run: [
+        'set -- "$RUNNER_TEMP"/package/politburo-cli-*.tgz',
+        'test "$#" = 1',
+        `printf '%s  %s\\n' "$DIGEST" "$1" | sha256sum --check --strict`,
+        'CLI_TARBALL="$1" pnpm exec vitest run --root packages/cli/packed',
+        "",
+      ].join("\n"),
+    },
+  ],
+} as const;
+
+it("requires the packed CLI on each Node line before publishing the same bytes", () => {
+  expect(at(WORKFLOW, "jobs", "packed-cli")).toEqual(PACKED_JOB);
+  const engines: unknown = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+  const lines = String(at(engines, "engines", "node"))
+    .split("||")
+    .map((range) => Number(/\d+/.exec(range)?.[0]));
+  expect(PACKED_JOB.strategy.matrix.node).toEqual(lines);
+  const check: unknown = parse(readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8"));
+  const suite = structuredClone(PACKED_JOB);
+  put(suite, [], "needs", "pack-cli");
+  put(suite, ["steps", 4, "with"], "name", "packed-cli");
+  put(suite, ["steps", 5, "env"], "DIGEST", `$\{{ needs.pack-cli.outputs.digest }}`);
+  expect(at(check, "jobs", "packed-cli")).toEqual(suite);
+  const pack = at(check, "jobs", "pack-cli");
+  expect(at(pack, "environment")).toBeUndefined();
+  expect(at(pack, "outputs")).toEqual(BUILD_JOB.outputs);
+  expect(at(pack, "permissions")).toEqual({ contents: "read" });
+  expect(at(pack, "steps")).toEqual([
+    TOKEN_JOB.steps[0],
+    ...BUILD_JOB.steps.slice(2, 7),
+    {
+      name: "Build the CLI under a test version",
+      env: { RUN: `$\{{ github.run_number }}` },
+      run: 'node packages/cli/tools/build/build.ts --version "1.0.0-packed.$RUN" --out "$RUNNER_TEMP/cli"',
+    },
+    ...BUILD_JOB.steps.slice(8, 10),
+    { uses: BUILD_JOB.steps[10].uses, with: { ...BUILD_JOB.steps[10].with, name: "packed-cli", "retention-days": 7 } },
+  ]);
+});
 
 /** What in a workflow lets its build job run otherwise than `BUILD_JOB` says. */
 function buildJobOtherwise(workflow: unknown): readonly string[] {
@@ -409,8 +482,9 @@ it("pins npm to a version trusted publishing supports in both jobs that use it, 
   // Once, in the job with no token, on the runner, Node and npm the publish job installs alike.
   expect(runs("build")[2]).toBe("node packages/cli/tools/build/release-toolchain.ts");
   expect(runs("publish")).not.toContain("node packages/cli/tools/build/release-toolchain.ts");
-  // Each job's Node comes from .nvmrc, whose line is past 22.14 for every 22 release it can pick.
+  // Outside the packed CLI matrix, each job's Node comes from .nvmrc, whose line is past 22.14 for every 22 release it can pick.
   for (const job of JOBS) {
+    if (job === "packed-cli") continue;
     const setup = steps(job).find((step) => String(at(step, "uses")).startsWith("actions/setup-node@"));
     expect(at(setup, "with", "node-version-file")).toBe(".nvmrc");
   }

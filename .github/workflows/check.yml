@@ -87,7 +87,7 @@ jobs:
   # read as passed: it passes only when every part passed and between them
   # they ran each test file as often as Vitest lists it.
   check:
-    needs: [static, tests]
+    needs: [static, tests, packed-cli]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -122,6 +122,78 @@ jobs:
           STARTED_IN: ${{ needs.static.outputs.started_in }}
           ATTEMPT: ${{ github.run_attempt }}
         run: node tools/check/took.ts "$STARTED" "$STARTED_IN" "$ATTEMPT"
+
+  pack-cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - run: npm install --global --ignore-scripts npm@11.21.3
+      - run: node packages/cli/tools/build/release-toolchain.ts
+      - run: pnpm install --frozen-lockfile
+      - name: Build the CLI under a test version
+        env:
+          RUN: ${{ github.run_number }}
+        run: node packages/cli/tools/build/build.ts --version "1.0.0-packed.$RUN" --out "$RUNNER_TEMP/cli"
+      - name: Pack the package
+        working-directory: ${{ runner.temp }}/cli
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/package"
+      - name: Record the packed CLI digest
+        id: digest
+        working-directory: ${{ runner.temp }}/package
+        run: |
+          digest=$(sha256sum < politburo-cli-*.tgz)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packed-cli
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          retention-days: 7
+
+  packed-cli:
+    needs: pack-cli
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ matrix.node }}
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packed-cli
+          path: ${{ runner.temp }}/package
+      - name: Check the digest and run the installed CLI
+        env:
+          DIGEST: ${{ needs.pack-cli.outputs.digest }}
+        run: |
+          set -- "$RUNNER_TEMP"/package/politburo-cli-*.tgz
+          test "$#" = 1
+          printf '%s  %s\n' "$DIGEST" "$1" | sha256sum --check --strict
+          CLI_TARBALL="$1" pnpm exec vitest run --root packages/cli/packed
 
   # The host as the publish workflow builds and packs it, under a version no
   # release uses, so the suite runs against the tarball a release would

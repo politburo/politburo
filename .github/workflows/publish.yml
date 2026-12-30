@@ -25,8 +25,10 @@ concurrency:
 
 jobs:
   # Installs, builds, packs and checks, with no OIDC token: every dependency
-  # and test runs here, where none of them can publish.
+  # and test runs here or in packed-cli, where neither job can publish.
   build:
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -65,6 +67,12 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/package"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/package"
+      - name: Record the packed CLI digest
+        id: digest
+        working-directory: ${{ runner.temp }}/package
+        run: |
+          digest=$(sha256sum < politburo-cli-*.tgz)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
       # v7.0.2. Kept 30 days, so a publish job run again within the 30 days in which GitHub lets a run be run again still finds it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -74,10 +82,42 @@ jobs:
           retention-days: 30
       - run: pnpm check
 
+  packed-cli:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ matrix.node }}
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+      - name: Check the digest and run the installed CLI
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -- "$RUNNER_TEMP"/package/politburo-cli-*.tgz
+          test "$#" = 1
+          printf '%s  %s\n' "$DIGEST" "$1" | sha256sum --check --strict
+          CLI_TARBALL="$1" pnpm exec vitest run --root packages/cli/packed
+
   # The only job with an OIDC token. It installs no dependency and runs no
   # package's scripts: it publishes the tarball the build job packed.
   publish:
-    needs: build
+    needs: [build, packed-cli]
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -101,6 +141,12 @@ jobs:
         with:
           name: package
           path: ${{ runner.temp }}/package
+      - name: Check the packed CLI digest
+        working-directory: ${{ runner.temp }}/package
+        env:
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: printf '%s  %s\n' "$DIGEST" "politburo-cli-${TAG#cli-v}.tgz" | sha256sum --check --strict
       - name: Publish with provenance
         env:
           TAG: ${{ github.ref_name }}

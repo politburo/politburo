@@ -33,10 +33,10 @@ const run = (step: unknown): string => {
 const stepRunning = (job: string, script: string): unknown => steps(job).find((step) => run(step).includes(script));
 
 describe("the check workflow's parts", () => {
-  it("are every job that runs check.ts, and the check job waits for each", () => {
+  it("run check.ts and gate the check job alongside the packed CLI", () => {
     const parts = jobs().filter((job) => steps(job).some((step) => run(step).includes("tools/check/check.ts")));
     expect(parts).toEqual(["static", "tests"]);
-    expect(at(WORKFLOW, "jobs", "check", "needs")).toEqual(parts);
+    expect(at(WORKFLOW, "jobs", "check", "needs")).toEqual([...parts, "packed-cli"]);
   });
 
   it("run the check job whatever the parts did, so a failed or cancelled part fails it", () => {
