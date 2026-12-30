@@ -81,6 +81,22 @@ describe("fetch_charter", () => {
     expect(handedOver.map((event) => event.payload)).toEqual([{ generation: 1, charterVersion: 1 }]);
   });
 
+  it("gives only an asking client the original handover sequence, including on replay", async () => {
+    const session = await reportIn(await applied(), "worker-1");
+    const caller = as(session.token);
+    const asking = { ...caller, headers: { "politburo-handover": "reads" } };
+    const first = resultOf(await fetchCharter(asking));
+    const second = resultOf(await fetchCharter(asking, "another"));
+    const places = (await world.log())
+      .filter((event) => event.type === "CharterHandedOver")
+      .map((event) => event.sequence);
+    expect(places).toHaveLength(2);
+    expect(first).toEqual({ version: 1, charters: session.charter, handoverSequence: places[0] });
+    expect(second).toEqual({ version: 1, charters: session.charter, handoverSequence: places[1] });
+    expect(resultOf(await fetchCharter(asking))).toEqual(first);
+    expect(resultOf(await fetchCharter(caller))).toEqual({ version: 1, charters: session.charter });
+  });
+
   it("gives the same answer on a retry under the same command id, and records one handover", async () => {
     const session = await reportIn(await applied(), "worker-1");
     const first = await fetchCharter(as(session.token));

@@ -4,7 +4,16 @@ import { err, ok, type Result } from "@politburo/core";
 import { z } from "zod";
 import { visibleBody } from "../visible/visible.ts";
 import { isFileSystemError } from "./kept-heartbeat.ts";
-import { isAbsent, keepFile, type SessionState, workspaceFolder } from "./state.ts";
+import { type Claiming, isClaimWaitEnded, underFileClaim } from "./kept-standing.ts";
+import {
+  isAbsent,
+  keepFile,
+  prepareWorkspace,
+  readStateAt,
+  replaceFile,
+  type SessionState,
+  workspaceFolder,
+} from "./state.ts";
 
 // The charters last handed over to a session, by report-in or by
 // `politburo fetch-charter`, kept beside its state so `politburo charter` can
@@ -19,6 +28,7 @@ export const CHARTER_FORMAT: 1 = 1;
 
 /** The charters as the file holds them, with the session they were given to. */
 export type KeptCharters = {
+  readonly handoverSequence?: number;
   readonly format: typeof CHARTER_FORMAT;
   readonly server: string;
   readonly workspace: string;
@@ -28,6 +38,7 @@ export type KeptCharters = {
 };
 
 const keptSchema: z.ZodType<KeptCharters> = z.strictObject({
+  handoverSequence: z.int().positive().exactOptional(),
   format: z.literal(CHARTER_FORMAT),
   server: z.string().min(1),
   workspace: z.string().min(1),
@@ -98,13 +109,73 @@ export async function clearCharterDue(
   }
 }
 
-/** Writes the charters in place of any the position had, as the state is written. Returns the file's path. */
-export async function writeCharters(home: string, kept: KeptCharters): Promise<string> {
-  // The store never writes what it could not read back.
-  if (!keptSchema.safeParse(kept).success) throw new Error("The charters do not read as kept charters");
-  const file = charterFile(home, kept);
-  await keepFile({ home, workspace: kept.workspace, file, text: `${JSON.stringify(kept, null, 2)}\n` });
-  return file;
+/** Compare only within a session and topology. An unplaced answer cannot displace
+ * a known handover of the same version. Two unplaced answers keep the old behaviour. */
+function newerThan(kept: KeptCharters, fetched: KeptCharters): boolean {
+  return fetched.charters.some((each) =>
+    kept.charters.some(
+      (other) =>
+        other.topology === each.topology &&
+        (other.version > each.version ||
+          (other.version === each.version && (kept.handoverSequence ?? 0) > (fetched.handoverSequence ?? 0))),
+    ),
+  );
+}
+
+type Comparison = {
+  readonly now: Awaited<ReturnType<typeof readStateAt>>;
+  readonly later: boolean;
+  readonly standing: KeptCharters | undefined;
+};
+
+/** The result of checking both files together. Report-in may start a new generation.
+ * A fetch may only write beside its own session's state. */
+async function compare(home: string, incoming: KeptCharters): Promise<Comparison> {
+  const now = await readStateAt(home, incoming);
+  const before = await readKeptCharters(home, incoming);
+  const ours =
+    before !== undefined &&
+    before.server === incoming.server &&
+    before.workspace === incoming.workspace &&
+    before.position === incoming.position;
+  const later = ours && before.generation > incoming.generation;
+  const standing =
+    ours && before.generation === incoming.generation && newerThan(before, incoming) ? before : undefined;
+  return { now, later, standing };
+}
+
+/** All fetch and report-in writers hold the same claim from the read through the
+ * rename. A failed claim permits a read for diagnostics, never an unlocked write. */
+export async function keepCharters(
+  home: string,
+  incoming: KeptCharters,
+  source: "fetch" | "report-in",
+  claiming: Claiming,
+): Promise<Comparison & { readonly failure: unknown }> {
+  if (!keptSchema.safeParse(incoming).success) throw new Error("The charters do not read as kept charters");
+  const file = charterFile(home, incoming);
+  try {
+    await prepareWorkspace(home, incoming.workspace);
+    return await underFileClaim(`${file}.claim`, {
+      claiming,
+      decide: async () => {
+        const result = await compare(home, incoming);
+        const { now, later, standing } = result;
+        const sameServer = now.ok && now.value.server === incoming.server;
+        const blocked =
+          source === "fetch"
+            ? !sameServer || now.value.generation !== incoming.generation
+            : sameServer && now.value.generation > incoming.generation;
+        if (!later && !blocked && standing === undefined) {
+          await replaceFile(file, `${JSON.stringify(incoming, null, 2)}\n`);
+        }
+        return { ...result, failure: undefined };
+      },
+    });
+  } catch (error) {
+    if (!isFileSystemError(error) && !isClaimWaitEnded(error)) throw error;
+    return { ...(await compare(home, incoming)), failure: error };
+  }
 }
 
 /**
@@ -137,7 +208,7 @@ export async function readCharters(
  * The charters the position's file holds, whichever session they were kept
  * for, or nothing when there is no file or it does not read.
  */
-export async function readKeptCharters(
+async function readKeptCharters(
   home: string,
   at: { readonly workspace: string; readonly position: string },
 ): Promise<KeptCharters | undefined> {

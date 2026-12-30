@@ -22,7 +22,7 @@ import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim } from "../state/kept-binding.ts";
-import { CHARTER_FORMAT, charterText, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
+import { CHARTER_FORMAT, charterText, keepCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import {
   type KeptBeside,
@@ -649,20 +649,26 @@ export async function redeem(
   }
   // A code already redeemed gives its own session back, so an old code run
   // again would put a replaced session's tokens over the current one's.
-  const kept = await readStateAt(home, state.value);
-  // Generations count within one server's workspace: state kept from another
-  // server is no later session of this one.
-  // The charters are compared too: a home whose state is gone or does not read
-  // may still keep a later session's charters, which an old code would write
-  // over with the replaced session's (23 Dec 2026, #251).
-  const keptCharters = await readKeptCharters(home, state.value);
+  const {
+    now: kept,
+    later: laterCharter,
+    failure,
+  } = await keepCharters(
+    home,
+    {
+      format: CHARTER_FORMAT,
+      server: state.value.server,
+      workspace: state.value.workspace,
+      position: state.value.position,
+      generation: state.value.generation,
+      charters: answer.charters.map(({ topology: named, version, text }) => ({ topology: named, version, text })),
+    },
+    "report-in",
+    io,
+  );
   const later =
-    (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation) ||
-    (keptCharters !== undefined &&
-      keptCharters.server === state.value.server &&
-      keptCharters.workspace === state.value.workspace &&
-      keptCharters.position === state.value.position &&
-      keptCharters.generation > state.value.generation);
+    laterCharter ||
+    (kept.ok && kept.value.server === state.value.server && kept.value.generation > state.value.generation);
   if (later) {
     // The state may be this replaced session's own, as when a later enrol kept
     // its charters and then failed to keep its state: the hooks read the stop.
@@ -684,14 +690,7 @@ export async function redeem(
     // The charters first: state written without them would leave a session
     // whose charter command prints nothing, while charters written without
     // the state are a later generation's, which no session prints.
-    await writeCharters(home, {
-      format: CHARTER_FORMAT,
-      server: state.value.server,
-      workspace: state.value.workspace,
-      position: state.value.position,
-      generation: state.value.generation,
-      charters: answer.charters.map(({ topology: named, version, text }) => ({ topology: named, version, text })),
-    });
+    if (failure !== undefined) throw failure;
     // A pre-#258 id named no position. A legacy clearsTold entry names
     // just one whose stop may already be gone, leaving the others to find by stop.
     earlier = clearsTold

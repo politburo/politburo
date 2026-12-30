@@ -69,6 +69,6 @@ export async function fetchCharter(io: PrintingIo, args: readonly string[]): Pro
 
 // What is printed of the charters: their text, or for a script the session, the version and the charters.
 function printed(charters: KeptCharters, version: number, json: boolean): string {
-  const { format: _format, ...answer } = charters;
+  const { format: _format, handoverSequence: _place, ...answer } = charters;
   return json ? `${visibleJson({ ...answer, version })}\n` : charterText(charters.charters);
 }

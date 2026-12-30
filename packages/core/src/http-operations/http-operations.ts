@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type CharterRefusal, fetchCharter, type HandedOverCharter } from "../charter-handover/charter-handover.ts";
+import { type CharterRefusal, fetchCharter } from "../charter-handover/charter-handover.ts";
 import { charterChanged } from "../charter-told/charter-told.ts";
 import {
   type HandOverError,
@@ -1929,9 +1929,14 @@ export type FetchCharterRequest = { readonly commandId: CommandId };
 export const fetchCharterRequest: z.ZodType<FetchCharterRequest> = z.strictObject({ commandId: givenCommandId });
 
 /** The charter handed over: the topology version it was built at, and one charter per membership. */
-export type FetchedCharterAnswer = { readonly version: number; readonly charters: readonly CharterAnswer[] };
+export type FetchedCharterAnswer = {
+  readonly handoverSequence?: number;
+  readonly version: number;
+  readonly charters: readonly CharterAnswer[];
+};
 
 export const fetchedCharterAnswer: z.ZodType<FetchedCharterAnswer> = answerObject({
+  handoverSequence: z.int().positive().exactOptional(),
   version: z.int(),
   charters: z.array(charterAnswer),
 });
@@ -1939,13 +1944,16 @@ export const fetchedCharterAnswer: z.ZodType<FetchedCharterAnswer> = answerObjec
 const fetchCharterRoute: Route<CallerRefusal | CharterRefusal> = route({
   caller: SESSION,
   input: fetchCharterRequest,
-  run: async (host, { operation, caller, input, context }) => {
+  run: async (host, { operation, caller, input, context, readsHandover }) => {
     // Scoped to the session with its generation, which a stored handover is checked against on a retry.
     const stored = await storedCommandId({ operation, owner: sessionOwnerOf(caller), given: input.commandId });
     const command = { commandId: stored, position: caller.position, generation: caller.generation };
-    return fetchCharter(host, { command, context });
+    const fetched = await fetchCharter(host, { command, context });
+    if (!fetched.ok) return fetched;
+    const { version, charters, handoverSequence } = fetched.value;
+    return ok({ version, charters, ...(readsHandover ? { handoverSequence } : {}) });
   },
-  answer: (fetched: HandedOverCharter) => ({ version: fetched.version, charters: fetched.charters }),
+  answer: (fetched: FetchedCharterAnswer) => fetched,
 });
 
 // --- plan_topology ------------------------------------------------------------

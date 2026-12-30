@@ -71,6 +71,10 @@ export const CHARTER_CHANGED = "changed";
  */
 export const CHARTER_READS = "reads";
 
+/** A fetch asks for the workspace sequence of the handover it receives. */
+export const HANDOVER_HEADER = "politburo-handover";
+export const HANDOVER_READS = "reads";
+
 /**
  * The header that tells a session its position drains, so it is to hand
  * over: on a request, with the value {@link DRAIN_READS}, it says the client
@@ -204,6 +208,7 @@ export type RouteCall<C, I> = {
   readonly context: CallContext;
   /** Whether the request says its client reads {@link CHARTER_HEADER} in the answer. */
   readonly readsCharter: boolean;
+  readonly readsHandover: boolean;
   /** Whether the request says, by {@link RETURNS_HEADER}, that its client reads returns. */
   readonly readsReturns: boolean;
   /** Whether the request says, by {@link NAMES_HEADER}, that its client reads the names of the parties to its mail. */
@@ -283,6 +288,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
         input: input.data,
         context,
         readsCharter,
+        readsHandover: request.headers.get(HANDOVER_HEADER) === HANDOVER_READS,
         readsReturns,
         readsNames,
         readsSessions,

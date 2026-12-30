@@ -140,6 +140,14 @@ async function underClaim<T>(
 ): Promise<T> {
   await mkdir(standingFolder(home), { recursive: true, mode: 0o700 });
   const claim = `${standingFile(home, given)}.claim`;
+  return underFileClaim(claim, given);
+}
+
+/** Serialize a read and replacement across CLI processes, including on homes without hard links. */
+export async function underFileClaim<T>(
+  claim: string,
+  given: { readonly claiming: Claiming; readonly decide: () => Promise<T> },
+): Promise<T> {
   const taking = `${claim}.taking`;
   const { now, sleep } = given.claiming;
   const linking = given.claiming.link ?? link;

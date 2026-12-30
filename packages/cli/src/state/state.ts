@@ -166,13 +166,18 @@ export async function keepFile(given: {
   readonly text: string;
 }): Promise<void> {
   const { home, workspace, file, text } = given;
+  await prepareWorkspace(home, workspace);
+  await replaceFile(file, text);
+}
+
+/** Make the private workspace folder before creating a file or taking a claim in it. */
+export async function prepareWorkspace(home: string, workspace: string): Promise<void> {
   const folder = workspaceFolder(home, workspace);
   await mkdir(home, { recursive: true, mode: 0o700 });
   for (const own of [join(home, "sessions"), folder]) {
     await mkdir(own, { recursive: true, mode: 0o700 });
     await chmod(own, 0o700);
   }
-  await replaceFile(file, text);
 }
 
 /**

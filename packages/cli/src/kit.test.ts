@@ -459,7 +459,7 @@ describe("fetch-charter", () => {
     const printed = await lead.as(["charter"]);
     expect([ran.exit, ran.stderr, ran.calls]).toEqual([EXIT.ok, "", 1]);
     expect(callsTo("fetch_charter", from)).toHaveLength(1);
-    expect(readFileSync(lead.charterFile, "utf8")).toBe(kept);
+    expect(jsonOf(lead.charterFile)).toEqual({ ...JSON.parse(kept), handoverSequence: expect.any(Number) });
     expect([mode(lead.charterFile), mode(join(lead.home, "sessions", "acme"))]).toEqual([0o600, 0o700]);
     expect(ran.stdout).toBe(printed.stdout);
     const handedOver = (await server.world("acme").log()).filter((event) => event.type === "CharterHandedOver");
@@ -528,6 +528,11 @@ describe("fetch-charter", () => {
 
     const sent = callsTo("fetch_charter", from).map((seen) => JSON.parse(seen.body).commandId);
     expect(new Set(sent).size).toBe(2);
+    const places = (await server.world("acme").log())
+      .filter((event) => event.type === "CharterHandedOver")
+      .map((event) => event.sequence);
+    expect(places).toHaveLength(2);
+    expect(jsonOf(lead.charterFile)).toMatchObject({ handoverSequence: places[1] });
     const handedOver = (await server.world("acme").log()).filter((event) => event.type === "CharterHandedOver");
     expect(handedOver).toHaveLength(2);
   });
@@ -605,6 +610,50 @@ describe("fetch-charter", () => {
     return { changed: () => changed };
   }
 
+  it("loads an unplaced charter and replaces it with a placed fetch of the same version", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const legacy = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+    expect(legacy).not.toHaveProperty("handoverSequence");
+    expect((await lead.as(["charter"])).exit).toBe(EXIT.ok);
+    expect((await lead.as(["fetch-charter"])).exit).toBe(EXIT.ok);
+    const place = (await server.world("acme").log()).find((event) => event.type === "CharterHandedOver")?.sequence;
+    expect(place).toBeDefined();
+    expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual({ ...legacy, handoverSequence: place });
+  });
+
+  it("prints and keeps the later handover when an earlier answer arrives second at the same version", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const before = JSON.parse(readFileSync(lead.charterFile, "utf8"));
+    const later = JSON.stringify({
+      ...before,
+      handoverSequence: 500,
+      charters: [{ topology: "build", version: 1, text: "Admins may direct you." }],
+    });
+    whileFetching(() => writeFileSync(lead.charterFile, later));
+    const ran = await lead.as(["fetch-charter"]);
+    expect([ran.exit, ran.stdout]).toEqual([EXIT.ok, "Admins may direct you.\n"]);
+    expect(readFileSync(lead.charterFile, "utf8")).toBe(later);
+  });
+
+  it("keeps a placed charter across an unplaced retry of the same report-in", async () => {
+    const { issue, positionOf } = await workspace();
+    const home = join(root, "retry");
+    const env = { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") };
+    const file = join(home, "sessions", "acme", `${positionOf("payments/lead")}.charter.json`);
+    expect((await cli(home, ["enrol"], { env })).exit).toBe(EXIT.ok);
+    expect((await cli(home, ["fetch-charter"])).exit).toBe(EXIT.ok);
+    const placed = readFileSync(file, "utf8");
+    expect(JSON.parse(placed)).toHaveProperty("handoverSequence");
+    expect((await cli(home, ["enrol"], { env })).exit).toBe(EXIT.ok);
+    expect(readFileSync(file, "utf8")).toBe(placed);
+    const fresh = { POLITBURO_ENROLMENT_CODE: await issue("payments/lead") };
+    expect((await cli(home, ["enrol"], { env: fresh })).exit).toBe(EXIT.ok);
+    expect(jsonOf(file)).toMatchObject({ generation: 2 });
+    expect(jsonOf(file)).not.toHaveProperty("handoverSequence");
+  });
+
   it("leaves a later version kept by another run while the call ran, and prints that one", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
@@ -658,7 +707,10 @@ describe("fetch-charter", () => {
 
       expect(change.changed()).toBe(true);
       expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-      expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual(kept);
+      expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual({
+        ...kept,
+        handoverSequence: expect.any(Number),
+      });
     },
   );
 
@@ -686,7 +738,10 @@ describe("fetch-charter", () => {
 
     expect(change.changed()).toBe(true);
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-    expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual(kept);
+    expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual({
+      ...kept,
+      handoverSequence: expect.any(Number),
+    });
   });
 
   it("replaces an earlier generation's charter, kept at a later version, with the one fetched", async () => {
@@ -707,7 +762,10 @@ describe("fetch-charter", () => {
     expect(change.changed()).toBe(true);
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
     expect(ran.stdout).not.toContain("The earlier session's.");
-    expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual(kept);
+    expect(JSON.parse(readFileSync(lead.charterFile, "utf8"))).toEqual({
+      ...kept,
+      handoverSequence: expect.any(Number),
+    });
   });
 
   it("prints the charter and says the state can no longer be read, not that it was replaced, when it went while the call ran", async () => {

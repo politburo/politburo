@@ -163,7 +163,7 @@ describe("a session fetching its charter", () => {
 
     expect(fetched).toEqual({
       ok: true,
-      value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
+      value: { handoverSequence: 4, version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
     });
     const [handedOver, ...rest] = (await world.log()).filter((event) => event.type === "CharterHandedOver");
     expect(rest).toEqual([]);
@@ -183,7 +183,7 @@ describe("a session fetching its charter", () => {
 
     const later = buildCharter(appliedAgain().payload, MEMBERSHIP);
     expect(later.text).not.toEqual(buildCharter(topologyApplied().payload, MEMBERSHIP).text);
-    expect(fetched).toEqual({ ok: true, value: { version: 2, charters: [later] } });
+    expect(fetched).toEqual({ ok: true, value: { handoverSequence: 6, version: 2, charters: [later] } });
     expect((await world.loadPosition(POSITION)).model.lastCharterVersion()).toBe(2);
   });
 
@@ -202,7 +202,7 @@ describe("a session fetching its charter", () => {
 
     expect(fetched).toEqual({
       ok: true,
-      value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
+      value: { handoverSequence: 6, version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
     });
     expect((await world.loadPosition(POSITION)).model.lastCharterVersion()).toBe(1);
   });
@@ -241,7 +241,7 @@ describe("a session fetching its charter", () => {
 
     expect(first).toEqual({
       ok: true,
-      value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
+      value: { handoverSequence: 6, version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
     });
     expect(again).toEqual(first);
   });
@@ -263,7 +263,7 @@ describe("a session fetching its charter", () => {
     expect(earlier).toEqual({ ok: false, error: { code: "charter_session_not_current" } });
     expect(narrowed).toEqual({
       ok: true,
-      value: { version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
+      value: { handoverSequence: 7, version: 1, charters: [buildCharter(topologyApplied().payload, MEMBERSHIP)] },
     });
     expect((await world.log()).slice(before.length).map((event) => event.type)).toEqual(["CharterHandedOver"]);
   });
