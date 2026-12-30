@@ -813,8 +813,10 @@ function start(given: {
   const closed = new Promise<Exited>((resolve) => {
     if (feed?.kind === "pipe") {
       // `execFile` gives every child a pipe of its own for standard input, so this one is started with `spawn`, its
-      // output gathered as `execFile` would. Past the timeout it is only signalled: unlike `execFile`, this does not
-      // close its own ends of the output, so a CLI started again that hangs holds `closed` open until the test's limit.
+      // output gathered as `execFile` would. Past the timeout the first process is signalled, and while it lives it
+      // passes the signal on to the CLI it started again; unlike `execFile`, this does not close its own ends of the
+      // output, so where the first process is gone already, a CLI started again that hangs holds `closed` open until
+      // the test's own limit.
       const started = spawn(process.execPath, args, { env: environment, stdio: [feed.from, "pipe", "pipe"] });
       // The child holds the pipe now; this process lets its own end go, so it cannot read what is meant for the child.
       feed.from.destroy();
