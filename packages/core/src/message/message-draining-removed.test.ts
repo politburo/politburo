@@ -186,12 +186,19 @@ function events(scenario: Scenario): readonly NewEvent[] {
   const created = first.positions.map(
     (position): PositionCreated => ({
       type: "PositionCreated",
-      v: 1,
+      v: 2,
       stream: { kind: "position", id: idOf(position.key) },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(501)),
       commandId: command("apply-1"),
-      payload: { topology: BUILD, topologyVersion: 1, key: position.key, team: position.team, role: position.role },
+      payload: {
+        topology: BUILD,
+        topologyVersion: 1,
+        key: position.key,
+        team: position.team,
+        role: position.role,
+        origin: { kind: "apply" },
+      },
     }),
   );
   const onPosition = (key: string, type: string, payload: NewEvent["payload"]): NewEvent => ({

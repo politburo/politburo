@@ -66,7 +66,7 @@ const ids = (page: PositionListPage): readonly string[] => page.entries.map((ent
 function positionCreated(id: string, topology = "build", team = "payments"): PositionCreated {
   return {
     type: "PositionCreated",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),
@@ -77,6 +77,7 @@ function positionCreated(id: string, topology = "build", team = "payments"): Pos
       key: made(parsePositionKey(`${team}/worker-${id}`)),
       team: made(parseTeamPath(team)),
       role: made(roleName("worker")),
+      origin: { kind: "apply" },
     },
   };
 }

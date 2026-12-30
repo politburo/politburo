@@ -35,7 +35,7 @@ function instant_(milliseconds: number): Instant {
 function created(): PositionEvent {
   return {
     type: "PositionCreated",
-    v: 1,
+    v: 2,
     stream: Position.stream(POSITION),
     assertedBy: { kind: "control_plane" },
     occurredAt: instant_(500),
@@ -46,6 +46,7 @@ function created(): PositionEvent {
       key: made(parsePositionKey("builders/worker")),
       team: made(parseTeamPath("builders")),
       role: made(roleName("worker")),
+      origin: { kind: "apply" },
     },
   };
 }

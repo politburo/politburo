@@ -315,7 +315,7 @@ export function teamApplied(
 export function created(position: string, role: "lead" | "worker", topology = "build"): PositionCreated {
   return {
     type: "PositionCreated",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),
@@ -326,6 +326,7 @@ export function created(position: string, role: "lead" | "worker", topology = "b
       key: made(parsePositionKey(`payments/${role}`)),
       team: made(parseTeamPath("payments")),
       role: made(roleName(role)),
+      origin: { kind: "apply" },
     },
   };
 }

@@ -242,7 +242,7 @@ export function topologyApplied(): TopologyApplied {
 export function positionCreated(position: string): PositionCreated {
   return {
     type: "PositionCreated",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id: position },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(500)),
@@ -253,6 +253,7 @@ export function positionCreated(position: string): PositionCreated {
       key: made(parsePositionKey("payments/lead")),
       team: made(parseTeamPath("payments")),
       role: made(roleName("lead")),
+      origin: { kind: "apply" },
     },
   };
 }

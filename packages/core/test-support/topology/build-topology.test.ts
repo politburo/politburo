@@ -94,7 +94,13 @@ describe("this project's topology, topology/build.yaml", () => {
     } of created) {
       states.push((await world.loadPosition(made(positionId(id)))).model.state);
     }
-    const position = { status: "created", topology: "build", topologyVersion: 1, team: "politburo" };
+    const position = {
+      status: "created",
+      topology: "build",
+      topologyVersion: 1,
+      team: "politburo",
+      origin: { kind: "apply" },
+    };
     expect(states).toEqual([
       { ...position, key: "politburo/builders-1", role: "worker" },
       { ...position, key: "politburo/builders-2", role: "worker" },

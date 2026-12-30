@@ -1,7 +1,8 @@
 import type { EnrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent } from "../event/event.ts";
 import type { RoleInviteId } from "../role-invite-id/role-invite-id.ts";
-import type { PositionDrainAppliedPayload, SessionBoundPayload } from "./position.ts";
+import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import type { PositionCreatedPayload, PositionDrainAppliedPayload, SessionBoundPayload } from "./position.ts";
 
 // Earlier versions of the Position model's events, including a version still
 // written while a newer reader ships. Each has a pure function to the next. The model's
@@ -9,6 +10,35 @@ import type { PositionDrainAppliedPayload, SessionBoundPayload } from "./positio
 // the fold, the policies and every reader of a stored outcome see only the
 // current version of each event. An upcaster never invents a fact the older
 // event did not record: what it lacks stays absent.
+
+/** `PositionCreated` as version 1 recorded it: a position an apply created, with no origin. */
+export type PositionCreatedV1Payload = {
+  /** The topology whose apply created the position. */
+  readonly topology: TopologyName;
+  /** The version of the topology that apply made. */
+  readonly topologyVersion: number;
+  readonly key: PositionKey;
+  /** The team the position sits in and the role it holds there: its one membership, until memberships are a list. */
+  readonly team: TeamPath;
+  readonly role: RoleName;
+};
+
+export type PositionCreatedV1 = NewEvent<"PositionCreated", 1, PositionCreatedV1Payload>;
+
+/**
+ * A version 1 creation as version 2. Every position before version 2 was
+ * created by an apply, the one way there was, which is the origin it gives.
+ */
+export function upcastPositionCreatedV1(payload: PositionCreatedV1Payload): PositionCreatedPayload {
+  return {
+    topology: payload.topology,
+    topologyVersion: payload.topologyVersion,
+    key: payload.key,
+    team: payload.team,
+    role: payload.role,
+    origin: { kind: "apply" },
+  };
+}
 
 /** `SessionBound` as version 1 recorded it: the generation and the code redeemed. */
 export type SessionBoundV1Payload = {

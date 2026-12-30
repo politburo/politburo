@@ -117,6 +117,7 @@ describe("reporting in with an issued code", () => {
       key: "payments/lead",
       team: "payments",
       role: "lead",
+      origin: { kind: "apply" },
       session: {
         generation: 1,
         boundBy: { kind: "enrolment_code", id: "code-issue" },

@@ -109,6 +109,7 @@ describe("the stored SessionBound v1", () => {
     expect(state).toEqual({
       status: "bound",
       ...created.payload,
+      origin: { kind: "apply" },
       session: { generation: 1, boundBy: { kind: "enrolment_code", id: "code-1" }, boundAt: fixture.occurredAt },
     });
     expect(state.status === "bound" && Object.hasOwn(state.session, "charterVersion")).toBe(false);
@@ -140,6 +141,7 @@ describe("the stored SessionBound v2", () => {
     expect(state).toEqual({
       status: "bound",
       ...created.payload,
+      origin: { kind: "apply" },
       session: {
         generation: 1,
         boundBy: { kind: "enrolment_code", id: "code-1" },
@@ -179,6 +181,7 @@ describe("the stored SessionBound v3", () => {
     expect(state).toEqual({
       status: "bound",
       ...created.payload,
+      origin: { kind: "apply" },
       session: { ...fixture.payload, boundAt: fixture.occurredAt },
     });
   });
@@ -208,6 +211,7 @@ describe("the stored SessionBound v4", () => {
     expect(state).toEqual({
       status: "bound",
       ...created.payload,
+      origin: { kind: "apply" },
       session: { ...fixture.payload, boundAt: fixture.occurredAt },
     });
     expect(fixture.payload).toEqual({
@@ -237,6 +241,7 @@ describe("the stored SessionBound v4 of a standing invite's join", () => {
     expect(state).toEqual({
       status: "bound",
       ...created.payload,
+      origin: { kind: "apply" },
       session: { ...fixture.payload, boundAt: fixture.occurredAt },
     });
     expect(fixture.payload).toEqual({
