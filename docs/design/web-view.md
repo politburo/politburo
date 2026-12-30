@@ -153,13 +153,15 @@ After a lost answer say **Send unconfirmed**. Keep the submitted text, id and se
 
 ## Live changes and sleep
 
-Add one core [host interface](../../packages/core/src/host/host.ts) beside `Notify` for pages. After commit, tell the host whose view changed and what kind of change occurred. Include no content. A hint can be lost, late or repeated. Give the interface a silent default so a host without live connections still works by refresh. Update the host interface count in `AGENTS.md` when this ships.
+Add one core [host interface](../../packages/core/src/host/host.ts) beside `Notify` for pages. After commit, tell the host whose view changed and what kind of change occurred. Include no content. A hint can be lost, late or repeated. Give the interface a silent default so a host without live connections still works by refresh. When the interface ships, update every statement of the count in both `AGENTS.md` files, the comment on `Host` and the host test name.
 
 **One inbox, several sockets.** The server gives the page a list of same-origin socket addresses for its authorised scope. On the current host each workspace has its own object, so the visible page opens one socket per workspace. Another host can supply one address for all of them. The same script follows the list on either host. Include a workspace identifier with a hint on a shared connection. Treat it only as a routing hint within the authorised scope. We ruled out a separate object for each person because every workspace would have to track who was watching and call out on each change.
 
 Use the same [hibernating WebSocket transport](runtime-and-deployment.md) as waiting receives, with a separate subscription for pages. A page never counts as session presence, takes over a hold or calls receive. Cap browser subscriptions separately so they cannot displace session waits. Keep only a subscription id, scope and expiry in the socket attachment. No open transaction, timer, heartbeat or periodic request keeps the workspace awake.
 
-Check access before routing even a hint. A workspace hint triggers an ordinary HTTP read of that workspace alone, with fresh checks. The [combined inbox](#where-a-rule-belongs) takes the later answer and recomputes the page. Keep the other workspaces’ answers in a short-lived server-side page snapshot outside the directory. Bind its opaque id to the viewer’s session, filter and page. Return only the change for the checked workspace. Never use that snapshot to grant access or serve another page. If it expires or the scope changes, rebuild the page with fresh checks. Discard the snapshot on sign-out.
+Check access before routing even a hint. A workspace hint triggers an ordinary HTTP read of that workspace alone, with fresh checks. The [combined inbox](#where-a-rule-belongs) takes the later answer and recomputes the page. Keep a snapshot of the other answers in the host’s page cache, a separate storage object keyed by an opaque page id. Only page requests use it. No workspace writes to it on a delivery. Use persistent storage so eviction loses no state. Bind the id to the viewer’s session, filter and page. Store only workspace and delivery ids, sort keys, cursors, coverage and unread totals. Keep message text out of the cache.
+
+Expire the snapshot after five minutes. Enforce expiry on every read and delete expired records by alarm. Discard it on sign-out. Drop a workspace’s part immediately on refusal. Return only the change for the checked workspace. Never use the snapshot to grant access or serve another page. If it expires or the scope changes, rebuild the page with fresh checks.
 
 Coalesce hints during a read and read again if one arrived after the snapshot. Discard superseded responses. On a definite refusal clear protected content. Close on expiry at next use, sign-out or lost access.
 
@@ -171,21 +173,25 @@ Measure an idle workspace with zero, one and ten open pages over equal intervals
 
 ## Push notifications
 
-**Not checked here.** Begin this step by testing whether Web Crypto alone supports the signing and encryption Web Push needs or whether a library is required. The deployment generates and keeps its own signing key. The operator has nothing to configure.
+**Not checked here.** Begin this step by testing whether Web Crypto alone supports the signing and encryption Web Push needs or whether a library is required. The deployment generates and keeps its own signing key. Provide a contact page at the deployment’s public origin and use its HTTPS URL as the signed token’s `sub` claim. Check service acceptance of that contact URI, the endpoint domain rules and home-screen requirements in the same trial. The operator has nothing to configure.
 
-Ask permission only when the person presses **Enable notifications on this device**. Never prompt on load. On iPhone alone explain that the site must first be on the home screen. Register a service worker to show notices. A refusal leaves ordinary mail and live updates working.
+Ask permission only when the person presses **Enable notifications on this device**. Never prompt on load. Show the home-screen installation requirement only on phones and tablets whose browsers require it. Check both phone and tablet behaviour in the trial. Register a service worker to show notices. A refusal leaves ordinary mail and live updates working.
 
 Use the person’s [effective push setting](#what-calls-for-attention) for each delivery. **All** can include mail between sessions once the viewer may inspect it. The entire notice is `New message in <workspace>`. Include no sender or message text. The notice passes through the browser vendor’s push service and may appear on a lock screen. Opening it loads the workspace through an ordinary checked read.
 
-Keep each device subscription with the person’s sign-in records in the directory. It spans workspaces and inherits the session’s token fingerprint. Turning push off on the device or signing out ends only that device’s subscription. Keep the person’s settings and other devices intact. Renewal, removal or an owner token change invalidates all subscriptions under the old fingerprint. Check the fingerprint again at dispatch so a late registration cannot restore access.
+Keep each device subscription with the person’s sign-in records in the directory. It spans workspaces and inherits the session’s token fingerprint. Turning push off on the device or signing out ends only that device’s subscription. Session expiry also ends its subscription. Before a different person signs in on the same browser, detach the previous subscription and require fresh opt-in. Keep the person’s settings and other devices intact. Renewal, removal or an owner token change invalidates all subscriptions under the old fingerprint. Check the fingerprint again at dispatch so a late registration cannot restore access.
 
-Treat a browser-supplied endpoint as untrusted. Accept only HTTPS URLs on an explicit list of known push service hosts. Check the parsed destination before storing it and before every request. Reject credentials, unexpected ports and redirects. Delete the subscription when the service reports the endpoint gone.
+Treat a browser-supplied endpoint as untrusted. Accept only HTTPS URLs on an explicit list of known push service hosts. Match the normalised host exactly. Where a service varies its subdomain, allow descendants only of a specifically approved parent, with a dot at the boundary. Test a lookalike suffix and a trusted name embedded in an unrelated host. Check the parsed destination before storing it and before every request. Reject credentials, unexpected ports and redirects. Delete the subscription when the service reports the endpoint gone.
 
 Mark push work due in the workspace transaction. After commit, collect eligible deliveries per viewer and workspace. Start with a **30-second window** from the first arrival and tune it after measuring. Keep that deadline fixed so a busy workspace cannot postpone a notice forever. Send one notice per subscribed device for the batch. Measure delay and notice count with hundreds of deliveries a day on All.
 
-Before dispatch the workspace rechecks read access and current settings for every candidate, including the grants needed to inspect session mail. Drop any that no longer qualify. If none remain, send nothing. Check the device subscription again. The ordinary suspension of due work on closure still applies. A push failure never rolls back mail or acknowledges it.
+Before dispatch the workspace rechecks read access and current settings for every candidate, including the grants needed to inspect session mail. For the viewer’s own deliveries, also drop any returned or already acknowledged as received, including those marked done. For observed mail, [ignore the session’s receipt](../decisions/601-push.md). Drop any that no longer qualify. If none remain, send nothing. Check the device subscription again. The ordinary suspension of due work on closure still applies. A push failure never rolls back mail or acknowledges it.
 
-Test two devices and two workspaces. Sign one device out with a notice pending. Check renewal and removal between commit and dispatch, a burst, a gone endpoint and observed mail. Verify that a rejected URL gets no request and that no redirect is followed. Inspect the notice on a locked device.
+Give each batch a stable id and a high-water mark. Record success per device and retry only unfinished devices. Use the same opaque notification tag for a retry so a lost answer replaces the earlier notice. Clear the due mark only if no newer arrival superseded it. Preserve the next batch’s deadline when an arrival commits during dispatch. Bound the entire push phase of one [due run](../../packages/core/src/run-due/run-due.ts) by one shared wait, initially two seconds. Cancel outstanding requests at the deadline and reschedule unfinished work so drains and returns can proceed.
+
+Receive a personal delivery within the window and expect no push. Repeat with a return and with receipt during closure followed by reopening. In a mixed batch, one remaining eligible delivery still warrants a notice.
+
+Test two devices and two workspaces. Sign one device out with a notice pending. Repeat with expiry and a different person signing in. Check renewal and removal between commit and dispatch, a burst and a gone endpoint. Let one device succeed and the other hang. Deliver more mail during dispatch and verify the next batch survives, the successful device gets no repeat and a drain proceeds. Verify that a rejected URL gets no request and that no redirect is followed. Inspect the notice on a locked device.
 
 ## Browser boundaries
 
@@ -195,9 +201,11 @@ Serve pinned Turbo, scripts, icons and fonts from the same origin. Use a restric
 
 ## What calls for attention
 
-Settings belong to the person and follow them across devices. Keep only overrides in the host’s workspace settings, outside the event log, keyed by person and stable scope id. Put one pure domain function beside those settings. Give it the delivery’s scope path and the person’s choices. Return both effective settings with the scope and field each came from. Use that result for in-page notices, push dispatch and the page’s explanation of each choice. Routes and components never resolve settings.
+Settings belong to the person and follow them across devices. The host stores only overrides in the workspace’s own database, outside the event log, keyed by person and stable scope id. Add two core host interfaces. One reads overrides and defaults to an empty set. The other sends push notices and defaults to doing nothing. Update the same host counts as for [live changes](#live-changes-and-sleep).
 
-At each scope offer **Notifications** (All, To me, Off, Inherit) and **Push** (Same as notifications, All, To me, Off). Start push at Same as notifications. Resetting either field removes just that override. In-page notices need no device permission.
+Put the pure resolver and its table of test cases in the core. Both the host and the web package call it. Give it the delivery’s scope path and the person’s choices. Return both effective settings with the scope and field each came from. Use that result for in-page notices, push dispatch and the page’s explanation of each choice. Routes and components never resolve settings.
+
+At each scope offer **Notifications** (All, To me, Off, Inherit) and **Push** (Same as notifications, All, To me, Off). Start push at Same as notifications. Offer All in both controls only from step 7, when inspection ships. Until then nobody can opt into future observed mail by accident. Resetting either field removes just that override. In-page notices need no device permission.
 
 Start at the nearest available scope for the delivery. For mail to a person, follow the sending position’s branch. For mail between sessions, follow the receiving position’s branch. Walk from the position through its group if any, its team and parent teams, then topology and workspace. Skip scopes that have no settings yet. Resolve each column independently and stop at its first answer. An explicit choice means All, To me or Off.
 
@@ -208,6 +216,15 @@ Start at the nearest available scope for the delivery. For mail to a person, fol
 | Inherit | Explicit | Continue up | Push here |
 | Inherit | Same as notifications | Continue up | Continue up |
 | Past the workspace | Past the workspace | To me if unresolved | To me if unresolved |
+
+Test the starting branch with one sender on a muted team and one receiving position on a different team. Neither position has an override.
+
+| Delivery | Sending team | Receiving team | Expected notices |
+| --- | --- | --- | --- |
+| To the viewer | Off | No receiving position | None, even with workspace All |
+| Between sessions the viewer may inspect | Off | All | Both in-page and push with consent |
+
+In both cases push follows notifications.
 
 For example, a team’s Off silences inherited push even if the workspace explicitly pushes All. Set push to All on that team and the page stays quiet while the device gets notices. If only push is set on the team, the page goes on looking up the tree. Show the source, for example “Push follows team notifications”. Test every row and both examples.
 
@@ -229,9 +246,9 @@ Each step is one pull request and ends in a browser check. The [sign-in trial](.
 2. **Answer from a phone.** After sign-in, see personal mail, choose one message and send one answer. Keep step 1’s checks and incomplete label. Add the request comparison and outcome read. Check changed text under one id, an empty inbox, a lost answer and Back. Reopen a received message and one marked done. Acknowledge a row in another tab before submitting the bulk action and verify it succeeds. Deliver another message during the bulk receipt POST and verify it stays New. Exercise the [atomic reply](#replying-in-one-operation) and verify that failure leaves no new receipt. Choose then answer, then answer the same message again. Verify each reply sends once even after processing. Retry a stored refusal with unchanged text after gaining the grant. Then lose a successful response, remove the role, retry, restore the role and verify one send with the original id. The phone UI needs neither group addressing nor multicast.
 3. **Discover memberships.** After the phone inbox, reconcile hints and test a workspace older than the directory. Exercise removal during a read. With one workspace repeatedly unavailable, page through the rest, then recover it and check for missing and duplicate rows.
 4. **Follow changes.** After membership discovery, keep the inbox current through sleep, disconnection and a changed role. Measure idle traffic. Hide the page and verify every socket closes. Return during a delivery and check that it appears once. Test a single address and separate addresses with the same script.
-5. **Enable push and choose notifications.** Start with the [Web Crypto check](#push-notifications). Ship the settings page for workspaces and topologies with the shared resolver. Verify consent and revocation per device, cross-device settings and the notice text.
+5. **Enable push and choose notifications.** Start with the [Web Crypto check](#push-notifications). Ship the settings page for workspaces and topologies with the shared resolver. Leave All unavailable in both fields. Verify consent and revocation per device, cross-device settings and the notice text.
 6. **Read the team.** After push, add the tree, personal conversations and settings for teams and positions. Verify that resizing preserves selection and a nearer mute wins.
-7. **Observe session mail.** After the tree, add inspection under `read_threads` and the combined view. Prove that looking appends nothing and changes no count. Test push under All and revoke inspection before dispatch.
+7. **Observe session mail.** After the tree, add inspection under `read_threads` and the combined view. Prove that looking appends nothing and changes no count. Enable All in both settings. Under All, let a session acknowledge within the window and expect the observer’s notice. Repeat with inspection revoked before dispatch and expect none.
 8. **Address several sessions.** After inspection and [#571](multicast.md), review a team or explicit list. Race confirmation against a replacement. Exercise the three-session selection with and without script.
 9. **Show and address groups.** After step 8 and once [#332](groups.md) exposes open group positions, add group nodes, selection and group settings. Check a join during review and an override on a muted team.
 
