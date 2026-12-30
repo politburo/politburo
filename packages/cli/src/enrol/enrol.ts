@@ -24,7 +24,14 @@ import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
 import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, toldAny } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, charterText, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
-import { type KeptBeside, keptByCode, type ReportInCommand, type ReportInKeeping } from "../state/kept-report-in.ts";
+import {
+  type KeptBeside,
+  keepRetirements,
+  keptByCode,
+  type PendingRetirements,
+  type ReportInCommand,
+  type ReportInKeeping,
+} from "../state/kept-report-in.ts";
 import { isClaimWaitEnded, keepingFix } from "../state/kept-standing.ts";
 import {
   errorCode,
@@ -270,14 +277,14 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  * position kept there, and the stop kept beside the state for one a later
  * report-in finds told retired, so the other files beside the state go first,
  * then the stop, then the state. A run cut short leaves what the next run
- * takes away. The id finishes only the clean-up of the position kept beside
- * it, at any point, for a next run with the same code or invite, since the id
- * is kept for each credential. Every other state told retired is found by its
+ * takes away. A code or invite keeps the entire pending list before
+ * moving its position on, so a replay can finish every clean-up on that list.
+ * Every other state told retired is found by its
  * stop alone, since the id has moved to the new session by the time those are
  * cleared, so it is finished by any next run unless the run ends between taking
  * the stop and taking the state, which leaves a state no later run finds that
  * way. The stand-in for an earlier CLI's id is the exception: it names each
- * such state in the kept entry before clearing it, so the id finishes a run cut
+ * such state in the pending list before clearing it, so the id finishes a run cut
  * short there too. A file that cannot be taken away is said,
  * as a stop not removed is, and the answer is false, so the next run tries
  * again.
@@ -427,7 +434,7 @@ async function changingReportIn(
 // id reads the server's answer kept with the id, not the stop; the clean-up of
 // other states told retired finds them by this stop alone, so it goes just
 // before the state. The stand-in for an earlier CLI's id is the exception: it
-// names each such state in the kept entry before clearing it, so the id
+// names each such state in the pending list before clearing it, so the id
 // finishes a run cut short there too.
 async function tellRetired(
   io: PrintingIo,
@@ -648,6 +655,10 @@ export async function redeem(
   // mail it has not yet printed, and moving it on would skip those notices.
   const same = kept.ok && kept.value.server === state.value.server && kept.value.generation === state.value.generation;
   const keeping = same ? { ...state.value, cursor: kept.value.cursor } : state.value;
+  const clearsTold = command.afterRetired === true && (command.position === undefined || command.clearsTold === true);
+  const named = command.position === undefined || command.position === keeping.position ? [] : [command.position];
+  let earlier: readonly string[];
+  let pending: PendingRetirements | undefined;
   let file: string;
   try {
     // The charters first: state written without them would leave a session
@@ -661,6 +672,24 @@ export async function redeem(
       generation: state.value.generation,
       charters: answer.charters.map(({ topology: named, version, text }) => ({ topology: named, version, text })),
     });
+    // A pre-#258 id named no position. A legacy clearsTold entry names
+    // just one whose stop may already be gone, leaving the others to find by stop.
+    earlier = clearsTold
+      ? [...new Set([...named, ...(await toldRetired(home, server))])].filter((each) => each !== keeping.position)
+      : named;
+    if ("code" in given.credential) {
+      pending = await keepRetirements(home, {
+        server,
+        code: given.credential.code,
+        earlier,
+        current: keeping.position,
+      });
+      if (pending !== undefined && command.position !== keeping.position) {
+        // Record the new position before its state. If it retires before
+        // cleanup finishes, its replay must name it too (#299).
+        await reportIn.keepAnswered(command.commandId, { position: keeping.position });
+      }
+    }
     file = await writeState(home, keeping);
   } catch (error) {
     const reason = errorCode(error);
@@ -686,21 +715,11 @@ export async function redeem(
         : `politburo: an earlier session's stop could not be removed from ${stop} (${errorCode(error)}). Remove it, or every tool call starts the CLI.\n`,
     );
   }
-  // The retired positions whose replay this report-in followed, on this run or one whose answer was lost: a replay
-  // under one id gives back the position it kept, so only a report-in sent again after a retired one keeps another.
-  // An id kept by a CLI before #258 has no position beside it, so the home's states told retired stand in for it,
-  // marked as still to clear until every one is, since the position beside the id names one alone.
-  const clearsTold = command.afterRetired === true && (command.position === undefined || command.clearsTold === true);
-  const named = command.position === undefined || command.position === keeping.position ? [] : [command.position];
-  const earlier = clearsTold
-    ? [...new Set([...named, ...(await toldRetired(home, server))])].filter((each) => each !== keeping.position)
-    : named;
-  // Each is cleared before the position beside the id moves on, so a clean-up that fails or is cut short is tried
-  // again by the next run, whose report-in replays this one. An earlier CLI's entry names each in turn first, a
-  // state whose stop already went among them, so the next run finds it there.
+  // A code's pending list survives until every state is gone. Standing
+  // joins keep naming one position at a time in their own file.
   let cleared = true;
-  for (const position of earlier) {
-    if (command.position !== position) {
+  for (const position of pending?.positions ?? earlier) {
+    if (pending === undefined && command.position !== position) {
       const kept = await keepingReportIn(io, {
         home,
         json,
@@ -719,7 +738,7 @@ export async function redeem(
     }
   }
   // The position beside the id, so a later retired answer is tied to this state.
-  if (cleared && command.position !== keeping.position) {
+  if (cleared && pending === undefined && command.position !== keeping.position) {
     await keepingReportIn(io, {
       home,
       json,
@@ -727,6 +746,18 @@ export async function redeem(
       commandId: command.commandId,
       kept: { position: keeping.position },
     });
+  }
+  if (cleared && pending !== undefined) {
+    try {
+      await rm(pending.file, { force: true });
+    } catch (error) {
+      if (!isFileSystemError(error)) throw error;
+      io.stderr(
+        json
+          ? `${JSON.stringify({ warning: { code: "retired_not_removed", reason: errorCode(error) } })}\n`
+          : `politburo: the list of retired positions could not be removed (${errorCode(error)}). The next report-in will retry.\n`,
+      );
+    }
   }
   // A state told retired by the stop beside it holds a session no report-in gives back, whichever credential took
   // it, so every report-in that succeeds takes such a state away when no session is bound to it or was told it: a home that joins

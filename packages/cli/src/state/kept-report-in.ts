@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { Secret } from "@politburo/core";
+import { positionId, type Secret } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
-import { isAbsent, replaceFile } from "./state.ts";
+import { isAbsent, readKeptFile, replaceFile } from "./state.ts";
 
 // The command id of each report-in from this home, per credential. The
 // server replays a report-in by its command id, scoped to the credential
@@ -26,8 +27,8 @@ import { isAbsent, replaceFile } from "./state.ts";
 // retired answer is tied to the state it belongs to, and whether the id was
 // made after a retired one, so a code, used once, is told as retired on
 // every run, and, for an id an earlier CLI kept with no position beside it,
-// that the home's states told retired are still to clear, which the position
-// beside it alone cannot name when there are several. It holds nothing secret: neither a credential's id nor a
+// a legacy mark that the home's states told retired are still to clear.
+// New cleanups use a separate list so older readers keep every id. It holds nothing secret: neither a credential's id nor a
 // position's is.
 
 /** The version of the file's shape. */
@@ -58,6 +59,37 @@ export type ReportInFor = { readonly server: Server; readonly code: Secret<strin
 /** The file, in the state folder itself, beside `joined.json`, where no position's state is looked for. */
 export function reportInFile(home: string): string {
   return join(home, "report-in.json");
+}
+
+// An older CLI rejects the whole command file on an unknown field. Keep the
+// work left by a retired replay separately, scoped to the same credential.
+const retiredSchema = z.strictObject({
+  format: z.literal(1),
+  positions: z.array(z.string().refine((id) => positionId(id).ok)),
+});
+
+export type PendingRetirements = { readonly file: string; readonly positions: readonly string[] };
+
+/** Record every retirement before moving the position beside the command id. A retry may have another to add. */
+export async function keepRetirements(
+  home: string,
+  given: ReportInFor & { readonly earlier: readonly string[]; readonly current: string },
+): Promise<PendingRetirements | undefined> {
+  const key = createHash("sha256")
+    .update(JSON.stringify(keyOf(given)))
+    .digest("hex");
+  const file = join(home, `retired-${key}.json`);
+  const read = await readKeptFile(file, retiredSchema);
+  if (read.kind === "unreadable") throw new Error("Could not read pending retirements");
+  if (read.kind === "none" && given.earlier.length === 0) return undefined;
+  const positions = new Set(read.kind === "kept" ? read.value.positions : []);
+  for (const id of given.earlier) if (positionId(id).ok) positions.add(id);
+  positions.delete(given.current);
+  const pending = [...positions];
+  if (given.earlier.length > 0) {
+    await replaceFile(file, `${JSON.stringify({ format: 1, positions: pending })}\n`);
+  }
+  return { file, positions: pending };
 }
 
 /**
