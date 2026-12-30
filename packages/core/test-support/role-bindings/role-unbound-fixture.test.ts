@@ -55,11 +55,10 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored RoleUnbound versions", () => {
-  // The reader ships before the writer (#557). Only the upcaster produces v2 here.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
-    expect(written.v).toBe(1);
+    expect(written.v).toBe(2);
     expect(eventFixture(written)).toEqual(written);
   });
 
@@ -67,7 +66,7 @@ describe("the stored RoleUnbound versions", () => {
     const original = readEventFixture("RoleUnbound", 1);
     const current = parseEvent(RoleBindings, original);
     expect(current).toEqual({ ...original, v: 2 });
-    expect(eventFixture(current)).toEqual(current);
+    expect(readEventFixture(current.type, 2)).toEqual(current);
   });
 
   it.each([1, 2])(
@@ -78,7 +77,7 @@ describe("the stored RoleUnbound versions", () => {
       const { streamVersion: _firstVersion, sequence: _firstSequence, recordedAt, ...opened } = first;
       await world.record([opened], recordedAt);
       // The second owner's binding, which the unbinding needs before it, made
-      // by the code: RoleBound has one fixture, the first owner's.
+      // by the code, following the first owner's fixture.
       const second = await world.bind(
         {
           commandId: command("bind"),

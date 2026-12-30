@@ -277,6 +277,12 @@ export type WorkspaceTakeOversAnswer = {
   readonly workspace: string;
   readonly takeOvers: readonly TakeOverAnswer[];
   readonly closes?: { readonly positionsHeard: number };
+  /** Only a preview from a server with #553 names the bindings left behind. */
+  readonly bindingsLeft?: readonly {
+    readonly topology: string;
+    readonly role: string;
+    readonly owners: readonly string[];
+  }[];
 };
 
 /**
@@ -305,6 +311,9 @@ export const removalAnswer: z.ZodType<RemovalAnswer> = z.object({
       workspace: z.string(),
       takeOvers: z.array(takeOverAnswer),
       closes: z.object({ positionsHeard: count }).exactOptional(),
+      bindingsLeft: z
+        .array(z.object({ topology: z.string(), role: z.string(), owners: z.array(z.string()) }))
+        .exactOptional(),
     }),
   ),
   unanswered: z.array(z.string()),

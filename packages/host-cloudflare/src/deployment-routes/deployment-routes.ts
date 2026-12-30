@@ -302,14 +302,16 @@ export async function removalOf(given: {
 
 // One workspace's part of the answer: its takeovers, or its closing with none.
 function removalAnswered(workspace: string, removal: WorkspaceRemoval): WorkspaceTakeOversAnswer {
+  const left = removal.bindingsLeft === undefined ? {} : { bindingsLeft: removal.bindingsLeft };
   switch (removal.kind) {
     case "takes_over":
       return {
         workspace,
+        ...left,
         takeOvers: removal.takeOvers.map(({ topology, from, reason }) => ({ topology, from, reason })),
       };
     case "closes":
-      return { workspace, takeOvers: [], closes: { positionsHeard: removal.positionsHeard } };
+      return { workspace, ...left, takeOvers: [], closes: { positionsHeard: removal.positionsHeard } };
     default:
       return unreachable(removal);
   }

@@ -36,11 +36,10 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored RoleBound versions", () => {
-  // The reader ships before the writer (#557). Only the upcaster produces v2 here.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
-    expect(written.v).toBe(1);
+    expect(written.v).toBe(2);
     expect(eventFixture(written)).toEqual(written);
   });
 
@@ -48,7 +47,7 @@ describe("the stored RoleBound versions", () => {
     const original = readEventFixture("RoleBound", 1);
     const current = parseEvent(RoleBindings, original);
     expect(current).toEqual({ ...original, v: 2 });
-    expect(eventFixture(current)).toEqual(current);
+    expect(readEventFixture(current.type, 2)).toEqual(current);
   });
 
   it.each([1, 2])(

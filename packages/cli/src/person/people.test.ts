@@ -660,6 +660,65 @@ const MOVES: RemovalAnswer = {
 };
 
 describe("person remove", () => {
+  it("names each binding left and who can unbind it before asking for confirmation", async () => {
+    const world = removals({
+      moves: {
+        ...MOVES,
+        workspaces: [
+          {
+            workspace: "acme",
+            takeOvers: [],
+            bindingsLeft: [
+              { topology: "build", role: "admin", owners: ["bea", "cal\u001b[2J"] },
+              { topology: "docs", role: "owner", owners: [] },
+            ],
+          },
+        ],
+      },
+    });
+    const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
+    expect(ran.stdout).toContain("The owners listed can unbind them:");
+    expect(ran.stdout).toContain("workspace acme, topology build, admin: bea, cal\\x1b[2J");
+    expect(ran.stdout).toContain("workspace acme, topology docs, owner: no owner can sign in");
+    expect(world.removed()).toBe(false);
+  });
+
+  it("shows a takeover's previous owner without terminal escapes", async () => {
+    removals({
+      moves: {
+        ...MOVES,
+        workspaces: [
+          { workspace: "acme", takeOvers: [{ topology: "build", from: "ada\u001b[2J", reason: "removed" }] },
+        ],
+      },
+    });
+    const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
+    expect(ran.stdout).toContain("topology build: from ada\\x1b[2J, who is removed");
+  });
+
+  it("shows a future role safely alongside known roles and still asks for confirmation", async () => {
+    const world = removals({
+      moves: {
+        ...MOVES,
+        workspaces: [
+          {
+            workspace: "acme",
+            takeOvers: [],
+            bindingsLeft: [
+              { topology: "docs", role: "watcher\u001b[2J", owners: ["bea"] },
+              { topology: "build", role: "admin", owners: ["cal"] },
+            ],
+          },
+        ],
+      },
+    });
+    const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
+    expect(ran.stdout).toContain("workspace acme, topology docs, watcher\\x1b[2J: bea");
+    expect(ran.stdout).toContain("workspace acme, topology build, admin: cal");
+    expect(ran.stderr).toContain("yes removes them");
+    expect(world.removed()).toBe(false);
+  });
+
   it("shows what removing a person would move, and on a plain yes removes them and says what moved", async () => {
     const world = removals({ moves: MOVES });
 

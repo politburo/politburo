@@ -1,0 +1,25 @@
+{
+  "type": "RoleUnbound",
+  "v": 2,
+  "stream": {
+    "kind": "role-bindings",
+    "id": "build"
+  },
+  "streamVersion": 3,
+  "sequence": 3,
+  "assertedBy": {
+    "kind": "person",
+    "id": "ada"
+  },
+  "occurredAt": 6000,
+  "recordedAt": 6000,
+  "commandId": "unbind",
+  "payload": {
+    "person": "bea",
+    "role": "admin",
+    "unboundBy": {
+      "kind": "person",
+      "id": "ada"
+    }
+  }
+}

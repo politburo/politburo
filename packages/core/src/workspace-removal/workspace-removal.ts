@@ -2,7 +2,7 @@ import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
-import { ownersJudged, type TakeOver, takeOver } from "../takeover/takeover.ts";
+import { ownersJudged, type RemovalBinding, type TakeOver, takeOver } from "../takeover/takeover.ts";
 import { type Duration, duration } from "../time/time.ts";
 import { closeTheWorkspace } from "../workspace-closing/workspace-closing-operations.ts";
 import { listWorkspacePositions } from "../workspace-positions/workspace-positions.ts";
@@ -18,13 +18,17 @@ import { listWorkspacePositions } from "../workspace-positions/workspace-positio
 export type WorkspaceMaker = "removed_person" | "someone_else";
 
 /** What a removal does, or would do, in one workspace: the takeovers, or its closing, with what the closing stops. */
-export type WorkspaceRemoval =
+export type WorkspaceRemoval = {
+  /** Present in a preview only, where the person would keep one or more bindings. */
+  readonly bindingsLeft?: readonly RemovalBinding[];
+} & (
   | { readonly kind: "takes_over"; readonly takeOvers: readonly TakeOver[] }
   | {
       readonly kind: "closes";
       /** How many positions have a session bound now that was heard from within {@link CLOSING_HEARD_WITHIN}. */
       readonly positionsHeard: number;
-    };
+    }
+);
 
 /**
  * How recently a bound session must have been heard from for a closing's
@@ -54,9 +58,24 @@ export async function previewWorkspaceRemoval(
   },
 ): Promise<WorkspaceRemoval> {
   const { to, removing, maker, context } = given;
-  const judged = await ownersJudged(host, { to, removing });
-  if (closes({ ...judged, maker })) return { kind: "closes", positionsHeard: await positionsHeard(host, context) };
-  return { kind: "takes_over", takeOvers: judged.needed };
+  const judged = await ownersJudged(host, { to, preview: removing });
+  // Closing moves no binding. A takeover replaces exactly one owner, even
+  // when the same person is also an admin or another lost owner was first.
+  if (closes({ ...judged, maker })) {
+    return {
+      kind: "closes",
+      positionsHeard: await positionsHeard(host, context),
+      ...(judged.bindings.length === 0 ? {} : { bindingsLeft: judged.bindings }),
+    };
+  }
+  const moves = new Map(judged.needed.map((move) => [move.topology, move]));
+  const bindingsLeft = judged.bindings.flatMap((binding) => {
+    const move = moves.get(binding.topology);
+    if (move === undefined) return [binding];
+    if (binding.role === "owner" && move.from === removing) return [];
+    return [{ ...binding, owners: [to] }];
+  });
+  return { kind: "takes_over", takeOvers: judged.needed, ...(bindingsLeft.length === 0 ? {} : { bindingsLeft }) };
 }
 
 /**
