@@ -7,13 +7,14 @@ import type { PrintingIo } from "../io/io.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
 import {
   CHARTER_FORMAT,
+  charterKeepingFix,
   type KeptCharters,
+  keepCharters,
   markCharterDue,
-  readKeptCharters,
-  writeCharters,
 } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold } from "../state/kept-heartbeat.ts";
-import { errorCode, readStateAt, type SessionState } from "../state/state.ts";
+import { isClaimWaitEnded } from "../state/kept-standing.ts";
+import { errorCode, type SessionState } from "../state/state.ts";
 
 // Fetching a session's charter and keeping it, for `fetch-charter` and for
 // `listen` when it is told the charter changed. It is a folder of its own so
@@ -116,6 +117,7 @@ export async function obtainCharter(
 
   const kept: KeptCharters = {
     format: CHARTER_FORMAT,
+    ...(result.value.handoverSequence === undefined ? {} : { handoverSequence: result.value.handoverSequence }),
     server: state.server,
     workspace: state.workspace,
     position: state.position,
@@ -123,29 +125,7 @@ export async function obtainCharter(
     charters: result.value.charters.map(({ topology, version, text }) => ({ topology, version, text })),
   };
   const { version } = result.value;
-  // The state may have been replaced by a later enrol while the call ran: a
-  // charter kept for this session then belongs to no session, which no
-  // command prints, but keeping it over the later session's would. The state
-  // must still name this session's workspace and position, as a command finds
-  // it: a file copied in under this name holds another session's tokens.
-  const now = await readStateAt(home, state);
-  // Enrol writes the charter before the state, so between the two the
-  // charter file can name the later session while the state still names
-  // this one; and a slower run of this command can hold an older version
-  // than one a later run kept. Either is left as it is. Generations count
-  // within one server's workspace, as enrol counts them: a charter kept for
-  // another server is no later session of this one, and is replaced.
-  // A file of another position, copied in, or of another workspace is no
-  // session of this one either, and is replaced, as `charter` advises.
-  // It is read before the state is judged, so a state gone meets the same
-  // checks as a state in place.
-  const before = await readKeptCharters(home, state);
-  const ours =
-    before !== undefined &&
-    before.server === state.server &&
-    before.workspace === state.workspace &&
-    before.position === state.position;
-  const later = ours && before.generation > state.generation;
+  const { now, later, standing, failure } = await keepCharters({ home, incoming: kept, source: "fetch", claiming: io });
   const replaced = async (): Promise<ObtainedCharter> => {
     // The reason tells the JSON reader which of three it met: a state that now holds another session, counted as
     // `keepCursor` counts it, so `listen` stops here as it stops there, while a command run once says to run it again; a later session's charter beside this
@@ -183,8 +163,8 @@ export async function obtainCharter(
     return { kind: "ended", exit: EXIT.stop };
   };
   if (later) return await replaced();
-  // A later run kept the version the server last handed over: that one stands, and is what is printed.
-  const standing = ours && before.generation === state.generation && newerThan(before, kept) ? before : undefined;
+  if (attempts.kind === "single" && attempts.signal.aborted && isClaimWaitEnded(failure))
+    return { kind: "ended", exit: EXIT.ok };
   if (!now.ok) {
     // The words say nothing of printing: `listen`, which prints only a line of its own, shares them (#250).
     // Enrol and join put a state in place by renaming, never leaving a gap,
@@ -221,28 +201,17 @@ export async function obtainCharter(
       state: "read",
       ...drain,
     };
-  try {
-    await writeCharters(home, kept);
-  } catch (error) {
-    // Only a refusal of the file system is a charter not kept; anything else is a bug.
-    if (!isFileSystemError(error)) throw error;
-    const reason = errorCode(error);
+  if (failure !== undefined) {
+    const reason = errorCode(failure);
     // The server has recorded the handover, so the charter is printed all the same, for the agent to read now.
     io.stderr(
       json
         ? `${JSON.stringify({ error: { code: "charter_not_kept", reason } })}\n`
-        : `politburo: the charter was fetched, but it could not be kept in ${home} (${reason}). Make the folder writable and run the command again.\n`,
+        : `politburo: the charter was fetched, but it could not be kept in ${home} (${reason}). ${charterKeepingFix(failure)} and run the command again.\n`,
     );
     return { kind: "obtained", exit: EXIT.fault, charters: kept, version, printed: "fetched", state: "read", ...drain };
   }
   return { kind: "obtained", exit: EXIT.ok, charters: kept, version, printed: "fetched", state: "read", ...drain };
-}
-
-// Whether the charters kept hold a later version, of a topology fetched, than the ones fetched.
-function newerThan(kept: KeptCharters, fetched: KeptCharters): boolean {
-  return fetched.charters.some((each) =>
-    kept.charters.some((other) => other.topology === each.topology && other.version > each.version),
-  );
 }
 
 function latestVersion(kept: KeptCharters): number {

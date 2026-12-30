@@ -72,6 +72,9 @@ export function standingFile(home: string, given: StandingFor): string {
 export type Claiming = {
   readonly now: () => number;
   readonly sleep: (milliseconds: number) => Promise<void>;
+  readonly interrupt?: AbortSignal;
+  /** Test seam for a file system that refuses the exclusive copy too. */
+  readonly copy?: typeof copyFile;
   readonly link?: (made: string, claim: string) => Promise<void>;
 };
 
@@ -140,6 +143,14 @@ async function underClaim<T>(
 ): Promise<T> {
   await mkdir(standingFolder(home), { recursive: true, mode: 0o700 });
   const claim = `${standingFile(home, given)}.claim`;
+  return underFileClaim(claim, given);
+}
+
+/** Serialize a read and replacement across CLI processes, including on homes without hard links. */
+export async function underFileClaim<T>(
+  claim: string,
+  given: { readonly claiming: Claiming; readonly decide: () => Promise<T> },
+): Promise<T> {
   const taking = `${claim}.taking`;
   const { now, sleep } = given.claiming;
   const linking = given.claiming.link ?? link;
@@ -148,7 +159,7 @@ async function underClaim<T>(
       await linking(made, at);
     } catch (error) {
       if (!makesNoLinks(error)) throw error;
-      await copyFile(made, at, constants.COPYFILE_EXCL);
+      await (given.claiming.copy ?? copyFile)(made, at, constants.COPYFILE_EXCL);
     }
   };
   let watchedClaim: Watched | undefined;
@@ -158,6 +169,7 @@ async function underClaim<T>(
   for (;;) {
     const claimed = await withFileClaim({
       claim,
+      required: true,
       now: last,
       // Never by its time: a claim is taken over below, by what this run has watched of it.
       interval: Number.POSITIVE_INFINITY,
@@ -165,7 +177,10 @@ async function underClaim<T>(
       link: claimBy,
     });
     if (claimed.kind === "decided") return claimed.decision;
-    await sleep(CLAIM_PAUSE);
+    if (!given.claiming.interrupt?.aborted) await sleep(CLAIM_PAUSE);
+    if (given.claiming.interrupt?.aborted) {
+      throw Object.assign(new Error("Interrupted while waiting for a file claim"), { code: CLAIM_WAIT_ENDED });
+    }
     const at = now();
     const counts = at >= last && at - last < CLAIM_STEP_MAX;
     const step = counts ? at - last : 0;
@@ -253,6 +268,7 @@ export async function takeOver(given: {
   const { claim, taking, identity, now } = given;
   const took = await withFileClaim({
     claim: taking,
+    required: true,
     now,
     interval: Number.POSITIVE_INFINITY,
     decide: async () => {

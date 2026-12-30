@@ -42,8 +42,12 @@ const charterRefusal: z.ZodType<StoredCharterRefusal> = z.strictObject({
   generation: z.int().min(1),
 });
 
-/** What a session that fetched its charter learns: the version handed over, and one charter per membership. */
-export type HandedOverCharter = { readonly version: number; readonly charters: readonly Charter[] };
+/** What a session that fetched its charter learns: the handover sequence, the version handed over and one charter per membership. */
+export type HandedOverCharter = {
+  readonly handoverSequence: number;
+  readonly version: number;
+  readonly charters: readonly Charter[];
+};
 
 // Thin: declare the position's one stream, load it and ask it to decide; a
 // refusal keeps the session it was judged for. A session whose token checked
@@ -120,7 +124,11 @@ export async function fetchCharter(
     }
     const { model: bindings } = await load(tx, RoleBindings, position.state.topology);
     const source = { ...applied, namesAdmins: bindings.namesAdminsAt(sequence) };
-    return ok({ version, charters: [buildCharter(source, { team: position.state.team, role: position.state.role })] });
+    return ok({
+      handoverSequence: sequence,
+      version,
+      charters: [buildCharter(source, { team: position.state.team, role: position.state.role })],
+    });
   });
 }
 

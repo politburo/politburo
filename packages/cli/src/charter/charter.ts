@@ -34,9 +34,9 @@ export async function charter(io: Io, args: readonly string[]): Promise<ExitCode
   return EXIT.ok;
 }
 
-// The session and its charters, for a script: what the file holds less its format.
+// The session and its charters, for a script: what the file holds less its format and ordering metadata.
 function answerOf(kept: KeptCharters): object {
-  const { format: _format, ...rest } = kept;
+  const { format: _format, handoverSequence: _place, ...rest } = kept;
   return rest;
 }
 

@@ -177,6 +177,8 @@ export type Claimed<T> = { readonly kind: "decided"; readonly decision: T } | { 
  * files claimed the same way.
  */
 export async function withFileClaim<T>(given: {
+  /** A writer that supplies an exclusive fallback cannot proceed if that fails too. */
+  readonly required?: boolean;
   readonly claim: string;
   readonly now: number;
   readonly interval: number;
@@ -196,7 +198,7 @@ export async function withFileClaim<T>(given: {
     try {
       await link(made, claim);
     } catch (error) {
-      if (makesNoLinks(error)) return { kind: "decided", decision: await decide() };
+      if (!given.required && makesNoLinks(error)) return { kind: "decided", decision: await decide() };
       if (!isCode(error, "EEXIST")) throw error;
       const since = await claimedAt(claim);
       if (since === "gone") return { kind: "held" };
