@@ -72,7 +72,7 @@ function workers(seats = 3): StandingInviteCovers {
 function covering(covers: StandingInviteCovers = workers(), expiresAt = NOW + HOUR): GivenEvent {
   return {
     type: "StandingInviteIssued",
-    v: 1,
+    v: 2,
     assertedBy: { kind: "person", id: "ada" },
     occurredAt: at(5_000),
     recordedAt: at(5_000),

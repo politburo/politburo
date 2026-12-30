@@ -25,13 +25,14 @@ import {
   type StandingInviteCovers,
   type StandingInviteEvent,
   type StandingInviteIssuedPayload,
-  type StandingInviteIssuedV2Payload,
+  type StandingInviteRedeemed,
   type StandingInviteRedeemedPayload,
   type StandingInviteRevoked,
   type StandingInviteTarget,
   type StandingJoinHarness,
   standingInviteEvents,
 } from "./standing-invite-events.ts";
+import type { StandingInviteIssuedV1, StandingInviteIssuedV1Payload } from "./standing-invite-upcasters.ts";
 
 // An invitation that lasts, for a harness whose machine may be wiped between
 // turns (docs/design/standing-invites.md). An owner issues it for one
@@ -99,7 +100,7 @@ export type StandingJoin = StandingInviteRedeemedPayload & { readonly at: Instan
  */
 export type StandingInviteState =
   | { readonly status: "absent" }
-  | ({ readonly status: "issued" } & StandingInviteIssuedV2Payload & {
+  | ({ readonly status: "issued" } & StandingInviteIssuedPayload & {
         readonly id: StandingInviteId;
         readonly lastJoins: Readonly<Partial<Record<PositionId, StandingJoin>>>;
         readonly revoked?: StandingInviteRevoke;
@@ -415,7 +416,10 @@ export const joinStandingInviteRefusal: z.ZodType<JoinStandingInviteRefusal> = z
   ]),
 ]);
 
-type Decision<E extends DomainError> = Result<readonly StandingInviteEvent[], E>;
+type Decision<
+  V extends StandingInviteIssuedV1 | StandingInviteRedeemed | StandingInviteRevoked,
+  E extends DomainError,
+> = Result<readonly V[], E>;
 
 export class StandingInvite {
   static readonly streamKind: string = "standing-invite";
@@ -460,7 +464,7 @@ export class StandingInvite {
       replaced,
     }: { readonly bindings: RoleBindings; readonly topology: Topology; readonly replaced?: StandingReplaced },
     context: CallContext,
-  ): Decision<IssueStandingInviteRefusal> {
+  ): Decision<StandingInviteIssuedV1, IssueStandingInviteRefusal> {
     switch (this.state.status) {
       case "absent":
         break;
@@ -504,7 +508,7 @@ export class StandingInvite {
       const held = seats.flatMap((seat) => (seat.kind === "ours" ? [positionKeyOf(seat.position)] : []));
       if (held.length > seatLimit(covers)) return err({ code: "standing_invite_seats_held", issuer, positions: held });
     }
-    const payload: StandingInviteIssuedPayload = {
+    const payload: StandingInviteIssuedV1Payload = {
       topology: command.topology,
       covers,
       expiresAt: addDuration(context.now, lifetime),
@@ -514,7 +518,7 @@ export class StandingInvite {
       replaces: old === undefined ? [] : [old.value.id, ...old.value.chain],
     };
     readBack({ type: "StandingInviteIssued", v: 1, payload }, "IssueStandingInvite");
-    const issued: StandingInviteEvent = {
+    const issued: StandingInviteIssuedV1 = {
       type: "StandingInviteIssued",
       v: 1,
       stream: StandingInvite.stream(command.invite),
@@ -543,7 +547,7 @@ export class StandingInvite {
       readonly revokedBy: RecordedPerson;
     },
     context: CallContext,
-  ): Decision<StandingInviteReplaceRefusal> {
+  ): Decision<StandingInviteRevoked, StandingInviteReplaceRefusal> {
     const state = this.state;
     switch (state.status) {
       case "absent":
@@ -675,7 +679,7 @@ export class StandingInvite {
     command: RevokeStandingInvite,
     bindings: RoleBindings,
     context: CallContext,
-  ): Decision<RevokeStandingInviteRefusal> {
+  ): Decision<StandingInviteRevoked, RevokeStandingInviteRefusal> {
     const invite = command.invite;
     const issuer = command.revokedBy.id;
     switch (this.state.status) {
@@ -731,7 +735,7 @@ export class StandingInvite {
     command: JoinStandingInvite,
     reads: StandingJoinReads,
     context: CallContext,
-  ): Decision<JoinStandingInviteRefusal> {
+  ): Decision<StandingInviteRedeemed, JoinStandingInviteRefusal> {
     const invite = command.invite;
     switch (this.state.status) {
       case "absent":
@@ -1047,6 +1051,9 @@ export class StandingInvite {
           throw new Error(`StandingInviteRedeemed cannot follow an invite that is absent, ${at}`);
         }
         const { position, generation } = event.payload;
+        // A group issue records no positions. Its stream alone cannot check
+        // membership. Step 9 must check the position's origin against the
+        // invite's group when deciding the join, before recording it.
         if (this.state.covers.kind !== "group" && !coveredPositions(this.state.covers).includes(position)) {
           throw new Error(`StandingInviteRedeemed takes position ${position}, which the invite does not cover, ${at}`);
         }

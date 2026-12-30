@@ -49,7 +49,7 @@ export type StandingInviteCovers =
 
 export type StandingInviteIssuedPayload = {
   readonly topology: TopologyName;
-  readonly covers: StandingInviteCovers;
+  readonly covers: StandingInviteTarget;
   /** The first instant at which the invite admits nobody new. */
   readonly expiresAt: Instant;
   readonly issuedBy: RecordedPerson;
@@ -63,7 +63,7 @@ export type StandingInviteIssuedPayload = {
 };
 
 /** Asserted by the person who issued the invite: issuing is their act, which the control plane records. */
-export type StandingInviteIssued = NewEvent<"StandingInviteIssued", 1, StandingInviteIssuedPayload>;
+export type StandingInviteIssued = NewEvent<"StandingInviteIssued", 2, StandingInviteIssuedPayload>;
 
 /** A group is identified by its key and the version that added it, even if the key is later reused. */
 export type StandingInviteTarget =
@@ -76,10 +76,6 @@ export type StandingInviteTarget =
       readonly seats: number;
       readonly direct: "allowed" | "not_allowed";
     };
-export type StandingInviteIssuedV2Payload = Omit<StandingInviteIssuedPayload, "covers"> & {
-  readonly covers: StandingInviteTarget;
-};
-type StandingInviteIssuedV2 = NewEvent<"StandingInviteIssued", 2, StandingInviteIssuedV2Payload>;
 
 /** The longest harness id kept, in characters. The ids known are UUIDs and shorter. */
 export const HARNESS_ID_MAX_LENGTH = 128;
@@ -134,11 +130,7 @@ export type StandingInviteRevokedPayload = {
  */
 export type StandingInviteRevoked = NewEvent<"StandingInviteRevoked", 1, StandingInviteRevokedPayload>;
 
-export type StandingInviteEvent =
-  | StandingInviteIssued
-  | StandingInviteIssuedV2
-  | StandingInviteRedeemed
-  | StandingInviteRevoked;
+export type StandingInviteEvent = StandingInviteIssued | StandingInviteRedeemed | StandingInviteRevoked;
 
 function storedThrough<T>(make: (input: string) => Result<T, { readonly code: string }>): z.ZodType<T, string> {
   return z.string().transform((input, context) => {

@@ -202,7 +202,7 @@ function decidedOk<E>(
 function redeemedByTheModel(): NewEvent {
   const issue: StoredEvent<StandingInviteEvent> = {
     type: "StandingInviteIssued",
-    v: 1,
+    v: 2,
     stream,
     streamVersion: 1,
     sequence: 1,
@@ -353,8 +353,10 @@ describe("the stored standing invite events v1", () => {
   });
 });
 
-// Until step 9 issues to groups, let the schema and the event store write
-// this shape. A second issue must have its own stream.
+// The test supplies the group cover because no v1 issue can upcast to it.
+// The schema and store write the fixture until step 9 can regenerate it from
+// the actual issue decision, before the first v2 write reaches a deployment.
+// A second issue must have its own stream.
 describe("StandingInviteIssued v2", () => {
   const covers = {
     kind: "group",

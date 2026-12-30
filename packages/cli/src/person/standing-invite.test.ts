@@ -395,16 +395,21 @@ describe("issue-code --standing", () => {
         covers: { kind: "position", position: worker, direct: "not_allowed" },
       }),
     ],
-  ] as const)("refuses an answer for %s, as a command id reused gives, and prints no invite", async (_, fields) => {
-    const positions = await applied();
-    answer("issue_standing_invite", issuedAnswer(fields(positions["payments/worker-1"] ?? "")));
+  ] as const)(
+    "refuses an answer for %s, as a command id reused gives, and prints no invite",
+    async (reason, fields) => {
+      const positions = await applied();
+      answer("issue_standing_invite", issuedAnswer(fields(positions["payments/worker-1"] ?? "")));
 
-    const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "reused"]);
+      const ran = await cli(["issue-code", "--standing", "payments/worker-1", "--command-id", "reused"]);
 
-    expect(ran.exit).toBe(EXIT.usage);
-    expect(ran.stderr).toContain("issued a standing invite for other positions");
-    expect(ran.stdout + ran.stderr).not.toContain(TEXT);
-  });
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toContain(
+        reason === "a group" ? "issued a standing invite for a group" : "issued a standing invite for other positions",
+      );
+      expect(ran.stdout + ran.stderr).not.toContain(TEXT);
+    },
+  );
 
   it("refuses an answer for another number of a role's seats", async () => {
     await applied();

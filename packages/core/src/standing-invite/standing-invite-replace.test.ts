@@ -71,7 +71,7 @@ function issue(
 ): GivenEvent {
   return {
     type: "StandingInviteIssued",
-    v: 1,
+    v: 2,
     assertedBy: ADA,
     occurredAt: made(instant(1_000)),
     recordedAt: made(instant(1_000)),

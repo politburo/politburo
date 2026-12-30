@@ -27,7 +27,8 @@ import {
   StandingInvite,
   standingInviteText,
 } from "./standing-invite.ts";
-import type { StandingInviteEvent } from "./standing-invite-events.ts";
+import { type StandingInviteEvent, standingInviteEvents } from "./standing-invite-events.ts";
+import type { StandingInviteIssuedV1 } from "./standing-invite-upcasters.ts";
 
 // Given the applied topology of the role invite world, when an owner issues
 // or revokes a standing invite, then its event or the refusal. The decisions
@@ -87,9 +88,13 @@ function issued(overrides: Partial<IssueStandingInviteAs> = {}): StandingInvite 
   const result = issuing(overrides);
   if (!result.ok) throw new Error(`Expected an invite, got ${result.error.code}`);
   const [event] = result.value;
-  if (event === undefined || event.type !== "StandingInviteIssued" || event.v !== 1)
-    throw new Error("Expected one issue");
-  return invite({ ...event, recordedAt: event.occurredAt });
+  if (event === undefined) throw new Error("Expected one issue");
+  return invite({ ...readIssue(event), recordedAt: event.occurredAt });
+}
+
+function readIssue(event: StandingInviteIssuedV1): StandingInviteEvent {
+  const { type, v, payload } = event;
+  return { ...event, ...standingInviteEvents.parse({ type, v, payload }) };
 }
 
 /** Bindings with a second owner, `grace`, beside `ada`. */
@@ -450,8 +455,9 @@ describe("the fold over a standing invite's events", () => {
   it("throws for a second issue, and for an issue in a stream whose id does not parse", () => {
     const result = issuing();
     if (!result.ok) throw new Error(result.error.code);
-    const [event] = result.value;
-    if (event === undefined) throw new Error("Expected an issue");
+    const [written] = result.value;
+    if (written === undefined) throw new Error("Expected an issue");
+    const event = readIssue(written);
     expect(() => foldedWith(issued(), event)).toThrow(/cannot follow an invite that is issued/);
     expect(() =>
       StandingInvite.fromEvents([

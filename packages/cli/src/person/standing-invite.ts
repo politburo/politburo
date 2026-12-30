@@ -159,7 +159,7 @@ export async function issueStanding(
   ) {
     return failUsage(io, {
       json,
-      message: "That --command-id issued a standing invite for other positions: give a new id, or none.",
+      message: `That --command-id issued a standing invite for ${covers.kind === "group" ? "a group" : "other positions"}. Give a new id, or none.`,
     });
   }
   // The code goes into a setting's line, so one that would break the line, or
