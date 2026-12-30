@@ -144,6 +144,8 @@ it.each([people, { kind: "person_role", role: "admin" }])("keeps one stamp and n
 });
 
 it("names the bad field when loading a malformed address or delivery", () => {
+  const unknown = Message.events.safeParse(body({ ...multicast, to: { kind: "missing" } }));
+  expect(unknown.error?.issues[0]?.path).toEqual(["payload", "to", "kind"]);
   const missing = Message.events.safeParse(body({ ...common, to: people, deliveries: peopleDeliveries }));
   expect(missing.error?.issues[0]?.path).toEqual(["payload", "stamp"]);
   const bad = Message.events.safeParse(body({ ...prior.payload, collectBy: GIVEN_AT }));

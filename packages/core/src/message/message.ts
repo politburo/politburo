@@ -182,24 +182,28 @@ const multicast = singleStamp.omit({ stamp: true }).extend({
 // Zod discriminates on a direct key. Lift the address kind for dispatch
 // only, keeping every field for the strict schema of that address. This
 // gives a bad delivery its path in the original payload.
+const peopleKinds = z.enum(["person_role", "people"]);
+const singlePositionKinds = z.enum(["position", "session"]);
+const multicastKinds = z.enum(["team", "group", "selection"]);
+const addressKind = z.enum([...peopleKinds.options, ...singlePositionKinds.options, ...multicastKinds.options]);
 const messageStoredV4 = z
   .strictObject({
     type: z.literal("MessageStored"),
     v: z.literal(4),
-    payload: z.looseObject({ to: z.looseObject({ kind: z.string() }) }),
+    payload: z.looseObject({ to: z.looseObject({ kind: addressKind }) }),
   })
   .transform(({ payload }): { kind: string; payload: unknown } => ({ kind: payload.to.kind, payload }))
   .pipe(
     z.discriminatedUnion("kind", [
-      z.strictObject({ kind: z.enum(["person_role", "people"]), payload: singleStamp }),
+      z.strictObject({ kind: peopleKinds, payload: singleStamp }),
       z.strictObject({
-        kind: z.enum(["position", "session"]),
+        kind: singlePositionKinds,
         payload: singleStamp.extend({
           to: storedPositionOrSession,
           collectBy: storedInstant.exactOptional(),
         }),
       }),
-      z.strictObject({ kind: z.enum(["team", "group", "selection"]), payload: multicast }),
+      z.strictObject({ kind: multicastKinds, payload: multicast }),
     ]),
   )
   .transform(({ payload }) => ({ type: "MessageStored" as const, v: 4 as const, payload }));
