@@ -115,8 +115,9 @@ describe("load, for any history", () => {
         }
       }),
     );
-    // A hundred histories took 16.27 s on CI (#626), 46.47 s alone here and
-    // 76 s beside a full check. Each cut adds a fresh core and connection.
-    // Allow roughly twice the busiest run for longer histories and runner load.
+    // A hundred histories took 16.27 s on CI (PR #626). On a development
+    // machine they took 46.47 s alone and 76 s beside a full check. Each cut
+    // adds a fresh core and connection. Allow roughly twice the busiest run
+    // because the number of cuts and the load on the runner vary.
   }, 150_000);
 });
