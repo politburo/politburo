@@ -172,7 +172,7 @@ export interface Policy<Body extends EventBody = EventBody> {
  * - A throw anywhere rolls the whole transaction back: no event and no
  *   outcome is kept, so the command can be sent again.
  * - A command id that already has an outcome appends nothing, and returns
- *   that outcome: the same stored events, or the same error. The decision
+ *   that outcome after checking any request binding and retry authority. The decision
  *   does not run again, even if it would now decide differently.
  *
  * Events are appended in the order the decision returned them, each to the

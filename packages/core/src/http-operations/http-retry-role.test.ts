@@ -404,16 +404,21 @@ describe("a command sent again under its id, naming another topology than the fi
     },
   ];
 
-  it.each(CROSSED)("$route throws, giving nothing of the first outcome", async ({ route, before, body }) => {
-    await before?.();
-    const first = await world.post(route, body(), BEA);
-    expect(first.status, JSON.stringify(first.body)).toBe(200);
-    await ownerBinding("unbind_role", "bea", "unbind-bea");
-    const log = await world.log();
+  it.each(CROSSED)(
+    "$route rejects a change of topology, giving nothing of the first outcome",
+    async ({ route, before, body }) => {
+      await before?.();
+      const first = await world.post(route, body(), BEA);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      await ownerBinding("unbind_role", "bea", "unbind-bea");
+      const log = await world.log();
 
-    await expect(world.post(route, { ...body(), topology: "other" }, BEA)).rejects.toThrow(/for another command/);
-    expect(await world.log()).toEqual(log);
-  });
+      const retry = world.post(route, { ...body(), topology: "other" }, BEA);
+      if (route === "send") expect(codeOf(await retry)).toEqual({ status: 409, code: "send_request_changed" });
+      else await expect(retry).rejects.toThrow(/for another command/);
+      expect(await world.log()).toEqual(log);
+    },
+  );
 
   // A code's or an invite's handler cannot read the topology it was issued in from the streams the retry names, so
   // its operation reads it after `handle` and refuses her as a new command in build would, whatever the retry names.

@@ -877,6 +877,13 @@ describe("sending the same command twice", () => {
   it("stores one message and one body, and returns the same message id", async () => {
     const first = await world.send(send(), sendingAt(5_000));
 
+    // Pin the encoding. A change would turn a retry after upgrade into a conflict.
+    expect(
+      await world.inTransaction((_, tx) =>
+        tx.query("SELECT request_fingerprint FROM command_outcomes WHERE command_id = ?", ["send"]),
+      ),
+    ).toEqual([{ request_fingerprint: "efdedff50199af89605f687678981dc7adbd6a226c52ab5cf622d696dcb540c3" }]);
+
     // A later time and other new ids: the stored outcome decides.
     const again = await world.send(send(), {
       now: made(instant(9_000)),
@@ -937,13 +944,20 @@ describe("sending the same command twice", () => {
   it("reopens a pre-fingerprint workspace and replays its success and refusal", async () => {
     const empty = send({ commandId: command("empty"), body: "" });
     const first = await world.send(send(), sendingAt(5000));
-    const refused = await world.send(empty, sendingAt(6000));
+    const refused = await world.send(empty, sendingAt(6000, "empty"));
+    expect(refused).toEqual({ ok: false, error: { code: "message_body_empty" } });
     await world.inTransaction(async (_, tx) => {
       await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
       await tx.exec("DELETE FROM schema_migrations WHERE step = 31", []);
     });
     expect(await world.send(send(), sendingAt(7000))).toEqual(first);
     expect(await world.send({ ...empty, body: BODY }, sendingAt(8000))).toEqual(refused);
+    await expect(world.send(send({ sender: { kind: "person", person: "ada" } }), sendingAt(9000))).rejects.toThrow(
+      /another sender/,
+    );
+    await expect(world.send({ ...empty, sender: { kind: "person", person: "ada" } }, sendingAt(9000))).rejects.toThrow(
+      /another sender/,
+    );
     expect(await world.log()).toHaveLength(GIVEN + 2);
   });
 
