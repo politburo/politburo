@@ -569,6 +569,21 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect(heartbeat.exit).toBe(EXIT.ok);
   });
 
+  it("names both positions when a new invite follows an end-drain the old session never heard", async () => {
+    const { world, home, worker, free } = await joinedAndDraining();
+    expect((await asAda(["end-drain", "--position", worker])).exit).toBe(EXIT.ok);
+    expect((await cli(home, ["join", await newInvite(world)])).exit).toBe(EXIT.ok);
+    const calls = server.seen.length;
+
+    const unnamed = await cli(home, ["heartbeat"]);
+
+    expect(unnamed.exit).toBe(EXIT.usage);
+    expect(unnamed.stderr).toContain(`(${[worker, free].sort().join(", ")})`);
+    expect(unnamed.stderr).toContain("Name this session's own with --position on each command");
+    expect(server.seen.length).toBe(calls);
+    expect((await cli(home, ["heartbeat", "--position", free])).exit).toBe(EXIT.ok);
+  });
+
   for (const ending of ["hand-over", "end-drain"] as const) {
     it(`takes away the retired session's state at a join with a new invite, after ${ending}`, async () => {
       const { world, home, worker, free } = await joinedAndDraining();
