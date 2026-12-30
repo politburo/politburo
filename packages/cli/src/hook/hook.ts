@@ -49,6 +49,7 @@ import {
   readListenerTold,
   removeListenerTold,
 } from "../state/kept-listener.ts";
+import { retiredFor } from "../state/kept-retirement.ts";
 import {
   ENVIRONMENT_POSITION_KEY,
   errorCode,
@@ -245,7 +246,7 @@ type Found =
  * `join --again` once it opens, never that they were replaced.
  */
 type Lost = {
-  readonly positions: readonly SessionState[];
+  readonly positions: readonly string[];
   readonly held: readonly string[];
   readonly retired: readonly string[];
   readonly closed: readonly string[];
@@ -340,6 +341,16 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   const named = namedPosition({ flag: undefined, env: io.env });
   if (!named.ok) return { kind: "line", line: `${ENVIRONMENT_POSITION_KEY} Tell the person who started this session.` };
   const found = await findState({ home, workspace: server.value.workspace, position: named.value });
+  const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
+  const notices = input.session === undefined ? [] : await retiredFor(home, server.value, input.session, io.now());
+  if (notices.length > 0) {
+    const positions = found.ok
+      ? [found.value.position]
+      : found.error.code === "state_ambiguous"
+        ? found.error.positions
+        : [];
+    return chooseAmong({ io, server: server.value, home, positions, input, notices });
+  }
   if (!found.ok) {
     switch (found.error.code) {
       case "state_absent":
@@ -351,7 +362,6 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
           unreadable: `The session's state ${unreadableStateWhere(found.error)} cannot be read: report in again.`,
         };
       case "state_ambiguous": {
-        const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
         return chooseAmong({ io, server: server.value, home, positions: found.error.positions, input });
       }
       case "state_position_invalid":
@@ -368,7 +378,6 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   }
   // Kept for another server: no session for this one, and its token is never sent here.
   if (found.value.server !== server.value.base) return { kind: "none", server: server.value };
-  const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
   // With no position named, the one the home holds is every sharing session's while no session is bound to it.
   return {
     kind: "kept",
@@ -396,9 +405,10 @@ async function chooseAmong(given: {
   readonly server: Server;
   readonly home: string;
   readonly positions: readonly string[];
+  readonly notices?: readonly string[];
   readonly input: HookInput;
 }): Promise<Found> {
-  const { io, server, home, positions, input } = given;
+  const { io, server, home, positions, input, notices = [] } = given;
   const severalLine: Found = {
     kind: "line",
     // Sessions that share one environment cannot each set a variable, so the line says only what is true.
@@ -409,6 +419,8 @@ async function chooseAmong(given: {
   const states: { readonly state: SessionState; readonly bound: string | undefined }[] = [];
   let unreadable = false;
   for (const position of positions) {
+    // A cleanup interrupted after writing a notice can leave a state without its stop.
+    if (notices.includes(position)) continue;
     const read = await findState({ home, workspace: server.workspace, position });
     // A state that does not read, or one kept for another server, is no session for this one.
     if (!read.ok) unreadable = true;
@@ -416,10 +428,10 @@ async function chooseAmong(given: {
     states.push({ state: read.value, bound: await readBinding(home, read.value) });
   }
   // Every position kept for another server: no session for this one, as in a home of one.
-  if (states.length === 0 && !unreadable) return { kind: "none", server };
+  if (notices.length === 0 && states.length === 0 && !unreadable) return { kind: "none", server };
   // One for this server, the rest read and kept for another: a home of one, as findSession gives it.
   const [only] = states;
-  if (states.length === 1 && only !== undefined && !unreadable) {
+  if (notices.length === 0 && states.length === 1 && only !== undefined && !unreadable) {
     return { kind: "kept", server, home, state: only.state, lost: NONE_LOST, input };
   }
   // A position this session held and lost: replaced there, which a command it ran kept as a stop, or bound
@@ -446,6 +458,8 @@ async function chooseAmong(given: {
     if (isLost && stop?.code === WORKSPACE_CLOSED && (bound === undefined || bound === session))
       closed.push(state.position);
   }
+  retired.push(...notices);
+  const allLost = [...lost.map((state) => state.position), ...notices];
   const own = states.filter(({ state, bound }) => bound === session && !lost.includes(state));
   // Held: every position this session is bound to and has not lost, the one acted as first when it is not
   // lost, so a call that joined as another position names them all. When the one acted as is lost too, its
@@ -458,7 +472,7 @@ async function chooseAmong(given: {
       home,
       state,
       lost: {
-        positions: lost.filter(({ position }) => position !== state.position),
+        positions: allLost.filter((position) => position !== state.position),
         retired,
         closed,
         held: lost.includes(state) ? others : [state.position, ...others],
@@ -479,15 +493,24 @@ async function chooseAmong(given: {
       kind: "line",
       line: `This session joined as several positions in this home in workspace ${server.workspace} (${held.join(", ")}), so the hooks cannot tell which it acts as now and act as none: carry on with this session's work, and tell the person who started it.`,
       // Still told the positions it lost, as a session left with one is (22 Dec 2026, #210).
-      lost: { positions: lost, held, retired, closed },
+      lost: { positions: allLost, held, retired, closed },
     };
   }
   if (own[0] !== undefined) return kept(own[0].state);
+  if (notices.length > 0) {
+    return {
+      kind: "line",
+      line: "This session holds no active position here.",
+      lost: { positions: allLost, held: [], retired, closed },
+    };
+  }
   // An unbound position not lost, or one whose state did not read, may be this session's: the hooks act as
   // none, and still tell the positions it lost.
   const open = states.some(({ state, bound }) => bound === undefined && !lost.includes(state));
   if (unreadable || open)
-    return lost.length === 0 ? severalLine : { ...severalLine, lost: { positions: lost, held: [], retired, closed } };
+    return lost.length === 0
+      ? severalLine
+      : { ...severalLine, lost: { positions: allLost, held: [], retired, closed } };
   // Nothing remains: the first lost position tells its stop, as in a home of one, and the rest as lost.
   if (lost[0] !== undefined) return kept(lost[0]);
   const rejoin =
@@ -872,7 +895,7 @@ function lostLines(lost: Lost, cli: string): string {
         ? `Carry on as position ${one}, which this session still holds.`
         : `Carry on as the positions this session still holds (${lost.held.join(", ")}).`;
   return lost.positions
-    .map(({ position }) => {
+    .map((position) => {
       if (lost.closed.includes(position)) {
         const head = `politburo: position ${position} in this home is stopped: the server's owner closed the workspace, which took nothing away. Send and ack nothing more as it and end its listener until the workspace is opened, then run ${cli} join --again --position ${position}, which comes back as it, with its mail.`;
         // Nothing of the positions still held: while the workspace is closed they are closed too, so carrying on

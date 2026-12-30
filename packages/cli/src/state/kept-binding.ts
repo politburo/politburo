@@ -180,11 +180,6 @@ export async function claimWaits(home: string, session: Session, now: number): P
   return claim !== undefined && sameSession(claim, session) && !lapsed(claim.keptAt, now, BINDING_CLAIM_LIFETIME_MS);
 }
 
-/** Whether the hooks told any harness session the position, which then reads it to tell a later stop. */
-export async function toldAny(home: string, session: Session): Promise<boolean> {
-  return (await readTold(home, session)).length > 0;
-}
-
 /**
  * Whether a harness session was told the position in this home, at its start
  * or by the call that bound it, in any generation: a session told an earlier
@@ -335,7 +330,8 @@ export async function tidyBindingMoved(home: string, at: At, now: number): Promi
   await removeIfStill(bindingMovedFile(home, at), movedSchema, gone);
 }
 
-async function readTold(home: string, session: Session): Promise<readonly string[]> {
+/** The harness sessions already told this position, including earlier generations. */
+export async function readTold(home: string, session: Session): Promise<readonly string[]> {
   const read = await readKeptJson(bindingToldFile(home, session), toldSchema);
   const same =
     read !== undefined &&

@@ -670,21 +670,54 @@ describe("join again after a hand-over, to a position the topology has again", (
     });
   }
 
-  it("leaves the retired state and stop if the notice cannot be written", async () => {
-    const { folder, worker, again } = await retiredHome("told", true);
-    expect(again.stderr).toContain("could not be removed");
-    expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
+  it("names a position still held alongside retirement, keeping no token or charter in the notice", async () => {
+    const { home, folder, worker, free } = await retiredHome("bound");
+    const state = JSON.parse(readFileSync(join(folder, `${free}.json`), "utf8"));
+    writeFileSync(
+      join(folder, `${free}.binding-${state.generation}.json`),
+      JSON.stringify({
+        format: KEPT_BINDING_FORMAT,
+        server: state.server,
+        workspace: state.workspace,
+        position: free,
+        generation: state.generation,
+        session: "session-a",
+      }),
+    );
+    const notices = join(home, "retirements");
+    const [file] = readdirSync(notices);
+    expect(JSON.parse(readFileSync(join(notices, file ?? ""), "utf8"))).toEqual({
+      format: 1,
+      server: state.server,
+      workspace: state.workspace,
+      position: worker,
+      generation: 1,
+      session: "session-a",
+      keptAt: NOW,
+    });
+    const compact = await cli(home, start, {}, hookInput);
+    expect(compact.stdout).toContain("it is retired");
+    expect(compact.stdout).toContain(`Carry on as position ${free}`);
   });
 
-  for (const extra of [0, 1]) {
-    it(`sweeps retirement notices at 30 days plus ${extra} ms since the last match`, async () => {
-      const { home, fresh } = await retiredHome("told");
-      const folder = join(home, "retirements");
-      const matched = NOW + 1000;
-      expect((await cli(home, start, {}, hookInput, matched)).stdout).toContain("it is retired");
-      expect((await cli(home, ["join", fresh], {}, "", matched + month + extra)).exit).toBe(EXIT.ok);
-      expect(readdirSync(folder)).toHaveLength(extra === 0 ? 1 : 0);
-    });
+  it("leaves the retired state and stop if the notice cannot be written", async () => {
+    const { home, folder, worker, again } = await retiredHome("told", true);
+    expect(again.stderr).toContain("could not be removed");
+    expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
+    expect((await cli(home, start, {}, hookInput)).stdout).toContain("it is retired");
+  });
+
+  for (const match of [false, true]) {
+    for (const extra of [0, 1]) {
+      it(`sweeps retirement notices at 30 days plus ${extra} ms since ${match ? "matching" : "writing"}`, async () => {
+        const { home, fresh } = await retiredHome("told");
+        const folder = join(home, "retirements");
+        const since = match ? NOW + 1000 : NOW;
+        if (match) expect((await cli(home, start, {}, hookInput, since)).stdout).toContain("it is retired");
+        expect((await cli(home, ["join", fresh], {}, "", since + month + extra)).exit).toBe(EXIT.ok);
+        expect(readdirSync(folder)).toHaveLength(extra === 0 ? 1 : 0);
+      });
+    }
   }
 
   // A second invite for the drain's worker role, as a person issues one once the first is spent.

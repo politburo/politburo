@@ -21,7 +21,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { REPORT_IN_SENTENCES } from "../refusal/refusal.ts";
-import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim, toldAny } from "../state/kept-binding.ts";
+import { dropBindingClaim, keepBindingClaim, readBinding, renewBindingClaim } from "../state/kept-binding.ts";
 import { CHARTER_FORMAT, charterText, readKeptCharters, writeCharters } from "../state/kept-charter.ts";
 import { isFileSystemError, keepStopTold, readStop, stopFile } from "../state/kept-heartbeat.ts";
 import {
@@ -32,6 +32,7 @@ import {
   type ReportInCommand,
   type ReportInKeeping,
 } from "../state/kept-report-in.ts";
+import { keepRetirementsForHooks, pruneRetirements } from "../state/kept-retirement.ts";
 import { isClaimWaitEnded, keepingFix } from "../state/kept-standing.ts";
 import {
   errorCode,
@@ -291,6 +292,7 @@ export function claimLine(claim: string, given: { readonly cli: string; readonly
  */
 async function dropRetired(
   io: PrintingIo,
+  now: number,
   given: {
     readonly home: string;
     readonly server: Server;
@@ -316,6 +318,7 @@ async function dropRetired(
   const folder = workspaceFolder(home, server.workspace);
   const file = stateFile(home, kept.value);
   try {
+    await keepRetirementsForHooks(home, kept.value, now);
     const stop = stopFile(home, kept.value);
     // Every file kept beside a state is named after its position and a dot, which no position id holds.
     for (const beside of await readdir(folder)) {
@@ -340,11 +343,8 @@ async function dropRetired(
 /**
  * The positions of this server's states in the workspace told their position
  * retired, found by the stop kept beside each, whether a session holds them
- * or not. The last loop in `redeem` passes over one a session is bound to or
- * the hooks told, so every report-in that succeeds clears those no session
- * holds. They also stand in for the position a report-in id kept by a CLI
- * before #258, which kept none beside it, may have held, and that stand-in
- * clears held states too.
+ * or not. These also stand in for the position a report-in id kept by a
+ * CLI before #258, which kept none beside it, may have held.
  */
 async function toldRetired(home: string, server: Server): Promise<readonly string[]> {
   const found: string[] = [];
@@ -505,6 +505,7 @@ export async function redeem(
     readonly keepBeside?: (kept: { readonly state: SessionState; readonly home: string }) => Promise<boolean>;
   },
 ): Promise<Redeemed> {
+  const started = io.now();
   const { server, json, topology: expected, again = "enrol", take = false } = given;
   const home = stateHome({ env: io.env, home: io.home });
   const reportIn =
@@ -753,7 +754,7 @@ export async function redeem(
         break;
       }
     }
-    if (!(await dropRetired(io, { home, server, position, json }))) {
+    if (!(await dropRetired(io, started, { home, server, position, json }))) {
       cleared = false;
       break;
     }
@@ -780,23 +781,24 @@ export async function redeem(
       );
     }
   }
-  // A state told retired by the stop beside it holds a session no report-in gives back, whichever credential took
-  // it, so every report-in that succeeds takes such a state away when no session is bound to it or was told it: a home that joins
-  // with a new invite after its old one was refused would otherwise keep two states, and a command with no
-  // --position would end with 2. One a session holds stays, since the kit's hooks read it to tell the session bound to it
-  // that the position retired (#246, #255); clearing it once told is #299's (23 Dec 2026, #258). The id kept for the
-  // other credential stays too, and its next replay is told retired. A clean-up above that failed ends this one too, as
-  // a failed one here ends at the state it failed on, whose stop stays for the next run to find.
+  // Other credentials' retired states have only their stops to identify them.
+  // Preserve their notices by the same path as a replay with this credential.
   if (cleared) {
     for (const position of await toldRetired(home, server)) {
       // The state just kept, whatever a stop beside it says: the answer kept it as this session's.
       if (position === keeping.position) continue;
-      const kept = await readStateAt(home, { workspace: server.workspace, position });
-      // Bound, or told to a session by the hooks, which bind a state only at a tool call after telling it.
-      if (kept.ok && ((await readBinding(home, kept.value)) !== undefined || (await toldAny(home, kept.value))))
-        continue;
-      if (!(await dropRetired(io, { home, server, position, json }))) break;
+      if (!(await dropRetired(io, started, { home, server, position, json }))) break;
     }
+  }
+  try {
+    await pruneRetirements(home, started);
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "retired_not_removed", reason: errorCode(error) } })}\n`
+        : `politburo: old retirement notices could not be removed (${errorCode(error)}).\n`,
+    );
   }
   if (given.keepBeside !== undefined && !(await given.keepBeside({ state: keeping, home }))) return ended(EXIT.fault);
   // A report-in run again gives back the session kept, which may be at work: its listener runs on this machine.
