@@ -214,6 +214,14 @@ describe("help", () => {
     expect(join).not.toContain("Options for a command a session runs:");
   });
 
+  it("puts the hand-over after the apply that starts the drain", async () => {
+    const help = (await cli(["apply", "--help"])).stdout.replace(/\s+/g, " ");
+
+    expect(help).toContain(
+      "After the apply, the old session can hand over during the drain before the new session joins.",
+    );
+  });
+
   // The invite's prompt says the command it gives, join, tells how to send no link (#335).
   it.each(["join", "enrol"])("tells in %s's help how to send no link", async (command) => {
     const help = (await cli([command, "--help"])).stdout;

@@ -397,7 +397,7 @@ export type TopologyError =
    */
   | { readonly code: "topology_drain_limit_unused" }
   /**
-   * The base is current, but the apply changes what a re-apply cannot take yet:
+   * The base is current, but the re-apply refuses a change to
    * a kept key's role, or a key added back whose earlier position drains. The detail names the first change of the diff a plan
    * lists (see {@link topologyDiff}) that a re-apply refuses (see
    * {@link reapplyRefusal}), so a plan and the refusal never disagree. It is
@@ -440,11 +440,11 @@ export type AddedBackHold = "drain" | "none";
 export type AddedBackHolds = ReadonlyMap<PositionKey, AddedBackHold>;
 
 /**
- * What a re-apply holds that is not taken yet. A key names its team, so a
+ * Changes a re-apply refuses. A key names its team, so a
  * position moved to another team is a key removed and another added.
  */
 export type RefusedChange =
-  /** A key the document keeps with another role: moving a kept key to another role comes later. */
+  /** A kept key must keep its role, whether a session holds it or not (#329). */
   | { readonly change: "position_role_changed"; readonly key: PositionKey }
   /**
    * A key an earlier version held and the document adds back while the
@@ -1106,7 +1106,7 @@ function limitSettingChanges(before: NormalisedTopology, after: NormalisedTopolo
 
 /**
  * The refusal a re-apply gives a change, or undefined when it takes it: a
- * kept key's role changed is refused, for now, and so is a key added back
+ * change to a kept key's role is refused, and so is a key added back
  * whose earlier position drains, as held by `drain` (#257). Every key removed
  * is taken (#259, 24 Dec 2026): its position drains when a session holds it,
  * ends at once when terminated, and retires when none does, its mail going

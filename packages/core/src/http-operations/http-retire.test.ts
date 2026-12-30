@@ -143,6 +143,32 @@ function terminating(commandId: string, terminate: unknown): Promise<Answer> {
   );
 }
 
+describe("changing a kept key's role (#329)", () => {
+  it.each(["bound", "unbound"])("refuses a new role for a kept key with its session %s", async (binding) => {
+    const original = builders(3);
+    const applied = appliedTopologyAnswer.parse(resultOf(await apply("apply", 0, original, 5_000)));
+    if (binding === "bound") {
+      const ids = new Map(applied.positions.map(({ key, id }) => [key, id]));
+      await reportIn(idOf(ids, "politburo/lead"), "lead");
+    }
+    const before = await world.log();
+    const changed = {
+      ...original,
+      teams: { politburo: { ...original.teams.politburo, lead: { role: "worker" } } },
+    };
+
+    const answer = await apply("change-role", 1, changed);
+
+    expect(answer.body).toEqual({
+      error: {
+        code: "topology_reapply_not_supported",
+        detail: { change: "position_role_changed", key: "politburo/lead" },
+      },
+    });
+    expect(await world.log()).toEqual(before);
+  });
+});
+
 describe("dropping a count over a running workspace, by what holds the key removed (#259)", () => {
   it("drains a key a session holds, leaving its mail open and its session bound until it hands over", async () => {
     const { ids, lead } = await running();
