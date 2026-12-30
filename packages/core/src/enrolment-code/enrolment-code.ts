@@ -81,8 +81,9 @@ export type EnrolmentCodeState =
 export type EnrolmentCodeError =
   /** The person issuing is neither an owner nor an admin of the topology the command names. */
   | { readonly code: "enrolment_code_not_owner" }
-  /** The position named was never created, or is not a position of the topology the command names. */
+  /** A group position cannot be assigned by enrolment code. */
   | { readonly code: "position_in_group" }
+  /** The position named was never created, or is not a position of the topology the command names. */
   | { readonly code: "position_unknown" }
   /** The position named is a position of the topology the command names that an apply retired: no session works as it again. */
   | { readonly code: "position_retired" }

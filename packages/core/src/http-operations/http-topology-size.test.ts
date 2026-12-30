@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { made } from "../../test-support/topology/topology-world.ts";
 import { commandId } from "../event/event.ts";
+import { grantSet } from "../grant-set/grant-set.ts";
+import { positionId } from "../position-id/position-id.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { instant } from "../time/time.ts";
+import { checkedContents } from "../topology/applied-size.ts";
 import { Topology } from "../topology/topology.ts";
-import { topologyName } from "../topology-document/topology-names.ts";
+import { normaliseTopology } from "../topology-document/topology-document.ts";
+import { parsePositionKey, topologyName } from "../topology-document/topology-names.ts";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "./http-operations.ts";
 
 let world: HttpWorld;
@@ -34,6 +39,25 @@ function documentAtBudget(): {
 }
 
 describe("the size of a TopologyApplied payload", () => {
+  it("reserves a full id even when the carried position has a short one", () => {
+    const document = made(normaliseTopology(documentAtBudget()));
+    const key = made(parsePositionKey("payments/builders.maple-otter"));
+    const size = checkedContents({
+      version: 2,
+      document,
+      grants: grantSet(document),
+      previous: [],
+      previousGroups: [],
+      joined: [{ key, id: made(positionId("x")) }],
+      terminated: [],
+      person: "owner",
+      limited: false,
+    });
+    // The fixture alone fills the budget. Its empty kept list now holds one entry.
+    const bytes = 1_900_000 + JSON.stringify({ key, id: "x".repeat(64) }).length;
+    expect(size).toEqual({ ok: false, error: { code: "topology_too_large", bytes, budget: 1_900_000 } });
+  });
+
   it("fits exactly with the longest new ids", () => {
     const name = topologyName("build");
     const now = instant(1);

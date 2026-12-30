@@ -2794,6 +2794,18 @@ teams:
     ...argv,
   ];
 
+  it("warns that an invite may not survive until joins open", () => {
+    expect(REFUSAL_SENTENCES.group_joins_closed).toContain("may need a new invite");
+  });
+
+  it("refuses a standing group invite before giving advice about seats", async () => {
+    for (const options of [[], ["--seats", "2"]]) {
+      const ran = await cli(["issue-code", "--group", "payments/builders", "--standing", ...options]);
+      expect(ran.exit).toBe(EXIT.usage);
+      expect(ran.stderr).toContain("Leave out --standing");
+    }
+  });
+
   it("issues a group invite with more uses than its ceiling and rejects mismatched retries", async () => {
     const applied = await cli(["apply", file("group.yaml", YAML_BUILDERS.replace("count: 2", "up_to: 2"))]);
     expect(applied.exit).toBe(EXIT.ok);
@@ -2814,6 +2826,13 @@ teams:
     const { code } = inviteIn(ran.stdout);
     expect(bodyOf(callsTo("issue_role_invite")[0])).toMatchObject({ group: "payments/builders", uses: 3 });
     expect(inviteIn((await cli(args)).stdout).code).toBe(code);
+    expect(ran.stderr).toContain("Group joins are closed");
+    expect(ran.stdout).toContain("Group joins are closed");
+    const changed = await cli(args.map((arg) => (arg === "payments/builders" ? "payments/others" : arg)));
+    expect(changed.exit).toBe(EXIT.usage);
+    expect(changed.stdout).toBe("");
+    expect(changed.stderr).toContain("another topology, group");
+    expect(changed.stderr).not.toContain(code);
     const retry = await cli(forRole("--command-id", "group-invite"));
     expect(retry.exit).toBe(EXIT.usage);
     expect(retry.stdout).toBe("");
@@ -2903,7 +2922,7 @@ teams:
     }
   });
 
-  it("prints no invite for a --command-id that issued one for another topology, role, team or number of uses", async () => {
+  it("prints no invite for a --command-id that issued one for another topology, group, role, team or number of uses", async () => {
     await appliedBuilders();
     const other = await cli(["apply", file("other.yaml", YAML_BUILDERS.replace("topology: build", "topology: other"))]);
     expect([other.exit, other.stderr]).toEqual([EXIT.ok, ""]);
@@ -2911,7 +2930,7 @@ teams:
     const refusal = [
       EXIT.usage,
       "",
-      "politburo: That --command-id issued an invite for another topology, role, team or number of uses: give a new id, or none.\n",
+      "politburo: That --command-id issued an invite for another topology, group, role, team or number of uses: give a new id, or none.\n",
     ];
 
     const uses = await cli(forRole("--uses", "1", "--command-id", "builders-invite"));
@@ -3067,14 +3086,14 @@ it("shows a group ceiling on apply's plan and the person's list, even when only 
   );
 });
 
-it("explains a refused group role change in both plan and apply", async () => {
+it.each(["group_role_changed", "group_not_empty"])("explains %s in both plan and apply", async (code) => {
   const path = file("group.yaml", `${YAML_TEAM}    pool: { role: lead, up_to: 2 }\n`);
   interceptions.push((seen) =>
     seen.path.endsWith("/plan_topology") || seen.path.endsWith("/apply_topology")
       ? {
           kind: "answer",
           status: 409,
-          body: JSON.stringify({ error: { code: "group_role_changed", key: "payments/pool" } }),
+          body: JSON.stringify({ error: { code, key: "payments/pool" } }),
         }
       : undefined,
   );
@@ -3086,6 +3105,7 @@ it("explains a refused group role change in both plan and apply", async () => {
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toContain("payments/pool");
     expect(ran.stderr).toContain("still has open positions");
+    expect(ran.stderr).toContain("--fresh");
   }
 });
 

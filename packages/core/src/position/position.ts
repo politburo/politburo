@@ -91,9 +91,8 @@ export type PositionCreatedPayload = PositionCreatedV1Payload & {
 
 /**
  * Asserted by the control plane: creating a position is its own decision about
- * its own records. Version 2 is read, and version 1 upcast to it, while the
- * code still writes version 1 (#578): the reader ships before the writer, so a
- * server rolled back from the release that writes it can load every position.
+ * its own records. The reader shipped first (#578). Step 7a writes version 2
+ * for both origins and still upcasts version 1 as a numbered position.
  */
 export type PositionCreated = NewEvent<"PositionCreated", 2, PositionCreatedPayload>;
 

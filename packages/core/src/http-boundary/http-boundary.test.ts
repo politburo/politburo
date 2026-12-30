@@ -16,9 +16,11 @@ import {
   reportedInAnswer,
 } from "../http-operations/http-operations.ts";
 import { REQUEST_BODY_MAX_BYTES, REQUEST_DEPTH_MAX } from "../http-route/http-route.ts";
+import { parseEvent } from "../model/model.ts";
+import { Position } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { RoleInvite } from "../role-invite/role-invite.ts";
-import { redeemAtGate, redeemRoleInvite } from "../role-invite/role-invite-handlers.ts";
+import { redeemAtGate, redeemRoleInvite, redemption } from "../role-invite/role-invite-handlers.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { positionName, topologyName } from "../topology-document/topology-names.ts";
 import { REFUSALS, type RefusalCode } from "./http-boundary.ts";
@@ -1021,6 +1023,30 @@ describe("role invites to a group", () => {
     return { ...rest, ...made(result) };
   }
 
+  it("counts and carries only positions of the requested topology when group keys coincide", async () => {
+    const topology = "other";
+    const document = { topology, teams: { payments: { builders: { role: "worker", up_to: 1 } } } };
+    resultOf(await apply(ADA, { topology, commandId: "other-first", document }));
+    await joined();
+    const answer = issuedRoleInviteAnswer.parse(
+      resultOf(await invite(ADA.person, { ...body, topology, commandId: "other-invite" })),
+    );
+    const other = made(
+      await world.core(
+        (_core, host, context) =>
+          redeemAtGate(
+            host,
+            { command: { commandId: command("other-join"), invite: made(roleInviteId(answer.id)) }, context },
+            "open",
+          ),
+        30_000,
+      ),
+    );
+    resultOf(await apply(ADA, { topology, commandId: "other-again", baseVersion: 1, document }));
+    const carried = (await world.log()).filter((event) => event.type === "PositionVersionApplied");
+    expect(carried.map((event) => event.stream.id)).toEqual([other.position]);
+  });
+
   it("opens and binds exactly up to the ceiling, carries those positions and refuses to remove their group", async () => {
     const first = await joined();
     const second = made((await joinAtGate("last-place")).result);
@@ -1049,48 +1075,79 @@ describe("role invites to a group", () => {
     });
   });
 
-  it("rebuilds both indexes, retaining retired names and dropping their positions", async () => {
-    const first = await joined();
-    const second = made((await joinAtGate("second")).result);
-    const indexes = () =>
-      world.core((_core, host) =>
-        host.storage.transaction(async (tx) => ({
-          names: await tx.query("SELECT name FROM position_names ORDER BY name", []),
-          open: await tx.query("SELECT position_id FROM group_positions ORDER BY position_id", []),
-        })),
+  it.each(["PositionRetired", "PositionDrainApplied"] as const)(
+    "rebuilds past event 50 and keeps the name after %s",
+    async (type) => {
+      // Put the creations beyond the first page of the workspace log.
+      for (let i = 0; i < 50; i++) resultOf(await invite(ADA.person, { ...body, commandId: `padding-${i}` }));
+      expect((await world.log()).length).toBeGreaterThan(50);
+      const first = await joined();
+      const second = made((await joinAtGate("second")).result);
+      const indexes = () =>
+        world.core((_core, host) =>
+          host.storage.transaction(async (tx) => ({
+            names: await tx.query("SELECT name FROM position_names ORDER BY name", []),
+            open: await tx.query("SELECT position_id FROM group_positions ORDER BY position_id", []),
+          })),
+        );
+      const live = await indexes();
+      expect(live.names).toHaveLength(2);
+      expect(live.open).toHaveLength(2);
+      await world.core(
+        (core, host, context) =>
+          host.storage.transaction(async (tx) => {
+            const stream = { kind: "position", id: first.position };
+            made(
+              await core.appendEvents(tx, {
+                stream,
+                expectedVersion: 2,
+                recordedAt: context.now,
+                events: [
+                  {
+                    stream,
+                    commandId: command("end"),
+                    type,
+                    v: 2,
+                    assertedBy: { kind: "control_plane" },
+                    occurredAt: context.now,
+                    payload:
+                      type === "PositionRetired"
+                        ? { topologyVersion: 1, ended: { by: "hand_over", generation: 1 } }
+                        : { topologyVersion: 2, generation: 1 },
+                  },
+                ],
+              }),
+            );
+            await tx.exec("DELETE FROM group_positions", []);
+            await tx.exec("DELETE FROM position_names", []);
+            await tx.exec("DELETE FROM index_versions WHERE name = 'group_positions'", []);
+          }),
+        40_000,
       );
-    const live = await indexes();
-    expect(live.names).toHaveLength(2);
-    expect(live.open).toHaveLength(2);
-    await world.core(
-      (core, host, context) =>
-        host.storage.transaction(async (tx) => {
-          const stream = { kind: "position", id: first.position };
-          made(
-            await core.appendEvents(tx, {
-              stream,
-              expectedVersion: 2,
-              recordedAt: context.now,
-              events: [
-                {
-                  stream,
-                  commandId: command("end"),
-                  type: "PositionRetired",
-                  v: 2,
-                  assertedBy: { kind: "control_plane" },
-                  occurredAt: context.now,
-                  payload: { topologyVersion: 1, ended: { by: "hand_over", generation: 1 } },
-                },
-              ],
-            }),
-          );
-          await tx.exec("DELETE FROM group_positions", []);
-          await tx.exec("DELETE FROM position_names", []);
-          await tx.exec("DELETE FROM index_versions WHERE name = 'group_positions'", []);
-        }),
-      40_000,
-    );
-    expect(await indexes()).toEqual({ names: live.names, open: [{ position_id: second.position }] });
+      expect(await indexes()).toEqual({ names: live.names, open: [{ position_id: second.position }] });
+    },
+  );
+
+  it("rejects each disagreement within a stored three-event join", async () => {
+    const { position, invite } = await joined();
+    const [taken, middle, last] = (await world.log()).slice(-3);
+    if (!taken || !middle || !last) throw new Error("Missing join");
+    const creation = parseEvent(Position, middle);
+    if (creation.type !== "PositionCreated" || creation.payload.origin.kind !== "join")
+      throw new Error("Missing group creation");
+    const origin = creation.payload.origin;
+    const wrong = { kind: "role_invite", id: "other" };
+    const standing = { kind: "standing_invite", id: invite };
+    const mismatch = /creation that disagrees/;
+    expect(redemption([taken, middle, last])).toMatchObject({ position, invite });
+    expect(() => redemption([taken, { ...middle, stream: { ...middle.stream, id: "other" } }, last])).toThrow(mismatch);
+    for (const credential of [wrong, standing]) {
+      const payload = { ...middle.payload, origin: { ...origin, credential } };
+      expect(() => redemption([taken, { ...middle, payload }, last])).toThrow(mismatch);
+    }
+    for (const field of [{ generation: 2 }, { boundBy: wrong }, { boundBy: standing }, { charterVersion: 2 }]) {
+      expect(() => redemption([taken, middle, { ...last, payload: { ...last.payload, ...field } }])).toThrow(mismatch);
+    }
   });
 
   it("replays a committed three-event join through the closed gate without consuming another use", async () => {

@@ -215,12 +215,14 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_terminate_not_removed:
     "A key given to --terminate, shown as key, is not one the file removes, so nothing was applied: run politburo plan on the file, which lists each position it removes, and give --terminate only those, or --terminate-removed for all of them. Shown with no key, this is a stored answer to an earlier run under the same command id that named other keys: run politburo plan on the file, which names the key it refuses.",
   group_unknown: "This topology has no such group. Run politburo positions --as-person and check the group key.",
-  group_joins_closed: "This release cannot yet end group sessions. Wait for a release that opens group joins.",
+  group_joins_closed:
+    "This release cannot yet end group sessions. Wait for a release that opens group joins. You may need a new invite then.",
   group_full: "The group has reached its ceiling. Wait for a place to open before joining again.",
   position_names_exhausted: "No unused position names remain. Tell a workspace owner.",
   position_in_group: "This position belongs to a group. Issue an invite with politburo issue-code --group instead.",
   client_too_old_for_group: "Upgrade the CLI to 0.18.0 or later before sending to a group position.",
-  group_not_empty: "The group still has open positions. End those sessions before removing the group.",
+  group_not_empty:
+    "The group shown as key still has open positions. Once the group is empty, run politburo plan again and apply with --fresh to retry a refused apply.",
   group_role_changed:
     "The group shown as key still has open positions. Once the group is empty, run politburo plan again and apply with --fresh to retry a refused apply.",
   topology_too_large:

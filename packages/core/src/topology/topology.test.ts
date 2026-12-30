@@ -1253,6 +1253,30 @@ describe("the ids a re-apply gives the keys it adds", () => {
     expect(await world.log()).toEqual(before);
   });
 
+  it("reserves the ids of group positions opened since the previous apply", () => {
+    const bindings = RoleBindings.fromEvents([
+      { ...firstOwnerBound("ada"), v: 2, streamVersion: 1, sequence: 1, recordedAt: made(instant(500)) },
+    ]);
+    const builders = { role: "worker", up_to: 2 };
+    const document = { topology: "build", teams: { payments: { builders } } };
+    const judgement = { bindings, context: at(5000), removing: new Map(), addingBack: new Map() };
+    const [event] = made(
+      Topology.fromEvents([]).apply({ ...apply({ document }), removing: [], addingBack: [] }, judgement),
+    );
+    if (!event) throw new Error("Missing apply");
+    const topology = Topology.fromEvents([
+      { ...event, streamVersion: 1, sequence: 1, recordedAt: made(instant(5000)) },
+    ]);
+    const next = { topology: "build", teams: { payments: { builders, lead: { role: "lead" } } } };
+    const joined = [{ key: made(parsePositionKey("payments/builders.maple-otter")), id: made(positionId("joined")) }];
+    expect(() =>
+      topology.apply(
+        { ...apply({ commandId: command("again"), baseVersion: 1, document: next }), removing: [], addingBack: [] },
+        { ...judgement, joined, context: { now: made(instant(6000)), newId: () => "joined" } },
+      ),
+    ).toThrow(/gave joined, an id an earlier version or key holds/);
+  });
+
   it("throws when the call context gives one id to two keys", async () => {
     const same: CallContext = { now: made(instant(5_000)), newId: () => "same" };
 

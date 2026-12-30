@@ -7,7 +7,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
-import { Position } from "../position/position.ts";
+import { type CreatePosition, Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { drawName } from "../position-name/position-name.ts";
 import { err, ok, type Result } from "../result/result.ts";
@@ -36,7 +36,7 @@ import {
   type RoleInviteIssueError,
   redeemRoleInviteRefusal,
 } from "./role-invite.ts";
-import { bindInvitedSession } from "./role-invite-policies.ts";
+import { bindInvitedSession, createInvitedPosition } from "./role-invite-policies.ts";
 
 // Issuing and redeeming are commands through `handle`. Issuing then computes
 // the invite's text from what the command stored, under the host's
@@ -181,44 +181,44 @@ function issuedForAnother(command: IssueRoleInvite, stored: string): Error {
  * session. Every position the invite recorded is declared, since which one is
  * free is known only once they are loaded.
  */
-const redeemRoleInviteHandler: Handler<
+function redeemRoleInviteHandler(): Handler<
   RedeemRoleInvite & { readonly opening?: { readonly position: PositionId; readonly topology: TopologyName } },
   RedeemRoleInviteRefusal
-> = {
-  name: "RedeemRoleInvite",
-  error: redeemRoleInviteRefusal,
-  streams: (command) => {
-    const positions = command.positions.map((position) => Position.stream(position));
-    if (command.opening) positions.push(Position.stream(command.opening.position));
-    return {
-      reads: [
-        RoleInvite.stream(command.invite),
-        ...positions,
-        ...(command.opening ? [Topology.stream(command.opening.topology)] : []),
-      ],
-      writes: [RoleInvite.stream(command.invite), ...positions],
-    };
-  },
-  async decide(models, command, context) {
-    const { model: invite } = await models.load(RoleInvite, command.invite);
-    // Only the issue's immutable address was read outside this transaction.
-    // Judge the live membership here. The binding policy sees the creation
-    // because handle appends the whole decision before following its events.
-    if (command.opening) {
-      const { position } = command.opening;
-      const state = invite.state;
-      if (state.status !== "issued" || state.target.kind !== "group" || state.topology !== command.opening.topology)
-        throw new Error("A group redemption names another invite");
-      const { group } = state.target;
-      const { model: topology } = await models.load(Topology, state.topology);
-      const count = await models.readIndex((tx) => groupCount(tx, state.topology, group));
-      const name = await models.readIndex((tx) => drawName(tx, context));
-      const redeemed = invite.redeem(command, [], context, { topology, count, position, name });
-      if (!redeemed.ok) return redeemed;
-      if (name === undefined) throw new Error("A join took a position without a name");
-      const { model: fresh } = await models.load(Position, position);
-      const created = fresh.create(
-        {
+> {
+  // A name must be available before redemption can succeed. Keep the resulting
+  // command local to this call so its policy uses that exact draw.
+  let creation: CreatePosition | undefined;
+  return {
+    name: "RedeemRoleInvite",
+    error: redeemRoleInviteRefusal,
+    streams: (command) => {
+      const positions = command.positions.map((position) => Position.stream(position));
+      return {
+        reads: [
+          RoleInvite.stream(command.invite),
+          ...positions,
+          ...(command.opening ? [Topology.stream(command.opening.topology)] : []),
+        ],
+        writes: [RoleInvite.stream(command.invite)],
+      };
+    },
+    async decide(models, command, context) {
+      const { model: invite } = await models.load(RoleInvite, command.invite);
+      // Only the issue's immutable address was read outside this transaction.
+      // Judge membership here. The creation policy runs before the binding policy.
+      if (command.opening) {
+        const { position } = command.opening;
+        const state = invite.state;
+        if (state.status !== "issued" || state.target.kind !== "group" || state.topology !== command.opening.topology)
+          throw new Error("A group redemption names another invite");
+        const { group } = state.target;
+        const { model: topology } = await models.load(Topology, state.topology);
+        const count = await models.readIndex((tx) => groupCount(tx, state.topology, group));
+        const name = await models.readIndex((tx) => drawName(tx, context));
+        const redeemed = invite.redeem(command, [], context, { topology, count, position, name });
+        if (!redeemed.ok) return redeemed;
+        if (name === undefined) throw new Error("A join took a position without a name");
+        creation = {
           commandId: command.commandId,
           position,
           topology: state.topology,
@@ -227,26 +227,24 @@ const redeemRoleInviteHandler: Handler<
           team: state.team,
           role: state.role,
           origin: { kind: "join", group, name, credential: { kind: "role_invite", id: command.invite } },
-        },
-        context,
-      );
-      if (!created.ok) throw new Error(`Could not create a fresh group position: ${created.error.code}`);
-      return ok([...redeemed.value, ...created.value]);
-    }
-    const positions: Position[] = [];
-    // One after another: calls on one storage transaction are never made together.
-    for (const position of command.positions) positions.push((await models.load(Position, position)).model);
-    return invite.redeem(command, positions, context);
-  },
-  policies: [bindInvitedSession],
-  // The mail the binding holds is marked in its own transaction, not only at the contact after it.
-  writeIndexes: async (tx, { context, events }) => {
-    await indexGroupPositions(tx, events);
-    await markBoundMail(tx, { events, now: context.now });
-    // Finds nothing today: an invite binds only a position no session has held.
-    await markReplacedSessionMail(tx, { events, now: context.now });
-  },
-};
+        };
+        return redeemed;
+      }
+      const positions: Position[] = [];
+      // One after another: calls on one storage transaction are never made together.
+      for (const position of command.positions) positions.push((await models.load(Position, position)).model);
+      return invite.redeem(command, positions, context);
+    },
+    policies: [createInvitedPosition(() => creation), bindInvitedSession],
+    // The mail the binding holds is marked in its own transaction, not only at the contact after it.
+    writeIndexes: async (tx, { context, events }) => {
+      await indexGroupPositions(tx, events);
+      await markBoundMail(tx, { events, now: context.now });
+      // Finds nothing today: an invite binds only a position no session has held.
+      await markReplacedSessionMail(tx, { events, now: context.now });
+    },
+  };
+}
 
 /**
  * What a redemption gives: the position it took, the generation of the
@@ -296,7 +294,7 @@ export async function redeemAtGate(
     opening = { position: position.value, topology: model.state.topology };
   }
   const handled = await handle(host.storage, {
-    handler: redeemRoleInviteHandler,
+    handler: redeemRoleInviteHandler(),
     command: {
       commandId: command.commandId,
       invite: command.invite,
@@ -335,7 +333,7 @@ function redeemedForAnother(command: Command & { readonly invite: RoleInviteId }
 }
 
 /** A redemption, the creation for a group join, then the binding its policy made. */
-function redemption(stored: readonly StoredEvent[]): {
+export function redemption(stored: readonly StoredEvent[]): {
   readonly invite: string;
   readonly position: PositionId;
   readonly generation: number;

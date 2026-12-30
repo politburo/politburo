@@ -142,8 +142,9 @@ export type RoleInviteState =
 export type RoleInviteIssueError =
   /** The person issuing is neither an owner nor an admin of the topology the command names. */
   | { readonly code: "role_invite_not_owner" }
-  /** The topology was never applied, or holds no position of the role in the team. */
+  /** The topology has no group with this key. */
   | { readonly code: "group_unknown" }
+  /** The topology was never applied, or holds no position of the role in the team. */
   | { readonly code: "role_unknown" }
   /** The uses asked for are outside 1 to the number of the role's positions in the team. */
   | { readonly code: "role_invite_uses_out_of_range" }

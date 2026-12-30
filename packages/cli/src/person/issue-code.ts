@@ -181,6 +181,8 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
   if (standing === undefined && STANDING_ONLY.some((name) => values[name] !== undefined)) {
     return failUsage(io, { json, message: "--seats, --days, --replaces and --allow-direct go with --standing." });
   }
+  if (standing !== undefined && values.group !== undefined)
+    return failUsage(io, { json, message: "A group takes a role invite. Leave out --standing and its options." });
   if (standing !== undefined && values.uses !== undefined) {
     return failUsage(io, {
       json,
@@ -280,11 +282,7 @@ async function standingPlace(
 > {
   const { io, json, topology } = call;
   const target = given.target;
-  if (target.kind === "group")
-    return {
-      kind: "ended",
-      exit: failUsage(io, { json, message: "A group takes a role invite. Leave out --standing." }),
-    };
+  if (target.kind === "group") throw new Error("A group passed standing invite validation");
   if (target.kind === "role") {
     const seats = given.seats === undefined ? undefined : Number(given.seats);
     return { kind: "place", place: { kind: "role", team: target.team, role: target.role, seats } };
@@ -424,7 +422,7 @@ async function issueForRole(
       }),
     };
   const invite = result.value;
-  // As for a code: an id reused for another topology, role, team or count
+  // As for a code: an id reused for another topology, group, role, team or count
   // gives back the first one's invite. The id is scoped to the person, not
   // the topology, so an invite to another topology would be wrapped in one
   // that names this one, and a session joining by it would take a position
@@ -441,7 +439,7 @@ async function issueForRole(
       exit: failUsage(io, {
         json,
         message:
-          "That --command-id issued an invite for another topology, role, team or number of uses: give a new id, or none.",
+          "That --command-id issued an invite for another topology, group, role, team or number of uses: give a new id, or none.",
       }),
     };
   }
@@ -455,11 +453,11 @@ async function issueForRole(
     staffing:
       invite.group === undefined
         ? `You are invited to join a team called ${invite.team} in a Politburo workspace, in the role of ${invite.role}.`
-        : `You are invited to join group ${invite.group} in a Politburo workspace, in the role of ${invite.role}.`,
+        : `Group joins are closed in this release. Once they open, you are invited to join group ${invite.group} in a Politburo workspace, in the role of ${invite.role}.`,
     expiry:
       invite.group === undefined
         ? `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`
-        : `The invite to group ${invite.group} expires at ${when(invite.expiresAt)}. It admits ${sessions}.\n`,
+        : `The invite to group ${invite.group} expires at ${when(invite.expiresAt)}. It allows up to ${sessions} once group joins open. Group joins are closed in this release.\n`,
   };
 }
 
