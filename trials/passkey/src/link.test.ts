@@ -292,6 +292,28 @@ describe("ending a person's browser sessions", () => {
     expect(await passkeys("credential-kit")).toBe(0);
   });
 
+  it("ends an unused link even when the removal fails at the user's deletion", async () => {
+    await addPerson("lux", "token-lux-1");
+    const unused = await linkUrl("token-lux-1");
+    const stub = env.TRIAL.get(env.TRIAL.idFromName("trial"));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER refuse_lux BEFORE DELETE ON "user" BEGIN SELECT RAISE(ABORT, 'refused'); END`,
+      );
+    });
+    const failed = await SELF.fetch(`${ORIGIN}/trial/people/lux`, { method: "DELETE", headers: OWNER }).catch(
+      (error: unknown) => error,
+    );
+    expect(failed).not.toMatchObject({ status: 200 });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DROP TRIGGER refuse_lux");
+    });
+
+    const opened = await open(unused);
+    expect(opened.location).toContain("error=INVALID_TOKEN");
+    expect(opened.cookie).toBeUndefined();
+  });
+
   it("removes nobody for an id that differs from a person's only in case", async () => {
     await addPerson("ola", "token-ola-1");
     await addPasskey("ola", "credential-ola");
