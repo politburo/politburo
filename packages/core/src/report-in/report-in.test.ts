@@ -323,7 +323,9 @@ describe("the charter a report-in returns", () => {
       payload: { person: "holder", role: "admin", unboundBy: binder },
     });
     expect(await world.charterChanged(session)).toBe(false);
-    expect(made(await fetch("unbound"))).toEqual(after);
+    const unbound = made(await fetch("unbound"));
+    expect(unbound.handoverSequence).toBeGreaterThan(after.handoverSequence);
+    expect(unbound).toEqual({ ...after, handoverSequence: unbound.handoverSequence });
     await world.given({ ...admin, commandId: command("bind-again") });
     expect(await world.charterChanged(session)).toBe(false);
     expect(made(await fetch("after"))).toEqual(after);
