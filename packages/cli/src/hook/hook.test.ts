@@ -4798,7 +4798,7 @@ describe("a home that keeps several positions, none named", () => {
     expect(started.stdout).toBe(`${lostLine(lead.position)}${severalLine([lead.position, worker.position])}`);
   });
 
-  it("acts as none and tells a lost position it was retired when another position bound to no session may be this session's", async () => {
+  it("tells a session its position retired and does not take the remaining unbound position", async () => {
     const { enrol } = await workspace();
     const home = join(root, "both");
     const lead = await enrol("payments/lead", home);
@@ -4812,7 +4812,8 @@ describe("a home that keeps several positions, none named", () => {
 
     const started = await start(home, "session-a");
 
-    expect(started.stdout).toBe(`${retiredLine(lead.position)}${severalLine([lead.position, worker.position])}`);
+    expect(started.stdout).toBe(`${retiredLine(lead.position)}politburo: This session holds no active position here.\n`);
+    expect(started.stdout).not.toContain(worker.charter);
   });
 
   it("still tells the lost position, and acts as none, when another position's state does not read", async () => {
