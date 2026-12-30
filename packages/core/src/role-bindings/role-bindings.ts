@@ -43,11 +43,12 @@ export type RoleBoundPayload = RoleBinding & {
   readonly boundBy: { readonly kind: "control_plane" } | RecordedPerson;
 };
 
+type RoleBoundV2 = NewEvent<"RoleBound", 2, RoleBoundPayload>;
+
 /**
  * Asserted by whoever bound the role: the person who did, recording their
  * act, or the control plane for the first owner, which is its own decision.
  */
-type RoleBoundV2 = NewEvent<"RoleBound", 2, RoleBoundPayload>;
 export type RoleBound = RoleBoundV1 | RoleBoundV2;
 
 export type RoleUnboundPayload = RoleBinding & {
@@ -55,8 +56,9 @@ export type RoleUnboundPayload = RoleBinding & {
   readonly unboundBy: RecordedPerson;
 };
 
-/** Asserted by the person who unbound the role, recording their act. */
 type RoleUnboundV2 = NewEvent<"RoleUnbound", 2, RoleUnboundPayload>;
+
+/** Asserted by the person who unbound the role, recording their act. */
 export type RoleUnbound = RoleUnboundV1 | RoleUnboundV2;
 
 /**
@@ -247,7 +249,7 @@ export class RoleBindings {
     return { kind: RoleBindings.streamKind, id: topology };
   }
 
-  static fromEvents(events: readonly StoredEvent<RoleBindingsEvent>[]): RoleBindings {
+  static fromEvents(events: readonly StoredEvent<ReadEvent>[]): RoleBindings {
     return events.reduce((bindings, event) => bindings.#evolve(event), new RoleBindings({ status: "absent" }));
   }
 
@@ -423,7 +425,7 @@ export class RoleBindings {
 
   // Never refuses an event: the decisions above already did. An event that
   // cannot follow the state is a bug or corruption, so it throws.
-  #evolve(event: StoredEvent<RoleBindingsEvent>): RoleBindings {
+  #evolve(event: StoredEvent<ReadEvent>): RoleBindings {
     const at = `in role-bindings/${event.stream.id} at stream version ${event.streamVersion}`;
     const before = this.state.status === "bound" ? this.state.bindings : [];
     let after: readonly RoleBinding[];

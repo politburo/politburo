@@ -98,6 +98,7 @@ function withGrace(): RoleBindings {
   return RoleBindings.fromEvents(
     [base, second].map((event, index) => ({
       ...event,
+      v: 2 as const,
       streamVersion: index + 1,
       sequence: index + 1,
       recordedAt: made(instant(500)),

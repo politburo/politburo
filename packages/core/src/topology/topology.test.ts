@@ -2350,7 +2350,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
   // drawn, so the rule is read against the documents and the draw rather
   // than against anything the decision computes.
   const owner = RoleBindings.fromEvents([
-    { ...firstOwnerBound("ada"), streamVersion: 1, sequence: 1, recordedAt: made(instant(500)) },
+    { ...firstOwnerBound("ada"), v: 2, streamVersion: 1, sequence: 1, recordedAt: made(instant(500)) },
   ]);
   const shape = fc.record({ workers: fc.integer({ min: 0, max: 3 }), reviewer: fc.boolean() });
   // Each later step draws which positions a session holds and which removed keys the owner names to terminate.

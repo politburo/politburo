@@ -1,9 +1,10 @@
 import type { StoredEvent } from "../../src/event/event.ts";
 import type { CallContext } from "../../src/handler/call-context.ts";
 import type { LastHeard } from "../../src/last-heard/last-heard.ts";
+import { parseEvent } from "../../src/model/model.ts";
 import { Position, type PositionCreated, type PositionEvent, type SessionSource } from "../../src/position/position.ts";
 import { type PositionId, positionId } from "../../src/position-id/position-id.ts";
-import { RoleBindings, type RoleBindingsEvent } from "../../src/role-bindings/role-bindings.ts";
+import { RoleBindings } from "../../src/role-bindings/role-bindings.ts";
 import { StandingInvite } from "../../src/standing-invite/standing-invite.ts";
 import type {
   StandingInviteEvent,
@@ -42,7 +43,9 @@ export async function applied(document?: object): Promise<Applied> {
       log.filter((event): event is StoredEvent<TopologyEvent> => event.stream.kind === Topology.streamKind),
     );
     const bindings = RoleBindings.fromEvents(
-      log.filter((event): event is StoredEvent<RoleBindingsEvent> => event.stream.kind === RoleBindings.streamKind),
+      log
+        .filter((event) => event.stream.kind === RoleBindings.streamKind)
+        .map((event) => parseEvent(RoleBindings, event)),
     );
     const created = new Map(
       log

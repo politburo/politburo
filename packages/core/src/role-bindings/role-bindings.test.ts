@@ -8,8 +8,8 @@ import {
   type TopologyWorld,
   topologyWorld,
 } from "../../test-support/topology/topology-world.ts";
-import type { StoredEvent } from "../event/event.ts";
 import { PERSON_ID_MAX_LENGTH, type RecordedPerson } from "../identity/identity.ts";
+import { parseEvent } from "../model/model.ts";
 import { err } from "../result/result.ts";
 import { instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
@@ -494,13 +494,15 @@ describe("unbinding a person from a role", () => {
 });
 
 /** Events as the log would hold them, one stream from version 1, so the model can be folded without storage. */
-function stored(events: readonly RoleBindingsEvent[]): readonly StoredEvent<RoleBindingsEvent>[] {
-  return events.map((event, index) => ({
-    ...event,
-    streamVersion: index + 1,
-    sequence: index + 1,
-    recordedAt: made(instant(500)),
-  }));
+function stored(events: readonly RoleBindingsEvent[]) {
+  return events.map((event, index) =>
+    parseEvent(RoleBindings, {
+      ...event,
+      streamVersion: index + 1,
+      sequence: index + 1,
+      recordedAt: made(instant(500)),
+    }),
+  );
 }
 
 describe("reassigning a lost owner's binding to the deployment's owner", () => {

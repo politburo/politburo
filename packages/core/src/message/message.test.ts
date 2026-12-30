@@ -558,8 +558,18 @@ describe("a refused send", () => {
   it("reading an admin binding grants no send while messages still record owners alone", async () => {
     const event = ownerBound("lin");
     await world.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });
-    const result = await world.send(send({ sender: { kind: "person", person: "lin" } }), sendingAt(5000));
-    expect(result).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
+    const sender = { kind: "person", person: "lin" } as const;
+    const known = await world.send(send({ sender }), sendingAt(5000));
+    const unknown = await world.send(
+      send({
+        commandId: command("unknown"),
+        sender,
+        to: { kind: "position", position: made(positionId("position-7")) },
+      }),
+      sendingAt(6000),
+    );
+    expect(known).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
+    expect(unknown).toEqual(known);
     expect(await world.log()).toHaveLength(GIVEN + 1);
     expect(await world.bodies()).toEqual([]);
   });
