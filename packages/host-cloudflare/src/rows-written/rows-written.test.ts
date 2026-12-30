@@ -507,13 +507,14 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
       // #584 adds two more at open, one in sqlite_schema and one in schema_migrations.
       // #585 adds four at open for the new schema step and the rebuild
       // version shared by group_positions and position_names.
-      before: { rows: 104, listed: 1 },
+      // #641 adds one schema_migrations row and no new table or index.
+      before: { rows: 105, listed: 1 },
       // Four more, the seeks that find the receipts' generation and step past it, whatever the
       // run's length.
-      after: { rows: 108, listed: 1 },
+      after: { rows: 109, listed: 1 },
       // The first session's receipts are listed to the second as not acked by it: a row read for
       // each, at most a page of them for each earlier session that left receipts open.
-      second: { rows: 171, listed: RUN + 1 },
+      second: { rows: 172, listed: RUN + 1 },
     });
   });
 });
