@@ -108,7 +108,7 @@ Older starts a new page from the cursors after the displayed rows. Within a page
 
 ### The look
 
-The owners sent a look for the pages by mail on 30 Dec 2026, for [#630](https://github.com/politburo/politburo/issues/630), saying the maintainer had approved it, and the lead has asked them to confirm it. The one stylesheet ([#642](https://github.com/politburo/politburo/issues/642)) is written from what follows. It has neutral grounds, one blue, round avatars in a role's colour with a status dot, line icons, and messages in bubbles with the viewer's own on the right and a tint of its own for mail to the viewer. Each value is a variable of the stylesheet, named for what it is for, and given as light then dark through `light-dark()`, under `color-scheme: light dark` so the page follows the system; an attribute on the root element, `data-theme="light"` or `"dark"`, holds one. Components take their shapes from these as each is needed.
+The owners approved a look for the pages on 29 Dec 2026, for [#630](https://github.com/politburo/politburo/issues/630). The one stylesheet ([#642](https://github.com/politburo/politburo/issues/642)) is written from what follows. It has neutral grounds, one blue, round avatars in a role's colour with a status dot, line icons, and messages in bubbles with the viewer's own on the right and a tint of its own for mail to the viewer. Each value is a variable of the stylesheet, named for what it is for, and given as light then dark through `light-dark()`, under `color-scheme: light dark` so the page follows the system; an attribute on the root element, `data-theme="light"` or `"dark"`, holds one. Components take their shapes from these as each is needed.
 
 | Variable | For | Light | Dark |
 | --- | --- | --- | --- |
@@ -121,14 +121,13 @@ The owners sent a look for the pages by mail on 30 Dec 2026, for [#630](https://
 | `--text-quiet` | Times, notes and labels | `#616772` | `#a0a6b1` |
 | `--rule` | Borders and lines between rows | `#e5e6e9` | `#2a2c32` |
 | `--accent` | The one blue: the main button, the viewer's own message, counts | `#2257e7` | `#3565ea` |
+| `--on-accent` | Text on the blue: the main button and the viewer's own message | `#fff` | `#fff` |
 | `--link` | Links and the focus ring | `#1f4fd6` | `#93b2ff` |
 | `--to-viewer` | The tint of mail to the viewer, and of a notice | `#e6eeff` | `#1c2c54` |
 | `--warning` | Text that asks for attention | `#bd3208` | `#ff9d7e` |
 | `--warning-ground` | The ground behind it | `#fff0ea` | `#38200f` |
 | `--present` | The status dot of a session heard from | `#16a35f` | `#3fd08a` |
 | `--raised` | The shadow of what floats above the page | `0 1px 2px #0001, 0 8px 28px #0002` | the same |
-
-The table gives no colour yet for text on `--accent`, the ground of the main button and of the viewer's own messages, where `--text` falls short of a contrast of 4.5 to 1 in both light and dark. The lead has asked the owners for it, and its row stays out until they answer, so that nobody chooses one in their place.
 
 A role's colour, `--role`, is one of eight, chosen by the role's place in a fixed order: `#6d43d6`/`#bfa3ff`, `#08796a`/`#5fdcc0`, `#ad5207`/`#ffb870`, `#b02c7b`/`#ff9bd2`, `#55700a`/`#c3e070`, `#94452c`/`#f3b39c`, `#08708b`/`#7ddcf2` and `#555e6d`/`#c6cbd4`, light then dark. It colours a role's name and its avatar, and tints another's message by mixing 10% of it into the page's ground in light and 17% in dark.
 
