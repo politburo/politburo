@@ -11,3 +11,5 @@ Every position creation and role invite now uses version 2. The first page of a 
 The owners chose to ship schema step 30 in 7a on its own. **Deployment moves the rollback floor for every workspace, including one without groups.** Once 7a opens a workspace, a server at schema step 29 or earlier refuses to reopen it. Any fix for 7a must go forward. This makes 7a a rollback target for 7b after the first join.
 
 The join records the name and open position in the transaction that binds the session. Rebuilding from the log keeps every name, including retired names. Only open positions stay in `group_positions`. An apply reserves the actual key and a full-length id for each open position it carries, including any above a reduced ceiling.
+
+Decided by the owners, 30 Dec 2026.

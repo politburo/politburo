@@ -7,6 +7,7 @@ import {
   Secret,
   type TopologyName,
   visibleJson,
+  visibleLine,
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
@@ -457,11 +458,11 @@ async function issueForRole(
     staffing:
       invite.group === undefined
         ? `You are invited to join a team called ${invite.team} in a Politburo workspace, in the role of ${invite.role}.`
-        : `You are invited to join group ${invite.group} in a Politburo workspace, in the role of ${invite.role}. ${GROUP_ADVICE}`,
+        : `You are invited to join group ${visibleLine(invite.group)} in a Politburo workspace, in the role of ${visibleLine(invite.role)}. ${GROUP_ADVICE}`,
     expiry:
       invite.group === undefined
         ? `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`
-        : `The invite to group ${invite.group} expires at ${when(invite.expiresAt)}. It allows up to ${sessions} if the server accepts group joins. ${GROUP_ADVICE}\n`,
+        : `The invite to group ${visibleLine(invite.group)} expires at ${when(invite.expiresAt)}. It allows up to ${sessions} if the server accepts group joins. ${GROUP_ADVICE}\n`,
   };
 }
 
