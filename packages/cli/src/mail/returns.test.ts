@@ -725,6 +725,33 @@ describe("a return", () => {
     );
   });
 
+  it.each([
+    ["replaced", true, "a session of the position acked receipt but processing was not acked"],
+    ["hand_over", false, "no session of the position acked receipt"],
+  ] as const)("prints the return generation without attributing receipt to it for %s", async (reason, taken, words) => {
+    const { lead, worker } = await returnedToLead();
+    const [returned] = await returnsOf(lead);
+    if (returned === undefined) throw new Error("Nothing came back");
+    proxy.answerOnce("fetch_return", {
+      delivery: returned.delivery,
+      message: returned.message,
+      recipient: worker.position,
+      generation: 4,
+      kind: "direct",
+      sentAt: NOW,
+      returnedAt: NOW,
+      reason,
+      taken,
+      body: "x",
+    });
+
+    const ran = await cli(lead.home, ["fetch-return", returned.delivery]);
+
+    expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
+    expect(ran.stdout).toContain(`to: position ${worker.position}, returned from generation 4\n`);
+    expect(ran.stdout).toContain(`returned: ${new Date(NOW).toISOString()}, ${reason}: ${words}\n`);
+  });
+
   it("prints a return to the session of generation 1, the first a position has (#360)", async () => {
     const { lead, worker } = await returnedToLead();
     const [returned] = await returnsOf(lead);

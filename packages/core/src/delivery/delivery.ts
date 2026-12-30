@@ -31,11 +31,14 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type DeliveryCreatedV2,
+  type DeliveryReturnedV3,
+  type DeliveryReturnedV3Payload,
   RETURN_REASONS_V1,
   upcastDeliveryCreatedV1,
   upcastDeliveryCreatedV2,
   upcastDeliveryReturnedV1,
   upcastDeliveryReturnedV2,
+  upcastDeliveryReturnedV3,
   upcastProcessingAckedV1,
 } from "./delivery-upcasters.ts";
 
@@ -160,24 +163,25 @@ export type ReturnReason = "hand_over" | "owner_ended" | "no_session" | "drain_e
  */
 export type SessionReturnReason = "session_replaced" | Exclude<ReturnReason, "no_session">;
 
-/** Any reason a return gives, for a position's mail or one session's. */
-export type GivenReturnReason = ReturnReason | SessionReturnReason;
+/** The reasons a return can give, including those read only at version 4. */
+export type GivenReturnReason = ReturnReason | SessionReturnReason | "replaced" | "collection_expired";
 
-/**
- * The recipient a return names, with what ended it: a position, whose drain
- * ended, or the one session of a position the delivery was for, which ended,
- * with whether that session had said it had the message (`taken`), by
- * acking its receipt. Each kind carries only what can happen to it.
- */
+type SessionEnd = Exclude<SessionReturnReason, "session_replaced"> | "replaced";
+type Taken<Reason extends string> =
+  | { readonly reason: Reason; readonly taken: boolean }
+  | { readonly reason: "collection_expired"; readonly taken: false };
+
+/** A group's position names its last session even when the send named only the position. */
 export type ReturnedRecipient =
-  | { readonly kind: "position"; readonly position: PositionId; readonly reason: ReturnReason }
-  | {
-      readonly kind: "session";
+  | { readonly kind: "position"; readonly position: PositionId; readonly reason: ReturnReason | "collection_expired" }
+  | ({ readonly kind: "session"; readonly position: PositionId; readonly generation: number } & Taken<
+      SessionEnd | "session_replaced"
+    >)
+  | ({
+      readonly kind: "group_position";
       readonly position: PositionId;
       readonly generation: number;
-      readonly reason: SessionReturnReason;
-      readonly taken: boolean;
-    };
+    } & Taken<SessionEnd>);
 
 export type DeliveryReturnedPayload = {
   /** Whose mailbox the return goes to, as the delivery's creation recorded the sender, generation included. */
@@ -192,20 +196,23 @@ export type DeliveryReturnedPayload = {
  * Asserted by the control plane, whatever ended the recipient: returning is
  * its own decision about its own records. It took the delivery out of its
  * recipient's open mail and put a return in its sender's mailbox. A
- * position's mail goes back when its drain ends, if no session of it acked
+ * numbered position's mail goes back when its drain ends, if no session of it acked
  * receipt; a session's mail goes back when that session ends, if it is not
  * done with the message, and says whether the session had acked receipt. It
  * claims only what sessions said: not that the sender saw the return, and
  * not that no session fetched the message without saying so. A return ends
  * the delivery: no event follows it.
  *
+ * Version 4 (#582) reads returns of a group's position, including mail
+ * taken but not done, and collection expiry before receipt (#297). Version
+ * 3 remains the only write and upcasts without changing the payload.
  * Version 3 (26 Dec 2026, #360 part 4) lets the recipient be one session,
  * and moves the reason into the recipient, since each kind has reasons of
  * its own. Version 2 (25 Dec 2026, #297) widened the reason with
- * `drain_expired`; both are released and read as version 3 through
- * `upcastDeliveryReturnedV1` and `upcastDeliveryReturnedV2`.
+ * `drain_expired`. Each released version upcasts to the next.
  */
-export type DeliveryReturned = NewEvent<"DeliveryReturned", 3, DeliveryReturnedPayload>;
+type DeliveryReturnedV4 = NewEvent<"DeliveryReturned", 4, DeliveryReturnedPayload>;
+export type DeliveryReturned = DeliveryReturnedV3 | DeliveryReturnedV4;
 export type DeliveryEvent = DeliveryCreated | DeliveryHandedOver | ReceiptAcked | ProcessingAcked | DeliveryReturned;
 
 // Each reason keyed by itself, so the compiler refuses a reason missing or misspelled.
@@ -229,6 +236,8 @@ export const SESSION_RETURN_REASONS: { readonly [Reason in SessionReturnReason]:
 export const GIVEN_RETURN_REASONS: { readonly [Reason in GivenReturnReason]: Reason } = {
   ...RETURN_REASONS,
   session_replaced: "session_replaced",
+  replaced: "replaced",
+  collection_expired: "collection_expired",
 };
 
 // Each route keyed by itself, so the compiler refuses a route missing or misspelled.
@@ -260,6 +269,49 @@ const writtenDeliveryCreated = z.strictObject({
   v: z.literal(2),
   payload: z.strictObject({ ...createdFields, recipient: storedDeliveryRecipientV2 }),
 });
+
+const writtenDeliveryReturned = z.strictObject({
+  type: z.literal("DeliveryReturned"),
+  v: z.literal(3),
+  payload: z.strictObject({
+    sender: storedMessageSender,
+    recipient: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("position"),
+        position: storedPositionId,
+        reason: z.enum(RETURN_REASONS),
+      }),
+      z.strictObject({
+        kind: z.literal("session"),
+        position: storedPositionId,
+        generation: z.int().min(1),
+        reason: z.enum(SESSION_RETURN_REASONS),
+        taken: z.boolean(),
+      }),
+    ]),
+    message: storedMessageId,
+    kind: storedMessageKind,
+  }),
+});
+
+const groupReasons: { readonly [Reason in SessionEnd]: Reason } = {
+  hand_over: "hand_over",
+  owner_ended: "owner_ended",
+  drain_expired: "drain_expired",
+  replaced: "replaced",
+};
+
+// Expiry returns only mail whose receipt was never acked.
+function withSession<Kind extends "session" | "group_position", Reason extends string>(
+  kind: Kind,
+  reasons: Record<Reason, Reason>,
+) {
+  const fields = { kind: z.literal(kind), position: storedPositionId, generation: z.int().min(1) };
+  return z.discriminatedUnion("reason", [
+    z.strictObject({ ...fields, reason: z.enum(reasons), taken: z.boolean() }),
+    z.strictObject({ ...fields, reason: z.literal("collection_expired"), taken: z.literal(false) }),
+  ]);
+}
 
 const deliveryEvents = z.discriminatedUnion("type", [
   z.discriminatedUnion("v", [
@@ -330,8 +382,8 @@ const deliveryEvents = z.discriminatedUnion("type", [
       })
       .transform((body) => ({
         type: body.type,
-        v: 3 as const,
-        payload: upcastDeliveryReturnedV2(upcastDeliveryReturnedV1(body.payload)),
+        v: 4 as const,
+        payload: upcastDeliveryReturnedV3(upcastDeliveryReturnedV2(upcastDeliveryReturnedV1(body.payload))),
       })),
     z
       .strictObject({
@@ -345,25 +397,29 @@ const deliveryEvents = z.discriminatedUnion("type", [
           reason: z.enum(RETURN_REASONS),
         }),
       })
-      .transform((body) => ({ type: body.type, v: 3 as const, payload: upcastDeliveryReturnedV2(body.payload) })),
+      .transform((body) => ({
+        type: body.type,
+        v: 4 as const,
+        payload: upcastDeliveryReturnedV3(upcastDeliveryReturnedV2(body.payload)),
+      })),
+    writtenDeliveryReturned.transform((body) => ({
+      type: body.type,
+      v: 4 as const,
+      payload: upcastDeliveryReturnedV3(body.payload),
+    })),
     z.strictObject({
       type: z.literal("DeliveryReturned"),
-      v: z.literal(3),
+      v: z.literal(4),
       payload: z.strictObject({
         sender: storedMessageSender,
         recipient: z.discriminatedUnion("kind", [
           z.strictObject({
             kind: z.literal("position"),
             position: storedPositionId,
-            reason: z.enum(RETURN_REASONS),
+            reason: z.enum({ ...RETURN_REASONS, collection_expired: "collection_expired" } as const),
           }),
-          z.strictObject({
-            kind: z.literal("session"),
-            position: storedPositionId,
-            generation: z.int().min(1),
-            reason: z.enum(SESSION_RETURN_REASONS),
-            taken: z.boolean(),
-          }),
+          withSession("session", { ...groupReasons, session_replaced: "session_replaced" }),
+          withSession("group_position", groupReasons),
         ]),
         message: storedMessageId,
         kind: storedMessageKind,
@@ -467,7 +523,7 @@ export type AckProcessing = AckReceipt;
 export type ReturnDelivery = Command & {
   readonly delivery: DeliveryId;
   readonly position: PositionId;
-  readonly reason: GivenReturnReason;
+  readonly reason: ReturnReason | SessionReturnReason;
 };
 
 /**
@@ -490,14 +546,15 @@ type RecipientEventBody =
   | Pick<DeliveryHandedOver, "type" | "v" | "payload">
   | Pick<ReceiptAcked, "type" | "v" | "payload">
   | Pick<ProcessingAcked, "type" | "v" | "payload">
-  | Pick<DeliveryReturned, "type" | "v" | "payload">;
+  | Pick<DeliveryReturnedV3, "type" | "v" | "payload">;
 
 /** A delivery's state once it is created. */
 type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
 
 export class Delivery {
   static readonly streamKind: string = "delivery";
-  static readonly events: z.ZodType<EventBody<Exclude<DeliveryEvent, DeliveryCreatedV2>>> = deliveryEvents;
+  static readonly events: z.ZodType<EventBody<Exclude<DeliveryEvent, DeliveryCreatedV2 | DeliveryReturnedV3>>> =
+    deliveryEvents;
 
   readonly state: DeliveryState;
 
@@ -712,7 +769,7 @@ export class Delivery {
       state: { ...state, recipient },
       reason: command.reason,
     });
-    const payload: DeliveryReturnedPayload = {
+    const payload: DeliveryReturnedV3Payload = {
       sender: state.sender,
       recipient: returned,
       message: state.message,
@@ -768,7 +825,10 @@ export class Delivery {
   }): DeliveryEvent {
     const { body, command, context, by } = decided;
     const { type, v, payload } = body;
-    const readBack = Delivery.events.safeParse({ type, v, payload });
+    const readBack =
+      type === "DeliveryReturned"
+        ? writtenDeliveryReturned.safeParse(body)
+        : Delivery.events.safeParse({ type, v, payload });
     if (!readBack.success) {
       throw new Error(`${type} was decided with a payload its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
@@ -862,9 +922,16 @@ export class Delivery {
         if (recipient.kind === "person") {
           throw new Error(`DeliveryReturned of a delivery in a person's mailbox, ${where(event)}`);
         }
-        // Mail a session of its position said it had is collected; only one
-        // session's own mail goes back once it acked receipt.
-        if (recipient.kind === "position" && state.status === "receipt_acked") throw cannotFollow(event, state);
+        // DeliveryCreated names a position without saying whether it belongs
+        // to a group. Only the writer can check that origin before giving
+        // group_position. For that kind alone, position mail can go back
+        // after receipt, as a named session's mail can.
+        if (
+          recipient.kind === "position" &&
+          payload.recipient.kind !== "group_position" &&
+          state.status === "receipt_acked"
+        )
+          throw cannotFollow(event, state);
         if (
           !senderAsRecorded(payload.sender, state.sender) ||
           payload.recipient.position !== recipient.position ||
@@ -873,15 +940,7 @@ export class Delivery {
         ) {
           throw new Error(`DeliveryReturned names another message than the delivery's creation, ${where(event)}`);
         }
-        // What the decision would have made of this state, so the fold holds
-        // the event to the same rule: mail a position's session said it had
-        // is collected, and a session's return says whether it was taken.
-        const expected = returnedRecipient({
-          delivery: event.stream.id,
-          state: { ...state, recipient },
-          reason: payload.recipient.reason,
-        });
-        if (!sameReturned(payload.recipient, expected)) {
+        if (!matchesReturn(payload.recipient, { ...state, recipient })) {
           throw new Error(`DeliveryReturned names its recipient otherwise than the delivery's state, ${where(event)}`);
         }
         return new Delivery({ status: "returned", ...createdOf(state), returned: payload.recipient });
@@ -951,15 +1010,15 @@ type Returnable = Extract<CreatedState, { readonly status: "created" | "handed_o
 
 /**
  * The recipient a return of `state` names, giving `reason`. A position's
- * mail a session acked receipt of is collected, and stays; a reason only a
+ * mail a session acked receipt of stays under the version 3 rule; a reason only a
  * session's end gives, or only a position's, is refused for the other kind.
  * Each throws, as only a bug asks for one.
  */
 function returnedRecipient(asked: {
   readonly delivery: string;
   readonly state: Returnable;
-  readonly reason: GivenReturnReason;
-}): ReturnedRecipient {
+  readonly reason: ReturnReason | SessionReturnReason;
+}): DeliveryReturnedV3Payload["recipient"] {
   const { delivery, state, reason } = asked;
   const { recipient } = state;
   switch (recipient.kind) {
@@ -984,21 +1043,28 @@ function returnedRecipient(asked: {
   }
 }
 
-/** Whether two returned recipients are the same, key for key. */
-function sameReturned(a: ReturnedRecipient, b: ReturnedRecipient): boolean {
-  switch (a.kind) {
+/** A group position keeps its mail across bindings. Its last session can be
+ * later than the last handover or receipt, but never earlier. */
+function matchesReturn(returned: ReturnedRecipient, state: Returnable): boolean {
+  const taken = state.status === "receipt_acked";
+  switch (returned.kind) {
     case "position":
-      return b.kind === "position" && a.position === b.position && a.reason === b.reason;
+      return state.recipient.kind === "position";
     case "session":
       return (
-        b.kind === "session" &&
-        a.position === b.position &&
-        a.generation === b.generation &&
-        a.reason === b.reason &&
-        a.taken === b.taken
+        state.recipient.kind === "session" &&
+        returned.generation === state.recipient.generation &&
+        returned.taken === taken
+      );
+    case "group_position":
+      return (
+        state.recipient.kind === "position" &&
+        returned.taken === taken &&
+        (state.status === "created" || returned.generation >= (state.handedOverTo.generation ?? 0)) &&
+        (!taken || returned.generation >= (state.receipt.generation ?? 0))
       );
     default:
-      return unreachable(a);
+      return unreachable(returned);
   }
 }
 

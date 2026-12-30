@@ -103,31 +103,34 @@ export async function fetchReturn(io: PrintingIo, args: readonly string[]): Prom
 // message: the header's values and the body made visible wherever they go
 // (#425), and `--json` the way to the text exactly.
 function describe(returned: FetchedReturnAnswer): { readonly text: string; readonly escaped: number } {
+  const namedSession = returned.reason === "session_replaced";
+  const generation = namedSession ? "the session of generation" : "returned from generation";
   const header = [
     `delivery: ${returned.delivery}`,
     `message: ${returned.message}`,
     `kind: ${returned.kind}`,
-    `to: position ${returned.recipient}${returned.generation === undefined ? "" : `, the session of generation ${returned.generation}`}`,
+    `to: position ${returned.recipient}${returned.generation === undefined ? "" : `, ${generation} ${returned.generation}`}`,
     ...(returned.reference === undefined ? [] : [`reference: ${returned.reference}`]),
     `sent: ${utc(returned.sentAt)}`,
-    `returned: ${utc(returned.returnedAt)}, ${returned.reason}: ${taken(returned)}`,
+    `returned: ${utc(returned.returnedAt)}, ${returned.reason}: ${taken(returned, namedSession)}`,
   ];
   const lines = header.map(visibleLine).join("\n");
   const body = visibleBodyCounted(returned.body);
   return { text: `${lines}\n\n${body.text}`, escaped: body.escaped };
 }
 
-// What the control plane saw of the message's receipt. A message sent to one
-// session may come back once that session acked receipt of it but was not
-// done with it (#360), which only a server that gives `taken` can say, and
-// then says of that session alone; a return without it is of mail sent to the
-// position, which came back with no session of the position having said it had it.
-function taken(returned: FetchedReturnAnswer): string {
+// Only session_replaced proves the send named a session. A group's
+// position can return mail acked by an earlier generation (#582).
+function taken(returned: FetchedReturnAnswer, namedSession: boolean): string {
   switch (returned.taken) {
     case true:
-      return "the session it was sent to had acked receipt of this message and was not done with it";
+      return namedSession
+        ? "the session it was sent to had acked receipt of this message and was not done with it"
+        : "a session of the position acked receipt but processing was not acked";
     case false:
-      return "the session it was sent to had not acked receipt of this message";
+      return namedSession
+        ? "the session it was sent to had not acked receipt of this message"
+        : "no session of the position acked receipt";
     case undefined:
       return "no session of the recipient's position said it had this message";
     default:

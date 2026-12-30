@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Delivery, type GivenReturnReason, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
+import { Delivery, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
 import { countDeliveries } from "../delivery/delivery-counts.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import { clearDue, DUE_RETRY, markDueUnlessMarked, postponeDue } from "../due/due.ts";
@@ -64,7 +64,7 @@ function endedBy(read: {
   readonly position: Position;
   readonly delivery: Delivery;
   readonly command: ReturnUncollected;
-}): GivenReturnReason {
+}): ReturnDelivery["reason"] {
   const { position, delivery, command } = read;
   const { state } = delivery;
   if (state.status === "absent") {
