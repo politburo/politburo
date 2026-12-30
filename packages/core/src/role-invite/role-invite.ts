@@ -176,7 +176,8 @@ export type RedeemRoleInviteError =
   /** The call's time is at or past the invite's expiry. */
   | { readonly code: "role_invite_expired" }
   /**
-   * A position the invite recorded is one the topology no longer has, or no
+   * Until step 7a this also covers a live group invite. For numbered positions,
+   * a position the invite recorded is one the topology no longer has, or no
    * position of the invite is free and an apply retired one of them: the
    * role is not the role it was issued for.
    */
@@ -324,7 +325,8 @@ export class RoleInvite {
    * positions loaded from their streams in the order its issue recorded. An
    * invite never issued is `role_invite_invalid`; one whose uses are all
    * taken is `role_invite_used`, judged before its expiry; one whose expiry is
-   * at or before the call's time is `role_invite_expired`; one with a
+   * at or before the call's time is `role_invite_expired`. Until step 7a a live
+   * group invite is `role_invite_outdated`. A numbered invite with a
    * position the topology no longer has is `role_invite_outdated`, since the
    * role it was issued for is not the role as it stands. Otherwise it takes
    * the first position with no session bound now that is not retired, and
@@ -351,6 +353,8 @@ export class RoleInvite {
       default:
         return unreachable(this.state);
     }
+    if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
+    if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
     // A rollback to this reader can encounter group invites. Only the group
     // join can create a position, so never try to bind one here.
     if (this.state.target.kind === "group") return err({ code: "role_invite_outdated", invite });
@@ -362,8 +366,6 @@ export class RoleInvite {
     ) {
       throw new Error(`RedeemRoleInvite names other positions than invite ${invite} recorded`);
     }
-    if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
-    if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
     let free: PositionId | undefined;
     let anyRetired = false;
     let anyDraining = false;

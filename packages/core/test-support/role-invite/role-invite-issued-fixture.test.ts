@@ -120,6 +120,9 @@ it("checks the group key, team, role, version and uses", () => {
   const { payload, type, v } = groupInvite();
   const accepts = (change: object) =>
     RoleInvite.events.safeParse({ type, v, payload: { ...payload, ...change } }).success;
+  expect(accepts({ target: { ...groupTarget, appliedIn: 1 } })).toBe(true);
+  expect(accepts({ target: { kind: "positions", positions: ["one", "two"] }, uses: 2 })).toBe(true);
+  expect(accepts({ target: { kind: "positions", positions: ["one", "two"] }, uses: 3 })).toBe(false);
   expect(accepts({ uses: Number.MAX_SAFE_INTEGER })).toBe(true);
   expect(accepts({ team: "payments/web", target: { ...groupTarget, group: "payments/web/builders" } })).toBe(true);
   expect(accepts({ positions: ["position-1"] })).toBe(false);
@@ -138,4 +141,22 @@ it("checks the group key, team, role, version and uses", () => {
   expect(RoleInvite.events.safeParse({ type, v: 1, payload }).success).toBe(false);
   for (const positions of [[], ["one"], ["one", "one"]])
     expect(accepts({ target: { kind: "positions", positions } })).toBe(false);
+});
+
+it.each([false, true])("checks spent before expiry and expiry before group support (spent %s)", async (spent) => {
+  const event = groupInvite();
+  const spentEvent = readEventFixture("RoleInviteRedeemed", 1);
+  await world.record(
+    [{ ...event, payload: { ...event.payload, uses: 1 } }, ...(spent ? [spentEvent] : [])],
+    event.recordedAt,
+  );
+  const before = await world.log();
+  const now = made(instant(Number(event.payload.expiresAt)));
+  expect(
+    await world.redeem(
+      { commandId: command("attempt"), invite: made(roleInviteId(event.stream.id)) },
+      { now, newId: () => "unused" },
+    ),
+  ).toEqual({ ok: false, error: { code: spent ? "role_invite_used" : "role_invite_expired" } });
+  expect(await world.log()).toEqual(before);
 });
