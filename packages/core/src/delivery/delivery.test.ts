@@ -1015,7 +1015,7 @@ function returned(
   const { sender, message, kind } = createdEvent(TO_WORKER).payload;
   return {
     type: "DeliveryReturned",
-    v: 3,
+    v: 4,
     stream: { kind: "delivery", id: DELIVERY },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(9_000)),
@@ -1032,7 +1032,7 @@ function sessionReturned(
   const { sender, message, kind } = createdEvent(toWorkerSession(generation)).payload;
   return {
     type: "DeliveryReturned",
-    v: 3,
+    v: 4,
     stream: { kind: "delivery", id: DELIVERY },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(9_000)),
@@ -1064,28 +1064,120 @@ describe("a stored DeliveryReturned", () => {
     },
   });
 
-  it.each(REASONS)("reads back as written at version 3, with a position's reason %s", (reason) => {
-    const written = { ...payload, recipient: { ...TO_WORKER, reason } };
+  it.each(["hand_over", "owner_ended", "drain_expired", "replaced"])(
+    "reads a group's position at version 4 only, taken or not, with reason %s",
+    (reason) => {
+      for (const taken of [true, false]) {
+        const written = toSession({ kind: "group_position", reason, taken });
+        expect(stored(4, written)).toEqual({
+          success: true,
+          data: { type: "DeliveryReturned", v: 4, payload: written },
+        });
+        expect(stored(3, written).success).toBe(false);
+      }
+    },
+  );
 
-    expect(stored(3, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 3, payload: written } });
+  it("reads a named session’s replacement with its whole position only at version 4", () => {
+    for (const taken of [true, false]) {
+      const written = toSession({ reason: "replaced", taken });
+      expect(stored(3, written).success).toBe(false);
+      expect(stored(4, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 4, payload: written } });
+    }
   });
 
-  it.each(SESSION_REASONS)("reads back as written at version 3, with one session's reason %s", (reason) => {
+  it("reads collection expiry at version 4 only, for all three recipients before receipt", () => {
+    const reason = "collection_expired";
+    for (const written of [
+      { ...payload, recipient: { ...TO_WORKER, reason } },
+      toSession({ reason }),
+      toSession({ kind: "group_position", reason }),
+    ]) {
+      expect(stored(4, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 4, payload: written } });
+      expect(stored(3, written).success).toBe(false);
+    }
+  });
+
+  it.each([
+    { reason: "session_replaced" },
+    { reason: "no_session" },
+    { generation: 0 },
+    { generation: 1.5 },
+    { generation: undefined },
+    { taken: undefined },
+    { extra: true },
+    { reason: "collection_expired", taken: true },
+  ])("refuses a group's return with %j", (changes) => {
+    expect(stored(4, toSession({ kind: "group_position", reason: "replaced", ...changes })).success).toBe(false);
+  });
+
+  it("refuses a numbered position's replacement and a session's expiry after receipt", () => {
+    expect(stored(4, { ...payload, recipient: { ...TO_WORKER, reason: "replaced" } }).success).toBe(false);
+    expect(stored(4, toSession({ reason: "collection_expired", taken: true })).success).toBe(false);
+  });
+
+  it("returns uncollected group mail before handover or after a later binding, never before the last handover", () => {
+    const creation = createdEvent(TO_WORKER);
+    const recipient = {
+      kind: "group_position",
+      position: WORKER,
+      generation: 2,
+      reason: "collection_expired",
+      taken: false,
+    } as const;
+    const back = { ...event, v: 4, payload: { ...payload, recipient } } as const;
+    expect(deliveryOf(creation, back).state).toMatchObject({ status: "returned", returned: recipient });
+    expect(deliveryOf(creation, handedOverIn(1), back).state).toMatchObject({
+      status: "returned",
+      returned: recipient,
+    });
+    expect(() => deliveryOf(creation, handedOverIn(3), back)).toThrow(/otherwise than/);
+    expect(() => deliveryOf(creation, handedOverIn(2), workerReceipt(2), back)).toThrow(/otherwise than/);
+  });
+
+  it("checks a group's return against the addressee and receipt, including its generation", () => {
+    const group = { kind: "group_position", position: WORKER, generation: 2, reason: "replaced", taken: true } as const;
+    const creation = createdEvent(TO_WORKER);
+    const life = [creation, handedOverIn(2), workerReceipt(2)];
+    const back = { ...event, v: 4, payload: { ...payload, recipient: group } } as const;
+    expect(deliveryOf(...life, back).state).toMatchObject({ status: "returned", returned: group });
+    expect(() => deliveryOf(creation, back)).toThrow(/otherwise than/);
+    expect(() => deliveryOf(creation, handedOverIn(2), workerReceipt(3), back)).toThrow(/otherwise than/);
+    expect(deliveryOf(creation, handedOverIn(1), workerReceipt(1), back).state).toMatchObject({ returned: group });
+    expect(() => deliveryOf(createdEvent(toWorkerSession()), handedOverIn(2), workerReceipt(2), back)).toThrow(
+      /otherwise than/,
+    );
+    for (const changes of [{ generation: 1 }, { taken: false }]) {
+      expect(() =>
+        deliveryOf(...life, { ...back, payload: { ...payload, recipient: { ...group, ...changes } } }),
+      ).toThrow(/otherwise than/);
+    }
+  });
+
+  it.each(REASONS)("reads version 3 unchanged at version 4, with a position's reason %s", (reason) => {
+    const written = { ...payload, recipient: { ...TO_WORKER, reason } };
+
+    expect(stored(3, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 4, payload: written } });
+    expect(stored(4, written)).toEqual(stored(3, written));
+  });
+
+  it.each(SESSION_REASONS)("reads version 3 unchanged at version 4, with one session's reason %s", (reason) => {
     for (const taken of [false, true]) {
       const written = toSession({ reason, taken });
 
-      expect(stored(3, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 3, payload: written } });
+      expect(stored(3, written)).toEqual({ success: true, data: { type: "DeliveryReturned", v: 4, payload: written } });
+      expect(stored(4, written)).toEqual(stored(3, written));
     }
   });
 
   it.each(REASONS)(
-    "reads a version 2 return with the reason %s as version 3, the reason under its recipient",
+    "reads a version 2 return with the reason %s as version 4, the reason under its recipient",
     (reason) => {
       const read = stored(2, older(reason));
 
       expect(read).toEqual({
         success: true,
-        data: { type: "DeliveryReturned", v: 3, payload: { ...payload, recipient: { ...TO_WORKER, reason } } },
+        data: { type: "DeliveryReturned", v: 4, payload: { ...payload, recipient: { ...TO_WORKER, reason } } },
       });
       expect(read.success && read.data.type === "DeliveryReturned" && Object.keys(read.data.payload)).toEqual(
         Object.keys(payload),
@@ -1097,11 +1189,11 @@ describe("a stored DeliveryReturned", () => {
   );
 
   it.each(Object.values(RETURN_REASONS_V1))(
-    "reads a version 1 return with the reason %s as version 3, through version 2",
+    "reads a version 1 return with the reason %s as version 4, through version 2",
     (reason) => {
       expect(stored(1, older(reason))).toEqual({
         success: true,
-        data: { type: "DeliveryReturned", v: 3, payload: { ...payload, recipient: { ...TO_WORKER, reason } } },
+        data: { type: "DeliveryReturned", v: 4, payload: { ...payload, recipient: { ...TO_WORKER, reason } } },
       });
     },
   );
@@ -1112,7 +1204,7 @@ describe("a stored DeliveryReturned", () => {
   });
 
   it("refuses a version it does not know", () => {
-    expect(stored(4, payload).success).toBe(false);
+    expect(stored(5, payload).success).toBe(false);
   });
 
   it.each([
@@ -1152,8 +1244,9 @@ describe("a stored DeliveryReturned", () => {
     ],
     ["a session's recipient of generation 0", toSession({ generation: 0 })],
     ["a person as its recipient", { ...payload, recipient: { kind: "person", person: "ada", reason: "hand_over" } }],
-  ])("is refused at version 3 with %s", (_case, refused) => {
+  ])("is refused at versions 3 and 4 with %s", (_case, refused) => {
     expect(stored(3, refused).success).toBe(false);
+    expect(stored(4, refused).success).toBe(false);
   });
 });
 

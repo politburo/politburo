@@ -1,12 +1,11 @@
 import {
+  type DeliveryReturnedPayload,
   deliveryId,
   type InboxState,
   type ListedSentAnswer,
   listedSentAnswer,
   ok,
   type Result,
-  type ReturnReason,
-  type SessionReturnReason,
   unreachable,
 } from "@politburo/core";
 import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
@@ -181,8 +180,13 @@ const SENT_STATES: { readonly [State in InboxState | "returned"]: string } = {
   returned: "returned",
 };
 
-/** Why a delivery to a position came back: how its position's drain ended, or that it had no session, its receipt not acked. */
+type Returned = DeliveryReturnedPayload["recipient"];
+type ReturnReason = Extract<Returned, { kind: "position" }>["reason"];
+type SessionReturnReason = Exclude<Returned, { kind: "position" }>["reason"];
+
+/** Why a numbered position's mail came back before receipt. */
 const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
+  collection_expired: "time to collect the message ran out before receipt was acked",
   hand_over: "its position handed over with its receipt not acked",
   owner_ended: "a topology owner ended its position's drain with its receipt not acked",
   no_session: "an apply removed its position, which no session held",
@@ -190,14 +194,13 @@ const SENT_RETURN_REASONS: { readonly [Reason in ReturnReason]: string } = {
 };
 
 /**
- * Why a delivery to one session came back (#360): that session ended before
- * it was done with the message. Such mail goes back whether or not its
- * receipt was acked, and the list does not say which, so the words make no
- * claim about the receipt; `fetch-return` says it. Typed over the session's
- * own reasons, so a reason the core adds for such mail asks for words here,
- * as one added for a position's asks above.
+ * A named session and a group's position both give a generation. Only
+ * collection expiry guarantees receipt was never acked. For the other
+ * reasons fetch-return says whether the mail was taken.
  */
 const SENT_SESSION_RETURN_REASONS: { readonly [Reason in SessionReturnReason]: string } = {
+  collection_expired: "time to collect the message ran out before receipt was acked",
+  replaced: "its position was replaced before the session was done with the message",
   session_replaced: "a later session took its position before the session it was sent to was done with it",
   hand_over: "its position handed over before the session it was sent to was done with it",
   owner_ended: "a topology owner ended its position's drain before the session it was sent to was done with it",

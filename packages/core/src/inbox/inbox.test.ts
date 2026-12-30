@@ -827,6 +827,52 @@ describe("a returned delivery", () => {
   const openMail = (mailbox: Mailbox) =>
     world.inTransaction((core, tx) => core.readOpenDeliveries(tx, { mailbox, after: 0, limit: 100 }));
 
+  it("reads a group return as one session's alongside version 3, before and after a rebuild", async () => {
+    for (const id of ["a", "b"]) {
+      await sent(send({ commandId: command(id) }), id);
+      await workedOn(`${id}-2`, "fetched");
+    }
+    const group = await returnOf("b-2");
+    if (group.type !== "DeliveryReturned") throw new Error("Expected a return");
+    const recipient = {
+      kind: "group_position",
+      position: WORKER,
+      generation: 1,
+      taken: true,
+      reason: "replaced",
+    } as const;
+    await workedOn("b-2", "receipt");
+    await world.given(await returnOf("a-2"), { ...group, v: 4, payload: { ...group.payload, recipient } });
+    const events = (await world.log()).slice(-2);
+    await world.inTransaction((core, tx) => core.projectEvents(tx, { projectors: core.PROJECTORS, events }));
+    const by = { position: LEAD, generation: 1 };
+    for (const rebuild of [false, true]) {
+      if (rebuild) await rebuildOnNextOpen();
+      const page = await world.inTransaction((_core, tx) =>
+        readSent(tx, { by, before: undefined, limit: 20, filter: "all" }),
+      );
+      expect(page.entries).toMatchObject([
+        {
+          delivery: "b-2",
+          recipient: { kind: "session", position: WORKER, generation: 1 },
+          state: "returned",
+          reason: "replaced",
+        },
+        { delivery: "a-2", recipient: { kind: "position", position: WORKER }, state: "returned", reason: "hand_over" },
+      ]);
+      const fetched = await world.unopened((core, host) =>
+        core.fetchReturn(host, {
+          request: { topology: BUILD, caller: { kind: "position", ...by }, delivery: delivery("b-2") },
+          sessions: "given",
+        }),
+      );
+      expect(fetched).toMatchObject({
+        ok: true,
+        value: { reason: "replaced", session: { generation: 1, taken: true } },
+      });
+    }
+  });
+
   it("leaves its recipient's mailbox, and is listed among its sender's returns, before a rebuild and after", async () => {
     const [returned] = await sent(send({ commandId: command("a") }), "a");
     const [kept] = await sent(send({ commandId: command("b") }), "b", 6_000);

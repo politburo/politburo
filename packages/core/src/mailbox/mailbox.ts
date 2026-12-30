@@ -825,7 +825,7 @@ export async function fetchReturn(
 /**
  * The session a returned delivery was for, and whether it had taken the
  * message, as the delivery's own stream recorded the return; none for a
- * position's mail. The inbox keeps neither, and a read may load a model as
+ * numbered position's mail. The inbox does not keep both, and a read may load a model as
  * a decision does. A return the inbox lists that its stream lacks is a bug.
  */
 async function sessionReturned(tx: StorageTransaction, delivery: DeliveryId): Promise<ReturnedMessage["session"]> {
@@ -835,6 +835,7 @@ async function sessionReturned(tx: StorageTransaction, delivery: DeliveryId): Pr
   switch (returned.kind) {
     case "position":
       return undefined;
+    case "group_position":
     case "session":
       return { generation: returned.generation, taken: returned.taken };
     default:

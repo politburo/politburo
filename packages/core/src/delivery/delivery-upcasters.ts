@@ -10,6 +10,7 @@ import type {
   ProcessingAckedPayload,
   ProcessingOutcome,
   ReturnReason,
+  SessionReturnReason,
 } from "./delivery.ts";
 
 // The released versions of the Delivery model's events before the current reader,
@@ -126,11 +127,31 @@ export function upcastDeliveryReturnedV1(payload: DeliveryReturnedV1Payload): De
  * version 2 return never reads as one session's, and `taken`, which only a
  * session's return has, has nothing to be read from.
  */
-export function upcastDeliveryReturnedV2(payload: DeliveryReturnedV2Payload): DeliveryReturnedPayload {
+export function upcastDeliveryReturnedV2(payload: DeliveryReturnedV2Payload): DeliveryReturnedV3Payload {
   return {
     sender: payload.sender,
     recipient: { kind: "position", position: payload.recipient.position, reason: payload.reason },
     message: payload.message,
     kind: payload.kind,
   };
+}
+
+/** Version 3 names a numbered position or one session and carries the reason under it. */
+export type DeliveryReturnedV3Payload = Omit<DeliveryReturnedV2Payload, "recipient" | "reason"> & {
+  readonly recipient:
+    | { readonly kind: "position"; readonly position: PositionId; readonly reason: ReturnReason }
+    | {
+        readonly kind: "session";
+        readonly position: PositionId;
+        readonly generation: number;
+        readonly reason: SessionReturnReason;
+        readonly taken: boolean;
+      };
+};
+
+export type DeliveryReturnedV3 = NewEvent<"DeliveryReturned", 3, DeliveryReturnedV3Payload>;
+
+/** Version 4 adds cases only. No earlier return names a group's position or an expiry of collection. */
+export function upcastDeliveryReturnedV3(payload: DeliveryReturnedV3Payload): DeliveryReturnedPayload {
+  return payload;
 }

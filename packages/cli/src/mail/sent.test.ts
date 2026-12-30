@@ -440,6 +440,7 @@ describe("sent", () => {
                 ["returned", "a_later_reason"],
                 ["a_later_state", undefined],
                 ["constructor", "toString"],
+                ["returned", "collection_expired"],
               ]),
             }),
           }
@@ -461,13 +462,14 @@ describe("sent", () => {
         "d-8 m-8 to payments/worker · returned: a_later_reason",
         "d-9 m-9 to payments/worker · a_later_state",
         "d-10 m-10 to payments/worker · constructor: toString",
+        "d-11 m-11 to payments/worker · returned: time to collect the message ran out before receipt was acked",
         "",
       ].join("\n"),
       stderr: "",
     });
   });
 
-  it("names the session mail was sent to, and gives a session's reasons without a word of its receipt (#360)", async () => {
+  it("names the session and mentions receipt only for collection expiry", async () => {
     const { lead } = await enrolled();
     const rows: readonly (readonly [string, string | undefined, string | undefined])[] = [
       ["created", undefined, "payments/worker"],
@@ -476,6 +478,8 @@ describe("sent", () => {
       ["returned", "owner_ended", undefined],
       ["returned", "drain_expired", "payments/worker"],
       ["returned", "a_later_reason", "payments/worker"],
+      ["returned", "replaced", "payments/worker"],
+      ["returned", "collection_expired", "payments/worker"],
     ];
     intercept = (path) =>
       path === "/w/acme/v1/list_sent"
@@ -515,6 +519,8 @@ describe("sent", () => {
         "d-3 m-3 to position p-1, the session of generation 4 · returned: a topology owner ended its position's drain before the session it was sent to was done with it",
         "d-4 m-4 to payments/worker, the session of generation 5 · returned: its position's drain ran out of time before the session it was sent to was done with it",
         "d-5 m-5 to payments/worker, the session of generation 6 · returned: a_later_reason",
+        "d-6 m-6 to payments/worker, the session of generation 7 · returned: its position was replaced before the session was done with the message",
+        "d-7 m-7 to payments/worker, the session of generation 8 · returned: time to collect the message ran out before receipt was acked",
         "",
       ].join("\n"),
       stderr: "",

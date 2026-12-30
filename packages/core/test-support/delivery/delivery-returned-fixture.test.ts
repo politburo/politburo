@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Delivery } from "../../src/delivery/delivery.ts";
 import { deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import type { NewEvent, StoredEvent } from "../../src/event/event.ts";
+import { parseEvent } from "../../src/model/model.ts";
 import { instant } from "../../src/time/time.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import {
@@ -160,13 +161,13 @@ describe("the stored DeliveryReturned v1", () => {
     expect(fixture.payload).toEqual({ ...PAYLOAD_OF_THE_SCENARIO, message: fixture.payload.message });
   });
 
-  it("is read by a load as version 3, through version 2, with every field it recorded", async () => {
+  it("is read by a load as version 4, through version 2, with every field it recorded", async () => {
     const fixture = readEventFixture("DeliveryReturned", 1);
     const parsed = Delivery.events.parse({ type: fixture.type, v: fixture.v, payload: fixture.payload });
 
     expect(parsed).toEqual({
       type: "DeliveryReturned",
-      v: 3,
+      v: 4,
       payload: { ...PAYLOAD_NOW, message: fixture.payload.message },
     });
   });
@@ -187,20 +188,20 @@ describe("the stored DeliveryReturned v2", () => {
     expect(fixture.payload).toEqual({ ...PAYLOAD_OF_THE_SCENARIO, message: fixture.payload.message });
   });
 
-  it("is read by a load as version 3 with the reason under its recipient", async () => {
+  it("is read by a load as version 4 with the reason under its recipient", async () => {
     const fixture = readEventFixture("DeliveryReturned", 2);
     const parsed = Delivery.events.parse({ type: fixture.type, v: fixture.v, payload: fixture.payload });
 
     expect(parsed).toEqual({
       type: "DeliveryReturned",
-      v: 3,
+      v: 4,
       payload: { ...PAYLOAD_NOW, message: fixture.payload.message },
     });
   });
 });
 
-describe("the stored DeliveryReturned v3", () => {
-  // While v3 is the version the code writes. When v4 arrives, this test moves
+describe("the stored DeliveryReturned v3 and v4", () => {
+  // While v3 is the version the code writes. When the writer switches to v4, this test moves
   // to the v4 fixture, and this one is only reopened.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
@@ -209,8 +210,15 @@ describe("the stored DeliveryReturned v3", () => {
     expect(eventFixture(written)).toEqual(written);
   });
 
-  it("reopens: it appends after its delivery's creation and handover unchanged and loads into the state it records", async () => {
-    const fixture = readEventFixture("DeliveryReturned", 3);
+  it("upcasts the released version 3 fixture to version 4 without changing a fact", () => {
+    const original = readEventFixture("DeliveryReturned", 3);
+    const current = parseEvent(Delivery, original);
+    expect(current).toEqual({ ...original, v: 4 });
+    expect(eventFixture(current)).toEqual(current);
+  });
+
+  it.each([3, 4])("reopens version %i after creation and handover into the state it records", async (version) => {
+    const fixture = readEventFixture("DeliveryReturned", version);
 
     const { creation, state } = await reopened(fixture);
 
