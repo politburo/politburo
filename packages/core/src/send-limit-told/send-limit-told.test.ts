@@ -743,3 +743,26 @@ describe("a telling due while the deployment's owner has closed the workspace", 
     expect(await limitTellMark()).toEqual([]);
   });
 });
+
+it("keeps a refusal for the admins and reads it when the alarm runs", async () => {
+  const now = made(instant(REFUSED));
+  const recipient = { kind: "person_role", role: "admin" } as const;
+  await world.core((_core, host) =>
+    host.storage.transaction((tx) =>
+      keepLimitReached(tx, {
+        sender: made(positionId(worker.position)),
+        now,
+        refusal: {
+          code: "send_limit_reached",
+          limit: "pair_per_hour",
+          recipient,
+          bound: SEND_LIMITS.pairPerHour,
+          nextAt: made(instant(REFUSED + MINUTE)),
+        },
+      }),
+    ),
+  );
+  await world.host.wake.callAt(made(instant(REFUSED + LIMIT_TELL_GATHER)));
+  await alarm(REFUSED + LIMIT_TELL_GATHER);
+  expect(limitTellings()[0]?.refusals).toMatchObject([{ to: recipient }]);
+});

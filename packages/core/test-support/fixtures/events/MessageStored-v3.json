@@ -1,0 +1,51 @@
+{
+  "type": "MessageStored",
+  "v": 3,
+  "stream": {
+    "kind": "message",
+    "id": "message-3"
+  },
+  "streamVersion": 1,
+  "sequence": 1,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1000,
+  "recordedAt": 1000,
+  "commandId": "future",
+  "payload": {
+    "sender": {
+      "kind": "position",
+      "position": "position-1",
+      "generation": 1
+    },
+    "kind": "inform",
+    "stamp": {
+      "actedAs": "position",
+      "topology": "build",
+      "topologyVersion": 1,
+      "membership": {
+        "role": "lead",
+        "team": "payments"
+      },
+      "grantKind": "message"
+    },
+    "bodyBytes": 12,
+    "to": {
+      "kind": "people",
+      "roles": [
+        "admin"
+      ]
+    },
+    "deliveries": [
+      {
+        "delivery": "delivery-3",
+        "recipient": {
+          "kind": "person",
+          "person": "recipient",
+          "role": "admin"
+        }
+      }
+    ]
+  }
+}

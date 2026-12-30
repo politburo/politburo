@@ -1,7 +1,8 @@
+import type { AuthorityStamp } from "../authority/authority.ts";
 import type { NewEvent } from "../event/event.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
-import type { MessageRecipient, MessageSender } from "../message-party/message-party.ts";
+import type { DeliveryRecipient, MessageRecipient, MessageSender } from "../message-party/message-party.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type {
   DeliveryCreatedPayload,
@@ -11,16 +12,16 @@ import type {
   ReturnReason,
 } from "./delivery.ts";
 
-// The released versions of the Delivery model's events that the code no
-// longer writes, and a pure function from each to the next. The model's
+// The released versions of the Delivery model's events before the current reader,
+// and a pure function from each to the next. The model's
 // `events` schema reads every released version and applies these in turn, so
 // the fold, the policies and every reader of a stored outcome see only the
 // current version of each event. An upcaster never invents a fact the older
 // event did not record: what it lacks stays absent.
 
 /** `DeliveryCreated` as version 1 recorded it: the same fields as version 2, to a position or a person. */
-export type DeliveryCreatedV1Payload = Omit<DeliveryCreatedPayload, "recipient"> & {
-  readonly recipient: MessageRecipient;
+export type DeliveryCreatedV1Payload = Omit<DeliveryCreatedV2Payload, "recipient"> & {
+  readonly recipient: MessageRecipient<"owner">;
 };
 
 export type DeliveryCreatedV1 = NewEvent<"DeliveryCreated", 1, DeliveryCreatedV1Payload>;
@@ -31,7 +32,7 @@ export type DeliveryCreatedV1 = NewEvent<"DeliveryCreated", 1, DeliveryCreatedV1
  * version 2's, so each field is kept as it was, copied by name, and nothing
  * is invented: a version 1 creation never reads as a session's mail.
  */
-export function upcastDeliveryCreatedV1(payload: DeliveryCreatedV1Payload): DeliveryCreatedPayload {
+export function upcastDeliveryCreatedV1(payload: DeliveryCreatedV1Payload): DeliveryCreatedV2Payload {
   return {
     message: payload.message,
     recipient: payload.recipient,
@@ -41,6 +42,17 @@ export function upcastDeliveryCreatedV1(payload: DeliveryCreatedV1Payload): Deli
     bodyBytes: payload.bodyBytes,
     ...(payload.reference === undefined ? {} : { reference: payload.reference }),
   };
+}
+
+export type DeliveryCreatedV2Payload = Omit<DeliveryCreatedPayload, "stamp" | "recipient"> & {
+  readonly stamp: AuthorityStamp<"owner">;
+  readonly recipient: DeliveryRecipient<"owner">;
+};
+export type DeliveryCreatedV2 = NewEvent<"DeliveryCreated", 2, DeliveryCreatedV2Payload>;
+
+// Version 3 adds roles, without changing any recipient or stamp already recorded.
+export function upcastDeliveryCreatedV2(payload: DeliveryCreatedV2Payload): DeliveryCreatedPayload {
+  return payload;
 }
 
 /** `ProcessingAcked` as version 1 recorded it: an outcome of the work, and the session's generation. */

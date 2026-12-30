@@ -11,6 +11,7 @@ import {
   type Sender,
   type SendNotAuthorised,
   storedAuthorityStamp,
+  storedOwnerStamp,
   supervises,
 } from "../authority/authority.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
@@ -24,8 +25,11 @@ import {
   type Addressee,
   type DeliveryRecipient,
   type MessageSender,
+  type RecordedAddressee,
   storedAddressee,
+  storedAddresseeV2,
   storedDeliveryRecipient,
+  storedDeliveryRecipientV2,
   storedMessageRecipient,
   storedMessageSender,
   storedPositionId,
@@ -36,7 +40,7 @@ import type { Position } from "../position/position.ts";
 import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import { type RoleBindings, storedPersonRole } from "../role-bindings/role-bindings.ts";
+import { type RoleBindings, storedPersonRole, storedPersonRoleWithAdmin } from "../role-bindings/role-bindings.ts";
 import type { CountedRecipient, SendCounts } from "../send-counts/send-counts.ts";
 import {
   type Directing,
@@ -51,7 +55,7 @@ import type { Topology, TopologyAppliedPayload } from "../topology/topology.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { upcastMessageStoredV1 } from "./message-upcasters.ts";
+import { type MessageStoredV2, upcastMessageStoredV1, upcastMessageStoredV2 } from "./message-upcasters.ts";
 
 // One message, in a stream of its own whose id is the message's id. The
 // message decides the send: the authority check, from the state of the
@@ -66,8 +70,8 @@ export type DeliveryEntry = { readonly delivery: DeliveryId; readonly recipient:
 
 export type MessageStoredPayload = {
   readonly sender: MessageSender;
-  /** Whom the send was addressed to: a position, one session of a position, or the holders of a person role. */
-  readonly to: Addressee;
+  /** Whom the send was addressed to: a position, a session, one role or all people. */
+  readonly to: RecordedAddressee;
   readonly kind: MessageKind;
   /** What the send relied on, exactly as the authority check gave it. */
   readonly stamp: AuthorityStamp;
@@ -76,8 +80,8 @@ export type MessageStoredPayload = {
   readonly reference?: string;
   /**
    * One delivery per recipient: the position addressed, the session
-   * addressed, or each person who held the role addressed at the time of the
-   * send, in the order they were bound. Never none.
+   * addressed, or each person who held any addressed role at the time of the
+   * send. A person holding both roles gets one delivery. Never none.
    */
   readonly deliveries: readonly DeliveryEntry[];
 };
@@ -87,7 +91,8 @@ export type MessageStoredPayload = {
  * its own records, and the sender is named in the payload. It claims only
  * that the message is stored, not that anyone has it.
  */
-export type MessageStored = NewEvent<"MessageStored", 2, MessageStoredPayload>;
+type MessageStoredV3 = NewEvent<"MessageStored", 3, MessageStoredPayload>;
+export type MessageStored = MessageStoredV2 | MessageStoredV3;
 export type MessageEvent = MessageStored;
 
 const storedDeliveryId = z.string().transform((input, context) => {
@@ -100,10 +105,21 @@ const storedDeliveryId = z.string().transform((input, context) => {
 const storedFields = {
   sender: storedMessageSender,
   kind: storedMessageKind,
-  stamp: storedAuthorityStamp,
+  stamp: storedOwnerStamp,
   bodyBytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
   reference: storedMessageReference.exactOptional(),
 };
+
+// Keep writes on v2 until every server can read v3.
+const writtenMessageStored = z.strictObject({
+  type: z.literal("MessageStored"),
+  v: z.literal(2),
+  payload: z.strictObject({
+    ...storedFields,
+    to: storedAddresseeV2,
+    deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedDeliveryRecipientV2 })).min(1),
+  }),
+});
 
 const messageEvents = z.discriminatedUnion("type", [
   z.discriminatedUnion("v", [
@@ -121,12 +137,22 @@ const messageEvents = z.discriminatedUnion("type", [
           deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedMessageRecipient })).min(1),
         }),
       })
-      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastMessageStoredV1(body.payload) })),
+      .transform((body) => ({
+        type: body.type,
+        v: 3 as const,
+        payload: upcastMessageStoredV2(upcastMessageStoredV1(body.payload)),
+      })),
+    writtenMessageStored.transform((body) => ({
+      type: body.type,
+      v: 3 as const,
+      payload: upcastMessageStoredV2(body.payload),
+    })),
     z.strictObject({
       type: z.literal("MessageStored"),
-      v: z.literal(2),
+      v: z.literal(3),
       payload: z.strictObject({
         ...storedFields,
+        stamp: storedAuthorityStamp,
         to: storedAddressee,
         deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedDeliveryRecipient })).min(1),
       }),
@@ -196,7 +222,7 @@ function storedSendLimitReached() {
   const base = { code: z.literal("send_limit_reached"), bound: z.int().min(1), sender: storedMessageSender };
   const recipient = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("position"), position: storedPositionId }),
-    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
+    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRoleWithAdmin }),
   ]);
   return z.discriminatedUnion("limit", [
     z.strictObject({ ...base, limit: z.literal("mail_not_taken"), recipient }),
@@ -275,11 +301,11 @@ export type SendReading = {
   readonly counts?: SendCounts;
 };
 
-type Decision = Result<readonly MessageEvent[], SendRefusal>;
+type Decision = Result<readonly MessageStoredV2[], SendRefusal>;
 
 export class Message {
   static readonly streamKind: string = "message";
-  static readonly events: z.ZodType<EventBody<MessageEvent>> = messageEvents;
+  static readonly events: z.ZodType<EventBody<MessageStoredV3>> = messageEvents;
 
   readonly state: MessageState;
 
@@ -392,19 +418,17 @@ export class Message {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Message.events.safeParse({ type: "MessageStored", v: 2, payload });
+    const readBack = writtenMessageStored.safeParse({ type: "MessageStored", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`SendMessage decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
-        type: "MessageStored",
-        v: 2,
+        ...readBack.data,
         stream: Message.stream(command.message),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
         commandId: command.commandId,
-        payload,
       },
     ]);
   }

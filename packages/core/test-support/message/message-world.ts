@@ -367,7 +367,7 @@ export function bound(position: string, generation: number): SessionBound {
  */
 export function deliveryCreated(
   delivery: string,
-  recipient: DeliveryRecipient,
+  recipient: DeliveryRecipient<"owner">,
   message = `message-${delivery}`,
 ): DeliveryCreated {
   return {

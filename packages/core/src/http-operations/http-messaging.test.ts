@@ -1214,3 +1214,13 @@ describe("a re-apply's grants judge the next send (#207)", () => {
     ).toEqual({ status: 403, error: { code: "send_not_authorised", grantKind: "message" } });
   });
 });
+
+it.each([{ kind: "people" }, { kind: "person_role", role: "admin" }])(
+  "refuses a future mail address %j at the request boundary",
+  async (to) => {
+    const { lead } = await staffed();
+    expect(refusal(await send(as(lead.token), to, { kind: "inform" }))).toMatchObject({
+      error: { code: "request_invalid" },
+    });
+  },
+);

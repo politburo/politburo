@@ -4,7 +4,7 @@ import { isPersonId } from "../identity/identity.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
 import { PEOPLE_OVER_POSITIONS, POSITIONS_OVER_PEOPLE } from "../person-grants/person-grants.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import { type PersonRole, storedPersonRole } from "../role-bindings/role-bindings.ts";
+import { type PersonRole, storedPersonRole, storedPersonRoleWithAdmin } from "../role-bindings/role-bindings.ts";
 import {
   type NormalisedTopology,
   storedRoleName,
@@ -83,7 +83,7 @@ export type Send = { readonly sender: Sender; readonly recipient: Recipient; rea
  * the membership's own event joins it when memberships have events (package
  * 13).
  */
-export type AuthorityStamp =
+export type AuthorityStamp<R extends PersonRole = PersonRole> =
   | {
       readonly actedAs: "position";
       readonly topology: TopologyName;
@@ -96,7 +96,7 @@ export type AuthorityStamp =
       readonly topology: TopologyName;
       readonly topologyVersion: number;
       readonly person: string;
-      readonly role: PersonRole;
+      readonly role: R;
       readonly grantKind: GrantKind;
     };
 
@@ -104,23 +104,27 @@ export type AuthorityStamp =
 const storedMembership = z.strictObject({ role: storedRoleName, team: storedTeamPath });
 
 /** A stamp as the message's and the delivery's events record it, strict all the way down. */
-export const storedAuthorityStamp: z.ZodType<AuthorityStamp> = z.discriminatedUnion("actedAs", [
-  z.strictObject({
-    actedAs: z.literal("position"),
-    topology: storedTopologyName,
-    topologyVersion: z.int().min(1),
-    membership: storedMembership,
-    grantKind: z.enum(GRANT_KINDS),
-  }),
-  z.strictObject({
-    actedAs: z.literal("person"),
-    topology: storedTopologyName,
-    topologyVersion: z.int().min(1),
-    person: z.string().refine(isPersonId, "not a person's id"),
-    role: storedPersonRole,
-    grantKind: z.enum(GRANT_KINDS),
-  }),
-]);
+function stampWith<R extends PersonRole>(role: z.ZodType<R>): z.ZodType<AuthorityStamp<R>> {
+  return z.discriminatedUnion("actedAs", [
+    z.strictObject({
+      actedAs: z.literal("position"),
+      topology: storedTopologyName,
+      topologyVersion: z.int().min(1),
+      membership: storedMembership,
+      grantKind: z.enum(GRANT_KINDS),
+    }),
+    z.strictObject({
+      actedAs: z.literal("person"),
+      topology: storedTopologyName,
+      topologyVersion: z.int().min(1),
+      person: z.string().refine(isPersonId, "not a person's id"),
+      role,
+      grantKind: z.enum(GRANT_KINDS),
+    }),
+  ]);
+}
+export const storedOwnerStamp: z.ZodType<AuthorityStamp<"owner">> = stampWith(storedPersonRole);
+export const storedAuthorityStamp: z.ZodType<AuthorityStamp> = stampWith(storedPersonRoleWithAdmin);
 
 /** Every refused send, whatever the reason: no grant of the kind needed reaches the recipient. */
 export type SendNotAuthorised = { readonly code: "send_not_authorised"; readonly grantKind: GrantKind };
@@ -266,7 +270,7 @@ export const storedReliedGrant: z.ZodType<ReliedGrant> = z.strictObject({
       kind: z.literal("membership"),
       membership: storedMembership,
     }),
-    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRole }),
+    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRoleWithAdmin }),
   ]),
   grantKind: z.enum(GRANT_KINDS),
 });
