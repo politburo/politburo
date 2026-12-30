@@ -255,6 +255,40 @@ async function admin(topology: string, person: string): Promise<void> {
 
 describe("the preview of a removal", () => {
   const closedBindings = [{ topology: "build", role: "owner", owners: [] }];
+  it("asks about distinct owners in bounded groups across the bindings left", async () => {
+    const people = Array.from({ length: 12 }, (_, i) => `person${i}`);
+    for (const topology of ["build", "docs"]) {
+      await applied(topology);
+      for (const person of people) await bind(topology, person);
+    }
+    const asked: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const answer = await world.core((core, host, context) => {
+      const identity: CoreHost["identity"] = {
+        identify: (request) => host.identity.identify(request),
+        canSignIn: async (person) => {
+          asked.push(person);
+          active += 1;
+          peak = Math.max(peak, active);
+          const result = await host.identity.canSignIn(person);
+          active -= 1;
+          return result;
+        },
+      };
+      return core.previewWorkspaceRemoval(
+        { storage: host.storage, identity },
+        { to: OWNER, removing: "ada", maker: "removed_person", context },
+      );
+    });
+    expect(asked).toEqual(people);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(6);
+    expect(answer.bindingsLeft).toEqual(
+      ["build", "docs"].map((topology) => ({ topology, role: "owner", owners: people })),
+    );
+  });
+
   it("names both bindings left, with all and only the owners who can sign in", async () => {
     await applied("build");
     await admin("build", "ada");

@@ -677,8 +677,32 @@ describe("person remove", () => {
       },
     });
     const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
+    expect(ran.stdout).toContain("The owners listed can unbind them only while the workspace is open");
     expect(ran.stdout).toContain("workspace acme, topology build, admin: bea, cal\\x1b[2J");
     expect(ran.stdout).toContain("workspace acme, topology docs, owner: no owner can sign in");
+    expect(world.removed()).toBe(false);
+  });
+
+  it("shows a future role safely alongside known roles and still asks for confirmation", async () => {
+    const world = removals({
+      moves: {
+        ...MOVES,
+        workspaces: [
+          {
+            workspace: "acme",
+            takeOvers: [],
+            bindingsLeft: [
+              { topology: "docs", role: "watcher\u001b[2J", owners: ["bea"] },
+              { topology: "build", role: "admin", owners: ["cal"] },
+            ],
+          },
+        ],
+      },
+    });
+    const ran = await cli(["person", "remove", RAE], { stdin: "no\n" });
+    expect(ran.stdout).toContain("workspace acme, topology docs, watcher\\x1b[2J: bea");
+    expect(ran.stdout).toContain("workspace acme, topology build, admin: cal");
+    expect(ran.stderr).toContain("yes removes them");
     expect(world.removed()).toBe(false);
   });
 

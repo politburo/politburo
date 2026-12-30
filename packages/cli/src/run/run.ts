@@ -622,8 +622,10 @@ const PERSON_SECTIONS: readonly Section[] = [
   person remove <person>
             Remove a person from the server: show which topologies
             the server's owner would take over, where no owner who
-            can sign in would be left, then read standard input and
-            remove them only if it says yes. Their token stops at once.
+            can sign in would be left. Show which workspaces would
+            close, which roles would remain and who can unbind them
+            while the workspace is open. Read standard input and remove
+            them only if it says yes. Their token stops at once.
             The owner token comes from POLITBURO_OWNER_TOKEN alone. Run
             again, it finishes a removal cut off, moving nothing twice.
   person renew <person>

@@ -49,6 +49,12 @@ export async function takeOversNeeded(
   return (await ownersJudged(host, given)).needed;
 }
 
+// Both checks treat the person as removed. Only a preview also lists
+// their bindings and every owner who could unbind them.
+type OwnerCheck =
+  | { readonly to: string; readonly removing?: string; readonly preview?: never }
+  | { readonly to: string; readonly preview: string; readonly removing?: never };
+
 /**
  * The takeovers this workspace needs, as {@link takeOversNeeded} judges
  * them, and how many of its topologies keep an owner who can sign in, the
@@ -58,7 +64,7 @@ export async function takeOversNeeded(
  */
 export async function ownersJudged(
   host: Pick<Host, "storage" | "identity">,
-  given: { readonly to: string; readonly removing?: string; readonly preview?: boolean },
+  given: OwnerCheck,
 ): Promise<{
   readonly bindings: readonly RemovalBinding[];
   readonly needed: readonly TakeOver[];
@@ -74,13 +80,14 @@ type Judged = TakeOver & { readonly owners: readonly string[] };
 
 async function judged(
   host: Pick<Host, "storage" | "identity">,
-  given: { readonly to: string; readonly removing?: string; readonly preview?: boolean },
+  given: OwnerCheck,
 ): Promise<{
   readonly bindings: readonly RemovalBinding[];
   readonly needed: readonly Judged[];
   readonly kept: number;
 }> {
-  const { to, removing } = given;
+  const { to } = given;
+  const removing = given.preview ?? given.removing;
   const owned = await host.storage.transaction(async (tx) => {
     const rows = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
       RoleBindings.streamKind,
@@ -94,7 +101,7 @@ async function judged(
       const named = topologyName(String(row.stream_id));
       if (!named.ok) throw new Error("A role bindings stream has an id that is not a topology's name");
       const { model } = await load(tx, RoleBindings, named.value);
-      const roles = given.preview && removing !== undefined ? model.rolesOf(removing) : [];
+      const roles = given.preview !== undefined ? model.rolesOf(given.preview) : [];
       all.push({ topology: named.value, owners: model.holdersOf("owner"), roles });
     }
     return all;
@@ -110,6 +117,24 @@ async function judged(
     asked.set(person, answer);
     return answer;
   };
+  // A preview needs every owner of the bindings left. Ask in groups of
+  // six so the directory calls overlap within the workspace's five seconds
+  // without opening a connection for every owner at once. Both the takeover
+  // and the list below reuse the answers in binding order.
+  if (given.preview !== undefined) {
+    const people = new Set<string>();
+    for (const { roles, owners } of owned) {
+      if (roles.length === 0) continue;
+      for (const owner of owners) {
+        if (owner !== to && owner !== removing) people.add(owner);
+      }
+    }
+    const distinct = [...people];
+    const batch = 6;
+    for (let start = 0; start < distinct.length; start += batch) {
+      await Promise.all(distinct.slice(start, start + batch).map(signIn));
+    }
+  }
   const needed: Judged[] = [];
   const bindings: RemovalBinding[] = [];
   for (const { topology, owners, roles } of owned) {

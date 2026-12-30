@@ -796,12 +796,12 @@ function removalText(given: { readonly answer: RemovalAnswer; readonly made: "wo
   const left = answer.workspaces.flatMap(({ workspace, bindingsLeft }) =>
     (bindingsLeft ?? []).map(
       ({ topology, role, owners }) =>
-        `  workspace ${visibleLine(workspace)}, topology ${visibleLine(topology)}, ${role}: ${owners.length === 0 ? "no owner can sign in" : owners.map(visibleLine).join(", ")}`,
+        `  workspace ${visibleLine(workspace)}, topology ${visibleLine(topology)}, ${visibleLine(role)}: ${owners.length === 0 ? "no owner can sign in" : owners.map(visibleLine).join(", ")}`,
     ),
   );
   const remaining =
     made === "would" && left.length > 0
-      ? ["These bindings would remain. The owners listed can unbind them:", ...left]
+      ? ["These bindings would remain. The owners listed can unbind them only while the workspace is open:", ...left]
       : [];
   const closing =
     closings.length === 0

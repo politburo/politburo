@@ -58,7 +58,7 @@ export async function previewWorkspaceRemoval(
   },
 ): Promise<WorkspaceRemoval> {
   const { to, removing, maker, context } = given;
-  const judged = await ownersJudged(host, { to, removing, preview: true });
+  const judged = await ownersJudged(host, { to, preview: removing });
   // Closing moves no binding. A takeover replaces exactly one owner, even
   // when the same person is also an admin or another lost owner was first.
   if (closes({ ...judged, maker })) {
