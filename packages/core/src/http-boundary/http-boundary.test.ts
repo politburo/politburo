@@ -1086,7 +1086,7 @@ describe("role invites to a group", () => {
           );
           await tx.exec("DELETE FROM group_positions", []);
           await tx.exec("DELETE FROM position_names", []);
-          await tx.exec("DELETE FROM index_versions WHERE name = 'position_names'", []);
+          await tx.exec("DELETE FROM index_versions WHERE name = 'group_positions'", []);
         }),
       40_000,
     );

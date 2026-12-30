@@ -58,11 +58,9 @@ export async function indexGroupPositions(tx: StorageTransaction, events: readon
 const VERSION = 1;
 export async function openGroupPositions(storage: Storage, { at }: { readonly at: Instant }): Promise<void> {
   await storage.transaction(async (tx) => {
-    const rows = await tx.query(
-      "SELECT version FROM index_versions WHERE name IN ('group_positions', 'position_names')",
-      [],
-    );
-    if (rows.length === 2 && rows.every((row) => row.version === VERSION)) return;
+    // One version for the pair saves a second seek and row on every workspace open.
+    const [recorded] = await tx.query("SELECT version FROM index_versions WHERE name = ?", ["group_positions"]);
+    if (recorded?.version === VERSION) return;
     await tx.exec("DELETE FROM group_positions", []);
     await tx.exec("DELETE FROM position_names", []);
     for (let after = 0; ; ) {
@@ -72,12 +70,10 @@ export async function openGroupPositions(storage: Storage, { at }: { readonly at
       await indexGroupPositions(tx, page);
       after = last.sequence;
     }
-    for (const name of ["group_positions", "position_names"]) {
-      await tx.exec(
-        `INSERT INTO index_versions (name,version,rebuilt_at) VALUES (?,?,?)
+    await tx.exec(
+      `INSERT INTO index_versions (name,version,rebuilt_at) VALUES (?,?,?)
 ON CONFLICT (name) DO UPDATE SET version=excluded.version, rebuilt_at=excluded.rebuilt_at`,
-        [name, VERSION, at],
-      );
-    }
+      ["group_positions", VERSION, at],
+    );
   });
 }
