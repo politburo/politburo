@@ -547,7 +547,7 @@ export class Message {
     }
     const { to: addressed } = command;
     // Only an authorised sender learns that the position belongs to a group.
-    if (!command.readsSessions && addressed.kind !== "person_role") {
+    if (!command.readsSessions && (addressed.kind === "position" || addressed.kind === "session")) {
       const { state } = loadedPosition(reading, addressed.position);
       if (state.status !== "absent" && state.origin.kind === "join")
         return refuse({ code: "client_too_old_for_group" });
