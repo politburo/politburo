@@ -318,7 +318,15 @@ async function dropRetired(
   const folder = workspaceFolder(home, server.workspace);
   const file = stateFile(home, kept.value);
   try {
-    await keepRetirementsForHooks(home, kept.value, now);
+    const unreadable = await keepRetirementsForHooks(home, kept.value, now);
+    if (unreadable !== undefined) {
+      io.stderr(
+        json
+          ? `${JSON.stringify({ warning: { code: "retired_not_removed", reason: "binding_unreadable", file: unreadable } })}\n`
+          : `politburo: the retired session's binding record at ${unreadable} could not be read. Repair it and retry with the same code or invite.\n`,
+      );
+      return false;
+    }
     const stop = stopFile(home, kept.value);
     // Every file kept beside a state is named after its position and a dot, which no position id holds.
     for (const beside of await readdir(folder)) {

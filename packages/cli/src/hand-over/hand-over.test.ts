@@ -624,7 +624,7 @@ describe("join again after a hand-over, to a position the topology has again", (
 
   const month = 30 * 24 * 60 * 60 * 1000;
 
-  async function retiredHome(held: "bound" | "told", blocked = false) {
+  async function retiredHome(held: "bound" | "told", fault?: "blocked" | "unreadable") {
     const { world, home, worker, free } = await joinedAndDraining();
     expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
     const folder = join(home, "sessions", "acme");
@@ -638,11 +638,17 @@ describe("join again after a hand-over, to a position the topology has again", (
     } else {
       writeFileSync(join(folder, `${worker}.binding-told.json`), JSON.stringify({ ...of, told: ["session-a"] }));
     }
-    if (blocked) writeFileSync(join(home, "retirements"), "blocked");
+    const evidence = join(
+      folder,
+      held === "bound" ? `${worker}.binding-${state.generation}.json` : `${worker}.binding-told.json`,
+    );
+    const saved = readFileSync(evidence);
+    if (fault === "unreadable") writeFileSync(evidence, "{");
+    if (fault === "blocked") writeFileSync(join(home, "retirements"), "blocked");
     const fresh = await newInvite(world);
     const again = await cli(home, ["join", fresh]);
     expect(again.exit).toBe(EXIT.ok);
-    return { home, worker, free, folder, fresh, again };
+    return { home, worker, free, folder, fresh, again, evidence, saved };
   }
 
   const hookInput = JSON.stringify({ session_id: "session-a", source: "compact" });
@@ -669,6 +675,36 @@ describe("join again after a hand-over, to a position the topology has again", (
       expect(other.stdout).not.toContain("it is retired");
     });
   }
+
+  for (const held of ["bound", "told"] as const) {
+    it(`defers cleanup until the unreadable ${held} record is repaired`, async () => {
+      const { home, fresh, worker, folder, again, evidence, saved } = await retiredHome(held, "unreadable");
+      expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
+      expect(again.stderr).toContain(evidence);
+      expect(readFileSync(evidence, "utf8")).toBe("{");
+      writeFileSync(evidence, saved);
+      expect((await cli(home, ["join", fresh])).exit).toBe(EXIT.ok);
+      expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+      expect((await cli(home, start, {}, hookInput)).stdout).toContain("it is retired");
+    });
+  }
+
+  it("does not take a remaining position when this session's notice is unreadable", async () => {
+    const { home, free } = await retiredHome("bound");
+    const folder = join(home, "retirements");
+    const [file] = readdirSync(folder);
+    writeFileSync(join(folder, file ?? ""), "{");
+    const calls = server.seen.length;
+    const compact = await cli(home, start, {}, hookInput);
+    const tool = await cli(home, ["hook", "tool-use", "--hook-input"], {}, hookInput);
+    expect(compact.stdout).not.toContain(free);
+    expect(compact.stdout).toContain("retirement notice");
+    expect(tool.exit).toBe(2);
+    expect(tool.stderr).toContain("retirement notice");
+    expect(server.seen.length).toBe(calls);
+    const other = await cli(home, start, {}, JSON.stringify({ session_id: "session-b" }));
+    expect(other.stdout).toContain(free);
+  });
 
   it("names a position still held alongside retirement, keeping no token or charter in the notice", async () => {
     const { home, folder, worker, free } = await retiredHome("bound");
@@ -701,7 +737,7 @@ describe("join again after a hand-over, to a position the topology has again", (
   });
 
   it("leaves the retired state and stop if the notice cannot be written", async () => {
-    const { home, folder, worker, again } = await retiredHome("told", true);
+    const { home, folder, worker, again } = await retiredHome("told", "blocked");
     expect(again.stderr).toContain("could not be removed");
     expect(readdirSync(folder)).toEqual(expect.arrayContaining([`${worker}.json`, `${worker}.stop.json`]));
     expect((await cli(home, start, {}, hookInput)).stdout).toContain("it is retired");

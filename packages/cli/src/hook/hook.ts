@@ -222,6 +222,7 @@ type Found =
   | {
       readonly kind: "line";
       readonly line: string;
+      readonly stop?: true;
       /** Positions of the home this session held and has lost, told to stop beside the line (#210). */
       readonly lost?: Lost;
     }
@@ -343,6 +344,13 @@ async function findSession(io: Io, args: readonly string[]): Promise<Found> {
   const found = await findState({ home, workspace: server.value.workspace, position: named.value });
   const input = await readHookInput(io, options.value["hook-input"] === true ? "read" : "skip");
   const notices = input.session === undefined ? [] : await retiredFor(home, server.value, input.session, io.now());
+  if (notices === undefined) {
+    return {
+      kind: "line",
+      stop: true,
+      line: "A retirement notice for this session cannot be read. Do not act as a position here. Ask the person who started this session to repair the notice.",
+    };
+  }
   if (notices.length > 0) {
     const positions = found.ok
       ? [found.value.position]
@@ -795,6 +803,10 @@ async function toolUse(io: Io, args: readonly string[]): Promise<ExitCode> {
     case "none":
       return EXIT.ok;
     case "line": {
+      if (found.stop) {
+        io.stderr(`politburo: ${visibleLine(found.line)}\n`);
+        return HOOK_TELLS_AGENT;
+      }
       io.stdout(`politburo: ${visibleLine(found.line)}\n`);
       const lost = lostLines(found.lost ?? NONE_LOST, io.cli);
       if (lost === "") return EXIT.ok;

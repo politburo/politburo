@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { positionId } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
-import { isSessionId, readBinding, readTold } from "./kept-binding.ts";
+import { isSessionId, retirementSessions } from "./kept-binding.ts";
 import { isFileSystemError } from "./kept-heartbeat.ts";
-import { isAbsent, readKeptJson, replaceFile, type SessionState } from "./state.ts";
+import { isAbsent, readKeptFile, readKeptJson, replaceFile, type SessionState } from "./state.ts";
 
 // One file per harness session and retired position. A match by one session
 // must not extend another's lifetime. Never copy the state or its token.
@@ -24,10 +24,13 @@ const digest = (...parts: readonly (string | number)[]) =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 /** Write before taking away any file beside the state. A partial retry writes the same names. */
-export async function keepRetirementsForHooks(home: string, state: SessionState, now: number): Promise<void> {
-  const sessions = new Set(await readTold(home, state));
-  const bound = await readBinding(home, state);
-  if (bound !== undefined) sessions.add(bound);
+export async function keepRetirementsForHooks(
+  home: string,
+  state: SessionState,
+  now: number,
+): Promise<string | undefined> {
+  const sessions = await retirementSessions(home, state);
+  if (typeof sessions === "string") return sessions;
   if (sessions.size === 0) return;
   const folder = join(home, "retirements");
   await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -37,6 +40,7 @@ export async function keepRetirementsForHooks(home: string, state: SessionState,
     const record = { format: 1, server, workspace, position, generation, session, keptAt: now };
     await replaceFile(file, `${JSON.stringify(record)}\n`);
   }
+  return undefined;
 }
 
 async function files(home: string): Promise<string[]> {
@@ -58,15 +62,24 @@ export async function pruneRetirements(home: string, now: number): Promise<void>
 }
 
 /** Only a matching hook refreshes a notice. A failed refresh still tells the session to stop. */
-export async function retiredFor(home: string, server: Server, session: string, now: number): Promise<string[]> {
+export async function retiredFor(
+  home: string,
+  server: Server,
+  session: string,
+  now: number,
+): Promise<string[] | undefined> {
   const prefix = digest(server.base, server.workspace, session);
   const retired = new Set<string>();
   for (const name of await files(home)) {
     if (!name.startsWith(prefix)) continue;
     const file = join(home, "retirements", name);
-    const read = await readKeptJson(file, notice);
-    if (!read || read.session !== session || read.server !== server.base || read.workspace !== server.workspace)
-      continue;
+    const result = await readKeptFile(file, notice);
+    if (result.kind === "none") continue;
+    // The prefix identifies this session even if the contents are damaged.
+    if (result.kind !== "kept") return undefined;
+    const read = result.value;
+    if (read.session !== session || read.server !== server.base || read.workspace !== server.workspace)
+      return undefined;
     retired.add(read.position);
     if (now > read.keptAt) {
       try {
