@@ -154,6 +154,8 @@ function targetFrom(given: {
   return { ok: true, value: { kind: "role", team, role, uses: uses === undefined ? undefined : Number(uses) } };
 }
 
+const GROUP_ADVICE = "If the server says group joins are closed, wait for a server update and ask for a new invite.";
+
 /**
  * Issues a code. The command id is a new one for each run unless
  * `--command-id` names one: a run whose answer was lost issued a code no one
@@ -263,6 +265,8 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
     return EXIT.fault;
   }
   if (!json) io.stderr(`${handed.expiry}${SAY_IT_YOURSELF}`);
+  else if (target.value.kind === "group")
+    io.stderr(`${JSON.stringify({ warning: { code: "group_joins_may_be_closed", message: GROUP_ADVICE } })}\n`);
   return EXIT.ok;
 }
 
@@ -453,11 +457,11 @@ async function issueForRole(
     staffing:
       invite.group === undefined
         ? `You are invited to join a team called ${invite.team} in a Politburo workspace, in the role of ${invite.role}.`
-        : `Group joins are closed in this release. Once they open, you are invited to join group ${invite.group} in a Politburo workspace, in the role of ${invite.role}.`,
+        : `You are invited to join group ${invite.group} in a Politburo workspace, in the role of ${invite.role}. ${GROUP_ADVICE}`,
     expiry:
       invite.group === undefined
         ? `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`
-        : `The invite to group ${invite.group} expires at ${when(invite.expiresAt)}. It allows up to ${sessions} once group joins open. Group joins are closed in this release.\n`,
+        : `The invite to group ${invite.group} expires at ${when(invite.expiresAt)}. It allows up to ${sessions} if the server accepts group joins. ${GROUP_ADVICE}\n`,
   };
 }
 

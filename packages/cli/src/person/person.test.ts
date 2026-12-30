@@ -2826,8 +2826,13 @@ teams:
     const { code } = inviteIn(ran.stdout);
     expect(bodyOf(callsTo("issue_role_invite")[0])).toMatchObject({ group: "payments/builders", uses: 3 });
     expect(inviteIn((await cli(args)).stdout).code).toBe(code);
-    expect(ran.stderr).toContain("Group joins are closed");
-    expect(ran.stdout).toContain("Group joins are closed");
+    const advice = "If the server says group joins are closed, wait for a server update and ask for a new invite.";
+    expect(ran.stderr).toContain(advice);
+    expect(ran.stdout).toContain(advice);
+    const json = await cli([...args, "--json"]);
+    expect(json.exit).toBe(EXIT.ok);
+    expect(JSON.parse(json.stdout)).toMatchObject({ code, group: "payments/builders" });
+    expect(JSON.parse(json.stderr)).toEqual({ warning: { code: "group_joins_may_be_closed", message: advice } });
     const changed = await cli(args.map((arg) => (arg === "payments/builders" ? "payments/others" : arg)));
     expect(changed.exit).toBe(EXIT.usage);
     expect(changed.stdout).toBe("");
