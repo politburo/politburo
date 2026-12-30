@@ -2,8 +2,10 @@ import { z } from "zod";
 import type { Id, IdConstructor, IdError } from "../id/id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import {
+  type GroupKey,
   type PositionKey,
   type PositionName,
+  parseGroupKey,
   parsePositionKey,
   parseTeamPath,
   positionKey,
@@ -370,6 +372,8 @@ export const storedTopologyName: z.ZodType<TopologyName, string> = storedValue(t
 export const storedRoleName: z.ZodType<RoleName, string> = storedValue(roleName);
 export const storedTeamPath: z.ZodType<TeamPath, string> = storedValue(parseTeamPath);
 export const storedPositionKey: z.ZodType<PositionKey, string> = storedValue(parsePositionKey);
+export const storedGroupKey: z.ZodType<GroupKey, string> = storedValue(parseGroupKey);
+export const storedPositionName: z.ZodType<PositionName, string> = storedValue(positionName);
 
 const storedRoleGrant: z.ZodType<RoleGrant> = z.strictObject({
   may: z.enum(GRANT_KINDS),

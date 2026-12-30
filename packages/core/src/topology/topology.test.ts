@@ -1193,12 +1193,13 @@ describe("a key removed whose position is retired or drains already", () => {
         role: made(roleName(role)),
       },
     }));
+    // The kept positions at version 1, as earlier applies wrote them, and the removed one at version 2: a log may hold both.
     await world.given(
       applied(),
       ...kept,
       {
         type: "PositionCreated",
-        v: 1,
+        v: 2,
         stream: { kind: "position", id: "earlier-1" },
         assertedBy: { kind: "control_plane" },
         occurredAt: made(instant(500)),
@@ -1209,6 +1210,7 @@ describe("a key removed whose position is retired or drains already", () => {
           key: made(parsePositionKey("payments/api/reviewer")),
           team: made(parseTeamPath("payments/api")),
           role: made(roleName("worker")),
+          origin: { kind: "apply" },
         },
       },
       ...ended,
@@ -2375,7 +2377,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
     const created: StoredEvent<PositionEvent> = {
       ...stored,
       type: "PositionCreated",
-      v: 1,
+      v: 2,
       stream: { kind: "position", id },
       streamVersion: 1,
       sequence: 1,
@@ -2387,6 +2389,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
         key: made(parsePositionKey(key)),
         team: made(parseTeamPath("payments")),
         role: made(roleName("worker")),
+        origin: { kind: "apply" },
       },
     };
     const bound: StoredEvent<PositionEvent> = {
@@ -2483,7 +2486,7 @@ describe("re-applies that drop and bring back keys, as a property", () => {
         at(600),
       ),
     );
-    if (createdEvent === undefined) throw new Error("A retirement that decided no event");
+    if (createdEvent?.type !== "PositionRetired") throw new Error("A retirement that decided no PositionRetired");
     const retired = Position.fromEvents([
       ...positionEvents("position-1", "payments/api/reviewer", false),
       { ...createdEvent, streamVersion: 2, sequence: 2, recordedAt: made(instant(600)) },

@@ -18,7 +18,14 @@ import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { duration, instant } from "../time/time.ts";
 import type { ApplyTopology } from "../topology/topology.ts";
-import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import {
+  parseGroupKey,
+  parsePositionKey,
+  parseTeamPath,
+  positionName,
+  roleName,
+  topologyName,
+} from "../topology-document/topology-names.ts";
 import { TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import {
   type ApplyPositionVersion,
@@ -37,11 +44,14 @@ import {
   type PositionRetired,
   type PositionRetiredPayload,
   type PositionVersionApplied,
+  type PositionWrittenEvent,
   type RemovePosition,
   type RetirePosition,
   type SessionBound,
 } from "./position.ts";
 import {
+  type PositionCreatedV1,
+  type PositionCreatedV1Payload,
   type SessionBoundV1,
   type SessionBoundV1Payload,
   type SessionBoundV2,
@@ -101,12 +111,12 @@ function id(value: string): PositionId {
   return made(positionId(value));
 }
 
-/** A PositionCreated as an earlier apply would have recorded it, with its payload open to change. */
+/** A PositionCreated as an earlier apply would have recorded it, at version 1, with its payload open to change. */
 function created(
   position: string,
-  payload: Partial<PositionCreatedPayload> = {},
+  payload: Partial<PositionCreatedV1Payload> = {},
   commandId: CommandId = command("earlier"),
-): PositionCreated {
+): PositionCreatedV1 {
   return {
     type: "PositionCreated",
     v: 1,
@@ -167,6 +177,7 @@ describe("applying a topology creates its positions", () => {
         key,
         team,
         role,
+        origin: { kind: "apply" },
       });
       expect(loaded.version).toBe(1);
     }
@@ -242,10 +253,22 @@ describe("deciding a creation", () => {
   });
 });
 
-/** Events as the log would hold them, one stream from version 1, so a model can be folded without storage. */
-function stored(events: readonly PositionEvent[]): readonly StoredEvent<PositionEvent>[] {
+/** The origin of a position an apply opened, which a version 1 creation upcasts to. */
+const APPLY = { kind: "apply" } as const;
+
+/**
+ * The events as a load reads them: each through the model's schema, so an
+ * older version is upcast as it is from the log, numbered in order.
+ */
+function stored(
+  events: readonly (PositionEvent | PositionWrittenEvent | SessionBoundV1)[],
+): readonly StoredEvent<PositionEvent>[] {
   return events.map((event, index) => ({
-    ...event,
+    stream: event.stream,
+    assertedBy: event.assertedBy,
+    occurredAt: event.occurredAt,
+    commandId: event.commandId,
+    ...Position.events.parse({ type: event.type, v: event.v, payload: event.payload }),
     streamVersion: index + 1,
     sequence: index + 1,
     recordedAt: made(instant(500)),
@@ -469,7 +492,7 @@ describe("one bound session at a time", () => {
     );
     fc.assert(
       fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
-        let events: readonly PositionEvent[] = [created("position-1")];
+        let events: readonly PositionWrittenEvent[] = [created("position-1")];
         let version = 1;
         const codes: string[] = [];
         const versionsBound: number[] = [];
@@ -684,6 +707,7 @@ describe("one bound session at a time", () => {
           expect(position.state).toEqual({
             status: "retired",
             ...created("position-1", { topologyVersion: version }).payload,
+            origin: APPLY,
             retiredBy: "apply",
             retiredIn,
           });
@@ -691,6 +715,7 @@ describe("one bound session at a time", () => {
           expect(position.state).toEqual({
             status: "retired",
             ...created("position-1", { topologyVersion: version }).payload,
+            origin: APPLY,
             retiredBy: "drain_end",
             retiredIn: drainAppliedIn,
             lastGeneration: codes.length,
@@ -710,6 +735,7 @@ describe("one bound session at a time", () => {
           };
           expect(position.state).toEqual({
             ...created("position-1", { topologyVersion: version }).payload,
+            origin: APPLY,
             session,
             ...(drainAppliedIn === undefined ? { status: "bound" } : { status: "draining", drainAppliedIn }),
           });
@@ -871,11 +897,11 @@ describe("replaying a position's stream", () => {
   });
 
   it("binds after a version 1 binding with the next generation, recording a charter version again", () => {
-    const upcast: SessionBound = {
+    // Stored at version 1, so the load's schema upcasts it.
+    const upcast: SessionBoundV1 = {
       ...bound("position-1", 1),
-      payload: upcastSessionBoundV2(
-        upcastSessionBoundV1({ generation: 1, enrolmentCode: made(enrolmentCodeId("code-1")) }),
-      ),
+      v: 1,
+      payload: { generation: 1, enrolmentCode: made(enrolmentCodeId("code-1")) },
     };
     const position = Position.fromEvents(stored([created("position-1"), upcast]));
 
@@ -999,7 +1025,11 @@ describe("replaying an apply that carried a position to a new version", () => {
   it("gives a created position the version, keeping its key, team and role", () => {
     const position = Position.fromEvents(stored([created("position-1"), versionApplied("position-1", 2)]));
 
-    expect(position.state).toEqual({ status: "created", ...created("position-1", { topologyVersion: 2 }).payload });
+    expect(position.state).toEqual({
+      status: "created",
+      ...created("position-1", { topologyVersion: 2 }).payload,
+      origin: APPLY,
+    });
   });
 
   it("gives a bound position the version and keeps its session, whose binding keeps the charter version it recorded", () => {
@@ -1010,6 +1040,7 @@ describe("replaying an apply that carried a position to a new version", () => {
     expect(position.state).toEqual({
       status: "bound",
       ...created("position-1", { topologyVersion: 2 }).payload,
+      origin: APPLY,
       session: { ...bound("position-1", 1).payload, boundAt: 600 },
     });
     expect(position.admits(1)).toBe(true);
@@ -1243,6 +1274,7 @@ describe("replaying a charter's handover", () => {
     expect(position.state).toEqual({
       status: "bound",
       ...created("position-1", { topologyVersion: 2 }).payload,
+      origin: APPLY,
       session: { ...bound("position-1", 1).payload, boundAt: 600, charterHandedOver: 2 },
     });
     expect(position.admits(1)).toBe(true);
@@ -1426,6 +1458,7 @@ describe("a retired position", () => {
     expect(position().state).toEqual({
       status: "retired",
       ...created("position-1", { topologyVersion: 2 }).payload,
+      origin: APPLY,
       retiredBy: "apply",
       retiredIn: 3,
     });
@@ -1689,6 +1722,7 @@ describe("a draining position", () => {
     expect(position().state).toEqual({
       status: "draining",
       ...created("position-1", { topologyVersion: 2 }).payload,
+      origin: APPLY,
       session: { ...bound("position-1", 2).payload, boundAt: 600 },
       drainAppliedIn: 3,
     });
@@ -1866,6 +1900,7 @@ describe("replaying a drain", () => {
     expect(position.state).toEqual({
       status: "draining",
       ...created("position-1", { topologyVersion: 2 }).payload,
+      origin: APPLY,
       session: { ...bound("position-1", 1).payload, boundAt: 600, charterHandedOver: 2 },
       drainAppliedIn: 3,
     });
@@ -2005,7 +2040,7 @@ describe("deciding a hand-over", () => {
   });
 
   it("refuses a position that is not draining, and one whose drain has ended as retired", () => {
-    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+    const positions: readonly (readonly [readonly PositionWrittenEvent[], string])[] = [
       [[], "position_not_draining"],
       [[created("position-1")], "position_not_draining"],
       [[created("position-1"), bound("position-1", 1)], "position_not_draining"],
@@ -2056,7 +2091,7 @@ describe("deciding an owner's end of a drain", () => {
   });
 
   it("refuses a position that is not draining, and one whose drain has ended as retired", () => {
-    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+    const positions: readonly (readonly [readonly PositionWrittenEvent[], string])[] = [
       [[], "position_not_draining"],
       [[created("position-1")], "position_not_draining"],
       [[created("position-1"), bound("position-1", 1)], "position_not_draining"],
@@ -2225,7 +2260,7 @@ describe("deciding a removal by an apply (#259)", () => {
   });
 
   it("refuses a version at or below the position's own with position_version_not_later, for every state it takes", () => {
-    const states: readonly (readonly PositionEvent[])[] = [
+    const states: readonly (readonly PositionWrittenEvent[])[] = [
       [created("position-1", { topologyVersion: 2 })],
       [created("position-1", { topologyVersion: 2 }), bound("position-1", 1)],
     ];
@@ -2246,7 +2281,7 @@ describe("deciding a removal by an apply (#259)", () => {
   });
 
   it("refuses a position never created, retired or draining already, as a retirement does", () => {
-    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+    const positions: readonly (readonly [readonly PositionWrittenEvent[], string])[] = [
       [[], "position_unknown"],
       [[created("position-1"), retired("position-1", 2)], "position_retired"],
       [[created("position-1"), bound("position-1", 1), drained("position-1", 2, 1)], "position_draining"],
@@ -2264,7 +2299,7 @@ describe("deciding a removal by an apply (#259)", () => {
 
 describe("why a retired position's uncollected mail goes back (#259)", () => {
   it("reads no reason while the position is not retired", () => {
-    const positions: readonly (readonly PositionEvent[])[] = [
+    const positions: readonly (readonly PositionWrittenEvent[])[] = [
       [],
       [created("position-1")],
       [created("position-1"), bound("position-1", 1)],
@@ -2356,7 +2391,7 @@ describe("replaying a drain's end", () => {
   ] as const;
 
   it("throws on a declaration that follows a position that is not draining", () => {
-    const histories: readonly (readonly [readonly PositionEvent[], string])[] = [
+    const histories: readonly (readonly [readonly PositionWrittenEvent[], string])[] = [
       [[], "absent"],
       [[created("position-1")], "created"],
       [[created("position-1"), bound("position-1", 1)], "bound"],
@@ -2501,7 +2536,7 @@ describe("deciding a drain's expiry (#297)", () => {
   });
 
   it("refuses a position that is not draining, and one whose drain has ended as retired", () => {
-    const positions: readonly (readonly [readonly PositionEvent[], string])[] = [
+    const positions: readonly (readonly [readonly PositionWrittenEvent[], string])[] = [
       [[], "position_not_draining"],
       [[created("position-1")], "position_not_draining"],
       [[created("position-1"), bound("position-1", 1)], "position_not_draining"],
@@ -2596,7 +2631,7 @@ describe("replaying a drain's expiry (#297)", () => {
   const limited = [created("position-1"), bound("position-1", 1), drainedBy("position-1", 2, 1, 70_000)] as const;
 
   it("throws on an expiry that follows a position that is not draining", () => {
-    const histories: readonly (readonly [readonly PositionEvent[], string])[] = [
+    const histories: readonly (readonly [readonly PositionWrittenEvent[], string])[] = [
       [[], "absent"],
       [[created("position-1")], "created"],
       [[created("position-1"), bound("position-1", 1)], "bound"],
@@ -2657,7 +2692,7 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
   }
 
   function replay(events: readonly PositionEvent[]): Position {
-    return Position.fromEvents(stored(events).map((event) => parseEvent(Position, event)));
+    return Position.fromEvents(stored(events));
   }
 
   it("preserves each cause and the last generation across versions", () => {
@@ -2673,6 +2708,7 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
           const position = replay([initial, end]);
           expect(position.state).toEqual({
             ...initial.payload,
+            origin: APPLY,
             status: "retired",
             retiredBy: "apply",
             retiredIn: next,
@@ -2696,6 +2732,8 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
             ]);
             expect(position.state).toEqual({
               ...initial.payload,
+              origin: APPLY,
+              origin: APPLY,
               status: "retired",
               retiredBy: "drain_end",
               retiredIn: next,
@@ -2709,6 +2747,7 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
           const position = replay([initial, ...bindings, retirement(version, { by, generation })]);
           expect(position.state).toEqual({
             ...initial.payload,
+            origin: APPLY,
             status: "retired",
             retiredBy: "session_end",
             retiredIn: version,
@@ -2781,5 +2820,95 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
     ]) {
       expect(() => replay(events)).toThrow(/PositionRetired/);
     }
+  });
+});
+
+describe("reading PositionCreated v2 before writing it (#578)", () => {
+  const GROUP = made(parseGroupKey("payments/builders"));
+  const NAME = made(positionName("maple-otter"));
+
+  /** The PositionCreated a join to the builders group would record, at version 2, which nothing writes yet. */
+  function joined(position: string, payload: Partial<PositionCreatedPayload> = {}): PositionCreated {
+    return {
+      ...created(position),
+      v: 2,
+      payload: {
+        ...created(position).payload,
+        key: made(parsePositionKey("payments/builders.maple-otter")),
+        role: made(roleName("worker")),
+        origin: {
+          kind: "join",
+          group: GROUP,
+          name: NAME,
+          credential: { kind: "standing_invite", id: made(standingInviteId("invite-1")) },
+        },
+        ...payload,
+      },
+    };
+  }
+
+  it("upcasts version 1 to the apply's origin, changing no other fact", () => {
+    const { type, v, payload } = created("position-1");
+
+    expect(Position.events.parse({ type, v, payload })).toEqual({ type, v: 2, payload: { ...payload, origin: APPLY } });
+  });
+
+  it("loads both versions from one log, an apply's and a join's position", async () => {
+    await world.given(created("position-1"), joined("position-2"), bound("position-2", 1));
+
+    expect((await world.loadPosition(id("position-1"))).model.state).toEqual({
+      status: "created",
+      ...created("position-1").payload,
+      origin: APPLY,
+    });
+    expect((await world.loadPosition(id("position-2"))).model.state).toEqual({
+      status: "bound",
+      ...joined("position-2").payload,
+      session: { ...bound("position-2", 1).payload, boundAt: 600 },
+    });
+    expect((await world.log()).filter((e) => e.type === "PositionCreated").map((e) => e.v)).toEqual([1, 2]);
+  });
+
+  it("reads either invite as a join's credential, and an apply's position stored at version 2", () => {
+    const credentials = [
+      { kind: "role_invite", id: made(roleInviteId("invite-1")) },
+      { kind: "standing_invite", id: made(standingInviteId("invite-1")) },
+    ] as const;
+    for (const credential of credentials) {
+      const { type, v, payload } = joined("position-1", {
+        origin: { kind: "join", group: GROUP, name: NAME, credential },
+      });
+      expect(Position.events.parse({ type, v, payload })).toEqual({ type, v, payload });
+    }
+    const { type, payload } = created("position-1");
+    expect(Position.events.parse({ type, v: 2, payload: { ...payload, origin: APPLY } }).v).toBe(2);
+  });
+
+  it("refuses a join whose key or team is not its group's, an origin at version 1, and a version 2 without one", () => {
+    const join = joined("position-1").payload;
+    const { origin: _origin, ...withoutOrigin } = join;
+    const refused = [
+      { v: 2, payload: { ...join, key: "payments/builders.other-name" } },
+      { v: 2, payload: { ...join, key: "payments/workers.maple-otter" } },
+      { v: 2, payload: { ...join, key: "payments/maple-otter" } },
+      { v: 2, payload: { ...join, team: "payments/api" } },
+      { v: 2, payload: { ...join, origin: { ...join.origin, group: "payments/builders.maple-otter" } } },
+      { v: 2, payload: { ...join, origin: { ...join.origin, credential: { kind: "enrolment_code", id: "code-1" } } } },
+      { v: 2, payload: { ...join, origin: { kind: "apply", extra: true } } },
+      { v: 2, payload: withoutOrigin },
+      { v: 1, payload: { ...created("position-1").payload, origin: APPLY } },
+    ];
+    for (const { v, payload } of refused) {
+      expect(Position.events.safeParse({ type: "PositionCreated", v, payload }).success).toBe(false);
+    }
+  });
+
+  it("still writes version 1 for a position an apply creates", () => {
+    const decided = Position.fromEvents([]).create(
+      { commandId: command("create"), position: id("position-1"), ...created("position-1").payload },
+      at(5_000),
+    );
+
+    expect(decided.ok && decided.value.map((event) => [event.type, event.v])).toEqual([["PositionCreated", 1]]);
   });
 });

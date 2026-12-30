@@ -28,6 +28,9 @@ export type PositionSegment = Brand<string, "PositionSegment">;
 /** A position's identity in the file: its team's path, "/" and its segment, such as `payments/workers-2`. */
 export type PositionKey = Brand<string, "PositionKey">;
 
+/** A group's identity in the file: its team's path, "/" and its entry's name, such as `politburo/builders`. */
+export type GroupKey = Brand<string, "GroupKey">;
+
 /** The path of a team named `name` under `parent`, or at the root when there is no parent. */
 export function teamPath(parent: TeamPath | undefined, name: TeamName): TeamPath {
   return (parent === undefined ? name : `${parent}/${name}`) as TeamPath;
@@ -61,7 +64,11 @@ export function parseTeamPath(input: string): Result<TeamPath, { readonly code: 
 /**
  * A stored position key: a team path, "/" and a segment. The segment is a
  * position name, or one followed by `-N`, which can run past the id's length
- * limit: a name of 64 characters with a count gives a longer segment.
+ * limit: a name of 64 characters with a count gives a longer segment. A
+ * group's position has the group's entry name, a dot and the name drawn at
+ * its join, each a name in the id syntax, such as `politburo/builders.maple-otter`.
+ * No name in the id syntax holds a dot, so that key can never meet one the
+ * file makes.
  */
 export function parsePositionKey(input: string): Result<PositionKey, { readonly code: "position_key_malformed" }> {
   const names = input.split("/");
@@ -70,7 +77,25 @@ export function parsePositionKey(input: string): Result<PositionKey, { readonly 
     return err({ code: "position_key_malformed" });
   }
   const numbered = /^(.+)-[1-9][0-9]*$/.exec(segment)?.[1];
-  const named = positionName(segment).ok || (numbered !== undefined && positionName(numbered).ok);
+  const parts = segment.split(".");
+  const joined = parts.length === 2 && parts.every((part) => positionName(part).ok);
+  const named = positionName(segment).ok || (numbered !== undefined && positionName(numbered).ok) || joined;
   if (!named) return err({ code: "position_key_malformed" });
   return ok(input as PositionKey);
+}
+
+/** A stored group key: a team path, "/" and the group's entry name, with no count and no drawn name. */
+export function parseGroupKey(input: string): Result<GroupKey, { readonly code: "group_key_malformed" }> {
+  const names = input.split("/");
+  const entry = names.pop();
+  if (entry === undefined || names.length === 0 || !names.every((name) => teamName(name).ok)) {
+    return err({ code: "group_key_malformed" });
+  }
+  if (!positionName(entry).ok) return err({ code: "group_key_malformed" });
+  return ok(input as GroupKey);
+}
+
+/** The key of the position a join to `group` opened under the drawn `name`. */
+export function groupPositionKey(group: GroupKey, name: PositionName): PositionKey {
+  return `${group}.${name}` as PositionKey;
 }

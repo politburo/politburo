@@ -84,6 +84,7 @@ describe("the stored PositionDrainApplied v1", () => {
     expect(state).toEqual({
       status: "draining",
       ...created.payload,
+      origin: { kind: "apply" },
       session: { ...bound.payload, boundAt: bound.occurredAt },
       drainAppliedIn: 2,
     });
@@ -126,6 +127,7 @@ describe("the stored PositionDrainApplied v2", () => {
     expect(state).toEqual({
       status: "draining",
       ...created.payload,
+      origin: { kind: "apply" },
       session: { ...bound.payload, boundAt: bound.occurredAt },
       drainAppliedIn: 2,
       drainEndsBy: APPLIED_AT + 120_000 + DRAIN_LIMIT,

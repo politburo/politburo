@@ -126,7 +126,7 @@ function created(key: string): PositionCreated {
   const role = key.split("/")[1]?.replace(/-\d+$/, "") ?? "";
   return {
     type: "PositionCreated",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id: id(key) },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(501)),
@@ -137,6 +137,7 @@ function created(key: string): PositionCreated {
       key: keyed(key),
       team: made(parseTeamPath("cards")),
       role: made(roleName(role)),
+      origin: { kind: "apply" },
     },
   };
 }

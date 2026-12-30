@@ -97,6 +97,7 @@ describe("the stored PositionHandOverDeclared v1", () => {
     expect(state).toEqual({
       status: "draining",
       ...created.payload,
+      origin: { kind: "apply" },
       session: { ...bound.payload, boundAt: bound.occurredAt },
       drainAppliedIn: 2,
       handOverDeclared: true,

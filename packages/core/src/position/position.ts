@@ -27,18 +27,31 @@ import { type SessionLink, sessionLink } from "../session-link/session-link.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { addDuration, type Duration, duration, type Instant, storedDuration, storedInstant } from "../time/time.ts";
 import {
+  storedGroupKey,
   storedPositionKey,
+  storedPositionName,
   storedRoleName,
   storedTeamPath,
   storedTopologyName,
 } from "../topology-document/topology-document.ts";
-import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import {
+  type GroupKey,
+  groupPositionKey,
+  type PositionKey,
+  type PositionName,
+  type RoleName,
+  type TeamPath,
+  type TopologyName,
+} from "../topology-document/topology-names.ts";
 import { attendanceOf, lapseStands, TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type EarlierRetirement,
+  type PositionCreatedV1,
+  type PositionCreatedV1Payload,
   type PositionRetiredV1,
   type PositionRetiredV1Payload,
+  upcastPositionCreatedV1,
   upcastPositionDrainAppliedV1,
   upcastPositionRetiredV1,
   upcastSessionBoundV1,
@@ -54,19 +67,36 @@ import {
 // policy, with the next generation number. A later binding replaces it, and the session
 // token of an earlier generation stops working.
 
-export type PositionCreatedPayload = {
-  /** The topology whose apply created the position. */
-  readonly topology: TopologyName;
-  /** The version of the topology that apply made. */
-  readonly topologyVersion: number;
-  readonly key: PositionKey;
-  /** The team the position sits in and the role it holds there: its one membership, until memberships are a list. */
-  readonly team: TeamPath;
-  readonly role: RoleName;
+/** The invite whose redemption opened a group's position: a role invite or a standing invite. */
+export type JoinCredential =
+  | { readonly kind: "role_invite"; readonly id: RoleInviteId }
+  | { readonly kind: "standing_invite"; readonly id: StandingInviteId };
+
+/**
+ * What opened a position: an apply, for a numbered position, or a join to a
+ * group, with the group, the name drawn at the join and the invite redeemed.
+ * The position's key is the group's, a dot and that name.
+ */
+export type PositionOrigin =
+  | { readonly kind: "apply" }
+  | {
+      readonly kind: "join";
+      readonly group: GroupKey;
+      readonly name: PositionName;
+      readonly credential: JoinCredential;
+    };
+
+export type PositionCreatedPayload = PositionCreatedV1Payload & {
+  readonly origin: PositionOrigin;
 };
 
-/** Asserted by the control plane: creating a position is its own decision about its own records. */
-export type PositionCreated = NewEvent<"PositionCreated", 1, PositionCreatedPayload>;
+/**
+ * Asserted by the control plane: creating a position is its own decision about
+ * its own records. Version 2 is read, and version 1 upcast to it, while the
+ * code still writes version 1 (#578): the reader ships before the writer, so a
+ * server rolled back from the release that writes it can load every position.
+ */
+export type PositionCreated = NewEvent<"PositionCreated", 2, PositionCreatedPayload>;
 
 /** What a session was bound by: the enrolment code, the role invite or the standing invite whose redemption bound it. */
 export type SessionSource =
@@ -395,18 +425,48 @@ const storedSessionSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("standing_invite"), id: storedStandingInviteId }),
 ]);
 
-const positionEvents = z.discriminatedUnion("type", [
+const positionCreatedV1 = z.strictObject({
+  topology: storedTopologyName,
+  topologyVersion: z.int().min(1),
+  key: storedPositionKey,
+  team: storedTeamPath,
+  role: storedRoleName,
+});
+
+const storedPositionOrigin = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("apply") }),
   z.strictObject({
-    type: z.literal("PositionCreated"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      topology: storedTopologyName,
-      topologyVersion: z.int().min(1),
-      key: storedPositionKey,
-      team: storedTeamPath,
-      role: storedRoleName,
-    }),
+    kind: z.literal("join"),
+    group: storedGroupKey,
+    name: storedPositionName,
+    credential: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("role_invite"), id: storedRoleInviteId }),
+      z.strictObject({ kind: z.literal("standing_invite"), id: storedStandingInviteId }),
+    ]),
   }),
+]);
+
+// A join's position is keyed by its group and the name drawn, and sits in the
+// group's team, so a key or team that says otherwise was never written.
+const positionCreatedV2 = positionCreatedV1
+  .extend({ origin: storedPositionOrigin })
+  .refine(
+    (payload) =>
+      payload.origin.kind === "apply" ||
+      (payload.key === groupPositionKey(payload.origin.group, payload.origin.name) &&
+        payload.origin.group.slice(0, payload.origin.group.lastIndexOf("/")) === payload.team),
+    "a join's key is its group's and its drawn name, in the group's team",
+  );
+
+const positionEvents = z.discriminatedUnion("type", [
+  // Each released version of PositionCreated is read, and version 1 is upcast,
+  // so the fold and every reader see version 2 alone.
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({ type: z.literal("PositionCreated"), v: z.literal(1), payload: positionCreatedV1 })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastPositionCreatedV1(body.payload) })),
+    z.strictObject({ type: z.literal("PositionCreated"), v: z.literal(2), payload: positionCreatedV2 }),
+  ]),
   // Each released version of SessionBound is read, and an older one is
   // upcast, so the fold and every reader see the current version alone.
   z.discriminatedUnion("v", [
@@ -797,7 +857,7 @@ export type PositionError =
   | { readonly code: "wake_answer_waiting" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
-export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedPayload;
+export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedV1Payload;
 
 /**
  * Bind a session to `position` for the redemption `boundBy` names. Issued by
@@ -922,7 +982,10 @@ export type AnswerWake = Command & {
 /** Record that `request` had no answer after {@link WAKE_ANSWER_WAIT}. Only the alarm asks it. */
 export type ExpireWake = Command & { readonly position: PositionId; readonly request: WakeRequestId };
 
-type Decision = Result<readonly DecidedEvent[], PositionError>;
+/** What the decisions write: every event at the version read, but PositionCreated, still written at version 1 (#578). */
+export type PositionWrittenEvent = Exclude<DecidedEvent, PositionCreated> | PositionCreatedV1;
+
+type Decision = Result<readonly PositionWrittenEvent[], PositionError>;
 
 /** Where one session of a position stands: see {@link Position.standing}. */
 export type SessionStanding = "current" | "replaced" | "retired" | "unbound";
@@ -959,7 +1022,7 @@ export class Position {
     }
     // Copied field by field: the event's schema is strict, and a key the
     // command happened to carry would make the stream unloadable.
-    const payload: PositionCreatedPayload = {
+    const payload: PositionCreatedV1Payload = {
       topology: command.topology,
       topologyVersion: command.topologyVersion,
       key: command.key,
@@ -1791,7 +1854,7 @@ export class Position {
         if (event.payload.generation !== next) {
           throw new Error(`SessionBound gives generation ${event.payload.generation} where ${next} is next, ${at}`);
         }
-        const { topology, topologyVersion, key, team, role } = this.state;
+        const { topology, topologyVersion, key, team, role, origin } = this.state;
         return new Position({
           status: "bound",
           topology,
@@ -1799,6 +1862,7 @@ export class Position {
           key,
           team,
           role,
+          origin,
           ...(this.state.status === "bound" && this.state.wake !== undefined ? { wake: this.state.wake } : {}),
           session: { ...event.payload, boundAt: event.occurredAt },
         });
@@ -1886,6 +1950,7 @@ export class Position {
             key,
             team,
             role,
+            origin,
             session,
             drainAppliedIn,
             handOverDeclared,
@@ -1899,6 +1964,7 @@ export class Position {
             key,
             team,
             role,
+            origin,
             ...(wake === undefined ? {} : { wake }),
             retiredBy: "drain_end",
             retiredIn: drainAppliedIn,
@@ -1915,7 +1981,7 @@ export class Position {
             `PositionRetired gives version ${retiredIn} to a position at version ${this.state.topologyVersion}, ${at}`,
           );
         }
-        const { topology, topologyVersion, key, team, role } = this.state;
+        const { topology, topologyVersion, key, team, role, origin } = this.state;
         return new Position({
           status: "retired",
           topology,
@@ -1923,6 +1989,7 @@ export class Position {
           key,
           team,
           role,
+          origin,
           retiredBy: "apply",
           retiredIn,
         });
@@ -2090,7 +2157,7 @@ function endOfDrain({
 
 // Read back as a load will read it, so an event the model could not load is
 // never appended: that would make every later load of the stream throw.
-function readBack<E extends DecidedEvent>(event: E, decidedBy: string): E {
+function readBack<E extends PositionWrittenEvent>(event: E, decidedBy: string): E {
   const read = Position.events.safeParse({ type: event.type, v: event.v, payload: event.payload });
   if (!read.success) {
     throw new Error(`${decidedBy} decided an event its own schema refuses:\n${z.prettifyError(read.error)}`);

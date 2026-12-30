@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normaliseTopology, storedNormalisedTopology, storedTopologyInvalid } from "./topology-document.ts";
-import { parsePositionKey, parseTeamPath } from "./topology-names.ts";
+import { groupPositionKey, parseGroupKey, parsePositionKey, parseTeamPath, positionName } from "./topology-names.ts";
 
 // Given what the core recorded, when it is read back from storage, then the
 // same value, or a refusal for anything the core would not have written.
@@ -41,6 +41,73 @@ describe("a stored position key", () => {
       `${tooLong}/lead`,
     ]) {
       expect(parsePositionKey(key)).toEqual({ ok: false, error: { code: "position_key_malformed" } });
+    }
+  });
+});
+
+describe("a stored key of a group's position", () => {
+  const longest = "w".repeat(64);
+  const tooLong = "w".repeat(65);
+
+  it("is a team path, /, the group's name, a dot and the drawn name, each name up to 64 characters", () => {
+    for (const key of [
+      "politburo/builders.maple-otter",
+      "a/b.c",
+      "politburo/api/builders.maple-otter",
+      `politburo/${longest}.maple-otter`,
+      `politburo/builders.${longest}`,
+      "politburo/builders-2.otter_9",
+    ]) {
+      expect(parsePositionKey(key)).toEqual({ ok: true, value: key });
+    }
+  });
+
+  it("refuses an empty, overlong or malformed name on either side of the dot, and a second dot", () => {
+    for (const key of [
+      "builders.maple-otter",
+      "politburo/.maple-otter",
+      "politburo/builders.",
+      "politburo/.",
+      `politburo/${tooLong}.maple-otter`,
+      `politburo/builders.${tooLong}`,
+      "politburo/builders.-otter",
+      "politburo/-builders.otter",
+      "politburo/builders.maple.otter",
+      "politburo/builders..otter",
+      "politburo/builders.maple otter",
+      "politburo.x/builders.otter",
+    ]) {
+      expect(parsePositionKey(key)).toEqual({ ok: false, error: { code: "position_key_malformed" } });
+    }
+  });
+
+  it("is what joining the group's key and the drawn name gives", () => {
+    const group = parseGroupKey("politburo/builders");
+    const name = positionName("maple-otter");
+    if (!group.ok || !name.ok) throw new Error("Expected a group key and a name");
+
+    expect(groupPositionKey(group.value, name.value)).toBe("politburo/builders.maple-otter");
+  });
+});
+
+describe("a stored group key", () => {
+  it("is a team path, / and the group's entry name, up to 64 characters", () => {
+    for (const key of ["politburo/builders", "a/b", "politburo/api/builders-pool", `politburo/${"w".repeat(64)}`]) {
+      expect(parseGroupKey(key)).toEqual({ ok: true, value: key });
+    }
+  });
+
+  it("refuses a key without a team, an empty or overlong name, and a position's key in a group", () => {
+    for (const key of [
+      "builders",
+      "",
+      "politburo/",
+      "/builders",
+      `politburo/${"w".repeat(65)}`,
+      "politburo/builders.maple-otter",
+      "politburo/-builders",
+    ]) {
+      expect(parseGroupKey(key)).toEqual({ ok: false, error: { code: "group_key_malformed" } });
     }
   });
 });

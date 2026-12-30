@@ -114,7 +114,7 @@ function applied(version: 1 | 2): TopologyApplied {
 function created(key: string): PositionCreated {
   return {
     type: "PositionCreated",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id: id(key) },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(501)),
@@ -125,6 +125,7 @@ function created(key: string): PositionCreated {
       key: keyed(key),
       team: made(parseTeamPath("cards")),
       role: made(roleName(key.split("/")[1] ?? "")),
+      origin: { kind: "apply" },
     },
   };
 }

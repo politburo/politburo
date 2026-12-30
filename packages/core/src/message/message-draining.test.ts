@@ -112,7 +112,7 @@ function created(key: string): PositionCreated {
   const [team, role] = key === "payments/lead" ? ["payments", "lead"] : ["payments/cards", key.split("/")[2] ?? ""];
   return {
     type: "PositionCreated",
-    v: 1,
+    v: 2,
     stream: { kind: "position", id: id(key) },
     assertedBy: { kind: "control_plane" },
     occurredAt: made(instant(501)),
@@ -123,6 +123,7 @@ function created(key: string): PositionCreated {
       key: keyed(key),
       team: made(parseTeamPath(team)),
       role: made(roleName(role.replace(/-\d+$/, ""))),
+      origin: { kind: "apply" },
     },
   };
 }
@@ -158,7 +159,7 @@ function givens(second: TopologyApplied = applied(2)): readonly NewEvent[] {
     teamApplied("prod", { lead: ELSEWHERE, worker: "position-8" }),
     {
       type: "PositionCreated",
-      v: 1,
+      v: 2,
       stream: { kind: "position", id: ELSEWHERE },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(500)),
@@ -169,6 +170,7 @@ function givens(second: TopologyApplied = applied(2)): readonly NewEvent[] {
         key: keyed("payments/lead"),
         team: made(parseTeamPath("payments")),
         role: made(roleName("lead")),
+        origin: { kind: "apply" },
       },
     },
     firstOwnerBound("grace", "prod"),

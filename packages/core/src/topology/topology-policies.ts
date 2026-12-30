@@ -6,7 +6,7 @@ import {
   type ApplyPositionVersion,
   type CreatePosition,
   Position,
-  type PositionEvent,
+  type PositionWrittenEvent,
   type RemovePosition,
 } from "../position/position.ts";
 import { ok } from "../result/result.ts";
@@ -38,7 +38,7 @@ export const createPositions: Policy<EventBody<TopologyEvent>> = {
   async decide(models, event, context) {
     switch (event.type) {
       case "TopologyApplied": {
-        const created: PositionEvent[] = [];
+        const created: PositionWrittenEvent[] = [];
         // One after another: calls on one storage transaction are never made together.
         for (const command of creations(event)) {
           const { model: position } = await models.load(Position, command.position);
@@ -110,7 +110,7 @@ export const applyPositionVersions: Policy<EventBody<TopologyEvent>> = {
   async decide(models, event, context) {
     switch (event.type) {
       case "TopologyApplied": {
-        const applied: PositionEvent[] = [];
+        const applied: PositionWrittenEvent[] = [];
         // One after another: calls on one storage transaction are never made together.
         for (const command of versionsApplied(event)) {
           const { model: position } = await models.load(Position, command.position);
@@ -154,7 +154,7 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
   async decide(models, event, context) {
     switch (event.type) {
       case "TopologyApplied": {
-        const retired: PositionEvent[] = [];
+        const retired: PositionWrittenEvent[] = [];
         // One after another: calls on one storage transaction are never made together.
         for (const command of retirements(event, context)) {
           const { model: position } = await models.load(Position, command.position);

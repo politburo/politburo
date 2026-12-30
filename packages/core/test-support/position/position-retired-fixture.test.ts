@@ -84,6 +84,12 @@ describe("the stored PositionRetired v1", () => {
     ]);
     expect(fixture.payload).toEqual({ topologyVersion: 2 });
     const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
-    expect(state).toEqual({ status: "retired", ...created.payload, retiredBy: "apply", retiredIn: 2 });
+    expect(state).toEqual({
+      status: "retired",
+      ...created.payload,
+      origin: { kind: "apply" },
+      retiredBy: "apply",
+      retiredIn: 2,
+    });
   });
 });
