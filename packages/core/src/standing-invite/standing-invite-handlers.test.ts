@@ -166,6 +166,7 @@ describe("issuing a standing invite that replaces another", () => {
     // not recorded, the list at version 1 and the replacement's time where version 1 kept it.
     await world.within((host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP TABLE position_names", []);
         // Step 27's indexes, the parts of a session's unread mail.
         for (const index of ["inbox_unreceipted", "inbox_receipted"]) await tx.exec(`DROP INDEX ${index}`, []);
         await tx.exec("ALTER TABLE standing_invites DROP COLUMN replaced_at", []);

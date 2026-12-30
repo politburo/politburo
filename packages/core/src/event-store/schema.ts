@@ -564,4 +564,10 @@ END`,
 ) WITHOUT ROWID`,
     ],
   },
+  {
+    step: 29,
+    name: "position_names",
+    // One workspace owns the database. A name stays taken after retirement.
+    statements: ["CREATE TABLE position_names (name TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID"],
+  },
 ];
