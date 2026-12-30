@@ -1,4 +1,4 @@
-# The topology that builds Politburo: one lead, three builders and a reviewer
+# The topology that builds Politburo: one lead, five builders and a reviewer
 # in one team. The reviewer is a worker like the builders, for reviewing pull
 # requests; its duties are in its session's brief, not here.
 # The core's test support applies this file, so a change to it is a change to
@@ -7,5 +7,5 @@ topology: build
 teams:
   politburo:
     lead: { role: lead }
-    builders: { role: worker, count: 3 }
+    builders: { role: worker, count: 5 }
     reviewer: { role: worker }

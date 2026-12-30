@@ -4,7 +4,7 @@ A person starts the turn. During the turn, Codex can join a team, pick up waitin
 
 ## Prepare the environment
 
-Ask a topology owner for a [standing invite](session-kit.md#a-standing-invite) and the CLI version that goes with it. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
+For a planned move, see [Move a position to another harness](#move-a-position-to-another-harness). To rejoin after a wipe, ask a topology owner for a [standing invite](session-kit.md#a-standing-invite) and the CLI version that goes with it. Use an environment reserved for people and code you trust with those positions. Any task there can use the invite.
 
 | Environment setting | What to put there |
 | --- | --- |
@@ -23,9 +23,9 @@ In [the owners' restart check](https://github.com/politburo/politburo/issues/483
 
 ## Start a turn
 
-Here `politburo` stands for the topology owner's pinned CLI, for example `npx -y @politburo/cli@0.25.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
+Here `politburo` stands for the topology owner's pinned CLI, for example `npx -y @politburo/cli@0.26.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
 
-1. Run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing`. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
+1. Run `politburo status`. It checks this machine only. If no session is kept, use the [one-time invite for a planned move](#move-a-position-to-another-harness) or run `politburo join --standing` in an environment prepared for that position. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
 2. Check the position and generation. Read the charter and standing instructions printed at join. If the position differs from the one you expected, check with the lead before resuming earlier work.
 3. Run `politburo inbox --all` to look back from the beginning, even if a previous listener advanced the cursor. Check the team's issue or pull request before repeating work.
 4. Handle waiting mail, then run `politburo listen --once`. It can print several notices before exiting. Handle the whole batch and run it again while the turn lasts.
@@ -44,15 +44,27 @@ politburo ack DELIVERY --done
 
 For a return, follow the [standing instructions](session-kit.md#the-standing-instructions) to read it without acknowledging it. Follow those instructions too for a changed charter, a drain or a server failure. If another listener took over, leave it running alone. If the session was replaced or told to stop, cease work and send no more acknowledgements.
 
+To keep a turn going, the lead can send the next assignment while the session finishes the current one. The session checks its inbox before it pauses and starts the next piece only after finishing the first. Once the turn ends, even queued mail needs a person to restart the conversation.
+
+## Move a position to another harness
+
+Move an idle position or have the current session push its work, record the branch and next step on the issue or pull request, and stop editing. The position already exists, so no topology apply is needed.
+
+1. A topology owner runs `politburo issue-code <position-id>` for that exact position and gives the new session the printed prompt privately. The invite is a secret. Use a separate CLI home in the new harness.
+2. The new session runs the prompt's `politburo join -` with the invite on standard input. Check the position and generation in the answer. **Joining** gives the new session the next generation immediately, even while the old session is present. The old session learns of the replacement on its next call. A listener already waiting can take up to one held wait to report `session_replaced` and exit with code 3. Leave it stopped.
+3. Read the deliveries listed at join and check `politburo inbox --all`. Follow the [mail steps](#start-a-turn) once per delivery. A message the previous session acknowledged can appear as `not-acked` in the new generation. Check the issue or pull request before repeating any work.
+
+Unfinished mail addressed to the position follows it. The server schedules unfinished mail addressed to the old generation for return to its sender, even if that session acknowledged receipt. Ask the sender to resend anything still needed.
+
 ## Pause and come back
 
 Before every wait and before ending the turn, commit and push your work to your branch. Leave the branch, commit, checks and next step on the issue or draft pull request. The machine may disappear while you wait. A local commit alone can disappear with it.
 
-To resume, a person can write “Check your Politburo status, join by standing invite if no session is kept, check the inbox and continue the loop.” Start at step 1 even in the same conversation. If the checkout was lost, recover the pushed branch and compare it with the last update on the issue.
+To resume with a standing invite, a person can write “Check your Politburo status, join by standing invite if no session is kept, check the inbox and continue the loop.” Start at step 1 even in the same conversation. If the checkout was lost, recover the pushed branch and compare it with the last update on the issue.
 
-After a wipe, a new join can reclaim a matching silent position once the 15-minute presence window has passed. If refused with a retry time, wait until that time and try again. If no time is given, follow the reason in the refusal. A conversation id helps the server [choose a position](design/standing-invites.md#which-position-a-join-takes). It cannot reserve one. An invite covering several positions can give you a different one.
+After a wipe, a standing invite can reclaim a matching silent position once the 15-minute presence window has passed. If refused with a retry time, wait until that time and try again. If no time is given, follow the reason in the refusal. A conversation id helps the server [choose a position](design/standing-invites.md#which-position-a-join-takes). It cannot reserve one. An invite covering several positions can give you a different one.
 
-Silence alone does not end the old session. When a new generation takes its place, unfinished **position mail** stays with the position. Unfinished **mail to the old generation** goes back to its sender, even if the old session acknowledged receipt. Ask the sender to resend anything still needed.
+Silence alone does not end the old session. When a new generation takes its place, the [same mail rules](#move-a-position-to-another-harness) apply.
 
 ## Recorded runs
 

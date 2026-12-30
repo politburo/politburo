@@ -9,7 +9,6 @@ import {
 } from "../../src/authority/authority.ts";
 import type { Grant } from "../../src/grant-set/grant-set.ts";
 import type { MessageKind } from "../../src/message-kind/message-kind.ts";
-import { positionId } from "../../src/position-id/position-id.ts";
 import { err, ok } from "../../src/result/result.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
@@ -58,19 +57,20 @@ async function build(): Promise<{
   );
   const { state } = (await world.load(name)).model;
   if (state.status !== "applied") throw new Error("Expected the topology to be applied");
-  const party = async (id: string): Promise<PositionParty> => {
-    const position = (await world.loadPosition(made(positionId(id)))).model.state;
-    if (position.status === "absent") throw new Error(`Expected ${id} to be created`);
+  const party = async (key: string): Promise<PositionParty> => {
+    const entry = state.positions.find((each) => each.key === key);
+    if (entry === undefined) throw new Error(`Expected position ${key}`);
+    const position = (await world.loadPosition(entry.id)).model.state;
+    if (position.status === "absent") throw new Error(`Expected ${key} to be created`);
     const { topology, topologyVersion, role, team } = position;
     return { kind: "position", topology, topologyVersion, memberships: [{ role, team }] };
   };
-  // position-1 to position-3 are the builders, position-4 the lead and position-5 the reviewer, in the document's order of keys.
   return {
     source: state,
-    builder: await party("position-1"),
-    otherBuilder: await party("position-2"),
-    lead: await party("position-4"),
-    reviewer: await party("position-5"),
+    builder: await party("politburo/builders-1"),
+    otherBuilder: await party("politburo/builders-2"),
+    lead: await party("politburo/lead"),
+    reviewer: await party("politburo/reviewer"),
   };
 }
 

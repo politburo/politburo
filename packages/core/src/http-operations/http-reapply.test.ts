@@ -35,7 +35,7 @@ const FOUR_POSITIONS = {
   topology: "build",
   teams: { politburo: { lead: { role: "lead" }, builders: { role: "worker", count: 3 } } },
 };
-/** `topology/build.yaml` as it is now, with the reviewer. */
+/** `topology/build.yaml` as it was when the reviewer joined. */
 const BUILD = {
   topology: "build",
   teams: {
@@ -125,7 +125,7 @@ function session(staffed: Staffed, key: string): ReportedInAnswer {
   return found;
 }
 
-describe("applying topology/build.yaml over a workspace at the four-position file", () => {
+describe("applying the five-position topology over a workspace at the four-position file", () => {
   it("adds the reviewer at version 2, keeping the four positions' ids, and binds no one", async () => {
     const staffed = await staffedAtVersion1();
     const bindingsBefore = (await world.log()).filter((event) => event.stream.kind === "role-bindings");
