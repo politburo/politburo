@@ -1,0 +1,9 @@
+{
+  // The Vitest config runs in Node, not in the Workers runtime, as the host's does.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "noUncheckedSideEffectImports": false
+  },
+  "include": ["vitest.config.ts"]
+}

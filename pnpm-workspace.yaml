@@ -1,6 +1,7 @@
 packages:
   - packages/*
   - tools/*
+  - trials/*
 
 # A version must be public this long (minutes) before pnpm will install it.
 # Brand-new releases are where supply-chain attacks land.

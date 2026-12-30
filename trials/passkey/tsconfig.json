@@ -1,0 +1,20 @@
+{
+  // The trial's source and tests run inside the Workers runtime, so they see
+  // the Workers types and the test pool's "cloudflare:test" module.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2024", "esnext.disposable"],
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"],
+    // Better Auth's published types name `bun:sqlite`, `node:sqlite`,
+    // `node:async_hooks` and the DOM's AuthenticatorSelectionCriteria, none of
+    // which a Worker's types declare (#569's finding). The trial skips the
+    // libraries' checks; its own source is still checked.
+    "skipLibCheck": true,
+    // The type of a Better Auth instance cannot be written out (TS2883 names
+    // types inside @simplewebauthn/server and zod), so a function returning
+    // one has no declaration to give. The trial has no public surface.
+    "isolatedDeclarations": false,
+    "declaration": false
+  },
+  "include": ["src"]
+}

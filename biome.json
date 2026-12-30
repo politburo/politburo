@@ -134,7 +134,7 @@
       }
     },
     {
-      "includes": ["packages/host-cloudflare/src/index.ts"],
+      "includes": ["packages/host-cloudflare/src/index.ts", "trials/passkey/src/index.ts"],
       "linter": {
         "rules": {
           "style": {

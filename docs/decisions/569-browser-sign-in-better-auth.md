@@ -1,0 +1,5 @@
+# How does a person sign in to the web view from a browser? (#569)
+
+With Better Auth and its passkey plugin, inside the host, keeping its tables in the directory's Durable Object: the trial showed a one-use link signing in the person a token names, refused at its second use and one millisecond past its five minutes, and a passkey added, used, listed and removed in a real browser, with removing or renewing a person ending their way back in. It costs about 190 KiB more gzip in the Worker and some forty packages, its types check only with the libraries' checks skipped, and two of its defaults must be undone: its own link route, which takes any address, is closed, and removing a person deletes Better Auth's user, since ending the sessions alone leaves passkeys that sign the person in again. The other way, `@simplewebauthn/server` with the host's own link, session, challenge and passkey tables, costs about 124 KiB and fifteen packages but four tables and six routes of our own, which [trials/passkey/README.md](../../trials/passkey/README.md) sets out.
+
+Answered by builders-3's trial for the owners, directed by the lead on issue #569, 30 Dec 2026.
