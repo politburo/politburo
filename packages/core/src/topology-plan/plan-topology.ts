@@ -234,19 +234,23 @@ export function planTopology(
     // A key held and not terminated drains, as the apply decides it, so a plan gives no hash for a limit the apply
     // refuses. The apply judges the changes first, so a change marked refused is the refusal a plan shows.
     const drains = held.some((key) => key.generation === undefined);
-    if (drainLimit !== undefined && !drains && changes.every(({ mark }) => mark === "taken")) {
+    const applicable = changes.every(({ mark }) => mark === "taken");
+    if (drainLimit !== undefined && !drains && applicable) {
       return err({ code: "topology_drain_limit_unused" });
     }
-    const contents = checkedContents({
-      version: applied.version + 1,
-      document: document.value,
-      grants,
-      previous: before.positions,
-      terminated: held.filter((entry) => entry.generation !== undefined).map(({ key }) => key),
-      person: caller.id,
-      limited: drainLimit !== undefined,
-    });
-    if (!contents.ok) return contents;
+    // A refused change takes precedence in apply. Show its mark here too.
+    if (applicable) {
+      const contents = checkedContents({
+        version: applied.version + 1,
+        document: document.value,
+        grants,
+        previous: before.positions,
+        terminated: held.filter((entry) => entry.generation !== undefined).map(({ key }) => key),
+        person: caller.id,
+        limited: drainLimit !== undefined,
+      });
+      if (!contents.ok) return contents;
+    }
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];

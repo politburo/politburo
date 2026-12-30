@@ -5,6 +5,7 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "./http-operations.ts";
 
 let world: HttpWorld;
 beforeEach(() => {
@@ -14,7 +15,11 @@ afterEach(() => world.dispose());
 
 // One topology-wide grant in each of 200 teams. The first 23 team names
 // have one more byte so a six-byte owner and full-length ids fill the budget.
-function documentAtBudget() {
+function documentAtBudget(): {
+  topology: string;
+  teams: Record<string, Record<string, { role: string }>>;
+  roles: { r: { grants: { may: string; over: string }[] } };
+} {
   return {
     topology: "build",
     teams: Object.fromEntries(
@@ -80,6 +85,78 @@ describe("the size of a TopologyApplied payload", () => {
     expect(applied.status).toBe(422);
     expect(applied.body).toMatchObject({ error: { code: "topology_too_large", budget: 1_900_000 } });
   });
+
+  it("shows a refused role change before judging the size of an apply that cannot go ahead", async () => {
+    world.host.identity.signIn("credential", "personx");
+    const caller = { person: "credential" } as const;
+    const team = "t0".padEnd(43, "x");
+    const document = { topology: "build", teams: { [team]: { p: { role: "worker" } } } };
+    resultOf(
+      await world.post("apply_topology", { commandId: "base", topology: "build", baseVersion: 0, document }, caller),
+    );
+    const request = { topology: "build", document: documentAtBudget() };
+    // More than offset the shorter id of the one position the file keeps.
+    request.document.teams["t199".padEnd(42, "x")] = { extra: { role: "r" }, p: { role: "r" } };
+    const plan = await world.post("plan_topology", request, caller);
+    const apply = await world.post("apply_topology", { ...request, commandId: "next", baseVersion: 1 }, caller);
+    expect(apply.body).toMatchObject({
+      error: { code: "topology_reapply_not_supported", detail: { change: "position_role_changed", key: `${team}/p` } },
+    });
+    expect(plan.body).toMatchObject({
+      result: { changes: expect.arrayContaining([expect.objectContaining({ mark: "refused", key: `${team}/p` })]) },
+    });
+  });
+
+  for (const extra of [0, 1]) {
+    it(`counts kept, retired and terminated keys and a drain deadline ${extra === 0 ? "at the budget" : "one byte over"}`, async () => {
+      world.host.identity.signIn("credential", extra === 0 ? "operator1" : "operator1x");
+      const caller = { person: "credential" } as const;
+      const document = documentAtBudget();
+      const kept = "t0".padEnd(43, "x");
+      const before = {
+        topology: "build",
+        roles: document.roles,
+        teams: { a: { a: { role: "worker" }, b: { role: "worker" } }, [kept]: { p: { role: "r" } } },
+      };
+      const base = appliedTopologyAnswer.parse(
+        resultOf(
+          await world.post(
+            "apply_topology",
+            { commandId: "base", topology: "build", baseVersion: 0, document: before },
+            caller,
+          ),
+        ),
+      );
+      for (const { key, id } of base.positions) {
+        if (!key.startsWith("a/")) continue;
+        const issued = await world.post(
+          "issue_enrolment_code",
+          { commandId: `issue-${id}`, topology: "build", position: id },
+          caller,
+        );
+        const { code } = issuedEnrolmentCodeAnswer.parse(resultOf(issued));
+        resultOf(await world.post("report_in", { commandId: `report-${id}`, code }));
+      }
+      // The kept id costs four bytes. With the other lists and the
+      // deadline the count is 30 over. One team byte costs 206 and
+      // each extra position-name byte costs four (206 - 44 * 4 = 30).
+      delete document.teams["t22".padEnd(43, "x")];
+      document.teams["t22".padEnd(42, "x")] = { ["p".repeat(45)]: { role: "r" } };
+      const request = { topology: "build", document, terminate: ["a/a"], drainLimit: 3_600_000 };
+      const plan = await world.post("plan_topology", request, caller);
+      const applied = await world.post("apply_topology", { ...request, commandId: "next", baseVersion: 1 }, caller);
+      if (extra === 0) {
+        expect(resultOf(plan)).toMatchObject({ baseVersion: 1 });
+        expect(resultOf(applied)).toMatchObject({ version: 2 });
+      } else {
+        for (const answer of [plan, applied]) {
+          expect(answer.body).toMatchObject({
+            error: { code: "topology_too_large", bytes: 1_900_001, budget: 1_900_000 },
+          });
+        }
+      }
+    });
+  }
 
   for (const extra of [0, 1]) {
     it(`plans and applies ${extra === 0 ? "at the budget" : "one byte over budget"} with ids still to be minted`, async () => {
