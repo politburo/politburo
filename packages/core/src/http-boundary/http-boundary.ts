@@ -102,6 +102,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   topology_plan_stale: { status: 409 },
   topology_plan_not_owner: { status: 403 },
   topology_terminate_not_removed: { status: 422 },
+  topology_too_large: { status: 422 },
   topology_drain_limit_unused: { status: 422 },
   limit_not_yours_to_raise: { status: 403 },
   limit_raise_unknown: { status: 503 },

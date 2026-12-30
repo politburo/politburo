@@ -38,6 +38,7 @@ import {
 } from "../topology-document/topology-document.ts";
 import type { GroupKey, PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import { checkedContents, type TooLarge } from "./applied-size.ts";
 import { type PlanHash, storedPlanHash } from "./plan-hash.ts";
 import {
   upcastTopologyAppliedV1,
@@ -431,6 +432,7 @@ export type TopologyState =
       });
 
 export type TopologyError =
+  | TooLarge
   | TopologyInvalid
   /**
    * The topology exists, and the person applying it is not one of its
@@ -648,6 +650,7 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   z.strictObject({ code: z.literal("topology_plan_stale"), current: storedPlanHash }),
   z.strictObject({ code: z.literal("topology_terminate_not_removed"), key: storedPositionKey }),
   z.strictObject({ code: z.literal("topology_drain_limit_unused") }),
+  z.strictObject({ code: z.literal("topology_too_large"), bytes: z.int().positive(), budget: z.int().positive() }),
 ]);
 
 /**
@@ -796,6 +799,16 @@ export class Topology {
     if (command.drainLimit !== undefined && !drains) return err({ code: "topology_drain_limit_unused" });
     const current = this.version;
     const before = this.at(current);
+    const contents = checkedContents({
+      version: current + 1,
+      document,
+      grants: grantSet(document),
+      previous: before?.positions ?? [],
+      terminated,
+      person: command.appliedBy.id,
+      limited: command.drainLimit !== undefined,
+    });
+    if (!contents.ok) return contents;
     // A key the version before holds keeps its id; only a new key gets one,
     // never one an earlier version gave, so a key that comes back after it
     // was retired is a new position, and its mail and log are not reached
@@ -811,24 +824,9 @@ export class Topology {
       given.add(made);
       return { key, id: made };
     });
-    const kept = new Set(positions.map(({ key }) => key));
     const payload: TopologyAppliedPayload = {
-      version: current + 1,
-      document: document,
-      grants: grantSet(document),
+      ...contents.value,
       positions,
-      // Teams, memberships and roles may change (#207): each is in the
-      // document and the grant set, and a charter is made from those alone.
-      added: positions.filter(({ key }) => !held.has(key)).map(({ key }) => key),
-      kept: positions.filter(({ key }) => held.has(key)).map(({ key }) => key),
-      // Each key of the version before that the document drops, in that
-      // version's order, under its id: a policy drains its position when a
-      // session holds it and retires it when none does.
-      retired: (before?.positions ?? []).filter(({ key }) => !kept.has(key)).map(({ key, id }) => ({ key, id })),
-      terminated,
-      // Copied field by field: the event's schema is strict, and a key the
-      // caller's object happened to carry would make the stream unloadable.
-      appliedBy: { kind: "person", id: command.appliedBy.id },
       ...(command.drainLimit === undefined ? {} : { drainEndsBy: addDuration(context.now, command.drainLimit) }),
     };
     // Read back as a load will read it, so an event the model could not load

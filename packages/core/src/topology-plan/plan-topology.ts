@@ -16,6 +16,7 @@ import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type LimitRaiseRefusal, limitRaiseRefusal } from "../send-limit/send-limit.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Duration, Instant } from "../time/time.ts";
+import { checkedContents, type TooLarge } from "../topology/applied-size.ts";
 import { heldKeys, type PlanHash, planHash } from "../topology/plan-hash.ts";
 import {
   addedBackHolds,
@@ -141,6 +142,7 @@ export type TopologyPlan = {
 };
 
 export type TopologyPlanError =
+  | TooLarge
   /**
    * The person is not an owner of the topology, or the topology was never
    * applied, so it has no owner: one code for both, so a person learns
@@ -235,6 +237,16 @@ export function planTopology(
     if (drainLimit !== undefined && !drains && changes.every(({ mark }) => mark === "taken")) {
       return err({ code: "topology_drain_limit_unused" });
     }
+    const contents = checkedContents({
+      version: applied.version + 1,
+      document: document.value,
+      grants,
+      previous: before.positions,
+      terminated: held.filter((entry) => entry.generation !== undefined).map(({ key }) => key),
+      person: caller.id,
+      limited: drainLimit !== undefined,
+    });
+    if (!contents.ok) return contents;
     const positions: PlannedPosition[] = [];
     const standingDirectives: StandingDirective[] = [];
     const olderCharters: OlderCharter[] = [];

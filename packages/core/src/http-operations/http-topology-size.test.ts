@@ -1,0 +1,120 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { commandId } from "../event/event.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
+import { instant } from "../time/time.ts";
+import { Topology } from "../topology/topology.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
+
+let world: HttpWorld;
+beforeEach(() => {
+  world = httpWorld();
+});
+afterEach(() => world.dispose());
+
+// One topology-wide grant in each of 200 teams. The first 23 team names
+// have one more byte so a six-byte owner and full-length ids fill the budget.
+function documentAtBudget() {
+  return {
+    topology: "build",
+    teams: Object.fromEntries(
+      Array.from({ length: 200 }, (_, i) => [`t${i}`.padEnd(i < 23 ? 43 : 42, "x"), { p: { role: "r" } }]),
+    ),
+    roles: { r: { grants: [{ may: "read_threads", over: "topology" }] } },
+  };
+}
+
+describe("the size of a TopologyApplied payload", () => {
+  it("fits exactly with the longest new ids", () => {
+    const name = topologyName("build");
+    const now = instant(1);
+    const id = commandId("apply");
+    if (!id.ok || !name.ok || !now.ok) throw new Error("Invalid fixture");
+    let issued = 0;
+    const answer = Topology.fromEvents([]).apply(
+      {
+        commandId: id.value,
+        topology: name.value,
+        appliedBy: { kind: "person", id: "person" },
+        baseVersion: 0,
+        document: documentAtBudget(),
+        removing: [],
+        addingBack: [],
+      },
+      {
+        context: { now: now.value, newId: () => String(++issued).padStart(64, "x") },
+        bindings: RoleBindings.fromEvents([]),
+        removing: new Map(),
+        addingBack: new Map(),
+      },
+    );
+    if (!answer.ok) throw new Error(answer.error.code);
+    expect(new TextEncoder().encode(JSON.stringify(answer.value[0]?.payload)).length).toBe(1_900_000);
+  });
+
+  it("refuses a first apply at the document limits before expanding the entire grant set to JSON", async () => {
+    world.host.identity.signIn("credential", "person");
+    const roles = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [
+        `r${i}`,
+        {
+          grants: Array.from({ length: 20 }, (_, j) => ({
+            may: "read_threads",
+            over: "topology",
+            to: Array.from({ length: 20 }, (_, k) => `r${j + k}`),
+          })),
+        },
+      ]),
+    );
+    const teams = Object.fromEntries(
+      Array.from({ length: 200 }, (_, i) => [
+        `t${i}`,
+        Object.fromEntries(Array.from({ length: 5 }, (_, j) => [`p${j}`, { role: `r${j}` }])),
+      ]),
+    );
+    const applied = await world.post(
+      "apply_topology",
+      { commandId: "large", topology: "build", baseVersion: 0, document: { topology: "build", teams, roles } },
+      { person: "credential" },
+    );
+    expect(applied.status).toBe(422);
+    expect(applied.body).toMatchObject({ error: { code: "topology_too_large", budget: 1_900_000 } });
+  });
+
+  for (const extra of [0, 1]) {
+    it(`plans and applies ${extra === 0 ? "at the budget" : "one byte over budget"} with ids still to be minted`, async () => {
+      world.host.identity.signIn("credential", extra === 0 ? "person" : "personx");
+      const caller = { person: "credential" } as const;
+      const empty = { topology: "build", teams: {} };
+      resultOf(
+        await world.post(
+          "apply_topology",
+          { commandId: "base", topology: "build", baseVersion: 0, document: empty },
+          caller,
+        ),
+      );
+      const request = { topology: "build", document: documentAtBudget() };
+      const plan = await world.post("plan_topology", request, caller);
+      const command = { ...request, commandId: "next", baseVersion: 1 };
+      const applied = await world.post("apply_topology", command, caller);
+      if (extra === 0) {
+        expect(resultOf(plan)).toMatchObject({ baseVersion: 1 });
+        expect(resultOf(applied)).toMatchObject({ version: 2 });
+      } else {
+        const error = { code: "topology_too_large", bytes: 1_900_001, budget: 1_900_000 };
+        for (const answer of [plan, applied]) {
+          expect(answer.status).toBe(422);
+          expect(answer.body).toEqual({ error });
+        }
+        const replay = await world.post("apply_topology", { ...command, document: empty }, caller);
+        expect(replay.body).toEqual({ error });
+        const rows = await world.core((_core, host) =>
+          host.storage.transaction((tx) =>
+            tx.query("SELECT count(*) AS n FROM events WHERE type = 'TopologyApplied'", []),
+          ),
+        );
+        expect(rows).toEqual([{ n: 1 }]);
+      }
+    });
+  }
+});
