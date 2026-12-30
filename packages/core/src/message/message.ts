@@ -546,6 +546,12 @@ export class Message {
       if (!allowed.ok) return refuse(allowed.error);
     }
     const { to: addressed } = command;
+    // Only an authorised sender learns that the position belongs to a group.
+    if (!command.readsSessions && addressed.kind !== "person_role") {
+      const { state } = loadedPosition(reading, addressed.position);
+      if (state.status !== "absent" && state.origin.kind === "join")
+        return refuse({ code: "client_too_old_for_group" });
+    }
     if (addressed.kind === "session" && !loadedPosition(reading, addressed.position).admits(addressed.generation)) {
       return refuse({ code: "message_recipient_session_not_current" });
     }
@@ -758,8 +764,6 @@ function recipientParty(
           return err({ code: "message_recipient_retired" });
         case "holding":
         case "draining":
-          if (!command.readsSessions && recipient.state.status !== "absent" && recipient.state.origin.kind === "join")
-            return err({ code: "client_too_old_for_group" });
           return ok({
             address: copyAddressee(to),
             side: party,

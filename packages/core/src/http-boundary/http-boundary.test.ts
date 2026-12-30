@@ -7,6 +7,8 @@ import {
   ORIGIN,
   resultOf,
 } from "../../test-support/http/http-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
+import { recordOutcome } from "../handler/command-outcome.ts";
 import {
   appliedTopologyAnswer,
   ENROLMENT_CODE_TEXT_MAX,
@@ -15,6 +17,11 @@ import {
   reportedInAnswer,
 } from "../http-operations/http-operations.ts";
 import { REQUEST_BODY_MAX_BYTES, REQUEST_DEPTH_MAX } from "../http-route/http-route.ts";
+import { positionId } from "../position-id/position-id.ts";
+import { RoleInvite } from "../role-invite/role-invite.ts";
+import { redeemRoleInvite } from "../role-invite/role-invite-handlers.ts";
+import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
+import { positionName, topologyName } from "../topology-document/topology-names.ts";
 import { REFUSALS, type RefusalCode } from "./http-boundary.ts";
 
 // Given a workspace and the people signed in to its host, when a request
@@ -954,6 +961,150 @@ describe("role invites to a group", () => {
     for (const id of ["join", "join", "other"])
       expect(refusal(await reportIn(answer.code, id))).toEqual({ status: 409, error: { code: "group_joins_closed" } });
     expect(await world.log()).toEqual(before);
+  });
+
+  it("separates uses from the live ceiling and invalidates a role change even when undone", async () => {
+    const { id } = issuedRoleInviteAnswer.parse(resultOf(await invite()));
+    const inviteId = made(roleInviteId(id));
+    const key = made(topologyName("build"));
+    const position = made(positionId("fresh"));
+    const name = made(positionName("maple-otter"));
+    const decide = (count: number, exhausted = false) =>
+      world.core(
+        async (core, host, context) =>
+          host.storage.transaction(async (tx) => {
+            const { model } = await core.load(tx, RoleInvite, inviteId);
+            const { model: topology } = await core.load(tx, core.Topology, key);
+            return model.redeem({ commandId: command("try"), invite: inviteId, positions: [] }, [], context, {
+              topology,
+              position,
+              count,
+              name: exhausted ? undefined : name,
+            });
+          }),
+        30_000,
+      );
+    expect(await decide(1)).toMatchObject({ ok: true, value: [{ type: "RoleInviteRedeemed", payload: { position } }] });
+    for (const count of [2, 3]) expect(await decide(count)).toMatchObject({ ok: false, error: { code: "group_full" } });
+    expect(await decide(1, true)).toMatchObject({ ok: false, error: { code: "position_names_exhausted" } });
+    const change = async (baseVersion: number, role: string) =>
+      resultOf(
+        await apply(ADA, {
+          commandId: `change-${baseVersion}`,
+          baseVersion,
+          document: {
+            topology: "build",
+            teams: { payments: { lead: { role: "lead" }, builders: { role, up_to: 3 } } },
+          },
+        }),
+      );
+    await change(1, "worker");
+    expect(await decide(2)).toMatchObject({ ok: true });
+    await change(2, "lead");
+    await change(3, "worker");
+    expect(await decide(0)).toMatchObject({ ok: false, error: { code: "role_invite_outdated" } });
+  });
+
+  // A workspace opened after rollback from the first release that can admit a group join.
+  async function joined() {
+    const { id } = issuedRoleInviteAnswer.parse(resultOf(await invite()));
+    const position = "joined";
+    const credential = { kind: "role_invite", id } as const;
+    const commandId = command("committed-join");
+    await world.core(
+      async (core, host, context) =>
+        host.storage.transaction(async (tx) => {
+          const common = { commandId, assertedBy: { kind: "control_plane" }, occurredAt: context.now } as const;
+          const stream = { kind: "role-invite", id };
+          const [redeemed] = made(
+            await core.appendEvents(tx, {
+              stream,
+              expectedVersion: 1,
+              recordedAt: context.now,
+              events: [{ ...common, stream, type: "RoleInviteRedeemed", v: 1, payload: { position } }],
+            }),
+          );
+          const opened = { kind: "position", id: position };
+          const [, bound] = made(
+            await core.appendEvents(tx, {
+              stream: opened,
+              expectedVersion: 0,
+              recordedAt: context.now,
+              events: [
+                {
+                  ...common,
+                  stream: opened,
+                  type: "PositionCreated",
+                  v: 2,
+                  payload: {
+                    topology: "build",
+                    topologyVersion: 1,
+                    key: `${group}.maple-otter`,
+                    team: "payments",
+                    role: "worker",
+                    origin: { kind: "join", group, name: "maple-otter", credential },
+                  },
+                },
+                {
+                  ...common,
+                  stream: opened,
+                  type: "SessionBound",
+                  v: 4,
+                  payload: { generation: 1, charterVersion: 1, boundBy: credential },
+                },
+              ],
+            }),
+          );
+          if (!redeemed || !bound) throw new Error("Incomplete join");
+          await recordOutcome(tx, {
+            commandId,
+            commandName: "RedeemRoleInvite",
+            outcome: { kind: "events", first: redeemed.sequence, last: bound.sequence },
+            recordedAt: context.now,
+          });
+        }),
+      30_000,
+    );
+    return { position, commandId, invite: made(roleInviteId(id)) };
+  }
+
+  it("replays a committed three-event join through the closed gate without consuming another use", async () => {
+    const { position, commandId, invite } = await joined();
+    const before = await world.log();
+    expect(
+      await world.core(
+        (_core, host, context) => redeemRoleInvite(host, { command: { commandId, invite }, context }),
+        40_000,
+      ),
+    ).toEqual({
+      ok: true,
+      value: { position, generation: 1, charterVersion: 1 },
+    });
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("refuses an enrolment code and requires a sender that understands session returns", async () => {
+    const { position } = await joined();
+    expect(refusal(await issue(ADA, { position }))).toEqual({ status: 409, error: { code: "position_in_group" } });
+    for (const to of [
+      { kind: "position", position },
+      { kind: "session", position, generation: 1 },
+    ]) {
+      const send = { topology: "build", kind: "direct", body: "Review the change", to };
+      expect(refusal(await world.post("send", { ...send, commandId: `old-${to.kind}` }, ADA))).toEqual({
+        status: 409,
+        error: { code: "client_too_old_for_group" },
+      });
+      expect(
+        (
+          await world.post(
+            "send",
+            { ...send, commandId: `new-${to.kind}` },
+            { ...ADA, headers: { "politburo-sessions": "reads" } },
+          )
+        ).status,
+      ).toBe(200);
+    }
   });
 
   it("checks management before revealing the group, and rejects mixed targets", async () => {
