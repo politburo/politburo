@@ -927,6 +927,22 @@ describe("sending the same command twice", () => {
     expect(await world.log()).toHaveLength(GIVEN + 2);
   });
 
+  it("keeps a people send across a new binding but refuses a switch to a single role", async () => {
+    const request = send({ kind: "inform", to: { kind: "people" } });
+    const first = await world.send(request, sendingAt(5000));
+    expect(first.ok).toBe(true);
+    const event = ownerBound("holder");
+    await world.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });
+    expect(await world.send(request, sendingAt(6000, "retry"))).toEqual(first);
+    for (const role of ["owner", "admin"] as const) {
+      expect(await world.send({ ...request, to: { kind: "person_role", role } }, sendingAt(7000))).toEqual({
+        ok: false,
+        error: { code: "send_request_changed" },
+      });
+    }
+    expect(await world.log()).toHaveLength(GIVEN + 3);
+  });
+
   it("binds a refusal to the original request, including the recipient generation", async () => {
     const request = send({ to: { kind: "session", position: WORKER, generation: 5 } });
     const first = await world.send(request, sendingAt(5000));
