@@ -50,6 +50,26 @@ describe("dropping a kept stop (#455)", () => {
 });
 
 describe("letting go of a claim (#516)", () => {
+  it("does not run a required claim's write when the exclusive copy also fails", async () => {
+    let wrote = false;
+    const denied = Object.assign(new Error("copy denied"), { code: "EPERM", syscall: "copyfile" });
+    await expect(
+      withFileClaim({
+        claim: join(home, "file.claim"),
+        now: 10000,
+        interval: Number.POSITIVE_INFINITY,
+        required: true,
+        link: async () => {
+          throw denied;
+        },
+        decide: async () => {
+          wrote = true;
+        },
+      }),
+    ).rejects.toBe(denied);
+    expect(wrote).toBe(false);
+  });
+
   // Where a file system reuses a removed file's inode and keeps its time in whole seconds, a claim made in place of
   // this one can show the same device, inode and time: its text is what then tells it apart (second review).
   it("leaves in place a claim made where its own was, with the same device, inode and time but other text", async () => {

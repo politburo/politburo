@@ -166,6 +166,7 @@ export async function underFileClaim<T>(
   for (;;) {
     const claimed = await withFileClaim({
       claim,
+      required: true,
       now: last,
       // Never by its time: a claim is taken over below, by what this run has watched of it.
       interval: Number.POSITIVE_INFINITY,
@@ -261,6 +262,7 @@ export async function takeOver(given: {
   const { claim, taking, identity, now } = given;
   const took = await withFileClaim({
     claim: taking,
+    required: true,
     now,
     interval: Number.POSITIVE_INFINITY,
     decide: async () => {
