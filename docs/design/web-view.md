@@ -139,7 +139,7 @@ Each new read takes the authenticated person, workspace and scope. Check current
 
 Build the conversation index in the send transaction and rebuild it from the log. Read permitted bodies once per message id from existing body storage. Keep delivery state in the inbox, including returns. Retain the generation recorded at send time where present. For a position address never infer the historical reader from today's binding. Check replay against live pages after replacement, retirement and a role change. Apply the visibility filter before grouping by message or computing counts. A recipient sees only their copy and the original other-recipient count.
 
-**[Who can inspect](../decisions/601-inspection.md).** For [#116](https://github.com/politburo/politburo/issues/116), require `read_threads` over both positions on each visible delivery. Check the grant alone. Owners have it and [admins](mcp-tool-surface.md#peoples-mailboxes) will too under #526. With mixed recipients, show only the deliveries between positions. No other person sees mail with a person at either end. Observation appends no event, advances no listener cursor and sends no notification. Check log, counts and receipts before and after inspection. The viewer's own sender history needs no observer grant.
+**[Who can inspect](../decisions/601-inspection.md).** For [#116](https://github.com/politburo/politburo/issues/116), require `read_threads` over both positions on each visible delivery. Check the grant alone. Owners have it and [admins](mcp-tool-surface.md#peoples-mailboxes) will too under #526. With mixed recipients, show only the deliveries between positions. No other person sees mail with a person at either end. Opening an observed conversation appends no event, advances no listener cursor and triggers no notice. A new delivery there can itself qualify under [All](#what-calls-for-attention). Check log, counts and receipts before and after inspection. The viewer's own sender history needs no observer grant.
 
 ## When the answer is lost
 
@@ -175,13 +175,15 @@ Measure an idle workspace with zero, one and ten open pages over equal intervals
 
 Ask permission only when the person presses **Enable notifications on this device**. Never prompt on load. On iPhone alone explain that the site must first be on the home screen. Register a service worker to show notices. A refusal leaves ordinary mail and live updates working.
 
-Send only for mail addressed to this person. Observing a conversation never qualifies. The entire notice is `New message in <workspace>`. Include no sender or message text. The notice passes through the browser vendor’s push service and may appear on a lock screen. Opening it takes the person to an ordinary checked inbox read.
+Use the person’s [effective push setting](#what-calls-for-attention) for each delivery. **All** can include mail between sessions once the viewer may inspect it. The entire notice is `New message in <workspace>`. Include no sender or message text. The notice passes through the browser vendor’s push service and may appear on a lock screen. Opening it loads the workspace through an ordinary checked read.
 
-Keep each device subscription with the person’s sign-in records in the directory. It spans workspaces and inherits the session’s token fingerprint. End it on device sign-out. Renewal, removal or an owner token change invalidates all subscriptions under the old fingerprint. Check the fingerprint again at dispatch so a late registration cannot restore access.
+Keep each device subscription with the person’s sign-in records in the directory. It spans workspaces and inherits the session’s token fingerprint. Turning push off on the device or signing out ends only that device’s subscription. Keep the person’s settings and other devices intact. Renewal, removal or an owner token change invalidates all subscriptions under the old fingerprint. Check the fingerprint again at dispatch so a late registration cannot restore access.
 
 Treat a browser-supplied endpoint as untrusted. Accept only HTTPS URLs on an explicit list of known push service hosts. Check the parsed destination before storing it and before every request. Reject credentials, unexpected ports and redirects. Delete the subscription when the service reports the endpoint gone.
 
-Mark push work due in the workspace transaction. After commit, group nearby arrivals for the same recipient and workspace into one notice per subscribed device. Before sending, recheck that the person still has access to the addressed mail and the device subscription is current. The ordinary suspension of due work on closure still applies. A push failure never rolls back mail or acknowledges it.
+Mark push work due in the workspace transaction. After commit, collect eligible deliveries per viewer and workspace. Start with a **30-second window** from the first arrival and tune it after measuring. Keep that deadline fixed so a busy workspace cannot postpone a notice forever. Send one notice per subscribed device for the batch. Measure delay and notice count with hundreds of deliveries a day on All.
+
+Before dispatch the workspace rechecks read access and current settings for every candidate, including the grants needed to inspect session mail. Drop any that no longer qualify. If none remain, send nothing. Check the device subscription again. The ordinary suspension of due work on closure still applies. A push failure never rolls back mail or acknowledges it.
 
 Test two devices and two workspaces. Sign one device out with a notice pending. Check renewal and removal between commit and dispatch, a burst, a gone endpoint and observed mail. Verify that a rejected URL gets no request and that no redirect is followed. Inspect the notice on a locked device.
 
@@ -193,9 +195,23 @@ Serve pinned Turbo, scripts, icons and fonts from the same origin. Use a restric
 
 ## What calls for attention
 
-In-page notices work without device permission or contacting a push service. Notification choices can narrow push delivery on a subscribed device. Even **All** leaves observed mail out of push. Store a person's sparse overrides in the host's workspace settings, keyed by person and stable scope id, outside the event log. Offer **All**, **To me**, **Off** and **Inherit**. Default the workspace to To me. Resolve the nearest explicit choice up the tree for each visible delivery. Remove an override to follow the parent again. Deduplicate by delivery id. Never use a setting to widen visibility.
+Settings belong to the person and follow them across devices. Keep only overrides in the host’s workspace settings, outside the event log, keyed by person and stable scope id. Put one pure domain function beside those settings. Give it the delivery’s scope path and the person’s choices. Return both effective settings with the scope and field each came from. Use that result for in-page notices, push dispatch and the page’s explanation of each choice. Routes and components never resolve settings.
 
-Always show uncollected mail in its permitted inbox or waiting count, even under Off. A muted branch must not conceal mail nobody picked up. Test inherited mute, an explicit child override and a lost role.
+At each scope offer **Notifications** (All, To me, Off, Inherit) and **Push** (Same as notifications, All, To me, Off). Start push at Same as notifications. Resetting either field removes just that override. In-page notices need no device permission.
+
+Start at the nearest available scope for the delivery. For mail to a person, follow the sending position’s branch. For mail between sessions, follow the receiving position’s branch. Walk from the position through its group if any, its team and parent teams, then topology and workspace. Skip scopes that have no settings yet. Resolve each column independently and stop at its first answer. An explicit choice means All, To me or Off.
+
+| Notifications here | Push here | In-page result | Push result |
+| --- | --- | --- | --- |
+| Explicit | Explicit | Notifications here | Push here |
+| Explicit | Same as notifications | Notifications here | Notifications here |
+| Inherit | Explicit | Continue up | Push here |
+| Inherit | Same as notifications | Continue up | Continue up |
+| Past the workspace | Past the workspace | To me if unresolved | To me if unresolved |
+
+For example, a team’s Off silences inherited push even if the workspace explicitly pushes All. Set push to All on that team and the page stays quiet while the device gets notices. If only push is set on the team, the page goes on looking up the tree. Show the source, for example “Push follows team notifications”. Test every row and both examples.
+
+**All** includes mail the viewer may observe. **To me** requires a delivery addressed to the viewer. **Off** gives no notice. Check access independently of settings, including [both ends of an observed delivery](#what-a-page-reads). Deduplicate by workspace and delivery id. Always show uncollected mail in its permitted inbox or waiting count, even under Off. Test a muted branch with waiting mail and a lost role.
 
 ## Checks at the limits
 
@@ -213,11 +229,10 @@ Each step is one pull request and ends in a browser check. The [sign-in trial](.
 2. **Answer from a phone.** After sign-in, see personal mail, choose one message and send one answer. Keep step 1’s checks and incomplete label. Add the request comparison and outcome read. Check changed text under one id, an empty inbox, a lost answer and Back. Reopen a received message and one marked done. Acknowledge a row in another tab before submitting the bulk action and verify it succeeds. Deliver another message during the bulk receipt POST and verify it stays New. Exercise the [atomic reply](#replying-in-one-operation) and verify that failure leaves no new receipt. Choose then answer, then answer the same message again. Verify each reply sends once even after processing. Retry a stored refusal with unchanged text after gaining the grant. Then lose a successful response, remove the role, retry, restore the role and verify one send with the original id. The phone UI needs neither group addressing nor multicast.
 3. **Discover memberships.** After the phone inbox, reconcile hints and test a workspace older than the directory. Exercise removal during a read. With one workspace repeatedly unavailable, page through the rest, then recover it and check for missing and duplicate rows.
 4. **Follow changes.** After membership discovery, keep the inbox current through sleep, disconnection and a changed role. Measure idle traffic. Hide the page and verify every socket closes. Return during a delivery and check that it appears once. Test a single address and separate addresses with the same script.
-5. **Enable push.** Start with the [Web Crypto check](#push-notifications). Verify consent and revocation per device and inspect the notice.
-6. **Read the team.** After push, add the tree and personal conversations. Verify that resizing preserves selection.
-7. **Observe session mail.** After the tree, add inspection under `read_threads` and the combined view. Prove that looking appends nothing and changes no count.
+5. **Enable push and choose notifications.** Start with the [Web Crypto check](#push-notifications). Ship the settings page for workspaces and topologies with the shared resolver. Verify consent and revocation per device, cross-device settings and the notice text.
+6. **Read the team.** After push, add the tree, personal conversations and settings for teams and positions. Verify that resizing preserves selection and a nearer mute wins.
+7. **Observe session mail.** After the tree, add inspection under `read_threads` and the combined view. Prove that looking appends nothing and changes no count. Test push under All and revoke inspection before dispatch.
 8. **Address several sessions.** After inspection and [#571](multicast.md), review a team or explicit list. Race confirmation against a replacement. Exercise the three-session selection with and without script.
-9. **Show and address groups.** After step 8 and once [#332](groups.md) exposes open group positions, add group nodes and selection. Check a join during review.
-10. **Choose notifications.** After groups, set and inherit preferences. Test a muted parent with uncollected mail and group overrides.
+9. **Show and address groups.** After step 8 and once [#332](groups.md) exposes open group positions, add group nodes, selection and group settings. Check a join during review and an override on a muted team.
 
 Inviting, replacing and ending sessions wait. They can displace a session and need their own review of authority and consequences. A session's own status line waits for [#570](https://github.com/politburo/politburo/issues/570). Allow adding the site to a phone's home screen now. A later iPhone app should reuse the pages. Choose its wrapper then.
