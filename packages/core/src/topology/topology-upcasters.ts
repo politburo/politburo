@@ -3,7 +3,7 @@ import type { GrantSet } from "../grant-set/grant-set.ts";
 import type { RecordedPerson } from "../identity/identity.ts";
 import type { NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey } from "../topology-document/topology-names.ts";
-import type { PositionIdEntry, TopologyAppliedPayload } from "./topology.ts";
+import type { PositionIdEntry, TopologyAppliedPayload, TopologyAppliedV7Payload } from "./topology.ts";
 
 // The released versions of the Topology model's events that the code no
 // longer writes, and a pure function from each to the next. The model's
@@ -177,4 +177,9 @@ export function upcastTopologyAppliedV5(payload: TopologyAppliedV5Payload): Topo
     appliedBy: payload.appliedBy,
     ...(payload.drainEndsBy === undefined ? {} : { drainEndsBy: payload.drainEndsBy }),
   };
+}
+
+// No file through version 6 could have a group, keep its positions or retire it.
+export function upcastTopologyAppliedV6(payload: TopologyAppliedPayload): TopologyAppliedV7Payload {
+  return { ...payload, groups: [], groupsRetired: [] };
 }

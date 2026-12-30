@@ -3,6 +3,7 @@ import { enrolmentCodeId } from "../../src/enrolment-code-id/enrolment-code-id.t
 import type { StoredEvent } from "../../src/event/event.ts";
 import { positionId } from "../../src/position-id/position-id.ts";
 import { duration, instant } from "../../src/time/time.ts";
+import { Topology } from "../../src/topology/topology.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "./topology-world.ts";
@@ -158,6 +159,8 @@ describe("the stored TopologyApplied v1", () => {
     const { state } = (await world.load(BUILD)).model;
     expect(state).toEqual({
       status: "applied",
+      groups: [],
+      groupsRetired: [],
       ...fixture.payload,
       added: KEYS,
       kept: [],
@@ -190,7 +193,15 @@ describe("the stored TopologyApplied v2", () => {
     await reopen(fixture);
 
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload, retired: [], terminated: [], earlier: [] });
+    expect(state).toEqual({
+      status: "applied",
+      groups: [],
+      groupsRetired: [],
+      ...fixture.payload,
+      retired: [],
+      terminated: [],
+      earlier: [],
+    });
     expect(state.status === "applied" && [state.positions, state.added, state.kept]).toEqual([POSITIONS, KEYS, []]);
   });
 });
@@ -217,7 +228,14 @@ describe("the stored TopologyApplied v3", () => {
     await reopen(fixture);
 
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload, terminated: [], earlier: [] });
+    expect(state).toEqual({
+      status: "applied",
+      groups: [],
+      groupsRetired: [],
+      ...fixture.payload,
+      terminated: [],
+      earlier: [],
+    });
     expect(state.status === "applied" && [state.positions, state.added, state.kept, state.retired]).toEqual([
       POSITIONS,
       KEYS,
@@ -250,7 +268,7 @@ describe("the stored TopologyApplied v4", () => {
     await reopen(fixture);
 
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [] });
+    expect(state).toEqual({ status: "applied", groups: [], groupsRetired: [], ...fixture.payload, earlier: [] });
     expect(Object.hasOwn(state, "drainEndsBy")).toBe(false);
   });
 });
@@ -270,7 +288,13 @@ describe("the stored TopologyApplied v5", () => {
     // The apply's time plus its limit, computed once by the decision and kept, so replay never computes it.
     expect(fixture.payload.drainEndsBy).toBe(APPLIED_AGAIN_AT + DRAIN_LIMIT);
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [first] });
+    expect(state).toEqual({
+      status: "applied",
+      groups: [],
+      groupsRetired: [],
+      ...fixture.payload,
+      earlier: [{ ...first, groups: [], groupsRetired: [] }],
+    });
     expect(state.status === "applied" && Object.keys(state.document)).toEqual([
       "topology",
       "teams",
@@ -303,6 +327,7 @@ describe("the stored TopologyApplied v6", () => {
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
+    expect(written.v).toBe(6);
     expect(eventFixture(written)).toEqual(written);
   });
 
@@ -317,7 +342,13 @@ describe("the stored TopologyApplied v6", () => {
     expect(log.slice(before)).toEqual([{ ...fixture, sequence: fixture.sequence - 1 }]);
     expect(fixture.streamVersion).toBe(2);
     const { state } = (await world.load(BUILD)).model;
-    expect(state).toEqual({ status: "applied", ...fixture.payload, earlier: [first] });
+    expect(state).toEqual({
+      status: "applied",
+      groups: [],
+      groupsRetired: [],
+      ...fixture.payload,
+      earlier: [{ ...first, groups: [], groupsRetired: [] }],
+    });
     // In the order the document keeps, whatever the file's: limits by name, teams by path.
     expect(state.status === "applied" && [state.document.limits, state.document.teamLimits]).toEqual([
       { pair_per_hour: 60, sender_per_day: "none" },
@@ -331,5 +362,22 @@ describe("the stored TopologyApplied v6", () => {
       document: { teams: state.status === "applied" ? state.document.teams : [] },
     });
     expect(state.status === "applied" && state.drainEndsBy).toBe(APPLIED_AGAIN_AT + DRAIN_LIMIT);
+  });
+});
+
+describe("the stored TopologyApplied v7", () => {
+  it("makes the fixture by upcasting a v6 apply, before the writer ships", async () => {
+    const written = await writtenByThisVersion();
+    const { type, v, payload } = written;
+    const current = { ...written, ...Topology.events.parse({ type, v, payload }) };
+    expect(current.v).toBe(7);
+    expect(eventFixture(current)).toStrictEqual(current);
+  });
+  it("reopens after a v6 first apply", async () => {
+    await firstApply();
+    const fixture = readEventFixture("TopologyApplied", 7);
+    const log = await reopen(fixture);
+    expect(log.at(-1)).toEqual({ ...fixture, sequence: fixture.sequence - 1 });
+    expect((await world.load(BUILD)).model.at(2)).toStrictEqual(fixture.payload);
   });
 });

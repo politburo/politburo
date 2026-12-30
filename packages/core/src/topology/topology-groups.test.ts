@@ -1,0 +1,267 @@
+import fc from "fast-check";
+import { expect, it } from "vitest";
+import { readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
+import { bound, messageWorld } from "../../test-support/message/message-world.ts";
+import { at, made, topologyWorld } from "../../test-support/topology/topology-world.ts";
+import { drainDueAt } from "../due/due.ts";
+import { load, parseEvent } from "../model/model.ts";
+import { normaliseTopology, POSITION_COUNT_MAX, POSITIONS_MAX } from "../topology-document/topology-document.ts";
+import { Topology } from "./topology.ts";
+import { applyPositionVersions, retirePositions } from "./topology-policies.ts";
+
+const prior = readEventFixture("TopologyApplied", 1);
+const plain = made(
+  normaliseTopology({ topology: "build", teams: { tools: { lead: { role: "lead" }, worker: { role: "worker" } } } }),
+);
+const positions = plain.positions.map(({ key }, index) => ({ key, id: `position-${index}` }));
+const keys = positions.map(({ key }) => key);
+const common = {
+  document: plain,
+  positions,
+  appliedBy: { kind: "person", id: "owner" },
+  grants: [],
+  retired: [],
+  terminated: [],
+};
+const initial = { ...common, version: 1, added: keys, kept: [] };
+const group = (name: string, up_to = 2) => ({ key: `tools/${name}`, team: "tools", name, role: "worker", up_to });
+const pool = group("pool");
+const team = group("team");
+const documentGroups = [pool, team];
+const groups = documentGroups.map(({ key, up_to }) => ({ key, ceiling: up_to }));
+const added = {
+  ...common,
+  version: 2,
+  document: { ...plain, groups: documentGroups },
+  added: [],
+  kept: keys,
+  groups,
+  groupsRetired: [],
+};
+const open = { key: "tools/pool.maple-otter", id: "open-a" };
+const other = { key: "tools/pool.oak-hare", id: "open-b" };
+const kept = { ...added, version: 3, kept: [...keys, open, other] };
+const retired = { key: pool.key, drained: [open.id], terminated: [other.id] };
+const empty = { key: team.key, drained: [], terminated: [] };
+const removed = {
+  ...common,
+  version: 4,
+  added: [],
+  kept: keys,
+  groups: [],
+  groupsRetired: [retired, empty],
+  drainEndsBy: 5000,
+};
+
+function body(payload: unknown, v = 7) {
+  return { type: "TopologyApplied", v, payload };
+}
+function event(payload: typeof initial | typeof added | typeof kept | typeof removed, v = 7) {
+  return { ...prior, streamVersion: payload.version, sequence: payload.version, v, payload };
+}
+
+it("loads a mixed log and carries both numbered and joined positions forward", async () => {
+  const world = topologyWorld();
+  try {
+    await world.given(event(initial, 6), event(added), event(kept), event(removed));
+    const { model } = await world.load(plain.topology);
+    expect([1, 2, 3, 4].map((n) => model.at(n))).toStrictEqual([
+      { ...initial, groups: [], groupsRetired: [] },
+      added,
+      kept,
+      removed,
+    ]);
+    expect(applyPositionVersions.streams(parseEvent(Topology, event(kept))).writes.map(({ id }) => id)).toEqual([
+      "position-0",
+      "position-1",
+      "open-a",
+      "open-b",
+    ]);
+  } finally {
+    world.dispose();
+  }
+});
+
+it("gives a drain limit to a removed group's drain alone, through the last millisecond", async () => {
+  const parsed = parseEvent(Topology, event(removed));
+  expect(retirePositions.streams(parsed).writes.map(({ id }) => id)).toEqual([open.id, other.id]);
+  const unexpected = (): never => {
+    throw new Error("loading a position");
+  };
+  const models = { load: unexpected, readIndex: unexpected };
+  await expect(retirePositions.decide(models, parsed, at(5000))).rejects.toThrow("loading a position");
+  await expect(retirePositions.decide(models, parsed, at(5001))).rejects.toThrow(/before its call/);
+  const end = parsed.payload.drainEndsBy;
+  if (end === undefined) throw new Error("missing drain limit");
+  expect(drainDueAt(end)).toBe(5001);
+  expect(Topology.events.safeParse(body({ ...removed, groupsRetired: [{ ...retired, drained: [] }] })).success).toBe(
+    false,
+  );
+});
+
+it("passes the deadline to the draining session and ends the terminated one at once", async () => {
+  const world = messageWorld();
+  try {
+    for (const { id, key } of [open, other]) {
+      const credential = { kind: "role_invite", id: "invite" };
+      const binding = bound(id, 1);
+      await world.given(
+        {
+          ...readEventFixture("PositionCreated", 2),
+          stream: { kind: "position", id },
+          payload: {
+            topology: plain.topology,
+            topologyVersion: 3,
+            key,
+            team: pool.team,
+            role: pool.role,
+            origin: { kind: "join", group: pool.key, name: key.slice(pool.key.length + 1), credential },
+          },
+        },
+        { ...binding, payload: { ...binding.payload, boundBy: credential, charterVersion: 3 } },
+      );
+    }
+    const parsed = parseEvent(Topology, event(removed));
+    const result = await world.inTransaction((_core, tx) =>
+      retirePositions.decide(
+        {
+          load: (model, id) => load(tx, model, id),
+          readIndex: (read) => read(tx),
+        },
+        parsed,
+        at(4000),
+      ),
+    );
+    expect(
+      result.ok && result.value.map(({ stream, type, payload }) => [stream.id, type, payload.drainEndsBy]),
+    ).toEqual([
+      [open.id, "PositionDrainApplied", 5000],
+      [other.id, "PositionDrainApplied", undefined],
+      [other.id, "PositionRetired", undefined],
+    ]);
+  } finally {
+    world.dispose();
+  }
+});
+
+it("does not put a dotted key in a numbered map, even in an older event", () => {
+  const dotted = { ...initial, positions: [open], added: [open.key] };
+  expect(Topology.events.safeParse(body(dotted, 6)).success).toBe(false);
+  const document = { ...plain, positions: [{ ...plain.positions[0], key: open.key }] };
+  expect(Topology.events.safeParse(body({ ...initial, document }, 6)).success).toBe(false);
+});
+
+it("keeps v6 closed to group fields", () => {
+  for (const change of [{ document: added.document }, { groups: [] }, { groupsRetired: [] }, { kept: [open] }]) {
+    expect(Topology.events.safeParse(body({ ...initial, ...change }, 6)).success).toBe(false);
+  }
+});
+
+it.each([
+  { ...kept, kept: [...keys, "tools/stray"] },
+  { ...kept, kept: [...keys, open.key] },
+  { ...kept, kept: [...keys, { ...open, key: "tools/absent.oak-hare" }] },
+  { ...kept, kept: [...keys, { ...open, key: "tools/pool" }] },
+  { ...kept, kept: [open, ...keys] },
+  { ...kept, kept: [...keys, other, open] },
+  { ...kept, kept: [...keys, open, { ...open, id: "other" }] },
+  { ...kept, kept: [...keys, open, { ...other, id: open.id }] },
+  { ...kept, kept: [...keys, { ...open, id: "position-0" }] },
+  { ...kept, groups: [] },
+  { ...kept, groups: [groups[0]] },
+  { ...kept, document: { ...plain, groups: [{ ...pool, role: "absent" }, team] } },
+  {
+    ...kept,
+    document: { ...plain, groups: [pool, group("worker")] },
+    groups: [groups[0], { key: "tools/worker", ceiling: 2 }],
+  },
+  {
+    ...kept,
+    document: { ...plain, groups: [{ ...pool, key: "absent/pool", team: "absent" }, team] },
+    groups: [{ key: "absent/pool", ceiling: 2 }, groups[1]],
+    kept: keys,
+  },
+  { ...kept, document: { ...plain, groups: [pool, pool] }, groups: [groups[0], groups[0]] },
+  { ...kept, groups: [...groups, { key: "tools/unknown", ceiling: 2 }] },
+  { ...kept, groups: [{ key: pool.key, ceiling: 1 }, groups[1]] },
+  { ...kept, groups: [...groups].reverse() },
+  { ...kept, document: { ...plain, groups: [team, pool] }, groups: [...groups].reverse() },
+  { ...kept, groupsRetired: [empty] },
+  { ...removed, groupsRetired: [empty, retired] },
+  { ...removed, groupsRetired: [retired, empty, empty] },
+  { ...removed, groupsRetired: [{ ...retired, drained: ["z", "z"] }] },
+  { ...removed, groupsRetired: [{ ...retired, terminated: [open.id] }] },
+  { ...removed, groupsRetired: [retired, { ...empty, drained: [open.id] }] },
+  { ...removed, groupsRetired: [{ ...retired, drained: ["z", "a"] }] },
+  { ...removed, groupsRetired: [{ ...retired, terminated: ["z", "a"] }] },
+  { ...removed, groupsRetired: [{ ...retired, terminated: ["z", "z"] }] },
+  { ...kept, document: { ...plain, groups: [{ ...pool, name: "elsewhere" }, team] } },
+])("refuses invalid group data at index %#", (payload) => {
+  expect(Topology.events.safeParse(body(payload)).success).toBe(false);
+});
+
+it("holds the ceiling and total capacity to the file's bounds", () => {
+  function accepts(ceilings: number[]) {
+    const entries = ceilings.map((limit, index) => group(`group-${index}`, limit));
+    return Topology.events.safeParse(
+      body({
+        ...added,
+        document: { ...plain, groups: entries },
+        groups: entries.map(({ key, up_to }) => ({ key, ceiling: up_to })),
+      }),
+    ).success;
+  }
+  expect(accepts([0])).toBe(false);
+  expect(accepts([1])).toBe(true);
+  expect(accepts([POSITION_COUNT_MAX])).toBe(true);
+  expect(accepts([POSITION_COUNT_MAX + 1])).toBe(false);
+  const rest = POSITIONS_MAX - keys.length;
+  const full = Array.from({ length: Math.floor(rest / POSITION_COUNT_MAX) }, () => POSITION_COUNT_MAX);
+  expect(accepts([...full, rest % POSITION_COUNT_MAX])).toBe(true);
+  expect(accepts([...full, (rest % POSITION_COUNT_MAX) + 1])).toBe(false);
+});
+
+it("checks group membership across applies, without inventing a join or dropping an empty retirement", () => {
+  const first = parseEvent(Topology, event(initial, 6));
+  expect(() => Topology.fromEvents([first, parseEvent(Topology, event({ ...kept, version: 2 }))])).toThrow(/keeps/);
+  const changed = { ...kept, document: { ...plain, groups: [{ ...pool, role: "lead" }, team] } };
+  expect(() =>
+    Topology.fromEvents([first, parseEvent(Topology, event(added)), parseEvent(Topology, event(changed))]),
+  ).toThrow(/role/);
+  const prefix = [first, parseEvent(Topology, event(added)), parseEvent(Topology, event(kept))];
+  expect(() =>
+    Topology.fromEvents([...prefix, parseEvent(Topology, event({ ...removed, groupsRetired: [retired] }))]),
+  ).toThrow(/retir/);
+  const stray = { ...empty, key: "tools/unknown" };
+  expect(() =>
+    Topology.fromEvents([
+      ...prefix,
+      parseEvent(Topology, event({ ...removed, groupsRetired: [retired, empty, stray] })),
+    ]),
+  ).toThrow(/retir/);
+  expect(() =>
+    Topology.fromEvents([...prefix, parseEvent(Topology, event({ ...removed, groupsRetired: [retired, stray] }))]),
+  ).toThrow(/retir/);
+});
+
+it("retains all open positions even when a ceiling falls below their count", () => {
+  fc.assert(
+    fc.property(fc.integer({ min: 1, max: POSITION_COUNT_MAX }), (ceiling) => {
+      const lowered = {
+        ...kept,
+        document: { ...plain, groups: [group("pool", ceiling), team] },
+        groups: [
+          { key: pool.key, ceiling },
+          { key: team.key, ceiling: 2 },
+        ],
+      };
+      const model = Topology.fromEvents([
+        parseEvent(Topology, event(initial, 6)),
+        parseEvent(Topology, event(added)),
+        parseEvent(Topology, event(lowered)),
+      ]);
+      expect(model.at(3)).toStrictEqual(lowered);
+    }),
+    { examples: [[1], [POSITION_COUNT_MAX]] },
+  );
+});

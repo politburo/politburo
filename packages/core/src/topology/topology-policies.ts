@@ -13,7 +13,7 @@ import { ok } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type Duration, duration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import { Topology, type TopologyApplied, type TopologyEvent } from "./topology.ts";
+import { Topology, type TopologyEvent } from "./topology.ts";
 
 // What a topology's events lead to on other streams. The topology decides the
 // apply; each position decides its own creation, and the topology's role
@@ -144,7 +144,7 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
     switch (event.type) {
       case "TopologyApplied": {
         // Every key retired, whatever its ending: the streams need no limit.
-        const streams = event.payload.retired.map(({ id }) => Position.stream(id));
+        const streams = removals(event).map(({ id }) => Position.stream(id));
         return { reads: streams, writes: streams } satisfies DeclaredStreams;
       }
       default:
@@ -178,11 +178,10 @@ export const retirePositions: Policy<EventBody<TopologyEvent>> = {
  * `drainEndsBy` itself; the position puts it on a drain alone, never on a
  * termination or a retirement.
  */
-function retirements(event: StoredEvent<TopologyApplied>, context: CallContext): readonly RemovePosition[] {
+function retirements(event: StoredEvent<TopologyEvent>, context: CallContext): readonly RemovePosition[] {
   const { payload } = event;
   const limit = remainingLimit(payload.drainEndsBy, context);
-  return payload.retired.map(({ key, id }) => {
-    const ending = payload.terminated.includes(key) ? "terminate" : "drain";
+  return removals(event).map(({ id, ending }) => {
     const removal: RemovePosition = {
       commandId: event.commandId,
       position: id,
@@ -192,6 +191,25 @@ function retirements(event: StoredEvent<TopologyApplied>, context: CallContext):
     };
     return limit === undefined ? removal : { ...removal, limit };
   });
+}
+
+/** The same removals declare the streams and decide the commands. */
+function removals(
+  event: StoredEvent<TopologyEvent>,
+): readonly { readonly id: RemovePosition["position"]; readonly ending: RemovePosition["ending"] }[] {
+  const { retired, terminated } = event.payload;
+  const numbered = retired.map(({ key, id }) => ({
+    id,
+    ending: terminated.includes(key) ? ("terminate" as const) : ("drain" as const),
+  }));
+  if (event.v === 6) return numbered;
+  return [
+    ...numbered,
+    ...event.payload.groupsRetired.flatMap((group) => [
+      ...group.drained.map((id) => ({ id, ending: "drain" as const })),
+      ...group.terminated.map((id) => ({ id, ending: "terminate" as const })),
+    ]),
+  ];
 }
 
 /**
@@ -208,16 +226,20 @@ function remainingLimit(drainEndsBy: Instant | undefined, context: CallContext):
 }
 
 /** One ApplyPositionVersion per key the apply keeps, in its order of keys, under the apply's command id. */
-function versionsApplied(event: StoredEvent<TopologyApplied>): readonly ApplyPositionVersion[] {
+function versionsApplied(event: StoredEvent<TopologyEvent>): readonly ApplyPositionVersion[] {
   const { payload } = event;
   const kept = new Set(payload.kept);
-  return payload.positions
-    .filter(({ key }) => kept.has(key))
-    .map(({ id }) => ({ commandId: event.commandId, position: id, topologyVersion: payload.version }));
+  const numbered = payload.positions.filter(({ key }) => kept.has(key));
+  const joined = payload.kept.flatMap((entry) => (typeof entry === "string" ? [] : [entry]));
+  return [...numbered, ...joined].map(({ id }) => ({
+    commandId: event.commandId,
+    position: id,
+    topologyVersion: payload.version,
+  }));
 }
 
 /** One CreatePosition per position the apply adds, in its order of keys, under the apply's command id. */
-function creations(event: StoredEvent<TopologyApplied>): readonly CreatePosition[] {
+function creations(event: StoredEvent<TopologyEvent>): readonly CreatePosition[] {
   const { payload } = event;
   const added = new Set(payload.added);
   return payload.positions.flatMap(({ key, id }, index) => {
