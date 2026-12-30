@@ -1421,6 +1421,12 @@ describe("plan", () => {
       EXIT.refused,
       `politburo: refused: topology_reapply_not_supported {"detail":{"change":"position_role_changed","key":"payments/lead"}}\n${REFUSAL_SENTENCES.topology_reapply_not_supported}\n`,
     ]);
+    expect(refusedApply.stderr).toContain("A position that keeps its key must keep its role");
+    expect(refusedApply.stderr).toContain(
+      "Add a position with the new role under another key and remove the old position",
+    );
+    expect(refusedApply.stderr).toContain("The old session can hand over before a new session joins");
+    expect(refusedApply.stderr).not.toContain("not built yet");
     expect(grownPlan.stdout).toContain("An apply over version 1 takes every change.\n");
     expect(grownApply.exit).toBe(EXIT.ok);
   });

@@ -763,11 +763,7 @@ function grow(teams: TeamTrees, growth: number[]): TeamTrees {
   );
 }
 
-// A key removed whose position a session was bound to or holds mail is
-// refused too: the HTTP tests of retiring a position
-// (http-operations/http-retire.test.ts) show it, since this world projects no
-// session and no mail.
-describe("what a re-apply does not take yet", () => {
+describe("what a re-apply refuses for a kept key", () => {
   const cases: readonly { readonly name: string; readonly document: unknown; readonly detail: unknown }[] = [
     {
       name: "a kept key whose role changed",

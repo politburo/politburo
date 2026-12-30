@@ -431,7 +431,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             Over an applied topology, give its version as the base: the
             apply may add positions, keeping every one there and its id,
             remove positions, and change the teams, memberships and
-            roles; changing a position's role is refused, not built yet.
+            roles. A kept key keeps its role. To change roles, add a
+            position with the new role under another key and remove
+            the old position. Its session can hand over first.
             A key removed that no session holds retires at once, the mail
             no session collected going back to its senders. One a session
             holds is left to drain, its session handing its mail over and
