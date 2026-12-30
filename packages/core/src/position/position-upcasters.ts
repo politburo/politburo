@@ -1,7 +1,7 @@
 import type { EnrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { NewEvent } from "../event/event.ts";
 import type { RoleInviteId } from "../role-invite-id/role-invite-id.ts";
-import type { PositionDrainAppliedPayload, PositionRetiredPayload, SessionBoundPayload } from "./position.ts";
+import type { PositionDrainAppliedPayload, SessionBoundPayload } from "./position.ts";
 
 // Earlier versions of the Position model's events, including a version still
 // written while a newer reader ships. Each has a pure function to the next. The model's
@@ -95,7 +95,13 @@ export function upcastPositionDrainAppliedV1(payload: PositionDrainAppliedV1Payl
 export type PositionRetiredV1Payload = { readonly topologyVersion: number };
 export type PositionRetiredV1 = NewEvent<"PositionRetired", 1, PositionRetiredV1Payload>;
 
+/** A marker for the fold alone. No stored version may contain it. */
+export type EarlierRetirement = {
+  readonly topologyVersion: number;
+  readonly ended: { readonly by: "earlier" };
+};
+
 /** Only the preceding stream distinguishes an apply from a drain and tells how the drain ended. */
-export function upcastPositionRetiredV1(payload: PositionRetiredV1Payload): PositionRetiredPayload {
+export function upcastPositionRetiredV1(payload: PositionRetiredV1Payload): EarlierRetirement {
   return { topologyVersion: payload.topologyVersion, ended: { by: "earlier" } };
 }

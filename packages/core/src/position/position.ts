@@ -36,6 +36,7 @@ import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-
 import { attendanceOf, lapseStands, TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
+  type EarlierRetirement,
   type PositionRetiredV1,
   type PositionRetiredV1Payload,
   upcastPositionDrainAppliedV1,
@@ -133,7 +134,6 @@ export type PositionRetiredPayload = {
   /** The removing apply's version, or the position's own version when its session ends outside a drain. */
   readonly topologyVersion: number;
   readonly ended:
-    | { readonly by: "earlier" } // Only the upcast of version 1.
     | { readonly by: "apply" }
     | { readonly by: "drain_end" }
     | { readonly by: SessionEnd; readonly generation: number };
@@ -334,7 +334,7 @@ export type WakeExpiredPayload = {
  */
 export type WakeExpired = NewEvent<"WakeExpired", 1, WakeExpiredPayload>;
 
-export type PositionEvent =
+type DecidedEvent =
   | PositionCreated
   | SessionBound
   | PositionVersionApplied
@@ -348,6 +348,9 @@ export type PositionEvent =
   | WakeAccepted
   | WakeRejected
   | WakeExpired;
+
+/** A reader can also see the upcast marker. A decision must never write it. */
+export type PositionEvent = DecidedEvent | NewEvent<"PositionRetired", 2, EarlierRetirement>;
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -919,7 +922,7 @@ export type AnswerWake = Command & {
 /** Record that `request` had no answer after {@link WAKE_ANSWER_WAIT}. Only the alarm asks it. */
 export type ExpireWake = Command & { readonly position: PositionId; readonly request: WakeRequestId };
 
-type Decision = Result<readonly PositionEvent[], PositionError>;
+type Decision = Result<readonly DecidedEvent[], PositionError>;
 
 /** Where one session of a position stands: see {@link Position.standing}. */
 export type SessionStanding = "current" | "replaced" | "retired" | "unbound";
@@ -1717,7 +1720,9 @@ export class Position {
    * Why the mail no session of this retired position collected goes back to
    * its senders: how its drain ended, or `no_session` for a position an
    * apply retired with no session bound (24 Dec 2026, #259). Absent while it
-   * has not retired. A group session end has no numbered-position return reason.
+   * has not retired. A direct group session end has no numbered-position
+   * return reason. Groups step 4 introduces its DeliveryReturned v4 reader.
+   * Earlier generations still return as session_replaced through lastBound.
    */
   returnReason(): ReturnReason | undefined {
     const { state } = this;
@@ -2085,7 +2090,7 @@ function endOfDrain({
 
 // Read back as a load will read it, so an event the model could not load is
 // never appended: that would make every later load of the stream throw.
-function readBack<E extends PositionEvent>(event: E, decidedBy: string): E {
+function readBack<E extends DecidedEvent>(event: E, decidedBy: string): E {
   const read = Position.events.safeParse({ type: event.type, v: event.v, payload: event.payload });
   if (!read.success) {
     throw new Error(`${decidedBy} decided an event its own schema refuses:\n${z.prettifyError(read.error)}`);

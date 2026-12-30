@@ -206,6 +206,43 @@ describe("a binding over mail open to an earlier session", () => {
     expect(await sessionReturnsMarks()).toEqual([]);
   });
 
+  it("returns replaced mail even if the last session ended outside a drain before the alarm (#577)", async () => {
+    await giveMail("receipt", { generation: 1, reached: "receipt_acked" });
+    await reportIn(worker, 2);
+    expect(await sessionReturnsMarks()).toEqual([{ stream_id: worker, due_at: NOW }]);
+
+    // Give the retirement that a later writer will append. The binding's
+    // alarm must still return mail sent to generation 1 when generation 2 ends.
+    await world.core((core, host) =>
+      host.storage.transaction(async (tx) => {
+        const stream = { kind: "position", id: worker };
+        const recordedAt = made(instant(NOW));
+        const appended = await core.appendEvents(tx, {
+          stream,
+          expectedVersion: (await core.readStream(tx, stream)).length,
+          recordedAt,
+          events: [
+            {
+              stream,
+              type: "PositionRetired",
+              v: 2,
+              commandId: command("retire-worker"),
+              occurredAt: recordedAt,
+              assertedBy: { kind: "control_plane" },
+              payload: { topologyVersion: 1, ended: { by: "hand_over", generation: 2 } },
+            },
+          ],
+        });
+        expect(appended.ok).toBe(true);
+      }),
+    );
+
+    await alarm(NOW);
+
+    expect(await statusOf("receipt")).toBe("returned: session_replaced, taken true");
+    expect(await sessionReturnsMarks()).toEqual([]);
+  });
+
   it("marks nothing when no earlier session's mail is open: a first binding's, the position's, or mail done with", async () => {
     await giveMail("the-position", { reached: "handed_over" });
     await giveMail("done", { generation: 1, reached: "done" });
