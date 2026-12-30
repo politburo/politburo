@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { Delivery } from "../../src/delivery/delivery.ts";
 import { deliveryId } from "../../src/delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../../src/event/event.ts";
+import { recordOutcome } from "../../src/handler/command-outcome.ts";
 import { Message } from "../../src/message/message.ts";
 import { instant } from "../../src/time/time.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import {
   BUILD,
+  bound,
   created,
   LEAD,
   type MessageWorld,
@@ -17,14 +20,9 @@ import {
 } from "../message/message-world.ts";
 import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 
-// The stored DeliveryCreated of each released version. Version 1 was written
-// by that version and is only reopened now, read through its upcaster.
-// Versions 2 and 3 record the same example: by the policy that follows
-// MessageStored, for an owner's directive to a position, with a reference, so
-// it records a person's sender and stamp and a position's mailbox. Version 2
-// also lets the recipient be one session of a position (#360), which no send
-// names until #360's part 5, so the fixture holds a position's mailbox, as
-// version 1's does.
+// The live writer records an owner's directive to a position with a
+// reference. Keep the older fixtures unchanged and reopen them through
+// the same load path as the current version.
 
 const SENT_AT = 1_797_379_200_000;
 
@@ -76,26 +74,46 @@ describe("the stored DeliveryCreated v1", () => {
   });
 });
 
-describe("the stored DeliveryCreated v3 writer", () => {
-  it("reopens what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-    expect(written.v).toBe(3);
-    const fixture = eventFixture(written, "writer");
-    expect(fixture).toEqual(written);
-    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
-    const fresh = messageWorld();
-    try {
-      await fresh.record([event], recordedAt);
-      expect((await fresh.loadDelivery(made(deliveryId(fixture.stream.id)))).model.state).toMatchObject(
-        fixture.payload,
-      );
-    } finally {
-      fresh.dispose();
-    }
-  });
-});
-
 describe("the stored DeliveryCreated v2", () => {
+  it("replays a send from the v2 writer without creating a second delivery", async () => {
+    await world.given(
+      teamApplied(),
+      created(LEAD, "lead"),
+      created(WORKER, "worker"),
+      bound(LEAD, 1),
+      bound(WORKER, 1),
+    );
+    const message = readEventFixture("MessageStored", 2);
+    // Recorded together by the last v2 writer (4e189ec), in the send
+    // that made the MessageStored v2 fixture.
+    const creation = readEventFixture("DeliveryCreated", 2, "session");
+    await world.record([message, creation], message.recordedAt);
+    const before = await world.log();
+    await world.inTransaction((_core, tx) =>
+      recordOutcome(tx, {
+        commandId: message.commandId,
+        commandName: "SendMessage",
+        outcome: { kind: "events", first: message.sequence, last: creation.sequence },
+        recordedAt: message.recordedAt,
+      }),
+    );
+
+    const again = await world.send(
+      {
+        commandId: message.commandId,
+        topology: BUILD,
+        sender: { kind: "position", position: LEAD, generation: 1 },
+        to: { kind: "session", position: WORKER, generation: 1 },
+        kind: "direct",
+        body: "Finish the review you started before you hand over.",
+        reference: "https://example.com/pulls/7",
+      },
+      sendingAt(SENT_AT + 1, "retry"),
+    );
+    expect(again).toStrictEqual({ ok: true, value: { message: message.stream.id, deliveries: [creation.stream.id] } });
+    expect(await world.log()).toStrictEqual(before);
+  });
+
   it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
     const fixture = readEventFixture("DeliveryCreated", 2);
     const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
@@ -133,9 +151,22 @@ describe("the stored DeliveryCreated v2", () => {
   });
 });
 
-// Version 4 has a reader before it has a writer. Use the real store to
-// record a limited delivery in the shape the reader accepts.
+it("reopens the creation written by the v3 admin mail writer", async () => {
+  const fixture = readEventFixture("DeliveryCreated", 3, "writer");
+  await world.record([fixture], fixture.recordedAt);
+  const loaded = await world.loadDelivery(made(deliveryId(fixture.stream.id)));
+  expect(loaded.model.state).toStrictEqual({ status: "created", ...fixture.payload });
+});
+
+// Only the reader accepts a limit until collection expiry is enforced.
 describe("the stored DeliveryCreated v4", () => {
+  it("writes version 4 without a collection limit on an ordinary send", async () => {
+    const written = await writtenByThisVersion();
+    expect(written.v).toBe(4);
+    expect(written.payload).not.toHaveProperty("collectBy");
+    expect(eventFixture(written, "ordinary")).toStrictEqual(written);
+  });
+
   const prior = readEventFixture("DeliveryCreated", 2);
   const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = prior;
   const id = made(deliveryId(event.stream.id));
@@ -164,26 +195,29 @@ describe("the stored DeliveryCreated v4", () => {
     expect(fixture.payload).toStrictEqual(payload);
   });
 
-  it.each([undefined, "limited"])("reopens the v4 fixture (%s) alone and rebuilds its inbox row", async (variant) => {
-    const fixture = readEventFixture("DeliveryCreated", 4, variant);
-    const { streamVersion: _v, sequence: _s, recordedAt: at, ...creation } = fixture;
-    await world.record([creation], at);
-    expect(await world.log()).toStrictEqual([{ ...fixture, sequence: 1 }]);
-    const loaded = await world.loadDelivery(made(deliveryId(creation.stream.id)));
-    expect(loaded.model.state).toStrictEqual({ status: "created", ...creation.payload });
-    if (variant === "limited") expect(creation.payload.collectBy).toBe(collectBy);
-    else expect(creation.payload).not.toHaveProperty("collectBy");
-    await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
-    const inbox = await world.query("SELECT * FROM inbox", []);
-    expect(inbox).toMatchObject([
-      {
-        delivery_id: creation.stream.id,
-        created_at: creation.occurredAt,
-        recipient_generation: variant === "limited" ? 1 : null,
-      },
-    ]);
-    expect(inbox[0]).not.toHaveProperty("collect_by");
-  });
+  it.each([undefined, "ordinary", "limited"])(
+    "reopens the v4 fixture (%s) alone and rebuilds its inbox row",
+    async (variant) => {
+      const fixture = readEventFixture("DeliveryCreated", 4, variant);
+      const { streamVersion: _v, sequence: _s, recordedAt: at, ...creation } = fixture;
+      await world.record([creation], at);
+      expect(await world.log()).toStrictEqual([{ ...fixture, sequence: 1 }]);
+      const loaded = await world.loadDelivery(made(deliveryId(creation.stream.id)));
+      expect(loaded.model.state).toStrictEqual({ status: "created", ...creation.payload });
+      if (variant === "limited") expect(creation.payload.collectBy).toBe(collectBy);
+      else expect(creation.payload).not.toHaveProperty("collectBy");
+      await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
+      const inbox = await world.query("SELECT * FROM inbox", []);
+      expect(inbox).toMatchObject([
+        {
+          delivery_id: creation.stream.id,
+          created_at: creation.occurredAt,
+          recipient_generation: variant === "limited" ? 1 : null,
+        },
+      ]);
+      expect(inbox[0]).not.toHaveProperty("collect_by");
+    },
+  );
 
   it("refuses an unknown v4 payload key", () => {
     const payload = { ...event.payload, collectBy, other: true };
@@ -199,6 +233,32 @@ describe("the stored DeliveryCreated v4", () => {
       expect((await world.loadDelivery(id)).model.state).toStrictEqual({ status: "created", ...payload });
     },
   );
+
+  it("rolls back a live append when the deadline precedes creation", async () => {
+    await world.unopened(async (core, { storage }) => {
+      await core.openWorkspace(storage, { at: recordedAt });
+      // Bypass the normal decision so the inbox has to defend itself.
+      const malformed = { ...event, v: 4, payload: { ...event.payload, collectBy: SENT_AT - 1 } };
+      await expect(
+        core.handle(storage, {
+          handler: {
+            name: "CreateWithEarlyDeadline",
+            error: z.never(),
+            streams: () => ({ reads: [event.stream], writes: [event.stream] }),
+            async decide(models) {
+              await models.load(core.Delivery, id);
+              return core.ok([malformed]);
+            },
+          },
+          command: { commandId: event.commandId },
+          context: sendingAt(SENT_AT),
+        }),
+      ).rejects.toThrow("DeliveryCreated collectBy precedes creation");
+    });
+    expect(await world.log()).toEqual([]);
+    expect(await world.query("SELECT * FROM inbox", [])).toEqual([]);
+    expect(await world.outcomes()).toEqual([]);
+  });
 
   it("rejects a deadline before the event occurred", async () => {
     await world.record([{ ...event, v: 4, payload: { ...event.payload, collectBy: SENT_AT - 1 } }], recordedAt);

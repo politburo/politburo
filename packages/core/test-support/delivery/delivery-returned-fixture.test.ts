@@ -24,7 +24,8 @@ import { command, made } from "../topology/topology-world.ts";
 // `drain_expired` (#297), were written by those versions and are only
 // reopened now, read through their upcasters, which move the reason under
 // the recipient and keep every other field. Version 3, whose recipient may
-// be one session and carries its own reason (#360), is what the code writes.
+// be one session and carries its own reason (#360), upcasts unchanged to
+// version 4, which the code writes.
 // Each is written as the return decides it: the worker's current
 // session receives the message and acks no receipt, so the mail is
 // uncollected, the worker's drain ends by its hand-over, and the hand-over
@@ -201,20 +202,22 @@ describe("the stored DeliveryReturned v2", () => {
 });
 
 describe("the stored DeliveryReturned v3 and v4", () => {
-  // While v3 is the version the code writes. When the writer switches to v4, this test moves
-  // to the v4 fixture, and this one is only reopened.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
-    expect(written).toMatchObject({ v: 3, commandId: "return-1" });
+    expect(written).toMatchObject({ v: 4, commandId: "return-1" });
     expect(eventFixture(written)).toEqual(written);
+    const live = await world.query("SELECT * FROM inbox_returns", []);
+    expect(live).toMatchObject([{ delivery_id: written.stream.id, reason: "hand_over" }]);
+    await world.exec("DELETE FROM projector_versions WHERE projector = 'inbox'");
+    expect(await world.query("SELECT * FROM inbox_returns", [])).toStrictEqual(live);
   });
 
   it("upcasts the released version 3 fixture to version 4 without changing a fact", () => {
     const original = readEventFixture("DeliveryReturned", 3);
     const current = parseEvent(Delivery, original);
     expect(current).toEqual({ ...original, v: 4 });
-    expect(eventFixture(current)).toEqual(current);
+    expect(readEventFixture("DeliveryReturned", 4)).toEqual(current);
   });
 
   it.each([3, 4])("reopens version %i after creation and handover into the state it records", async (version) => {

@@ -123,7 +123,7 @@ describe("a send from a position to a position it may reach", () => {
     expect(events.map((event) => event.type)).toEqual(["MessageStored", "DeliveryCreated"]);
     expect(events[1]).toEqual({
       type: "DeliveryCreated",
-      v: 3,
+      v: 4,
       stream: { kind: "delivery", id: "id-2" },
       streamVersion: 1,
       sequence: GIVEN + 2,
@@ -595,7 +595,7 @@ describe("a refused send", () => {
     expect(sent.ok).toBe(true);
     expect((await world.log()).slice(GIVEN + 1)).toMatchObject([
       { type: "MessageStored", v: 3, payload: { to: { kind: "person_role", role: "admin" } } },
-      { type: "DeliveryCreated", v: 3, payload: { recipient: { person: "holder", role: "admin" } } },
+      { type: "DeliveryCreated", v: 4, payload: { recipient: { person: "holder", role: "admin" } } },
     ]);
     await world.given({ ...ownerBound("ada"), v: 2, payload: { ...ownerBound("ada").payload, role: "admin" } });
     const all = await world.send(
@@ -616,8 +616,8 @@ describe("a refused send", () => {
     ]);
     expect((await world.log()).slice(-3)).toMatchObject([
       { type: "MessageStored", v: 3, payload: { to: { kind: "people", roles: ["owner", "admin"] } } },
-      { type: "DeliveryCreated", v: 3, payload: { recipient: { person: "ada", role: "owner" } } },
-      { type: "DeliveryCreated", v: 3, payload: { recipient: { person: "holder", role: "admin" } } },
+      { type: "DeliveryCreated", v: 4, payload: { recipient: { person: "ada", role: "owner" } } },
+      { type: "DeliveryCreated", v: 4, payload: { recipient: { person: "holder", role: "admin" } } },
     ]);
   });
 
@@ -628,7 +628,7 @@ describe("a refused send", () => {
     expect(sent.ok).toBe(true);
     expect((await world.log()).slice(-2)).toMatchObject([
       { type: "MessageStored", v: 3, payload: { stamp: { role: "admin" } } },
-      { type: "DeliveryCreated", v: 3, payload: { stamp: { role: "admin" } } },
+      { type: "DeliveryCreated", v: 4, payload: { stamp: { role: "admin" } } },
     ]);
   });
 
@@ -758,7 +758,7 @@ describe("a send to one session of a position (#360)", () => {
       v: 3,
       payload: { to: SESSION, deliveries: [{ delivery: "id-2", recipient: SESSION }] },
     });
-    expect(delivery).toMatchObject({ type: "DeliveryCreated", v: 3, payload: { recipient: SESSION } });
+    expect(delivery).toMatchObject({ type: "DeliveryCreated", v: 4, payload: { recipient: SESSION } });
     expect(world.notices()).toEqual([WORKER]);
   });
 
@@ -955,6 +955,7 @@ describe("a send to the owners of a topology", () => {
       },
     });
     const events = (await world.log()).slice(GIVEN + 1);
+    expect(events.slice(1).map((event) => event.v)).toEqual([4, 4]);
     expect(events.map((event) => [event.type, event.stream.id, event.payload.recipient])).toEqual([
       ["MessageStored", "id-1", undefined],
       ["DeliveryCreated", "id-2", recipients[0]],
