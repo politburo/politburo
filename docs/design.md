@@ -77,6 +77,7 @@ An agent sends both with its session token, through the CLI or the MCP server. A
 | [packages/core](../packages/core) | Every domain rule, with no knowledge of the platform |
 | [packages/host-cloudflare](../packages/host-cloudflare) | The Cloudflare host |
 | [packages/cli](../packages/cli) | The command line |
+| [packages/web](../packages/web) | The web view, rendered on the server and mounted by a host |
 | [tools](../tools) | The check command and ripgrep, for development only |
 | [enola-intent.yaml](../enola-intent.yaml) | Architecture rules checked by enola |
 | [docs/session-kit.md](session-kit.md) | The session kit: the Claude Code hooks that make a session report in, arm its listener and stay present, and what a deployment sets for a cloud session |

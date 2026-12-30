@@ -1,0 +1,15 @@
+// A page never sets an element's HTML from a string: `dangerouslySetInnerHTML`
+// puts mail on the page as markup, past the escaping every component relies
+// on (#630). It is refused as an attribute and as an object's key, so a
+// spread of props cannot carry it either. biome.json limits this plugin to
+// the web package's source, the design system included.
+language js
+
+or {
+  JsxAttribute(name=$name),
+  JsPropertyObjectMember(name=$name),
+  JsShorthandPropertyObjectMember(name=$name)
+} as $set where {
+  $name <: r"[\"']?dangerouslySetInnerHTML[\"']?",
+  register_diagnostic(span=$set, message="An element's HTML set from a string. Pass the text to a design system component, which escapes it.")
+}

@@ -12,25 +12,31 @@ export type ExternalLinkProps = {
  * not check what a URL names, so only an explicit HTTP or HTTPS address with
  * no credentials in it becomes a link, opened with no opener and no
  * referrer, and its host is shown beside the text so the text cannot pass for
- * another site. Anything else is shown as text, never followed.
+ * another site. Any other address is never followed, but it is shown beside
+ * the text as text, since a reference in mail is often the point of it; one
+ * holding a password is not shown, so the page never prints a secret.
  */
 export function ExternalLink({ href, text }: ExternalLinkProps): JSX.Element {
-  const url = followable(href);
-  if (url === undefined) return <span>{visibleLine(text)}</span>;
+  const url = URL.parse(href);
+  if (url !== null && followable(url)) {
+    return (
+      <span>
+        <a href={url.href} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
+          {visibleLine(text)}
+        </a>{" "}
+        <small>({visibleLine(url.host)})</small>
+      </span>
+    );
+  }
+  const shown = url !== null && url.password !== "" ? "an address holding a password, not shown" : visibleLine(href);
   return (
     <span>
-      <a href={url.href} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
-        {visibleLine(text)}
-      </a>{" "}
-      <small>({visibleLine(url.host)})</small>
+      {visibleLine(text)} <small>({shown})</small>
     </span>
   );
 }
 
-function followable(href: string): URL | undefined {
-  const url = URL.parse(href);
-  if (url === null) return undefined;
-  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-  if (url.username !== "" || url.password !== "") return undefined;
-  return url;
+function followable(url: URL): boolean {
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  return url.username === "" && url.password === "";
 }

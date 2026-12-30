@@ -6,6 +6,9 @@ const config: ViteUserConfig = defineConfig({
     environment: "node",
     include: ["*.test.ts"],
     allowOnly: false,
+    // Many tests here start Biome, enola or git in a fresh folder, which a
+    // busy CI runner can make slow, as the other packages found (#530).
+    testTimeout: 30_000,
   },
 });
 

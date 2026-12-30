@@ -1,4 +1,6 @@
+import { visibleLine } from "@politburo/core";
 import { describe, expect, it } from "vitest";
+import { Document } from "./document.tsx";
 import { ExternalLink } from "./external-link.tsx";
 import { Body, Code, Heading, Paragraph } from "./text.tsx";
 
@@ -26,19 +28,32 @@ describe("text from mail", () => {
     );
   });
 
-  it("is never a link but by an HTTP or HTTPS address with no credentials", () => {
+  it("is never a link but by an HTTP or HTTPS address with no credentials, and shows any other address as text", () => {
     for (const href of [
       "javascript:alert(1)",
       "data:text/html,<script>alert(1)</script>",
       "vbscript:msgbox",
+      "mailto:person@example.org",
       "//evil.example/path",
       "/a/path/here",
-      "https://person:secret@evil.example/",
       "https://person@evil.example/",
       "not a url",
+      `mailto:${HOSTILE}`,
     ]) {
       const link = rendered(<ExternalLink href={href} text={HOSTILE} />);
-      expect(link, href).toBe(`<span>${SHOWN}</span>`);
+      expect(link, href).not.toContain("<a");
+      expect(link, href).toBe(`<span>${SHOWN} ${rendered(<small>({visibleLine(href)})</small>)}</span>`);
+    }
+  });
+
+  it("never shows an address that holds a password, with a user name or without one", () => {
+    for (const href of [
+      "https://person:secret@evil.example/",
+      "https://:secret@evil.example/",
+      "ftp://:secret@evil.example/",
+    ]) {
+      const link = rendered(<ExternalLink href={href} text="Read more" />);
+      expect(link, href).toBe("<span>Read more <small>(an address holding a password, not shown)</small></span>");
     }
   });
 
@@ -55,5 +70,9 @@ describe("text from mail", () => {
     expect(rendered(<ExternalLink href="https://exаmple.org/" text="x" />)).toContain(
       "<small>(xn--exmple-4nf.org)</small>",
     );
+  });
+
+  it("titles a whole page with the title as text, its hidden characters shown", () => {
+    expect(rendered(<Document title={HOSTILE}>{""}</Document>)).toContain(`<title>${SHOWN}</title>`);
   });
 });

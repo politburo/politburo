@@ -4,7 +4,7 @@ Rules for changing `@politburo/web`, the web view. The design is [docs/design/we
 
 ## Layout
 
-- **A feature keeps its route, presenter and page in one folder,** named after the feature, as `src/welcome/` does. The checks know a layer by its file's suffix: `-route.tsx` for a route, `-presenter.ts` for a presenter, and any other `.tsx` outside `design-system/` for a page. A route is `.tsx` even when it renders one page, since enola takes a layer's glob only as a file name and the core already has a `-route.ts` file of its own.
+- **A feature keeps its route, presenter and page in one folder,** named after the feature, as `src/welcome/` does. The checks know a layer by its file's suffix: `-route.tsx` for a route, `-presenter.ts` for a presenter, and any other `.tsx` outside `design-system/` for a page. A file named as a route or presenter that ends otherwise, such as `-route.ts`, is refused by a test, since every layer rule would miss it. A route is `.tsx` even when it renders one page, since enola takes a layer's glob only as a file name and the core already has a `-route.ts` file of its own.
 - **Shared components live in `src/design-system/`,** the one folder where a raw HTML tag may be written. A page is composed of its components; when none fits, add one there.
 - **`src/app/web-app.ts` builds the Hono app** that the package exports. A host mounts it, and the host serves the assets, headers and sign-in (issue #642).
 
@@ -17,8 +17,8 @@ Rules for changing `@politburo/web`, the web view. The design is [docs/design/we
 
 ## Text and links
 
-- **Text from another party goes through the core's visible rules,** `visibleLine` and `visibleBody`, before it is rendered, and Hono's JSX escapes it. A component never sets `dangerouslySetInnerHTML` or builds markup from a string.
-- **`ExternalLink` is the only way to link outside the web view.** It follows only an `http` or `https` address with no username or password, opens it with no opener and no referrer, and shows its host beside the words, so a link cannot pass for another.
+- **Text from another party goes through the core's visible rules,** `visibleLine` and `visibleBody`, before it is rendered, and Hono's JSX escapes it. A component never sets `dangerouslySetInnerHTML` or builds markup from a string: `lint/web-no-inner-html.grit` refuses the one, as an attribute or a key in props, and `biome.json` bars the imports of Hono's `raw`, `html`, `jsx` and `createElement` that would do the other.
+- **`ExternalLink` is the only way to link outside the web view.** It follows only an `http` or `https` address with no username or password, opens it with no opener and no referrer, and shows its host beside the words, so a link cannot pass for another. Any other address is shown beside the words as text, but one holding a password, which is not shown at all.
 
 ## Types
 

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -92,6 +92,78 @@ describe("Biome on the web package", () => {
     });
   }
 
+  for (const [what, source, said] of [
+    [
+      "the host by path",
+      'import { worker } from "../../../host-cloudflare/src/index.ts";\n\nexport const here = worker;\n',
+      /cannot reach another package by path/,
+    ],
+    [
+      "another package's internals",
+      'import { parseId } from "@politburo/core/src/id/id.ts";\n\nexport const here = parseId;\n',
+      /imports no other package's internals/,
+    ],
+    ["the CLI by name", 'import { main } from "@politburo/cli";\n\nexport const here = main;\n', /cannot see the CLI/],
+    ["process", "export const here = process.env;\n", /process/],
+  ] as const) {
+    it(`refuses ${what}`, () => {
+      const verdict = lint("packages/web/src/some/some.ts", source);
+      expect(verdict.passed).toBe(false);
+      expect(verdict.output).toMatch(said);
+    });
+  }
+
+  it("refuses each of Hono's ways to write markup from a string or to build an element unseen", () => {
+    for (const [imported, said] of [
+      ['import { raw } from "hono/html";', /writes no markup from a string/],
+      ['import { html } from "hono/html";', /writes no markup from a string/],
+      ['import { raw } from "hono/utils/html";', /writes no markup from a string/],
+      ['import { jsx } from "hono/jsx";', /builds elements only as JSX/],
+      ['import { createElement } from "hono/jsx";', /builds elements only as JSX/],
+      ['import { cloneElement } from "hono/jsx";', /builds elements only as JSX/],
+      ['import { jsxs } from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
+      ['import { jsxTemplate } from "hono/jsx/jsx-runtime";', /builds elements only as JSX/],
+      ['import { jsxDEV } from "hono/jsx/jsx-dev-runtime";', /builds elements only as JSX/],
+    ] as const) {
+      for (const path of ["packages/web/src/some/some.ts", "packages/web/src/design-system/some.tsx"]) {
+        const verdict = lint(path, `${imported}\n\nexport const here = [${imported.split(" ")[2]}];\n`);
+        expect(verdict.passed, `${path}: ${imported}`).toBe(false);
+        expect(verdict.output, `${path}: ${imported}`).toMatch(said);
+      }
+    }
+  });
+
+  it("allows the types a component names from Hono", () => {
+    const verdict = lint(
+      "packages/web/src/design-system/some.tsx",
+      'import type { Child } from "hono/jsx";\nimport type { JSX } from "hono/jsx/jsx-runtime";\n\nexport function Some(props: { readonly children: Child }): JSX.Element {\n  return <div>{props.children}</div>;\n}\n',
+    );
+    expect(verdict.output).not.toMatch(/×/);
+    expect(verdict.passed).toBe(true);
+  });
+
+  it("refuses an element's HTML set from a string, as an attribute or carried in props, in the design system too", () => {
+    for (const [path, source] of [
+      [
+        "packages/web/src/design-system/some.tsx",
+        'import type { JSX } from "hono/jsx/jsx-runtime";\n\nexport function Some(props: { readonly body: string }): JSX.Element {\n  return <div dangerouslySetInnerHTML={{ __html: props.body }} />;\n}\n',
+      ],
+      [
+        "packages/web/src/design-system/some.tsx",
+        'import type { JSX } from "hono/jsx/jsx-runtime";\n\nexport function Some(props: { readonly body: string }): JSX.Element {\n  const set = { dangerouslySetInnerHTML: { __html: props.body } };\n  return <div {...set} />;\n}\n',
+      ],
+      ["packages/web/src/some/some.ts", 'export const set = { "dangerouslySetInnerHTML": { __html: "words" } };\n'],
+      [
+        "packages/web/src/some/some.ts",
+        "declare const dangerouslySetInnerHTML: { readonly __html: string };\n\nexport const set = { dangerouslySetInnerHTML };\n",
+      ],
+    ] as const) {
+      const verdict = lint(path, source);
+      expect(verdict.passed, source).toBe(false);
+      expect(verdict.output, source).toMatch(/HTML set from a string/);
+    }
+  });
+
   it("refuses an import of the web view in the core, by name and by path", () => {
     for (const from of ["@politburo/web", "../../../web/src/index.ts"]) {
       const verdict = lint(
@@ -155,6 +227,51 @@ describe("Biome on the web package", () => {
   });
 });
 
+// enola and Biome know a route and a presenter only by the end of the file's
+// name, so a file that is one by name and ends otherwise, such as
+// `welcome-route.ts` or `welcome-presenter.tsx`, would leave every layer rule
+// without a word. Each is named one way only, and its test after it.
+const LAYER_NAME = /route|presenter/i;
+const LAYER_ENDING = /-route(\.test)?\.tsx$|-presenter(\.test)?\.ts$|-(route|presenter)\.test\.tsx?$/;
+
+/** The files named as a route or a presenter that end as neither, which the layer rules cannot see. */
+function misnamedLayers(paths: readonly string[]): readonly string[] {
+  return paths.filter((path) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return LAYER_NAME.test(name) && !LAYER_ENDING.test(name);
+  });
+}
+
+describe("the web package's file names", () => {
+  it("name every route and presenter as the layer rules expect", () => {
+    const source = join(root, "packages", "web", "src");
+    const paths = readdirSync(source, { recursive: true, encoding: "utf8" });
+    expect(paths.some((path) => path.endsWith("-route.tsx"))).toBe(true);
+    expect(misnamedLayers(paths)).toEqual([]);
+  });
+
+  it("refuses a route or a presenter by any other ending", () => {
+    const breaches = [
+      "welcome/welcome-route.ts",
+      "welcome/welcome-presenter.tsx",
+      "welcome/welcome.route.tsx",
+      "welcome/welcomeRoute.tsx",
+      "welcome/route.tsx",
+      "welcome/welcome-presenter.js",
+    ];
+    expect(misnamedLayers(breaches)).toEqual(breaches);
+    expect(
+      misnamedLayers([
+        "welcome/welcome-route.tsx",
+        "welcome/welcome-route.test.ts",
+        "welcome/welcome-presenter.ts",
+        "welcome/welcome-presenter.test.ts",
+        "welcome/welcome-page.tsx",
+      ]),
+    ).toEqual([]);
+  });
+});
+
 // enola runs on a small repository written for each breach, with this
 // checkout's rules, so a breach never touches the checkout. Its files are
 // production-shaped, since enola leaves test files out of its graph.
@@ -167,7 +284,8 @@ describe("enola on the web package", () => {
     if ("problem" in binary) throw new Error(binary.problem);
     enola = binary.path;
     scratch = mkdtempSync(join(tmpdir(), "web-layers-"));
-  });
+    // The first run on a machine downloads enola, with retries.
+  }, 120_000);
 
   afterAll(() => {
     if (scratch !== "") rmSync(scratch, { recursive: true, force: true });
@@ -276,6 +394,13 @@ describe("enola on the web package", () => {
       },
     ],
     [
+      "core-declares-no-politburo-package",
+      {
+        "packages/core/package.json":
+          '{ "name": "@politburo/core", "type": "module", "exports": { ".": "./src/index.ts" }, "dependencies": { "@politburo/web": "workspace:*" } }\n',
+      },
+    ],
+    [
       "web-declares-no-host",
       {
         "packages/web/package.json":
@@ -288,7 +413,7 @@ describe("enola on the web package", () => {
         ([path, text]) =>
           `${path} (${
             text
-              .match(/from "([^"]+)"|"(@politburo\/host-cloudflare)"/)
+              .match(/from "([^"]+)"|"(@politburo\/(?:host-cloudflare|web))": "workspace/)
               ?.slice(1)
               .join("") ?? ""
           })`,
