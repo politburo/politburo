@@ -119,6 +119,7 @@ export type MessageStoredPayload = (
 ) &
   SentBy;
 
+type MessageStoredV3 = NewEvent<"MessageStored", 3, MessageStoredV3Payload>;
 type MessageStoredV4 = NewEvent<"MessageStored", 4, MessageStoredPayload>;
 
 /**
@@ -129,7 +130,6 @@ type MessageStoredV4 = NewEvent<"MessageStored", 4, MessageStoredPayload>;
  * adds multicast, a collection time for position or single-session mail and,
  * for a person's message, how the host verified them.
  */
-type MessageStoredV3 = NewEvent<"MessageStored", 3, MessageStoredV3Payload>;
 export type MessageStored = MessageStoredV2 | MessageStoredV3 | MessageStoredV4;
 export type MessageEvent = MessageStored;
 

@@ -87,9 +87,9 @@ export type RoleBindingsEvent = RoleBound | RoleUnbound | RoleReassigned;
 type CurrentEvent = RoleBoundV2 | RoleUnboundV2 | RoleReassigned;
 
 const storedPerson = z.string().refine(isPersonId, "not a person's id");
-/** The owner-only schema shared by released events and requests. */
+/** The owner-only schema for older event versions. */
 export const storedPersonRole: z.ZodType<"owner"> = z.literal("owner");
-/** For event versions that admit admins, stored rows and stored refusals. */
+/** For current requests, event versions that admit admins, stored rows and stored refusals. */
 export const storedPersonRoleWithAdmin: z.ZodType<PersonRole> = z.enum(["owner", "admin"]);
 const storedBinder = z.strictObject({ kind: z.literal("person"), id: storedPerson });
 
