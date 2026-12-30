@@ -1058,8 +1058,29 @@ describe("apply", () => {
     expect(drain).toContain("the refusal lasts until the drain ends");
     expect(drain).toContain("the same file goes through, applied with --fresh");
     expect(drain).toContain("its session runs politburo hand-over or a topology owner runs politburo end-drain");
-    expect(drain.slice(0, drain.indexOf(". Shown as a removal"))).not.toContain("not built yet");
+    expect(drain.slice(0, drain.indexOf(". If there is no detail"))).not.toContain("not built yet");
   });
+
+  it.each([{}, { detail: { change: "roles" } }, { detail: { change: "position_removed", key: "payments/lead" } }])(
+    "explains a stored refusal and a deferred update for an older server's answer %o",
+    async (fields) => {
+      const path = file("team.yaml", YAML_TEAM);
+      interceptions.push(() => ({
+        kind: "answer",
+        status: 409,
+        body: JSON.stringify({ error: { code: "topology_reapply_not_supported", ...fields } }),
+      }));
+
+      const ran = await cli(["apply", path, "--base-version", "1", "--fresh"]);
+
+      expect(ran.exit).toBe(EXIT.refused);
+      expect(ran.stderr).toContain(
+        "If there is no detail, or detail.change is position_removed, teams, memberships or roles, the server may be replaying a stored refusal",
+      );
+      expect(ran.stderr).toContain("after a deploy, the workspace may still be running the previous version");
+      expect(ran.stderr).toContain("Wait a few minutes for the update, then try again with --fresh");
+    },
+  );
 
   it("shows a replayed conflict's version as at the first run, plan the version now, and --fresh a new try whose sentence does not call it the first run's", async () => {
     await applied();
