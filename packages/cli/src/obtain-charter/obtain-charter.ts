@@ -126,8 +126,6 @@ export async function obtainCharter(
   };
   const { version } = result.value;
   const { now, later, standing, failure } = await keepCharters({ home, incoming: kept, source: "fetch", claiming: io });
-  if (attempts.kind === "single" && attempts.signal.aborted && isClaimWaitEnded(failure))
-    return { kind: "ended", exit: EXIT.ok };
   const replaced = async (): Promise<ObtainedCharter> => {
     // The reason tells the JSON reader which of three it met: a state that now holds another session, counted as
     // `keepCursor` counts it, so `listen` stops here as it stops there, while a command run once says to run it again; a later session's charter beside this
@@ -165,6 +163,8 @@ export async function obtainCharter(
     return { kind: "ended", exit: EXIT.stop };
   };
   if (later) return await replaced();
+  if (attempts.kind === "single" && attempts.signal.aborted && isClaimWaitEnded(failure))
+    return { kind: "ended", exit: EXIT.ok };
   if (!now.ok) {
     // The words say nothing of printing: `listen`, which prints only a line of its own, shares them (#250).
     // Enrol and join put a state in place by renaming, never leaving a gap,

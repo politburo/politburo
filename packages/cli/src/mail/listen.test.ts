@@ -992,6 +992,40 @@ describe("listen", () => {
     expect(existsSync(claim)).toBe(true);
   });
 
+  it("tells a replaced session to stop even when interrupted while waiting for a charter writer", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    const { file, text } = laterCharter(worker);
+    writeFileSync(`${file}.claim`, "1\n");
+    const interrupt = new AbortController();
+    const heard = await worker.as(["listen", "--once"], {
+      interrupt,
+      onSleep: () => {
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(text), generation: 2 }));
+        interrupt.abort();
+      },
+    });
+    expect(heard.exit).toBe(EXIT.stop);
+    expect(heard.stderr).toContain("a later session's charter is kept");
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
+  it("reports a charter writer still holding the claim when the wait ends without an interrupt", async () => {
+    const { worker } = await team();
+    interceptions.push(toldOnce());
+    const { file } = laterCharter(worker);
+    writeFileSync(`${file}.claim`, "1\n");
+    const heard = await worker.as(["listen", "--once"], {
+      onSleep: () => {
+        clock += 3000;
+      },
+    });
+    expect(heard.exit).toBe(EXIT.fault);
+    expect(heard.stdout).toContain("fetched but not kept");
+    expect(heard.stderr).toContain("Wait for it to finish");
+    expect(existsSync(dueFile(worker))).toBe(true);
+  });
+
   it("says the charter was fetched but not kept when its file cannot be written, and leaves it due", async () => {
     const { worker } = await team();
     const charterFile = join(worker.home, "sessions", "acme", `${worker.position}.charter.json`);
