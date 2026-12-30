@@ -191,7 +191,7 @@ type SentSessionReason = Exclude<Returned, { kind: "position" }>["reason"];
 const SENT_RETURN_REASONS: { readonly [Reason in SentPositionReason]: string } = {
   collection_expired: "time to collect the message ran out before receipt was acked",
   hand_over: "its position handed over with its receipt not acked",
-  owner_ended: "a topology owner ended its position's drain with its receipt not acked",
+  owner_ended: "an owner or admin of the topology ended its position's drain with its receipt not acked",
   no_session: "an apply removed its position, which no session held",
   drain_expired: "its position's drain ran out of time with its receipt not acked",
 };
@@ -206,7 +206,7 @@ const SENT_SESSION_RETURN_REASONS: { readonly [Reason in SentSessionReason]: str
   replaced: "its position was replaced before processing was acked",
   session_replaced: "a later session took its position before the session it was sent to was done with it",
   hand_over: "its position handed over before processing was acked",
-  owner_ended: "a topology owner ended its position's drain before processing was acked",
+  owner_ended: "an owner or admin of the topology ended its position's drain before processing was acked",
   drain_expired: "its position's drain ran out of time before processing was acked",
 };
 

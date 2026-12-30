@@ -690,7 +690,7 @@ export class StandingInvite {
       default:
         return unreachable(this.state);
     }
-    // Another topology's invite is not one this topology's owners may judge,
+    // Another topology's invite is not one this topology's owners or admins may judge,
     // and the answer does not say that it exists.
     if (this.state.topology !== command.topology) return err({ code: "standing_invite_invalid", invite, issuer });
     if (!bindings.mayManage(issuer)) return err({ code: "standing_invite_not_owner", invite, issuer });

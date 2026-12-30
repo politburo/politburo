@@ -260,7 +260,7 @@ export class RoleInvite {
    * Issue this invite, with `bindings` and `topology`, the role bindings and
    * the applied topology of the topology the command names. The issuer is
    * judged first: one who holds neither role is `role_invite_not_owner` and
-   * learns nothing of the topology. An owner is told `role_unknown` for a
+   * learns nothing of the topology. An owner or admin is told `role_unknown` for a
    * team or role that holds no position, and for a topology never applied.
    * The uses are judged before the lifetime.
    */

@@ -77,9 +77,9 @@ Keep the original generation on screen after the session ends. A completed deliv
 | Reason | What the sender sees |
 | --- | --- |
 | `session_replaced` | returned: a later session took its position before the session it was sent to was done with it |
-| `hand_over` | returned: its position handed over before the session it was sent to was done with it |
-| `owner_ended` | returned: a topology owner ended its position's drain before the session it was sent to was done with it |
-| `drain_expired` | returned: its position's drain ran out of time before the session it was sent to was done with it |
+| `hand_over` | returned: its position handed over before processing was acked |
+| `owner_ended` | returned: an owner or admin of the topology ended its position's drain before processing was acked |
+| `drain_expired` | returned: its position's drain ran out of time before processing was acked |
 
 Version 4 of `DeliveryReturned`, shared by #559 and #297 alone, adds a row for [groups](groups.md#joining). When a standing join retires a silent session’s position and opens another, use the words `sent` gains for `replaced`. The new position never receives that mail.
 

@@ -146,7 +146,7 @@ export type ProcessingAcked = NewEvent<"ProcessingAcked", 2, ProcessingAckedPayl
 
 /**
  * How the drain of the delivery's position ended: the draining session
- * declared its hand-over, an owner ended the drain by their command, the
+ * declared its hand-over, an owner or admin ended the drain, the
  * apply that removed the position's key found no session to wait for, or the
  * drain ran past the limit its apply gave it (#297). It is read from the
  * position, whoever finished the returns, and names nothing of the

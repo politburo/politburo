@@ -222,7 +222,7 @@ export class EnrolmentCode {
    * loaded from its stream, with `bindings`, the role bindings of the topology
    * the command names. The issuer is judged first: one who is neither an owner nor an admin of
    * that topology is `enrolment_code_not_owner`, and learns nothing of the
-   * position. An owner is told `position_unknown` for a position never
+   * position. An owner or admin is told `position_unknown` for a position never
    * created and for one of another topology alike, so an owner of one
    * topology learns nothing of another's positions.
    */

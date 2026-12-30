@@ -170,7 +170,7 @@ export type PositionRetiredPayload = {
 };
 
 /**
- * Retirement ends the position and unbinds any last session. An owner
+ * Retirement ends the position and unbinds any last session. The person
  * ending a drain asserts the retirement. The control plane asserts one
  * from a removal without a session, a hand-over or a drain expiry.
  * Decisions still write version 1 while readers learn version 2.
@@ -220,7 +220,7 @@ export type PositionDrainExpiredPayload = {
 
 /**
  * Asserted by the control plane: the drain's time, the `drainEndsBy` its apply
- * gave, ran out with no hand-over declared and no owner's end (25 Dec 2026,
+ * gave, ran out with no hand-over declared and no command ending the drain (25 Dec 2026,
  * #297). It claims only that the time passed and what the control plane did
  * about it, not whether the session heard, handed over or stopped. The
  * retirement that ends the drain follows it in the same decision, asserted by
@@ -729,7 +729,7 @@ export type PositionRetirement =
       readonly retiredBy: "drain_end";
       readonly retiredIn: number;
       readonly lastGeneration: number;
-      /** The draining session declared its hand-over, an owner ended the drain by their command, or its time ran out. */
+      /** The draining session declared its hand-over, an owner or admin ended the drain, or its time ran out. */
       readonly drainEndedBy: DrainEndedBy;
     };
 
@@ -776,13 +776,13 @@ export type PositionError =
    * its own code. A charter's handover,
    * which a session's own fetch asks for, returns it too: a drain that ends
    * can come between the token's check and the handover, as a binding can.
-   * So does a hand-over or an owner's end of a drain that has already ended.
+   * So does a hand-over or `endDrain` after the drain has ended.
    */
   | { readonly code: "position_retired" }
   /**
    * A session is bound to the position, which an apply retires only once it
    * has none: a bound position drains instead, and its drain ends by its
-   * session's hand-over, an owner's command or its limit running out. An apply
+   * session's hand-over, a person's command or its limit running out. An apply
    * that terminates the position drains it and ends that drain in the same
    * apply; no apply ends a drain already under way. Only a
    * re-apply's policy retires a position in an apply, so this is a bug where
@@ -799,7 +799,7 @@ export type PositionError =
    * The position is draining: an apply no longer holds its key while a session
    * is bound to it. A binding is refused, so no session takes its place, and so
    * are a later version, a second drain and an apply's retirement: a drain
-   * already under way ends only by the session's hand-over, an owner's
+   * already under way ends only by the session's hand-over, a person's
    * command or its limit running out, never by an apply: an apply that
    * terminates a bound position drains it and ends that drain in the same
    * apply, and one that removes a draining position hands it here. Only policies
@@ -807,8 +807,8 @@ export type PositionError =
    */
   | { readonly code: "position_draining" }
   /**
-   * The position is not draining, which a hand-over and an owner's end of a
-   * drain both need: one bound, never bound or never created. A retired one is
+   * The position is not draining, which a hand-over and `endDrain`
+   * both need: one bound, never bound or never created. A retired one is
    * refused as `position_retired`.
    */
   | { readonly code: "position_not_draining" }
@@ -916,7 +916,7 @@ export type RemovalEnding = "drain" | "terminate";
 
 /**
  * Remove `position` for the apply that made `topologyVersion` of its topology
- * and no longer holds its key, ending it as `ending` says, for the owner
+ * and no longer holds its key, ending it as `ending` says, for the person
  * `appliedBy` names. Issued by the topology's policy, never by a caller.
  */
 export type RemovePosition = Command & {
@@ -938,7 +938,7 @@ export type RemovePosition = Command & {
  */
 export type DeclareHandOver = Command & { readonly position: PositionId; readonly generation: number };
 
-/** End the drain of `position` by the command of the owner `endedBy` names, whatever its session has done. */
+/** End the drain of `position` by the command of the person `endedBy` names, whatever its session has done. */
 export type EndDrain = Command & {
   readonly position: PositionId;
   readonly endedBy: { readonly kind: "person"; readonly id: string };
@@ -1216,7 +1216,7 @@ export class Position {
         return err({ code: "position_retired" });
       case "bound":
         return err({ code: "position_session_bound" });
-      // A drain already under way ends only by its session's hand-over, an owner's command or its limit running
+      // A drain already under way ends only by its session's hand-over, a person's command or its limit running
       // out: an apply that terminates a bound position ends the drain it begins in the same apply. Reaching here
       // from an apply is a bug, and the refusal throws in its policy and rolls the apply back.
       case "draining":
@@ -1374,9 +1374,9 @@ export class Position {
   }
 
   /**
-   * End the drain by an owner's command, whatever the session has done: the
-   * retirement alone, asserted by the owner, which leaves the position with
-   * no session. Whether the command comes from an owner is the operation's
+   * End the drain by a person's command, whatever the session has done: the
+   * retirement alone, asserted by the caller, which leaves the position with
+   * no session. Whether the caller may manage the topology is the operation's
    * check; the position judges only that it is draining.
    */
   endDrain(command: EndDrain, context: CallContext): Decision {

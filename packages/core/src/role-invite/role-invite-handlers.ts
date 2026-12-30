@@ -137,7 +137,7 @@ export async function issueRoleInvite(
   }
   // A command id given again for another topology is the caller's, and `issue-code` prints no invite it did not ask
   // for. The issuer may manage the topology the retry names, which `judgeRetry` checked; the invite goes back only while
-  // they own its own topology too, and one who lost it is refused as a new command of theirs there would be (#408).
+  // they may also manage its original topology, and one who lost it is refused as a new command of theirs there would be (#408).
   if (event.payload.topology !== call.command.topology) {
     const stored = event.payload.topology;
     const { model: bindings } = await host.storage.transaction((tx) => load(tx, RoleBindings, stored));

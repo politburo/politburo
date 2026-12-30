@@ -202,7 +202,7 @@ export function planTopology(
     const { model: bindings } = await load(tx, RoleBindings, topology);
     if (!bindings.mayManage(caller.id)) return err({ code: "topology_plan_not_owner" });
     const { model: applied } = await load(tx, Topology, topology);
-    // Bindings come only from an apply, so an owner's topology is applied.
+    // Bindings come only from an apply, so a topology with bindings is applied.
     const before = applied.at(applied.version);
     if (before === undefined) throw new Error(`Topology ${topology} has an owner and no version applied`);
     const document = normaliseTopology(given);

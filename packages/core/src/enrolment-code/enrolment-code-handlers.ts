@@ -117,7 +117,7 @@ export async function issueEnrolmentCode(
   }
   // A command id given again for another position or topology is the caller's, and `issue-code` prints no code for
   // a position it did not ask for. The issuer may manage the topology the retry names, which `judgeRetry` checked; the code
-  // goes back only while they own its own position's topology too, as a new command of theirs there would be given
+  // goes back only while they may also manage the original position's topology, as a new command of theirs there would be given
   // one, and one who lost the first topology is refused as a new command of theirs there would be (#408). The same
   // position named under another topology is such a retry too, so the read is made whatever position the retry names;
   // a first call's position is of the topology named, which the decision checked, and costs this one read.
@@ -147,7 +147,7 @@ async function mayManageTopologyOf(
   });
 }
 
-/** A retry under a command id whose stored outcome was judged for another issuer: a bug in the caller, or an attempt to reuse an owner's command. */
+/** A retry under a command id whose stored outcome was judged for another issuer: a bug in the caller, or an attempt to reuse a person's command. */
 function issuedForAnother(command: IssueEnrolmentCode, stored: string): Error {
   return new Error(
     `Command id ${command.commandId} was handled for issuer ${stored}, and sent again by ${command.issuedBy.id}`,

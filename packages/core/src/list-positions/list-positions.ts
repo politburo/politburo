@@ -47,7 +47,7 @@ export type ListPositions = {
  */
 export type Addressing = "self" | "direct" | "message";
 
-/** One position as an owner sees it, and as a session sees it with how it may address it. */
+/** One position as an owner or admin sees it, and as a session sees it with how it may address it. */
 export type ListedPosition = {
   readonly id: PositionId;
   readonly key: PositionKey;
@@ -60,7 +60,7 @@ export type ListedPosition = {
   /** The last instant of its drain, where the apply gave the drain a limit; absent otherwise (#297). */
   readonly drainEndsBy?: Instant;
   /**
-   * For a position whose drain ended, the version it retired in; absent for one not retired. Given to an owner
+   * For a position whose drain ended, the version it retired in; absent for one not retired. Given to an owner or admin
    * alone, until a later position of its topology and key has a row (see `readPositionList`).
    */
   readonly retiredIn?: number;
@@ -73,7 +73,7 @@ export type ListedPosition = {
   readonly lastHeardAt?: Instant;
   /** Whether the time kept is within `PRESENCE_WINDOW` and a `CONTACT_GRANULARITY` more of the call's time (see `presenceOf`). */
   readonly present: boolean;
-  /** How the session that asked may address the position; absent for an owner, who may direct every one. */
+  /** How the session that asked may address the position; absent for an owner or admin. */
   readonly addressing?: Addressing;
   /** Whether the position's mail is being read, for an owner or admin; absent for a session (see {@link MailWatch}). */
   readonly mail?: MailWatch;
@@ -97,7 +97,7 @@ export type ListedPosition = {
 };
 
 /**
- * What an owner is shown of a position's mail, beside its presence: how
+ * What an owner or admin is shown of a position's mail, beside its presence: how
  * many deliveries wait with no receipt ack from the session now bound and
  * since when the oldest has, when
  * the current binding's session last asked for mail, and whether it still
@@ -330,7 +330,7 @@ export function listPositions(
 }
 
 /**
- * What an owner is shown of `position`'s mail at `now`, for a position whose
+ * What an owner or admin is shown of `position`'s mail at `now`, for a position whose
  * current binding is `generation`, whose binding's recorded lapse is `lapse`
  * and whose last contact is `heard`, marked unattended as {@link attendanceOf}
  * judges it, which wake's alarm shares, or while the lapse stands, as
