@@ -1,4 +1,5 @@
 import { openEventStore } from "../event-store/event-store.ts";
+import { openGroupPositions } from "../group-positions/group-positions.ts";
 import { countSending } from "../message/message-counts.ts";
 import { openProjections } from "../projection/projection.ts";
 import { PROJECTORS } from "../projectors/projectors.ts";
@@ -11,8 +12,8 @@ import { openWorkspaceClosedIndex } from "../workspace-closing/workspace-closed-
 /**
  * Opens a workspace: brings the schema up to date, then rebuilds each query
  * model whose projector's version differs from the one recorded, or that was
- * never built, and likewise the two write-side indexes, the counts the limits
- * on sending read and whether the workspace is closed. Call it when a
+ * never built, and likewise the write-side indexes of send counts,
+ * workspace closure, group positions and names. Call it when a
  * workspace is opened, before anything reads or appends. `at` is recorded against each step and each rebuild that runs.
  */
 export async function openWorkspace(storage: Storage, options: { readonly at: Instant }): Promise<void> {
@@ -20,6 +21,7 @@ export async function openWorkspace(storage: Storage, options: { readonly at: In
   await openProjections(storage, { projectors: PROJECTORS, at: options.at });
   await openSendCounts(storage, { at: options.at, count: countSending });
   await openWorkspaceClosedIndex(storage, options);
+  await openGroupPositions(storage, options);
 }
 
 /**

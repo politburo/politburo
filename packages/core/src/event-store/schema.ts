@@ -570,4 +570,17 @@ END`,
     // One workspace owns the database. A name stays taken after retirement.
     statements: ["CREATE TABLE position_names (name TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID"],
   },
+  {
+    step: 30,
+    name: "group_positions",
+    statements: [
+      `CREATE TABLE group_positions (
+  topology TEXT NOT NULL,
+  group_key TEXT NOT NULL,
+  position_key TEXT NOT NULL,
+  position_id TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (topology, group_key, position_key)
+) WITHOUT ROWID`,
+    ],
+  },
 ];

@@ -1,6 +1,7 @@
 import { grantStands } from "../authority/authority.ts";
 import { sessionHoldingOlder } from "../charter-told/charter-told.ts";
 import { type GrantSet, grantSet } from "../grant-set/grant-set.ts";
+import { openPositions } from "../group-positions/group-positions.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
 import { readOpenDirectives } from "../inbox/inbox.ts";
@@ -219,7 +220,8 @@ export function planTopology(
     if (raised !== undefined) return err(raised);
     const terminating = applied.terminating({ document: given, ...(terminate === undefined ? {} : { terminate }) });
     if (!terminating.ok) return terminating;
-    const changed = changedGroupRole(before, document.value);
+    const joined = before.document.groups === undefined ? [] : await openPositions(tx, topology);
+    const changed = changedGroupRole(before, document.value, joined);
     if (changed !== undefined) return err(changed);
     const terminated = new Set(terminating.value);
     const kept = new Map(document.value.positions.map((position) => [position.key, position]));
@@ -254,6 +256,7 @@ export function planTopology(
         grants,
         previous: before.positions,
         previousGroups: before.groups,
+        joined,
         terminated: held.filter((entry) => entry.generation !== undefined).map(({ key }) => key),
         person: caller.id,
         limited: drainLimit !== undefined,
