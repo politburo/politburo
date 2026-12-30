@@ -123,6 +123,7 @@ describe("reporting in with an issued code", () => {
         boundBy: { kind: "enrolment_code", id: "code-issue" },
         charterVersion: 1,
         boundAt: 6000,
+        bindingPlace: { sequence: 6 },
       },
     });
   });
@@ -267,6 +268,26 @@ describe("the charter a report-in returns", () => {
     expect(later.charters[0]?.directedByPeople).toEqual(["admin", "owner"]);
     expect(await world.charterChanged({ ...session, generation: 2 })).toBe(false);
     expect(made(await reportIn(text, 6000)).charters).toEqual(first.charters);
+  });
+
+  it("judges a new session by its binding even if the previous session fetched before the first admin", async () => {
+    made(await reportIn(text, 6000));
+    made(await fetch("early"));
+    await world.given(admin);
+    const next = made(await reportIn(await issue("next"), 6000, "next-report"));
+    expect(next.charters[0]?.directedByPeople).toEqual(["admin", "owner"]);
+    expect(await world.charterChanged({ ...session, generation: 2 })).toBe(false);
+  });
+
+  it("keeps the replaced session's original charter when the next session fetches after the first admin", async () => {
+    const original = made(await reportIn(text, 6000));
+    made(await reportIn(await issue("next"), 6000, "next-report"));
+    await world.given(admin);
+    const next = made(
+      await world.fetchCharter({ ...session, generation: 2, commandId: command("later") }, noNewIds(6000)),
+    );
+    expect(next.charters[0]?.directedByPeople).toEqual(["admin", "owner"]);
+    expect(made(await reportIn(text, 6000)).charters).toEqual(original.charters);
   });
 
   it("tells until a fresh handover, even at one version, and keeps naming admins after the last leaves", async () => {
@@ -529,6 +550,7 @@ describe("a second report-in for the same position", () => {
       generation: 2,
       boundBy: { kind: "enrolment_code", id: "code-again" },
       boundAt: 7000,
+      bindingPlace: { sequence: 9, previous: { sequence: 7 } },
       charterVersion: 1,
     });
   });

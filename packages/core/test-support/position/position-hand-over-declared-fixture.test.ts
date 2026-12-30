@@ -98,7 +98,7 @@ describe("the stored PositionHandOverDeclared v1", () => {
       status: "draining",
       ...created.payload,
       origin: { kind: "apply" },
-      session: { ...bound.payload, boundAt: bound.occurredAt },
+      session: { ...bound.payload, bindingPlace: { sequence: 2 }, boundAt: bound.occurredAt },
       drainAppliedIn: 2,
       handOverDeclared: true,
     });

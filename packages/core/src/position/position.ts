@@ -642,6 +642,10 @@ const positionEvents = z.discriminatedUnion("type", [
   }),
 ]);
 
+// A retry of a replaced generation gets the charter at its own binding.
+// Link back one place per binding so folding a long history stays linear.
+type BindingPlace = { readonly sequence: number; readonly previous?: BindingPlace };
+
 /**
  * A bound session as the position holds it: what its binding recorded, when
  * the binding was recorded (its event's `occurredAt`), the
@@ -651,7 +655,9 @@ const positionEvents = z.discriminatedUnion("type", [
  */
 export type BoundSession = SessionBoundPayload & {
   readonly boundAt: Instant;
+  readonly bindingPlace: BindingPlace;
   readonly charterHandedOver?: number;
+  readonly handoverSequence?: number;
   readonly askLapsed?: { readonly askedAt?: Instant; readonly present: boolean };
 };
 
@@ -1009,12 +1015,7 @@ export class Position {
 
   readonly state: PositionState;
 
-  readonly #bindings: readonly number[];
-  readonly #handover: number | undefined;
-
-  private constructor(state: PositionState, bindings: readonly number[] = [], handover?: number) {
-    this.#bindings = bindings;
-    this.#handover = handover;
+  private constructor(state: PositionState) {
     this.state = state;
   }
 
@@ -1023,30 +1024,21 @@ export class Position {
   }
 
   static fromEvents(events: readonly StoredEvent<PositionEvent>[]): Position {
-    const bindings: number[] = [];
-    let handover: number | undefined;
-    let position = new Position({ status: "absent" });
-    for (const event of events) {
-      position = position.#evolve(event);
-      if (event.type === "SessionBound") {
-        bindings.push(event.sequence);
-        handover = undefined;
-      } else if (event.type === "CharterHandedOver") {
-        handover = event.sequence;
-      }
-    }
-    return new Position(position.state, bindings, handover);
+    return events.reduce((position, event) => position.#evolve(event), new Position({ status: "absent" }));
   }
 
-  /**
-   * Where the charter a report-in returns was given. Generations start
-   * at one without gaps. A replaced session gets its original binding,
-   * the current session its latest handover if it fetched one.
-   */
+  /** A current session gets its latest handover. A replaced one gets its original binding. */
   charterSequence(generation: number): number {
-    const bound = this.#bindings[generation - 1];
-    if (bound === undefined) throw new Error(`No binding for generation ${generation}`);
-    return generation === this.#bindings.length ? (this.#handover ?? bound) : bound;
+    if (this.state.status === "bound" || this.state.status === "draining") {
+      const { session } = this.state;
+      if (generation === session.generation) return session.handoverSequence ?? session.bindingPlace.sequence;
+      let place = session.bindingPlace.previous;
+      for (let n = session.generation - 1; place !== undefined; n--) {
+        if (n === generation) return place.sequence;
+        place = place.previous;
+      }
+    }
+    throw new Error(`No binding for generation ${generation}`);
   }
 
   create(command: CreatePosition, context: CallContext): Decision {
@@ -1905,7 +1897,14 @@ export class Position {
           role,
           origin,
           ...(this.state.status === "bound" && this.state.wake !== undefined ? { wake: this.state.wake } : {}),
-          session: { ...event.payload, boundAt: event.occurredAt },
+          session: {
+            ...event.payload,
+            boundAt: event.occurredAt,
+            bindingPlace: {
+              sequence: event.sequence,
+              ...(this.state.status === "bound" ? { previous: this.state.session.bindingPlace } : {}),
+            },
+          },
         });
       }
       case "PositionVersionApplied": {
@@ -1936,7 +1935,10 @@ export class Position {
             `CharterHandedOver gives version ${charterVersion} of a position at version ${this.state.topologyVersion}, ${at}`,
           );
         }
-        return new Position({ ...this.state, session: { ...this.state.session, charterHandedOver: charterVersion } });
+        return new Position({
+          ...this.state,
+          session: { ...this.state.session, charterHandedOver: charterVersion, handoverSequence: event.sequence },
+        });
       }
       case "PositionRetired": {
         // Stored events arrive upcast. A decision folded directly still gives version 1.
