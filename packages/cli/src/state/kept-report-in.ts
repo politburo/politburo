@@ -74,13 +74,13 @@ export type PendingRetirements = { readonly file: string; readonly positions: re
 export async function keepRetirements(
   home: string,
   given: ReportInFor & { readonly earlier: readonly string[]; readonly current: string },
-): Promise<PendingRetirements | undefined> {
+): Promise<PendingRetirements | { readonly unreadable: string } | undefined> {
   const key = createHash("sha256")
     .update(JSON.stringify(keyOf(given)))
     .digest("hex");
   const file = join(home, `retired-${key}.json`);
   const read = await readKeptFile(file, retiredSchema);
-  if (read.kind === "unreadable") throw new Error("Could not read pending retirements");
+  if (read.kind === "unreadable") return { unreadable: file };
   if (read.kind === "none" && given.earlier.length === 0) return undefined;
   const positions = new Set(read.kind === "kept" ? read.value.positions : []);
   for (const id of given.earlier) if (positionId(id).ok) positions.add(id);

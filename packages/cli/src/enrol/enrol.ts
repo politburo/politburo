@@ -300,8 +300,19 @@ async function dropRetired(
 ): Promise<boolean> {
   const { home, server, position, json } = given;
   const kept = await readStateAt(home, { workspace: server.workspace, position });
+  if (!kept.ok) {
+    if (kept.error.code === "state_absent") return true;
+    // The stop may already be gone. Keep the pending id until the state can be checked.
+    const file = stateFile(home, { workspace: server.workspace, position });
+    io.stderr(
+      json
+        ? `${JSON.stringify({ warning: { code: "retired_not_removed", reason: "state_unreadable", file } })}\n`
+        : `politburo: the retired state at ${file} could not be read. Restore the file and retry with the same code or invite.\n`,
+    );
+    return false;
+  }
   // A state of another server is another workspace's session, which this answer says nothing of.
-  if (!kept.ok || kept.value.server !== server.base) return true;
+  if (kept.value.server !== server.base) return true;
   const folder = workspaceFolder(home, server.workspace);
   const file = stateFile(home, kept.value);
   try {
@@ -678,12 +689,22 @@ export async function redeem(
       ? [...new Set([...named, ...(await toldRetired(home, server))])].filter((each) => each !== keeping.position)
       : named;
     if ("code" in given.credential) {
-      pending = await keepRetirements(home, {
+      const list = await keepRetirements(home, {
         server,
         code: given.credential.code,
         earlier,
         current: keeping.position,
       });
+      if (list !== undefined && "unreadable" in list) {
+        const file = list.unreadable;
+        io.stderr(
+          json
+            ? `${JSON.stringify({ error: { code: "state_not_kept", reason: "retirements_unreadable", file } })}\n`
+            : `politburo: the session reported in, but the list of retired positions at ${file} could not be read. Repair that file, leave report-in.json in place and ${sameAgain}${sameBack}.\n`,
+        );
+        return ended(EXIT.fault);
+      }
+      pending = list;
       if (pending !== undefined && command.position !== keeping.position) {
         // Record the new position before its state. If it retires before
         // cleanup finishes, its replay must name it too (#299).
@@ -755,7 +776,7 @@ export async function redeem(
       io.stderr(
         json
           ? `${JSON.stringify({ warning: { code: "retired_not_removed", reason: errorCode(error) } })}\n`
-          : `politburo: the list of retired positions could not be removed (${errorCode(error)}). The next report-in will retry.\n`,
+          : `politburo: the list of retired positions could not be removed (${errorCode(error)}). Retry with the same code or invite.\n`,
       );
     }
   }

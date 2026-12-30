@@ -898,6 +898,61 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.ok);
   });
 
+  async function pendingWithoutStop() {
+    const { home, invite, worker } = await joinedAndDraining();
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const stuck = join(folder, `${worker}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+    expect((await cli(home, ["join", invite])).stderr).toContain("a retired session's state could not be removed");
+    rmSync(stuck, { recursive: true });
+    rmSync(join(folder, `${worker}.stop.json`));
+    const name = readdirSync(home).find((each) => each.startsWith("retired-"));
+    if (!name) throw new Error("Expected a pending list");
+    return { home, invite, folder, worker, name };
+  }
+
+  it("retries an unreadable retired state after its stop went", async () => {
+    const { home, invite, folder, worker, name } = await pendingWithoutStop();
+    const file = join(folder, `${worker}.json`);
+    const saved = readFileSync(file);
+    writeFileSync(file, "{");
+
+    const failed = await cli(home, ["join", invite]);
+    writeFileSync(file, saved);
+    const pending = readdirSync(home);
+    const again = await cli(home, ["join", invite]);
+
+    expect(readdirSync(folder)).not.toContain(`${worker}.json`);
+    expect(pending).toContain(name);
+    expect(failed.stderr).toContain(file);
+    expect(failed.exit).toBe(EXIT.ok);
+    expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
+    expect(readdirSync(home)).not.toContain(name);
+    expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.ok);
+  });
+
+  it("names the unreadable retirement list and keeps the command id for a retry", async () => {
+    const { home, invite, name } = await pendingWithoutStop();
+    const file = join(home, name);
+    const saved = readFileSync(file);
+    const commands = readFileSync(join(home, "report-in.json"), "utf8");
+    writeFileSync(file, "{");
+    const failed = await cli(home, ["join", invite]);
+    writeFileSync(file, JSON.stringify({ format: 2, positions: [] }));
+    const unknown = await cli(home, ["join", invite]);
+
+    expect(failed.exit).toBe(EXIT.fault);
+    expect(failed.stderr).toContain(file);
+    expect(failed.stderr).toContain("same invite");
+    expect(failed.stderr).toContain("leave report-in.json in place");
+    expect([unknown.exit, unknown.stderr]).toEqual([failed.exit, failed.stderr]);
+    expect(readFileSync(join(home, "report-in.json"), "utf8")).toBe(commands);
+    writeFileSync(file, saved);
+    expect((await cli(home, ["join", invite])).exit).toBe(EXIT.ok);
+    expect(readdirSync(home)).not.toContain(name);
+  });
+
   it("migrates a clearsTold entry whose named state has lost its stop", async () => {
     const { home, invite, worker, free } = await joinedAndDraining();
     expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
