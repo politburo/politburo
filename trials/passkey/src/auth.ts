@@ -16,6 +16,12 @@ export function personEmail(personId: string): string {
   return `${personId}@people.invalid`;
 }
 
+/**
+ * The deployment owner's address, in a domain of its own, so no person's id
+ * can share it.
+ */
+export const OWNER_EMAIL = "owner@owner.invalid";
+
 /** The link Better Auth made, handed back to the caller instead of mailed. */
 export type LinkSink = { url?: string };
 

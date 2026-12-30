@@ -154,7 +154,7 @@ for (const credential of held.credentials) {
   await cdp.send("WebAuthn.removeCredential", { authenticatorId, credentialId: credential.credentialId });
 }
 
-// A second passkey, then the owner removes the person: the passkey must sign no one in.
+// A second passkey, then the owner renews the person's token: the passkey must sign no one in.
 const link2 = await post("/trial/link", {}, { authorization: `Person ${token}` });
 await page.goto(link2.body.url);
 await page.addScriptTag({ path: library });

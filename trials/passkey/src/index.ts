@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { getMigrations } from "better-auth/db/migration";
-import { type AuthSettings, type LinkSink, makeAuth, personEmail } from "./auth.ts";
+import { type AuthSettings, type LinkSink, makeAuth, OWNER_EMAIL, personEmail } from "./auth.ts";
 
 type Env = Cloudflare.Env;
 
@@ -13,6 +13,11 @@ export class TrialObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS trial_people (id TEXT PRIMARY KEY, token TEXT NOT NULL)");
+    // The deployment's owner, whom the directory never holds: their user, and
+    // a fingerprint of the owner token that made it and all it signs in with.
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS trial_owner (one INTEGER PRIMARY KEY CHECK (one = 1), user_id TEXT NOT NULL, fingerprint TEXT NOT NULL)",
+    );
     void ctx.blockConcurrencyWhile(async () => {
       const { runMigrations } = await getMigrations(this.authOptions("http://localhost"));
       await runMigrations();
@@ -33,6 +38,10 @@ export class TrialObject extends DurableObject<Env> {
     const auth = makeAuth(this.settings(url.origin, sink));
     const path = url.pathname;
 
+    // Before anything reads a session, a link or a passkey: the server gets
+    // no call when the owner token changes, so each request compares.
+    this.endOwnerOfOldToken(await fingerprint(this.env.OWNER_TOKEN));
+
     // A link is asked for only through /trial/link, which checks a person's
     // token: Better Auth's own route would make one for any address.
     if (path === "/api/auth/sign-in/magic-link") return json({ error: "route_unknown" }, 404);
@@ -42,6 +51,27 @@ export class TrialObject extends DurableObject<Env> {
       return new Response("<!doctype html><title>Politburo trial</title><p>trial</p>", {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
+    }
+
+    if (path === "/trial/link" && request.method === "POST" && ownerAdmits(request, this.env.OWNER_TOKEN)) {
+      // The owner's first link makes the one user `person add` does not;
+      // every later one finds it.
+      const context = await auth.$context;
+      const found = await context.internalAdapter.findUserByEmail(OWNER_EMAIL);
+      const user =
+        found?.user ??
+        (await context.internalAdapter.createUser(
+          { email: OWNER_EMAIL, emailVerified: true, name: "owner" },
+          { method: "admin" },
+        ));
+      this.ctx.storage.sql.exec(
+        "INSERT INTO trial_owner (one, user_id, fingerprint) VALUES (1, ?, ?) ON CONFLICT (one) DO UPDATE SET user_id = excluded.user_id",
+        user.id,
+        await fingerprint(this.env.OWNER_TOKEN),
+      );
+      await auth.api.signInMagicLink({ body: { email: OWNER_EMAIL, callbackURL: "/" }, headers: request.headers });
+      if (sink.url === undefined) throw new Error("Better Auth made no link");
+      return json({ url: sink.url }, 200);
     }
 
     if (path === "/trial/link" && request.method === "POST") {
@@ -61,11 +91,7 @@ export class TrialObject extends DurableObject<Env> {
       return json({ url: sink.url }, 200);
     }
 
-    // Unset, the owner token admits nobody, as the host's does.
-    const owner = bearer(request, "Owner");
-    if (this.env.OWNER_TOKEN === "" || owner === undefined || owner !== this.env.OWNER_TOKEN) {
-      return json({ error: "not_owner" }, 401);
-    }
+    if (!ownerAdmits(request, this.env.OWNER_TOKEN)) return json({ error: "not_owner" }, 401);
     const context = await auth.$context;
 
     if (path === "/trial/people" && request.method === "POST") {
@@ -97,9 +123,12 @@ export class TrialObject extends DurableObject<Env> {
 
     const remove = /^\/trial\/people\/([^/]+)$/.exec(path);
     if (remove?.[1] !== undefined && request.method === "DELETE") {
+      // The user goes before the row, so a removal that fails between the
+      // two is retried in full: with the row gone first, the retry found no
+      // person and left the user, whose passkey still signed them in.
+      await this.forget(context, remove[1]);
       const removed = this.ctx.storage.sql.exec("DELETE FROM trial_people WHERE id = ?", remove[1]);
       if (removed.rowsWritten === 0) return json({ error: "person_unknown" }, 404);
-      await this.forget(context, remove[1]);
       return json({ removed: remove[1] }, 200);
     }
 
@@ -133,6 +162,43 @@ export class TrialObject extends DurableObject<Env> {
     await context.internalAdapter.deleteUserSessions(found.user.id);
     await context.adapter.deleteMany({ model: "passkey", where: [{ field: "userId", value: found.user.id }] });
   }
+
+  // Changing the owner token ends every session, unused link and passkey the
+  // old one made (the owners' ruling on PR #576): the owner's records belong
+  // to a user that keeps the fingerprint of the token that made it, and on a
+  // mismatch they are deleted before the request reads any of them. It runs
+  // with no await, so no other request sees them in between. A token put
+  // back finds nothing to make valid again.
+  private endOwnerOfOldToken(current: string): void {
+    const sql = this.ctx.storage.sql;
+    const owner = sql
+      .exec<{ user_id: string; fingerprint: string }>("SELECT user_id, fingerprint FROM trial_owner")
+      .toArray()[0];
+    if (owner === undefined || owner.fingerprint === current) return;
+    sql.exec('DELETE FROM session WHERE "userId" = ?', owner.user_id);
+    sql.exec('DELETE FROM passkey WHERE "userId" = ?', owner.user_id);
+    sql.exec(
+      "DELETE FROM verification WHERE json_extract(value, '$.type') = 'magic-link' AND json_extract(value, '$.email') = ?",
+      OWNER_EMAIL,
+    );
+    sql.exec("UPDATE trial_owner SET fingerprint = ?", current);
+  }
+}
+
+/**
+ * Whether a request carries the owner token. An unset token admits nobody,
+ * as the host's does: when the variable is absent, a request with no
+ * credential would otherwise match it.
+ */
+export function ownerAdmits(request: Request, ownerToken: string | undefined): boolean {
+  const owner = bearer(request, "Owner");
+  return ownerToken !== undefined && ownerToken !== "" && owner !== undefined && owner === ownerToken;
+}
+
+/** A fingerprint of a token that cannot be turned back into it. */
+async function fingerprint(token: string | undefined): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token ?? ""));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function bearer(request: Request, scheme: string): string | undefined {

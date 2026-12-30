@@ -1,6 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LINK_SECONDS, type LinkSink, makeAuth } from "./auth.ts";
+import { LINK_SECONDS, type LinkSink, makeAuth, OWNER_EMAIL } from "./auth.ts";
+import { ownerAdmits } from "./index.ts";
 
 const ORIGIN = "http://localhost";
 const OWNER = { authorization: `Owner ${env.OWNER_TOKEN}` };
@@ -58,13 +59,13 @@ async function session(cookie: string): Promise<unknown> {
   return response.json();
 }
 
-/** Adds a passkey row for a person, as a registration would leave it. */
-async function addPasskey(id: string, credentialID: string): Promise<void> {
+/** Adds a passkey row for a person, or for the owner's address, as a registration would leave it. */
+async function addPasskey(id: string, credentialID: string, email = `${id}@people.invalid`): Promise<void> {
   const stub = env.TRIAL.get(env.TRIAL.idFromName("trial"));
   await runInDurableObject(stub, async (_instance, state) => {
     const auth = makeAuth({ sql: state.storage.sql, baseURL: ORIGIN, secret: env.AUTH_SECRET, sink: {} });
     const context = await auth.$context;
-    const found = await context.internalAdapter.findUserByEmail(`${id}@people.invalid`);
+    const found = await context.internalAdapter.findUserByEmail(email);
     await context.adapter.create({
       model: "passkey",
       data: {
@@ -92,6 +93,21 @@ async function passkeys(credentialID: string): Promise<number> {
         .exec<{ n: number }>("SELECT count(*) AS n FROM passkey WHERE credentialID = ?", credentialID)
         .one().n,
   );
+}
+
+/** What the object would hold had the owner token been another when the owner's records were made. */
+async function changeOwnerToken(): Promise<void> {
+  const stub = env.TRIAL.get(env.TRIAL.idFromName("trial"));
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec("UPDATE trial_owner SET fingerprint = 'of-the-token-before'");
+  });
+}
+
+async function ownerLinkUrl(): Promise<string> {
+  const response = await SELF.fetch(`${ORIGIN}/trial/link`, { method: "POST", headers: { ...OWNER, origin: ORIGIN } });
+  expect(response.status).toBe(200);
+  const { url } = await response.json<{ url: string }>();
+  return url;
 }
 
 afterEach(() => {
@@ -186,12 +202,14 @@ describe("ending a person's browser sessions", () => {
     expect(opened.location).toContain("error=INVALID_TOKEN");
   });
 
-  it("ends only the renewed person's links", async () => {
+  it("ends only the renewed person's links and passkeys", async () => {
     await addPerson("hal", "token-hal-1");
     await addPerson("ivy", "token-ivy-1");
+    await addPasskey("ivy", "credential-ivy");
     const other = await linkUrl("token-ivy-1");
     expect((await renew("hal", "token-hal-2")).status).toBe(200);
     expect((await open(other)).cookie).toBeDefined();
+    expect(await passkeys("credential-ivy")).toBe(1);
   });
 
   it("deletes a passkey added before the renewal", async () => {
@@ -216,6 +234,29 @@ describe("ending a person's browser sessions", () => {
     expect(removed.status).toBe(401);
   });
 
+  it("admits nobody as the owner while the owner token is unset, empty or absent", () => {
+    const bare = new Request(ORIGIN);
+    const owner = (token: string) => new Request(ORIGIN, { headers: { authorization: `Owner ${token}` } });
+    expect(ownerAdmits(bare, undefined)).toBe(false);
+    expect(ownerAdmits(bare, "")).toBe(false);
+    expect(ownerAdmits(owner(""), "")).toBe(false);
+    expect(ownerAdmits(owner("other"), "token")).toBe(false);
+    expect(ownerAdmits(owner("token"), "token")).toBe(true);
+  });
+
+  it("finishes a removal that failed after the person's row went", async () => {
+    await addPerson("kit", "token-kit-1");
+    await addPasskey("kit", "credential-kit");
+    const stub = env.TRIAL.get(env.TRIAL.idFromName("trial"));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM trial_people WHERE id = 'kit'");
+    });
+
+    const retried = await SELF.fetch(`${ORIGIN}/trial/people/kit`, { method: "DELETE", headers: OWNER });
+    expect(retried.status).toBe(404);
+    expect(await passkeys("credential-kit")).toBe(0);
+  });
+
   it("ends them when the person is removed from the directory", async () => {
     await addPerson("eve", "token-eve-1");
     const { cookie } = await open(await linkUrl("token-eve-1"));
@@ -235,5 +276,51 @@ describe("ending a person's browser sessions", () => {
     const removed = await SELF.fetch(`${ORIGIN}/trial/people/fay`, { method: "DELETE", headers: OWNER });
     expect(removed.status).toBe(200);
     expect(await passkeys("credential-fay")).toBe(0);
+  });
+});
+
+describe("the deployment owner's ways in, when the owner token changes", () => {
+  it("signs the owner in with a link the owner token asks for", async () => {
+    const opened = await open(await ownerLinkUrl());
+    expect(await session(opened.cookie ?? "")).toMatchObject({ user: { email: OWNER_EMAIL } });
+  });
+
+  it("ends a session made under the old token", async () => {
+    const { cookie } = await open(await ownerLinkUrl());
+    expect(await session(cookie ?? "")).not.toBeNull();
+    await changeOwnerToken();
+    expect(await session(cookie ?? "")).toBeNull();
+  });
+
+  it("refuses a link made under the old token and used after the change", async () => {
+    const url = await ownerLinkUrl();
+    await changeOwnerToken();
+    const opened = await open(url);
+    expect(opened.cookie).toBeUndefined();
+    expect(opened.location).toContain("error=INVALID_TOKEN");
+  });
+
+  it("deletes a passkey made under the old token, and one a session of the old token added", async () => {
+    await ownerLinkUrl();
+    await addPasskey("owner", "credential-owner", OWNER_EMAIL);
+    const { cookie } = await open(await ownerLinkUrl());
+    await addPasskey("owner", "credential-owner-from-session", OWNER_EMAIL);
+    expect(await session(cookie ?? "")).not.toBeNull();
+    await changeOwnerToken();
+    // The check runs on a request, before the request reads any of it.
+    expect(await session(cookie ?? "")).toBeNull();
+    expect(await passkeys("credential-owner")).toBe(0);
+    expect(await passkeys("credential-owner-from-session")).toBe(0);
+  });
+
+  it("keeps the owner signed in while the token stays the same, and leaves people's passkeys", async () => {
+    await addPerson("lou", "token-lou-1");
+    await addPasskey("lou", "credential-lou");
+    const { cookie } = await open(await ownerLinkUrl());
+    expect(await session(cookie ?? "")).not.toBeNull();
+    await changeOwnerToken();
+    expect(await passkeys("credential-lou")).toBe(1);
+    const again = await open(await ownerLinkUrl());
+    expect(await session(again.cookie ?? "")).toMatchObject({ user: { email: OWNER_EMAIL } });
   });
 });
