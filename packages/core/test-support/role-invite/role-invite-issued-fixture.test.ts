@@ -145,17 +145,17 @@ it("checks the group key, team, role, version and uses", () => {
 
 it.each([false, true])("checks spent before expiry and expiry before group support (spent %s)", async (spent) => {
   const event = groupInvite();
+  const expiresAt = made(instant(ISSUED_AT + 60_000));
   const spentEvent = readEventFixture("RoleInviteRedeemed", 1);
   await world.record(
-    [{ ...event, payload: { ...event.payload, uses: 1 } }, ...(spent ? [spentEvent] : [])],
+    [{ ...event, payload: { ...event.payload, expiresAt, uses: 1 } }, ...(spent ? [spentEvent] : [])],
     event.recordedAt,
   );
   const before = await world.log();
-  const now = made(instant(Number(event.payload.expiresAt)));
   expect(
     await world.redeem(
       { commandId: command("attempt"), invite: made(roleInviteId(event.stream.id)) },
-      { now, newId: () => "unused" },
+      { now: expiresAt, newId: () => "unused" },
     ),
   ).toEqual({ ok: false, error: { code: spent ? "role_invite_used" : "role_invite_expired" } });
   expect(await world.log()).toEqual(before);
