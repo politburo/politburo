@@ -51,7 +51,7 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored PositionRetired v1", () => {
-  // While v1 is the version the code writes. When v2 arrives, this test moves
+  // While v1 is the version the code writes. When the v2 writer arrives, this test moves
   // to the v2 fixture, and this one is only reopened.
   it("is what the code writes now, field for field but for its place in the log", async () => {
     const written = await writtenByThisVersion();
@@ -62,6 +62,7 @@ describe("the stored PositionRetired v1", () => {
     // the re-apply's own TopologyApplied and the kept position's
     // PositionVersionApplied: its sequence is the scenario's, not the code's,
     // three more, and every other field exact.
+    expect(written.v).toBe(1);
     const fixture = eventFixture(written);
     expect(written.sequence).toBe(fixture.sequence + 3);
     expect({ ...fixture, sequence: written.sequence }).toEqual(written);

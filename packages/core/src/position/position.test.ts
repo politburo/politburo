@@ -12,6 +12,7 @@ import { enrolmentCodeId } from "../enrolment-code-id/enrolment-code-id.ts";
 import type { CommandId, StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
+import { parseEvent } from "../model/model.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
@@ -34,6 +35,7 @@ import {
   type PositionEvent,
   type PositionHandOverDeclared,
   type PositionRetired,
+  type PositionRetiredPayload,
   type PositionVersionApplied,
   type RemovePosition,
   type RetirePosition,
@@ -2645,5 +2647,139 @@ describe("replaying a drain's expiry (#297)", () => {
     expect(Position.events.safeParse({ type: "PositionDrainExpired", v: 1, payload: { generation: 1 } }).success).toBe(
       true,
     );
+  });
+});
+
+describe("reading PositionRetired v2 before writing it (#577)", () => {
+  const positionIdText = "position-1";
+  function retirement(topologyVersion: number, ended: PositionRetiredPayload["ended"]): PositionRetired {
+    return { ...retired(positionIdText, topologyVersion), v: 2, payload: { topologyVersion, ended } };
+  }
+
+  function replay(events: readonly PositionEvent[]): Position {
+    return Position.fromEvents(stored(events).map((event) => parseEvent(Position, event)));
+  }
+
+  it("preserves each cause and the last generation across versions", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 100 }), fc.integer({ min: 1, max: 6 }), (version, generation) => {
+        const initial = created(positionIdText, { topologyVersion: version });
+        const bindings = Array.from({ length: generation }, (_, i) => {
+          const event = bound(positionIdText, i + 1);
+          return { ...event, payload: { ...event.payload, charterVersion: version } };
+        });
+        const next = version + 1;
+        for (const end of [retired(positionIdText, next), retirement(next, { by: "apply" })]) {
+          const position = replay([initial, end]);
+          expect(position.state).toEqual({
+            ...initial.payload,
+            status: "retired",
+            retiredBy: "apply",
+            retiredIn: next,
+          });
+          expect(position.returnReason()).toBe("no_session");
+        }
+        for (const by of ["owner", "hand_over", "expired"] as const) {
+          const cause =
+            by === "expired"
+              ? [expired(positionIdText, generation)]
+              : by === "hand_over"
+                ? [declared(positionIdText, generation)]
+                : [];
+          for (const end of [retired(positionIdText, next), retirement(next, { by: "drain_end" })]) {
+            const position = replay([
+              initial,
+              ...bindings,
+              drainedBy(positionIdText, next, generation, 70_000),
+              ...cause,
+              end,
+            ]);
+            expect(position.state).toEqual({
+              ...initial.payload,
+              status: "retired",
+              retiredBy: "drain_end",
+              retiredIn: next,
+              lastGeneration: generation,
+              drainEndedBy: by,
+            });
+            if (by === "expired") expect(position.returnReason()).toBe("drain_expired");
+          }
+        }
+        for (const by of ["hand_over", "owner", "replaced"] as const) {
+          const position = replay([initial, ...bindings, retirement(version, { by, generation })]);
+          expect(position.state).toEqual({
+            ...initial.payload,
+            status: "retired",
+            retiredBy: "session_end",
+            retiredIn: version,
+            lastGeneration: generation,
+            sessionEndedBy: by,
+          });
+          expect(position.standing(generation)).toBe("retired");
+          expect(position.returnReason()).toBeUndefined();
+        }
+      }),
+    );
+  });
+
+  it("loads both versions from one log, preserving a legacy expiry", async () => {
+    const other = "position-2";
+    await world.given(
+      created(positionIdText),
+      bound(positionIdText, 1),
+      drainedBy(positionIdText, 2, 1, 70_000),
+      expired(positionIdText, 1),
+      retired(positionIdText, 2),
+      created(other),
+      bound(other, 1),
+      { ...retirement(1, { by: "replaced", generation: 1 }), stream: Position.stream(id(other)) },
+    );
+    expect((await world.loadPosition(id(positionIdText))).model.returnReason()).toBe("drain_expired");
+    expect((await world.loadPosition(id(other))).model.state).toMatchObject({
+      status: "retired",
+      sessionEndedBy: "replaced",
+      lastGeneration: 1,
+    });
+    expect((await world.log()).filter((e) => e.type === "PositionRetired").map((e) => e.v)).toEqual([1, 2]);
+  });
+
+  it("reserves earlier for an upcast and keeps each stored version strict", () => {
+    const type = "PositionRetired";
+    const payload = { topologyVersion: 2 };
+    expect(Position.events.parse({ type, v: 1, payload })).toEqual({
+      type,
+      v: 2,
+      payload: { ...payload, ended: { by: "earlier" } },
+    });
+    expect(Position.events.safeParse({ type, v: 1, payload: { ...payload, ended: { by: "apply" } } }).success).toBe(
+      false,
+    );
+    for (const ended of [
+      { by: "earlier" },
+      { by: "apply", generation: 1 },
+      { by: "drain_end", extra: true },
+      { by: "owner" },
+      { by: "replaced", generation: 0 },
+      { by: "hand_over", generation: 1.5 },
+      { by: "other", generation: 1 },
+    ]) {
+      expect(Position.events.safeParse({ type, v: 2, payload: { ...payload, ended } }).success).toBe(false);
+    }
+  });
+
+  it("throws on a cause that disagrees with the position, generation or version", () => {
+    const start = created(positionIdText);
+    const active = [start, bound(positionIdText, 1)];
+    const end = retirement(1, { by: "owner", generation: 1 });
+    for (const events of [
+      [start, retirement(2, { by: "drain_end" })],
+      [...active, drained(positionIdText, 2, 1), retirement(2, { by: "apply" })],
+      [start, end],
+      [...active, drained(positionIdText, 2, 1), end],
+      [...active, retirement(1, { by: "replaced", generation: 2 })],
+      [...active, retirement(2, { by: "hand_over", generation: 1 })],
+    ]) {
+      expect(() => replay(events)).toThrow(/PositionRetired/);
+    }
   });
 });
