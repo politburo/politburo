@@ -137,7 +137,7 @@ describe("the sentence for a send refused at a limit", () => {
   it("says the pair limits can refuse the message it tells the session to send them (#381, step 4)", () => {
     const sentence = REFUSAL_SENTENCES.send_limit_reached;
     expect(sentence).toContain(
-      "Mail to the topology owners is outside only those limits on what it sends to every position: pair_per_hour and pair_per_day still count its sends to the owners, and can refuse that message too.",
+      "Mail to people is outside only those limits on what it sends to every position: pair_per_hour and pair_per_day still count its sends to each role, and can refuse that message too.",
     );
     expect(sentence).toContain("the line above gives it as a time and how long until it");
   });

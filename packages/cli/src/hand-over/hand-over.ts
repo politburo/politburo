@@ -42,7 +42,7 @@ export const HAND_OVER_OPTIONS: Options = OPTIONS;
 // the line for an answer that could not be written both carry it; the JSON carries the fact instead, as the
 // CLI's other answers do, with `uncollected: "unknown"`, never a count or a flag a script would read as mail left.
 const UNCOLLECTED =
-  "If whatever ended the drain, a hand-over, a topology owner's end or its limit running out, was cut off before it returned the uncollected mail, a server that finishes such returns itself does so within minutes, and on one that does not, that mail waits until a topology owner runs `end-drain` for the position: tell your person so.";
+  "If whatever ended the drain, a hand-over, an owner or admin ending it or its limit running out, was cut off before it returned the uncollected mail, a server that finishes such returns itself does so within minutes, and on one that does not, that mail waits until a topology owner or admin runs `end-drain` for the position: tell your person so.";
 
 export async function handOver(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
@@ -67,7 +67,7 @@ export async function handOver(io: PrintingIo, args: readonly string[]): Promise
     return printAnswer(io, {
       text: json
         ? `${JSON.stringify(answer)}\n`
-        : `Position ${state.position} is already retired, by an earlier hand-over whose answer was lost, by a topology owner's end of its drain, or by its drain's limit running out. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
+        : `Position ${state.position} is already retired, by an earlier hand-over whose answer was lost, by an owner or admin ending its drain, or by its drain's limit running out. Nothing more is handed over. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.\n`,
       json,
       taken: {
         said: `position ${state.position} is retired. ${UNCOLLECTED} Stop working as it: send and ack nothing more as it, and do not arm its listener.`,

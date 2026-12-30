@@ -151,10 +151,10 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   mailbox_token_invalid: "The mailbox token has expired or does not check: get a new one with the session token.",
   enrolment_code_invalid:
     "The code or invite is not one this workspace issued: check the server, the workspace and the invite, which must be copied whole.",
-  enrolment_code_used: "A code is used once: ask an owner of the topology for a new one.",
+  enrolment_code_used: "A code is used once: ask an owner or admin of the topology for a new one.",
   enrolment_code_position_retired:
-    "An apply or the end of its drain has retired the code's position since the code was issued, so no session can report in as it: ask an owner of the topology which position to take now.",
-  enrolment_code_expired: "The code has expired: ask an owner of the topology for a new one.",
+    "An apply or the end of its drain has retired the code's position since the code was issued, so no session can report in as it: ask an owner or admin of the topology which position to take now.",
+  enrolment_code_expired: "The code has expired: ask an owner or admin of the topology for a new one.",
   message_sender_unknown: `The server does not know this session's position in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   message_sender_not_current:
     "A later session has reported in for this position, so this one must stop working as it; the message was not sent.",
@@ -163,9 +163,9 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   hand_over_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it; nothing was handed over, which is that session's to do.",
   position_not_draining:
-    "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and a topology owner finds the positions that drain with politburo positions --as-person.",
+    "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and a topology owner or admin finds the positions that drain with politburo positions --as-person.",
   drain_end_not_owner:
-    "Only an owner of the topology may end a drain: check --topology or POLITBURO_TOPOLOGY and the owner token or person token, or ask an owner of the topology to end it.",
+    "Only an owner or admin of the topology may end a drain: check --topology or POLITBURO_TOPOLOGY and the owner token or person token, or ask an owner or admin of the topology to end it.",
   message_sender_earlier_session:
     "An earlier session of this position used the same command id, and the message was not sent: run the command again, which sends it under a new id.",
   message_recipient_unknown:
@@ -175,9 +175,9 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_recipient_session_not_current:
     "The session the message named no longer holds that position, or never did, and nothing was sent: to reach whoever holds it now, send to the position.",
   position_draining:
-    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `politburo positions`, inform the positions `politburo positions` lists for it, with `politburo send --to <position> --kind inform`, and the topology owners, whom it never lists, with `politburo send --to-owners`, who stay open when `politburo positions` lists no one, and run `politburo hand-over` once it has handed over, which retires the position. Only the positions that may direct a draining position, and the owners, may send to it. Nothing was done, and no message was sent.",
+    "A position the call names is draining, since an apply no longer holds it: this session's own, or the recipient of a send. A draining position's session may only receive, read and ack its mail, send its heartbeat, fetch its charter, run `politburo positions`, inform the positions `politburo positions` lists for it, with `politburo send --to <position> --kind inform`, and owners and admins with `politburo send --to-people` (older servers: `politburo send --to-owners`), who stay open when `politburo positions` lists no one, and run `politburo hand-over` once it has handed over, which retires the position. Only the positions that may direct a draining position, and owners and admins, may send to it. Nothing was done, and no message was sent.",
   send_not_authorised:
-    "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `politburo charter` prints again. A message to the topology owners is always an inform. To another position, a directive needs a `may direct` mark in what `politburo positions` prints, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `politburo positions` does not list.",
+    "The topology does not let this position send that kind of message to that recipient: check its charter, which enrol or join printed and `politburo charter` prints again. A message to owners or admins is always an inform. To another position, a directive needs a `may direct` mark in what `politburo positions` prints, and an inform needs that position's role and team in the charter's \"Whom you may message\" line; nothing goes to a position `politburo positions` does not list.",
   message_body_empty: "The body is empty: give the message's text, at least one character.",
   message_body_too_large:
     "The body is longer than 64 KiB of UTF-8: send a shorter one, or put the rest where a reference can point.",
@@ -185,7 +185,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   message_reference_invalid:
     "The reference is not a URI the server takes: give an ASCII URI with a scheme, such as https://example.org/pulls/7, of at most 2,048 characters.",
   send_limit_reached:
-    "This position has reached a limit on sending, which `limit` names with its `bound`. For sender_per_minute, which counts what this position sends to every position in the clock's minute, and is named before any other limit reached, stop: a loop may be running, so send nothing to any position before `nextAt`, which is no promise either, since a limit of that recipient's pair or mail not taken may still refuse the same send then, check why so much went out, and tell the topology owners with politburo send --to-owners --kind inform, which it never counts. For mail_not_taken, pair_per_hour and pair_per_day, stop sending to that recipient, and say so to whoever directs you; when that is the recipient, say so to the topology owners with politburo send --to-owners --kind inform, and when the owners are the recipient, wait until `nextAt` and send nothing more to them before it. pair_per_day counts the messages both ways between this position and a position, but only this position's own to the owners, since a person's sends are never counted. For sender_per_hour and sender_per_day, which count what this position sends to every position, stop sending to positions, and tell the topology owners with politburo send --to-owners --kind inform, which those two never count. Mail to the topology owners is outside only those limits on what it sends to every position: pair_per_hour and pair_per_day still count its sends to the owners, and can refuse that message too. For mail_not_taken, the recipient has not acked receipt of `bound` of this position's messages, 50 unless the topology sets its own, which no time frees: politburo sent --not-acked lists those this session sent, but not those an earlier session of the position sent. For a rate, `nextAt` is the earliest time, in milliseconds since the epoch, at which the send might pass, which is no promise, and the line above gives it as a time and how long until it. When `directivePasses` is true, the message would pass as a directive: send it with --kind direct only if it is one. A later try is a new send, under a new command id.",
+    "This position has reached a limit on sending, which `limit` names with its `bound`. For sender_per_minute, which counts what this position sends to every position in the clock's minute, and is named before any other limit reached, stop: a loop may be running, so send nothing to any position before `nextAt`, which is no promise either, since a limit of that recipient's pair or mail not taken may still refuse the same send then, check why so much went out, and tell owners and admins with politburo send --to-people --kind inform, which it never counts. For mail_not_taken, pair_per_hour and pair_per_day, stop sending to that recipient, and say so to whoever directs you; when that is the recipient, say so to owners and admins with politburo send --to-people --kind inform, and when a role is at its bound, wait until `nextAt` before writing to it. For --to-people, recipient.role names the role at its limit. Reach the other with --to-admins or --to-owners. On older servers use --to-owners. pair_per_day counts the messages both ways between this position and a position, but only this position's own to each role, since a person's sends are never counted. For sender_per_hour and sender_per_day, which count what this position sends to every position, stop sending to positions, and tell owners and admins with politburo send --to-people --kind inform, which those two never count. Mail to people is outside only those limits on what it sends to every position: pair_per_hour and pair_per_day still count its sends to each role, and can refuse that message too. For mail_not_taken, the recipient has not acked receipt of `bound` of this position's messages, 50 unless the topology sets its own, which no time frees: politburo sent --not-acked lists those this session sent, but not those an earlier session of the position sent. For a rate, `nextAt` is the earliest time, in milliseconds since the epoch, at which the send might pass, which is no promise, and the line above gives it as a time and how long until it. When `directivePasses` is true, the message would pass as a directive: send it with --kind direct only if it is one. A later try is a new send, under a new command id.",
   mailbox_unknown: `The server does not know this session's mailbox in its topology: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
   mailbox_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it.",
@@ -203,7 +203,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "The delivery has already been acked as done, which ends it: nothing more is needed.",
   topology_invalid: `The topology file has faults, each listed with its code and path: put them right and run the command again, which for apply is a new command once the file changes. Listed with codes and no paths, this is a stored answer to an earlier run under the same command id, one that sent another file or that a server from before an upgrade judged: run politburo plan on the file to see its faults now, and if it finds none, or refuses a topology never applied, run politburo apply again with --fresh. A key_unknown at a path ending in up_to on an entry in a team may mean an older server cannot apply groups. Put up_to on the team entry, never under roles. After a server upgrade, retry a refused apply with politburo apply --fresh. Where an issue is key_unknown at a path that ends at limits, the file's own, or key_missing at a team's limits and role, which an older server asks of a position, the server may be older than the file and take no send limits: take the limits out of the file, or once the server is upgraded run politburo apply again with --fresh. A key_unknown at a path below limits, with no key_missing at that limits and role, names a limit the server does not take: check its spelling, which is one of ${LIMIT_TEXT}. Where an issue is key_reserved, it names a position called limits, a word a team now keeps for its own send limits as it keeps teams and quota: give the position another name.`,
   topology_not_owner:
-    "You may not apply this topology: once it exists only one of its owners may, and in a workspace where you may not start a topology, as one another person made, a name never used is refused the same way. Ask an owner of the topology, if there is one, to bind you with politburo bind-role, then run politburo apply again with --fresh, or use a workspace where you may start one.",
+    "You may not apply this topology: once it exists only an owner or admin may, and in a workspace where you may not start a topology, as one another person made, a name never used is refused the same way. Ask an owner of the topology, if there is one, to bind you with politburo bind-role, then run politburo apply again with --fresh, or use a workspace where you may start one.",
   topology_name_taken:
     "You may not apply a topology of this name in this workspace: either it is taken and you are not one of its owners, or you may not start a topology in this workspace. Use a workspace of your own, or ask an owner of the topology, if there is one, to bind you with politburo bind-role, then run politburo apply again with --fresh.",
   topology_version_conflict:
@@ -211,7 +211,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_version_moved:
     "The topology moved while the server was reading it for this one: another apply came, a refusal the reading met, such as of a caller not yet an owner or a base not yet current, was gone by the time the apply ran, or an owner's role the reading found was gone by then, so this apply was not judged as the topology now stands. The answer is stored under this command, so run politburo plan on the file to see what it would change now and, if it lists a change you want, run politburo apply again with --fresh.",
   topology_reapply_not_supported:
-    "A position that keeps its key must keep its role, even if no session holds it. If the detail says position_role_changed, replace the position. Add a position with the new role under another key and remove the old position in the same file. The old session can hand over before a new session joins. A key removed that no session holds retires at once and the mail no session collected goes back to its senders; one a session holds is left to drain, its session handing its mail over, unless it is named with --terminate or covered by --terminate-removed, when its session is cut off and the mail it has not collected goes back. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends, when its session runs politburo hand-over or a topology owner runs politburo end-drain; once it ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. If there is no detail, or detail.change is position_removed, teams, memberships or roles, the server may be replaying a stored refusal. In that case, try again with --fresh. Just after a deploy, the workspace may still be running the previous version even with --fresh. Wait a few minutes for the update, then try again with --fresh.",
+    "A position that keeps its key must keep its role, even if no session holds it. If the detail says position_role_changed, replace the position. Add a position with the new role under another key and remove the old position in the same file. The old session can hand over before a new session joins. A key removed that no session holds retires at once and the mail no session collected goes back to its senders; one a session holds is left to drain, its session handing its mail over, unless it is named with --terminate or covered by --terminate-removed, when its session is cut off and the mail it has not collected goes back. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends, when its session runs politburo hand-over or a topology owner or admin runs politburo end-drain; once it ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. If there is no detail, or detail.change is position_removed, teams, memberships or roles, the server may be replaying a stored refusal. In that case, try again with --fresh. Just after a deploy, the workspace may still be running the previous version even with --fresh. Wait a few minutes for the update, then try again with --fresh.",
   topology_terminate_not_removed:
     "A key given to --terminate, shown as key, is not one the file removes, so nothing was applied: run politburo plan on the file, which lists each position it removes, and give --terminate only those, or --terminate-removed for all of them. Shown with no key, this is a stored answer to an earlier run under the same command id that named other keys: run politburo plan on the file, which names the key it refuses.",
   group_role_changed:
@@ -231,9 +231,9 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   topology_plan_stale:
     "The topology or the file has changed since plan printed that hash, or the plan was made in another workspace. If you ran this same command before, with the same file, --base-version and --plan-hash, and gave no --fresh this time, this is that first run's answer, and the hash shown as current is the one plan would have printed then. Check that this command calls the server and workspace you planned in, then run politburo plan again and, if it lists a change, apply with the base version and the hash it prints.",
   topology_plan_not_owner:
-    "Only an owner of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask a topology owner to bind you with politburo bind-role. A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run politburo apply again, with --fresh if you gave it.",
+    "Only an owner or admin of the topology may plan an apply over it, and only once it is applied: check the topology the file names, or ask a topology owner to bind you with politburo bind-role. A first apply needs no plan: if the topology has never been applied, as after a first apply whose answer was lost and that applied nothing, run politburo apply again, with --fresh if you gave it.",
   enrolment_code_not_owner:
-    "Only an owner of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask a topology owner to bind you with politburo bind-role.",
+    "Only an owner or admin of the topology may issue its codes: check --topology or POLITBURO_TOPOLOGY, or ask a topology owner to bind you with politburo bind-role.",
   position_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   position_retired:
@@ -249,28 +249,30 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   role_binding_last_owner:
     "A topology always keeps an owner, and this is its last: bind another owner first, then unbind this one.",
   position_list_not_owner:
-    "Only an owner of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token or person token, or ask a topology owner to bind you with politburo bind-role.",
+    "Only an owner or admin of the topology may list its positions: check --topology or POLITBURO_TOPOLOGY, and the owner token or person token, or ask a topology owner to bind you with politburo bind-role.",
   role_invite_not_owner:
-    "Only an owner of the topology may issue its role invites: check --topology or POLITBURO_TOPOLOGY, or ask a topology owner to bind you with politburo bind-role.",
+    "Only an owner or admin of the topology may issue its role invites: check --topology or POLITBURO_TOPOLOGY, or ask a topology owner to bind you with politburo bind-role.",
   role_unknown:
     "The topology has no positions of that role in that team: check --team and --role against the positions apply printed, and --topology.",
   role_invite_uses_out_of_range:
     "An invite takes from one session up to as many as the role has positions in the team: give a smaller --uses.",
   role_invite_lifetime_out_of_range:
     "The server refused the invite's lifetime, which this CLI does not choose: report it as a bug.",
-  role_invite_invalid: "The invite is not one this workspace issued: ask an owner of the topology for a new one.",
-  role_invite_used: "Every session the invite was for has joined with it: ask an owner of the topology for a new one.",
-  role_invite_expired: "The invite has expired: ask an owner of the topology for a new one.",
+  role_invite_invalid:
+    "The invite is not one this workspace issued: ask an owner or admin of the topology for a new one.",
+  role_invite_used:
+    "Every session the invite was for has joined with it: ask an owner or admin of the topology for a new one.",
+  role_invite_expired: "The invite has expired: ask an owner or admin of the topology for a new one.",
   role_invite_outdated:
-    "The topology no longer has every position the invite was for: ask an owner of the topology for a new invite.",
+    "The topology no longer has every position the invite was for: ask an owner or admin of the topology for a new invite.",
   role_invite_no_position:
-    "Every position of the role in the team is taken, so none is free for this session: ask an owner of the topology.",
+    "Every position of the role in the team is taken, so none is free for this session: ask an owner or admin of the topology.",
   standing_invite_invalid:
-    "The standing invite is not one this workspace issued: check the environment's settings, or ask an owner of the topology for a new one.",
+    "The standing invite is not one this workspace issued: check the environment's settings, or ask an owner or admin of the topology for a new one.",
   standing_invite_not_owner:
-    "Only an owner of the topology issues or revokes its standing invites: check the topology named, or ask one of its owners.",
+    "Only an owner or admin of the topology issues or revokes its standing invites: check the topology named, or ask an owner or admin.",
   standing_invite_list_not_owner:
-    "Only an owner of the topology lists its standing invites: check the topology named, or ask one of its owners.",
+    "Only an owner or admin of the topology lists its standing invites: check the topology named, or ask an owner or admin.",
   standing_invite_replacement_not_built:
     "This server cannot replace a standing invite yet (issue #493), or it stored this refusal before it could. On a server that cannot, which refuses every run the same way, a newer server replaces it; until then an enrolment code from politburo issue-code <position> takes one position's seat. On one that stored it, run the command again with --replaces under a new command id, for the server to decide it now.",
   standing_invite_already_replaced:
@@ -278,29 +280,29 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   standing_invite_replacement_elsewhere:
     "A replacement covers the same position or the same team and role as the invite it replaces: issue it for those, or issue an invite for other positions without --replaces.",
   standing_invite_positions_left_out:
-    "The replacement leaves out positions the invite it replaces covered that are not retired, which its positions field names: such a position is in practice draining, an apply having taken it out of the role, and stops counting once its drain ends, when its session runs politburo hand-over, a topology owner runs politburo end-drain or the drain's limit passes. Issue the replacement then.",
+    "The replacement leaves out positions the invite it replaces covered that are not retired, which its positions field names: such a position is in practice draining, an apply having taken it out of the role, and stops counting once its drain ends, when its session runs politburo hand-over, a topology owner or admin runs politburo end-drain or the drain's limit passes. Issue the replacement then.",
   standing_invite_seats_held:
     "The sessions that joined by the invites this one replaces hold more seats now than it allows, at the positions its positions field names, present or silent, and a replacement ends none of them: give --seats at least that many, or first give each position to be freed an enrolment code of its own with politburo issue-code <position>, whose session then takes it, or revoke the invite and issue one afresh without --replaces.",
   standing_invite_seats_out_of_range:
     "A standing invite to a role takes from one seat to as many as the role has positions in the team, and one seat when its sessions may direct: give --seats in that range.",
   standing_invite_lifetime_out_of_range: "A standing invite lasts from 1 to 365 days: give --days in that range.",
-  standing_invite_revoked: "The standing invite was revoked: ask an owner of the topology for a new one.",
+  standing_invite_revoked: "The standing invite was revoked: ask an owner or admin of the topology for a new one.",
   standing_invite_unknown:
     "The topology named has no standing invite of that id: check the id and the topology, as standing-invites lists them.",
   standing_invite_already_revoked:
-    "The standing invite was revoked already, by this run's earlier one whose answer was lost or by another topology owner: it admits no new session.",
+    "The standing invite was revoked already, by this run's earlier one whose answer was lost or by another topology owner or admin: it admits no new session.",
   standing_invite_expired:
-    "The standing invite has expired: ask an owner of the topology for a new one, which keeps the seats sessions that joined by the expired one hold when the owner issues it with --replaces and the expired invite's id. For one position's seat, an enrolment code the owner gives with politburo issue-code <position> takes it.",
+    "The standing invite has expired: ask an owner or admin of the topology for a new one, which keeps the seats sessions that joined by the expired one hold when they issue it with --replaces and the expired invite's id. For one position's seat, an enrolment code they give with politburo issue-code <position> takes it.",
   standing_invite_issuer_gone:
-    "The person who issued the standing invite no longer owns the topology, or can no longer sign in: ask an owner of the topology for a new one.",
+    "The person who issued the standing invite can no longer issue invites here or sign in: ask an owner or admin of the topology for a new one.",
   standing_invite_already_joined:
     "The session this one keeps already joined by the standing invite: carry on as that session, or report in again without keeping it.",
   standing_invite_outdated:
-    "Every position the standing invite covers is retired, or gone from the topology: ask an owner of the topology for a new one.",
+    "Every position the standing invite covers is retired, or gone from the topology: ask an owner or admin of the topology for a new one.",
   standing_invite_direct_not_allowed:
-    "The role the standing invite covers may direct others, and the invite was issued without the topology owner's word that it may: ask an owner of the topology for a new one.",
+    "The role the standing invite covers may direct others, and the invite was issued without permission for that: ask an owner or admin of the topology for a new one.",
   standing_invite_no_position:
-    "The standing invite has no seat free for this session now: ask an owner of the topology.",
+    "The standing invite has no seat free for this session now: ask an owner or admin of the topology.",
   standing_invite_join_lapsed:
     "The session this report-in was retried for is no longer its position's current one: report in again.",
   position_list_session_unknown: `The server does not know this session's position in the topology its state names: ${REPORT_IN_AGAIN}, or ask an owner of the topology.`,
@@ -352,7 +354,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   session_position_retired: SESSION_ONLY,
   mailbox_token_invalid: SESSION_ONLY,
   send_not_authorised:
-    "No role you hold in this topology may send that kind of message to that recipient: a topology owner directs and messages its positions, and no person sends to people.",
+    "No role you hold in this topology may send that kind of message to that recipient: a topology owner or admin directs and messages its positions, and no person sends to people.",
   message_sender_unknown: SESSION_ONLY,
   message_sender_not_current: SESSION_ONLY,
   message_sender_earlier_session: SESSION_ONLY,
@@ -362,7 +364,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
     "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run politburo positions --as-person to find the positions the topology holds now.",
   message_recipient_session_not_current: REFUSAL_SENTENCES.message_recipient_session_not_current,
   position_draining:
-    "That position is draining, since an apply no longer holds it, and only a topology owner or a position that may direct it may send to it: a topology owner's send to it goes through, so this is the server's fault: report it as a bug.",
+    "That position is draining, since an apply no longer holds it, and only a topology owner, an admin or a position that may direct it may send to it: an owner's or admin's send to it goes through, so this is the server's fault: report it as a bug.",
   message_body_empty: REFUSAL_SENTENCES.message_body_empty,
   message_body_too_large: REFUSAL_SENTENCES.message_body_too_large,
   message_body_invalid: REFUSAL_SENTENCES.message_body_invalid,

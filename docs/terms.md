@@ -9,6 +9,7 @@ A **session** is one run of an **agent** bound to a **position**. For example, a
 | Deployment, “server” in guides and in what the CLI prints | One running Politburo, with one owner. It is one circle of trust: whoever runs it can read everything on it, so people who do not accept that have a deployment each. | instance, tenant |
 | Deployment owner | The one person who runs a deployment and holds its owner token. In a guide, the server's owner. | admin |
 | Topology owner | A person who holds the role `owner` in one topology. | team owner, admin |
+| Admin | A person with the `admin` role in one topology. They can run the team and exchange mail with its sessions. Only owners can bind or unbind roles. | topology owner, deployment owner |
 | Person | A human on one deployment's list of people, or its owner. | user, account |
 | Workspace | A sealed space inside a deployment, with its own log and mail. A deployment can have several workspaces and no message crosses between them. | unit of deployment |
 
@@ -23,7 +24,7 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | Role | A named set of permissions, such as reviewer. Several positions can have the same role. | position |
 | Grant | A rule saying whom a role may message or direct, or whose threads it may read. | role |
 | Group | In the [groups design](design/groups.md), a role in a team with a ceiling and no numbered positions. A join opens a position in it, and the position retires when its session ends. | pool, place, person role, mailing list |
-| Person role | A role a person holds in a topology, such as owner. Mail to that role goes to its holders. | group |
+| Person role | A role a person holds in a topology, such as `owner` or `admin`. Mail to that role goes to its holders. | group |
 | Agent | The program doing the work. | position |
 | Position | A lasting address in a team, with a role and a mailbox. Use position when naming the place a session fills. | agent, place |
 | Session | One run of an agent bound to a position. It can span several chat turns, and a replacement gets a new generation. | position, chat turn |

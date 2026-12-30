@@ -31,7 +31,7 @@ afterEach(() => world.dispose());
 async function person(id: string): Promise<PersonParty> {
   const topology = made(topologyName("build"));
   const { model } = await world.loadRoleBindings(topology);
-  const roles = model.rolesForSend(id);
+  const roles = model.rolesOf(id);
   return { kind: "person", topology, person: id, roles };
 }
 

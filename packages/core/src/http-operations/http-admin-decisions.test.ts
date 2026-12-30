@@ -16,24 +16,10 @@ function people() {
   return world;
 }
 
-// Only the core takes admin bindings until step 5. Use the real handlers.
 async function admin(world: HttpWorld, action: "bind" | "unbind") {
-  await world.core(async (core, host, context) => {
-    const name = core.topologyName(topology);
-    const id = core.commandId(`${action}-admin`);
-    if (!name.ok || !id.ok) throw new Error("The test's command and topology names parse");
-    const command = { commandId: id.value, topology: name.value, person: "bea", role: "admin" } as const;
-    const ada = { kind: "person", id: "ada" } as const;
-    const result =
-      action === "bind"
-        ? await core.handle(host.storage, { handler: core.bindRole, command: { ...command, boundBy: ada }, context })
-        : await core.handle(host.storage, {
-            handler: core.unbindRole,
-            command: { ...command, unboundBy: ada, counting: ["ada"] },
-            context,
-          });
-    if (!result.ok) throw new Error(result.error.code);
-  });
+  resultOf(
+    await world.post(`${action}_role`, { topology, commandId: `${action}-admin`, person: "bea", role: "admin" }, ADA),
+  );
 }
 
 async function owner(world: HttpWorld, action: "bind" | "unbind") {

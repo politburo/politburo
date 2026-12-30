@@ -18,8 +18,8 @@ import {
 // The stored MessageStored of each released version. Version 1 was written
 // by that version, from a lead to the owners of its topology, two people,
 // with a reference, so it records a person role addressed and a delivery for
-// each holder; it is only reopened now, read through its upcaster. Version 2
-// is what the code writes: a lead's directive to one session of a worker's
+// each holder; it is only reopened now, read through its upcaster. Versions 2
+// and 3 record the same example: a lead's directive to one session of a worker's
 // position (#360 part 5), with a reference, so it records a session
 // addressed and the one delivery to it.
 
@@ -98,16 +98,24 @@ describe("the stored MessageStored v1", () => {
   });
 });
 
-describe("the stored MessageStored v2", () => {
-  // Keep this test on v2 until the v3 writer ships. Then move it to the
-  // v3 fixture and keep reopening this one.
-  it("is what the code writes now, field for field", async () => {
+describe("the stored MessageStored v3 writer", () => {
+  it("reopens what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
-
-    expect(written.v).toBe(2);
-    expect(eventFixture(written)).toEqual(written);
+    expect(written.v).toBe(3);
+    const fixture = eventFixture(written, "writer");
+    expect(fixture).toEqual(written);
+    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+    const fresh = messageWorld();
+    try {
+      await fresh.record([event], recordedAt);
+      expect((await fresh.loadMessage(made(messageId(fixture.stream.id)))).model.state).toMatchObject(fixture.payload);
+    } finally {
+      fresh.dispose();
+    }
   });
+});
 
+describe("the stored MessageStored v2", () => {
   it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
     const fixture = readEventFixture("MessageStored", 2);
     const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;

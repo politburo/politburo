@@ -1057,7 +1057,9 @@ describe("apply", () => {
     const drain = sentence.slice(sentence.indexOf("heldBy drain"));
     expect(drain).toContain("the refusal lasts until the drain ends");
     expect(drain).toContain("the same file goes through, applied with --fresh");
-    expect(drain).toContain("its session runs politburo hand-over or a topology owner runs politburo end-drain");
+    expect(drain).toContain(
+      "its session runs politburo hand-over or a topology owner or admin runs politburo end-drain",
+    );
     expect(drain.slice(0, drain.indexOf(". If there is no detail"))).not.toContain("not built yet");
   });
 
@@ -2334,6 +2336,32 @@ describe("issue-code", () => {
 });
 
 describe("bind-role and unbind-role", () => {
+  it("binds and unbinds an admin, who cannot bind roles", async () => {
+    await applied();
+    const options = ["--topology", "build", "--person", "bea", "--role", "admin"];
+    expect((await cli(["bind-role", ...options])).stdout).toContain("role admin");
+    const refused = await cli(["bind-role", "--topology", "build", "--person", "bea"], {
+      env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN },
+    });
+    expect(refused.stderr).toContain("role_binding_not_owner");
+    expect((await cli(["unbind-role", ...options])).stdout).toContain("role admin");
+  });
+
+  it("explains an older server's refusal only for the admin role", async () => {
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 400,
+      body: JSON.stringify({ error: { code: "request_invalid", path: ["role"] } }),
+    }));
+    for (const command of ["bind-role", "unbind-role"]) {
+      const args = [command, "--topology", "build", "--person", "bea"];
+      expect((await cli([...args, "--role", "admin"])).stderr).toContain(
+        "no admin role. This attempt stored nothing. Check whether an earlier attempt succeeded before trying again.",
+      );
+      expect((await cli(args)).stderr).toContain(REFUSAL_SENTENCES.request_invalid);
+    }
+  });
+
   it("binds a person as an owner, who can then issue codes, and unbinds them, who then cannot", async () => {
     const positions = await applied();
     const lead = positions["payments/lead"] ?? "";
@@ -2418,7 +2446,7 @@ describe("bind-role and unbind-role", () => {
     const cases: readonly (readonly [readonly string[], string])[] = [
       [["--topology", "build"], "Name the person with --person <id>"],
       [["--topology", "build", "--person", ""], "Name the person with --person <id>"],
-      [["--topology", "build", "--person", "bea", "--role", "admin"], "--role is owner"],
+      [["--topology", "build", "--person", "bea", "--role", "operator"], "--role is owner"],
       [["--person", "bea"], "No topology"],
       [["--topology", "build", "--person", "bea", "pasted.secret"], "takes no arguments"],
     ];

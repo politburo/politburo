@@ -902,7 +902,7 @@ describe("join", () => {
         `inbox --position ${position}`,
         `positions --position ${position}`,
         `send --to <key> --position ${position}`,
-        `send --to-owners --kind inform --position ${position}`,
+        `send --to-people --kind inform --position ${position}`,
         `join --again --position ${position}`,
         `join --again --take-from-session-at-work --position ${position}`,
       ]);

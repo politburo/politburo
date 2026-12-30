@@ -125,7 +125,7 @@ class Exchange {
   send(
     from: Session,
     options: {
-      readonly to: Addressee;
+      readonly to: Addressee | { readonly kind: "people" };
       readonly kind: MessageKind;
       readonly at: number;
       readonly body?: string;
@@ -771,6 +771,43 @@ describe("a topology that sets its own limits (#381, step 3)", () => {
       error: { code: "send_limit_reached", limit: "pair_per_hour", bound: 5 },
     });
   });
+
+  it.each(["owner", "admin"] as const)(
+    "refuses the whole people send at the %s limit, even for one dual holder",
+    async (role) => {
+      const [worker] = await staffed(
+        { teams: { payments: { limits: { pair_per_hour: 2 }, lead: { role: "lead" }, worker: { role: "worker" } } } },
+        ["payments/worker"],
+      );
+      if (!worker) throw new Error("The worker was not staffed");
+      resultOf(
+        await world.post(
+          "bind_role",
+          { commandId: "admin", topology: "build", role: "admin", person: "ada" },
+          { ...ADA, now: START },
+        ),
+      );
+      await playing(async (exchange) => {
+        const selected = { kind: "person_role", role } as const;
+        const to = { kind: "people" } as const;
+        expect((await exchange.send(worker, { to: selected, kind: "inform", at: START + SECOND })).ok).toBe(true);
+        expect((await exchange.send(worker, { to, kind: "inform", at: START + 2 * SECOND })).ok).toBe(true);
+        expect(await exchange.send(worker, { to, kind: "inform", at: START + 3 * SECOND })).toMatchObject({
+          ok: false,
+          error: { code: "send_limit_reached", limit: "pair_per_hour", recipient: selected },
+        });
+        expect(
+          (
+            await exchange.send(worker, {
+              to: { kind: "person_role", role: role === "owner" ? "admin" : "owner" },
+              kind: "inform",
+              at: START + 4 * SECOND,
+            })
+          ).ok,
+        ).toBe(true);
+      });
+    },
+  );
 
   it("holds a send to the owners to the team's pair_per_hour, not the default: the 4th of the hour is refused at 3", async () => {
     const [worker] = await staffed(

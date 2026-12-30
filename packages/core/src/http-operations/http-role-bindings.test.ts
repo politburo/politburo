@@ -170,16 +170,19 @@ describe("refusals", () => {
     }
   });
 
-  it("still refuses admin on both binding requests", async () => {
+  it("removes only admin from a dual holder without asking who else can sign in", async () => {
     await applied();
-    const log = await world.log();
-    for (const request of [bind, unbind]) {
-      expect(refusal(await request(ADA, "bea", { role: "admin" }))).toEqual({
-        status: 400,
-        error: { code: "request_invalid", path: ["role"] },
-      });
-    }
-    expect(await world.log()).toEqual(log);
+    resultOf(await bind(ADA, "bea"));
+    resultOf(await bind(ADA, "bea", { commandId: "admin", role: "admin" }));
+    world.host.identity.signsIn("ada", "unavailable");
+    expect(resultOf(await unbind(ADA, "bea", { role: "admin" }))).toMatchObject({ role: "admin" });
+  });
+
+  it("allows an owner to bind and unbind an admin", async () => {
+    await applied();
+    expect(resultOf(await bind(ADA, "bea", { role: "admin" }))).toMatchObject({ role: "admin" });
+    expect(refusal(await bind(BEA, "cat"))).toMatchObject({ error: { code: "role_binding_not_owner" } });
+    expect(resultOf(await unbind(ADA, "bea", { role: "admin" }))).toMatchObject({ role: "admin" });
   });
 
   it("refuses a role that is not built in, saying where, and stores nothing", async () => {

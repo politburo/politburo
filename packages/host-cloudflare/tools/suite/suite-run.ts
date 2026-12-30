@@ -22,6 +22,7 @@ import {
   removalAnswer,
   renewedPersonAnswer,
   reportedInAnswer,
+  roleBindingAnswer,
   sentAnswer,
   workspaceClosedAnswer,
   workspaceOpenedAnswer,
@@ -394,7 +395,7 @@ export async function runSuite(settings: SuiteSettings): Promise<SuiteOutcome> {
   );
   if (chosen.includes("people")) {
     print(
-      `The people check's second workspace, suite-${run}-people-2, holds it too where the check made it, and the person it added stays listed as removed, unless its record says the removal failed.`,
+      `The people check also leaves data in suite-${run}-people-2 and suite-${run}-people-admin where created, and the person it added stays listed as removed, unless its record says the removal failed.`,
     );
   }
   // After the record's last line, as the smoke run does, so the record can be selected without it.
@@ -621,6 +622,105 @@ function positionOf(positions: ReadonlyMap<string, string>, key: string): string
   return id;
 }
 
+/** Use an owner-made workspace so the added person has only admin rights here.
+ * The two workspaces that person made must still close when they go. */
+async function adminMail(steps: Steps, owner: string, admin: string, id: string): Promise<void> {
+  const workspace = `${steps.workspace}-admin`;
+  const t: Steps = {
+    ...steps,
+    workspace,
+    post: (caller, request) => steps.post(caller, { ...request, at: { workspace } }),
+  };
+  const positions = await applyTeam(t, owner, ["worker"]);
+  const topology = t.topology;
+  await t.step("The owner binds the person as an admin", async () => {
+    const bound = resultOf(
+      await t.post(owner, {
+        operation: "bind_role",
+        body: { commandId: t.id("bind-admin"), topology, person: id, role: "admin" },
+      }),
+      roleBindingAnswer,
+    );
+    check(bound.person === id && bound.role === "admin", "the binding did not give the person admin");
+  });
+  await t.step("The admin cannot make themselves an owner", async () => {
+    const answer = await t.post(admin, {
+      operation: "bind_role",
+      body: { commandId: t.id("bind-owner"), topology, person: id, role: "owner" },
+    });
+    check(
+      answer.status === 403 && errorCode(answer.body) === "role_binding_not_owner",
+      `expected 403 role_binding_not_owner, got ${describe(answer)}`,
+    );
+  });
+  await t.step("The admin applies the next version", async () => {
+    const applied = resultOf(
+      await t.post(admin, {
+        operation: "apply_topology",
+        body: {
+          commandId: t.id("apply-admin"),
+          topology,
+          baseVersion: 1,
+          document: teamDocument(topology, ["worker", "helper"]),
+        },
+      }),
+      appliedTopologyAnswer,
+    );
+    check(applied.version === 2, `expected version 2, got ${applied.version}`);
+  });
+  const worker = await join(t, admin, { positions, name: "worker", key: "worker", issuer: "admin" });
+  await t.step("The worker reads the admin's directive", async () => {
+    const body = "Report the result.";
+    const sent = resultOf(
+      await t.post(admin, {
+        operation: "send",
+        body: {
+          commandId: t.id("admin-direct"),
+          topology,
+          to: { kind: "position", position: worker.position },
+          kind: "direct",
+          body,
+        },
+      }),
+      sentAnswer,
+    );
+    check(sent.deliveries.length === 1, "expected one directive");
+    const read = resultOf(
+      await t.post(worker.calls, { operation: "fetch", body: { topology, delivery: sent.deliveries[0] } }),
+      fetchedAnswer,
+    );
+    check(
+      read.body === body && read.sender.kind === "person" && read.sender.person === id,
+      "the directive did not come from the admin",
+    );
+  });
+  await t.step("The admin reads the worker's answer", async () => {
+    const body = "The check passed.";
+    const sent = resultOf(
+      await t.post(worker.calls, {
+        operation: "send",
+        body: {
+          commandId: t.id("worker-answer"),
+          topology,
+          to: { kind: "person_role", role: "admin" },
+          kind: "inform",
+          body,
+        },
+      }),
+      sentAnswer,
+    );
+    check(sent.deliveries.length === 1, "expected one answer");
+    const read = resultOf(
+      await t.post(admin, { operation: "fetch", body: { topology, delivery: sent.deliveries[0] } }),
+      fetchedAnswer,
+    );
+    check(
+      read.body === body && read.sender.kind === "position" && read.sender.position === worker.position,
+      "the answer did not come from the worker",
+    );
+  });
+}
+
 /** The owner issues a code for the position and a session reports in with it: a session joins. */
 async function join(
   t: Steps,
@@ -629,10 +729,16 @@ async function join(
     positions,
     name,
     key,
-  }: { readonly positions: ReadonlyMap<string, string>; readonly name: string; readonly key: string },
+    issuer = "owner",
+  }: {
+    readonly positions: ReadonlyMap<string, string>;
+    readonly name: string;
+    readonly key: string;
+    readonly issuer?: string;
+  },
 ): Promise<Session> {
   // Looked up in the step, so an apply whose answer lacks the position fails the check and not the run.
-  const { position, code } = await t.step(`The owner issues an enrolment code for the ${name}`, async () => {
+  const { position, code } = await t.step(`The ${issuer} issues an enrolment code for the ${name}`, async () => {
     const id = positionOf(positions, key);
     const issued = resultOf(
       await t.post(as, {
@@ -1386,6 +1492,7 @@ const WORK: { readonly [Name in Exclude<RunName, "smoke">]: (t: Steps, as: strin
         });
         check(answer.status === 200, `expected 200, got ${describe(answer)}`);
       });
+      await adminMail(t, as, now, added.person);
       await t.step("The owner removes the person, and the removal closes both its workspaces", async () => {
         const answer = await removeEveryPage(t, as, added.person);
         // Set only once the removal was answered, so one whose request failed is asked again below.

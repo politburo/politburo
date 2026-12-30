@@ -104,14 +104,17 @@ const SESSION_SECTIONS: readonly Section[] = [
   {
     commands: ["send"],
     text: `  send      Send a message from the session, and print its id.
-              --to <position> | --to-owners   The recipient: a position's key,
+              --to <position>                 The recipient: a position's key,
                                               such as app/workers-1, or its id.
+              --to-people                     All owners and admins, once each.
+              --to-owners                     Owners only.
+              --to-admins                     Admins only.
               --session <generation>          With --to and a position's id, never
                                               its key: only the session of that
                                               generation, as read names a sender's;
                                               it comes back if that session ends
                                               before it is acked as done.
-              --kind direct|inform            Default: direct, or inform with --to-owners.
+              --kind direct|inform            Default: direct to a position, inform to people.
               --body <text> | --body-file <path>
                                               The body; standard input if neither.
               --reference <uri>               A URI the message points at.
@@ -290,7 +293,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             itself and the session's calls are refused after; finish
             or put down what you are doing, tell whoever directs you,
             and inform the positions that positions lists, or the
-            topology owners when it lists none, of what is unfinished
+            owners and admins with send --to-people when it lists none
+            (send --to-owners on older servers), of what is unfinished
             and where it stands. From then on read --ack acks no receipt, and
             says so: ack receipt, with ack <delivery>, only of what
             you will deal with. Mail no session of the position acked
@@ -579,7 +583,7 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  bind-role, unbind-role
             Bind a person to a role in a topology, or unbind them.
               --person <id>        Their person id.
-              --role owner         Default: owner, the one role so far.
+              --role owner|admin   Default: owner. Only owners may bind roles.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },

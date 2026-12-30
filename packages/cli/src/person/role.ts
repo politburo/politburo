@@ -29,9 +29,6 @@ const OPTIONS = {
 /** The options the command parses, which its help is made from. */
 export const ROLE_OPTIONS: Options = OPTIONS;
 
-/** The roles a person can hold, as the core takes them: `owner` alone in the minimum version. */
-const ROLES: ReadonlySet<string> = new Set(["owner"]);
-
 /** Which of the two a run is: the route it calls, and the words its line uses. */
 type Change = {
   readonly operation: OperationName & ("bind_role" | "unbind_role");
@@ -84,7 +81,7 @@ async function changeRole(
     return failUsage(io, { json, message: "Name the person with --person <id>, their person id." });
   }
   const role = values.role ?? "owner";
-  if (!ROLES.has(role)) return failUsage(io, { json, message: "--role is owner, the one role a person holds so far." });
+  if (role !== "owner" && role !== "admin") return failUsage(io, { json, message: "--role is owner or admin." });
   const owner = await openOwner(io, values);
   if (!owner.ok) return failUsage(io, { json, message: owner.error.message });
 
@@ -98,7 +95,27 @@ async function changeRole(
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
+  if (result.kind !== "ok") {
+    const unsupported =
+      role === "admin" &&
+      result.kind === "refused" &&
+      result.code === "request_invalid" &&
+      Array.isArray(result.fields.path) &&
+      result.fields.path[0] === "role";
+    return failCall(io, {
+      json,
+      failure: result,
+      caller: "person",
+      ...(unsupported
+        ? {
+            sentences: {
+              request_invalid:
+                "This server has no admin role. This attempt stored nothing. Check whether an earlier attempt succeeded before trying again.",
+            },
+          }
+        : {}),
+    });
+  }
   const binding = result.value;
   // The person's id is any text a caller gave, so it is shown with its control characters escaped.
   const sentence = `${change.done} ${visibleLine(binding.person)} ${change.relation} role ${visibleLine(binding.role)} in topology ${visibleLine(binding.topology)}.`;

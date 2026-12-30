@@ -24,7 +24,7 @@ import {
 // A person is named by the id of the workspace user they sign in as, which
 // need not fit the id syntax, so it is in the payload and never in a stream id.
 
-/** Roles an owner can bind in the core. HTTP requests still take only owners (#553). */
+/** Roles an owner can bind in a topology. */
 export type PersonRole = "owner" | "admin";
 
 /** A person the host identified, acting on a topology's bindings. */
@@ -87,9 +87,9 @@ export type RoleBindingsEvent = RoleBound | RoleUnbound | RoleReassigned;
 type CurrentEvent = RoleBoundV2 | RoleUnboundV2 | RoleReassigned;
 
 const storedPerson = z.string().refine(isPersonId, "not a person's id");
-/** The owner-only schema shared by released events and requests. */
+/** The owner-only schema for older event versions. */
 export const storedPersonRole: z.ZodType<"owner"> = z.literal("owner");
-/** For event versions that admit admins, stored rows and stored refusals. Requests still take only owners. */
+/** For current requests, event versions that admit admins, stored rows and stored refusals. */
 export const storedPersonRoleWithAdmin: z.ZodType<PersonRole> = z.enum(["owner", "admin"]);
 const storedBinder = z.strictObject({ kind: z.literal("person"), id: storedPerson });
 
@@ -282,11 +282,6 @@ export class RoleBindings {
     return this.#bindings()
       .filter((binding) => binding.person === person)
       .map((binding) => binding.role);
-  }
-
-  /** A rollback can see admin bindings before a message can record that role (#557). */
-  rolesForSend(person: string): readonly PersonRole[] {
-    return this.rolesOf(person).filter((role) => role === "owner");
   }
 
   /** The people who hold `role` in this topology, in the order they were bound. */

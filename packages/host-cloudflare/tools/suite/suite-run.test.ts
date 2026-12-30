@@ -582,6 +582,17 @@ describe("the release suite", () => {
     expect(out).toContain("1 of 2 checks failed.");
   }, 120_000);
 
+  it("fails the people check if an admin could grant themselves ownership", async () => {
+    const { outcome, out } = await suite({
+      checks: ["people"],
+      broken: async (operation, _request, answer) =>
+        operation === "bind_role" && answer.status === 403 ? new Response("{}", { status: 200 }) : answer,
+    });
+    expect(outcome).toBe("failed");
+    expect(failedAt(out)).toContain("expected 403 role_binding_not_owner, got 200");
+    expect(out).toContain("The owner removes the person the failed check added");
+  }, 60_000);
+
   it("fails the people check when a second workspace past the allowance is made", async () => {
     const { outcome, out } = await suite({
       checks: ["people"],
