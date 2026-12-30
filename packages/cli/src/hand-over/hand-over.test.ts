@@ -473,7 +473,7 @@ describe("join again after a hand-over, to a position the topology has again", (
   };
 
   // A home that joined with a role invite, its session's position draining, and the worker the drain keeps.
-  async function joinedAndDraining(): Promise<{
+  async function joinedAndDraining(seats: 2 | 3 = 2): Promise<{
     readonly world: ReturnType<typeof server.world>;
     readonly home: string;
     readonly invite: string;
@@ -482,11 +482,18 @@ describe("join again after a hand-over, to a position the topology has again", (
     readonly lead: string;
   }> {
     const world = server.world("acme");
+    const document =
+      seats === 2
+        ? TWO
+        : {
+            topology: "build",
+            teams: { payments: { ...TWO.teams.payments, workerc: { role: "worker" } } },
+          };
     const applied = appliedTopologyAnswer.parse(
       resultOf(
         await world.post(
           "apply_topology",
-          { commandId: "apply", topology: "build", baseVersion: 0, document: TWO },
+          { commandId: "apply", topology: "build", baseVersion: 0, document },
           { ...ADA, now: NOW },
         ),
       ),
@@ -496,7 +503,7 @@ describe("join again after a hand-over, to a position the topology has again", (
       resultOf(
         await world.post(
           "issue_role_invite",
-          { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: 2 },
+          { commandId: "invite", topology: "build", team: "payments", role: "worker", uses: seats },
           { ...ADA, now: NOW },
         ),
       ),
@@ -515,11 +522,9 @@ describe("join again after a hand-over, to a position the topology has again", (
     // The invite takes the first free position by key, so the session holds `payments/worker`.
     expect(worker).toBe(idOf("payments/worker"));
     const free = idOf("payments/workerb");
-    await giveDrain(
-      world,
-      { lead: idOf("payments/lead"), worker, generation: 1, kept: [{ name: "workerb", role: "worker", id: free }] },
-      NOW,
-    );
+    const kept = [{ name: "workerb", role: "worker", id: free }];
+    if (seats === 3) kept.push({ name: "workerc", role: "worker", id: idOf("payments/workerc") });
+    await giveDrain(world, { lead: idOf("payments/lead"), worker, generation: 1, kept }, NOW);
     return { world, home, invite, worker, free, lead: idOf("payments/lead") };
   }
 
@@ -822,6 +827,39 @@ describe("join again after a hand-over, to a position the topology has again", (
     expect([again.exit, again.stderr]).toEqual([EXIT.ok, ""]);
     expect(again.stdout).toContain(`(id ${free}): role`);
     expect(readdirSync(folder).filter((name) => name.startsWith(worker))).toEqual([]);
+  });
+
+  it("finishes a failed clean-up even when the next position retires before the next join", async () => {
+    const { world, home, invite, worker, free } = await joinedAndDraining(3);
+    expect((await cli(home, ["hand-over"])).exit).toBe(EXIT.ok);
+    const folder = join(home, "sessions", "acme");
+    const stuck = join(folder, `${worker}.stuck`);
+    mkdirSync(join(stuck, "inside"), { recursive: true });
+    const failed = await cli(home, ["join", invite]);
+    expect(failed.stderr).toContain("a retired session's state could not be removed");
+    expect(failed.stdout).toContain(`(id ${free}): role`);
+    // A run interrupted between removing the stop and removing the state.
+    rmSync(stuck, { recursive: true });
+    rmSync(join(folder, `${worker}.stop.json`));
+    const document = {
+      topology: "build",
+      teams: { payments: { lead: { role: "lead" }, workerc: { role: "worker" } } },
+    };
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { commandId: "remove-second", topology: "build", baseVersion: 2, document },
+        { ...ADA, now: NOW },
+      ),
+    );
+    expect((await asAda(["end-drain", "--position", free])).exit).toBe(EXIT.ok);
+
+    const third = await cli(home, ["join", invite]);
+
+    expect([third.exit, third.stderr]).toEqual([EXIT.ok, ""]);
+    expect(third.stdout).toContain("payments/workerc");
+    expect(readdirSync(folder).filter((name) => name.startsWith(worker) || name.startsWith(free))).toEqual([]);
+    expect((await cli(home, ["heartbeat"])).exit).toBe(EXIT.ok);
   });
 
   it("tries a retired state's clean-up that failed again at the next join", async () => {
