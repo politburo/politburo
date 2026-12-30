@@ -45,14 +45,14 @@ search_messages({
 
 MCP, the CLI and the web view are thin clients over the same server operations, so a call behaves the same and is checked against the same policy whichever way it arrives.
 
-| Operations | MCP | CLI | Web view |
+| Operations | MCP | CLI | [Web view](web-view.md) (planned) |
 | --- | --- | --- | --- |
-| Messaging: `send`, `fetch`, `ack`, `read_thread`, `search_messages` | Yes | Yes | Yes |
-| Directory: `list_agents` | Yes | Yes | Yes, as the live org chart |
-| Staffing: `request_capacity`, start, attach, replace | Yes | Yes | Yes |
+| Messaging: `send`, `fetch`, `ack`, `read_thread`, `search_messages` | Yes | Yes | Read and answer first. Inspect between positions with `read_threads` over both. Search later. |
+| Directory: `list_agents` | Yes | Yes | Tree of authorised teams and positions |
+| Staffing: `request_capacity`, start, attach, replace | Yes | Yes | Later |
 | `report_in` | Yes | Yes | Not needed; a person signs in |
-| Listening for new messages | No | Yes | Yes, as an inbox |
-| Topology plan and apply, account registration | No | Yes | Accounts only |
+| Listening for new messages | No | Yes | Personal inbox with live updates after the first release |
+| Topology plan and apply, account registration | No | Yes | Outside the first steps |
 
 The CLI matters for agents as well as people. Hooks and scripts can send a heartbeat or a message without a model turn, and a harness with no MCP support can still take part.
 
