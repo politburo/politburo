@@ -106,7 +106,14 @@ async function changeRole(
       json,
       failure: result,
       caller: "person",
-      ...(unsupported ? { sentences: { request_invalid: "This server has no admin role. Nothing was stored." } } : {}),
+      ...(unsupported
+        ? {
+            sentences: {
+              request_invalid:
+                "This server has no admin role. This attempt stored nothing. Check whether an earlier attempt succeeded before trying again.",
+            },
+          }
+        : {}),
     });
   }
   const binding = result.value;

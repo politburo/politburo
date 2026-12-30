@@ -170,6 +170,14 @@ describe("refusals", () => {
     }
   });
 
+  it("removes only admin from a dual holder without asking who else can sign in", async () => {
+    await applied();
+    resultOf(await bind(ADA, "bea"));
+    resultOf(await bind(ADA, "bea", { commandId: "admin", role: "admin" }));
+    world.host.identity.signsIn("ada", "unavailable");
+    expect(resultOf(await unbind(ADA, "bea", { role: "admin" }))).toMatchObject({ role: "admin" });
+  });
+
   it("allows an owner to bind and unbind an admin", async () => {
     await applied();
     expect(resultOf(await bind(ADA, "bea", { role: "admin" }))).toMatchObject({ role: "admin" });

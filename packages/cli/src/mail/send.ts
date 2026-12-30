@@ -131,7 +131,7 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
         ? {
             sentences: {
               request_invalid:
-                "This server has no such addressee. Nothing was stored. Use --to-owners only if the message should go to the owners.",
+                "This server has no such addressee. This attempt stored nothing. An earlier attempt may have succeeded. Check sent before sending again. Use --to-owners only if the message should go to the owners.",
             },
           }
         : {}),

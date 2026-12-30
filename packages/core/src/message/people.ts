@@ -25,14 +25,15 @@ export function people(
 /** Check the decision against the bindings before append. A dual holder's delivery alone cannot prove both counts. */
 export function checkPeople(
   bindings: RoleBindings,
-  address: People,
+  address: People | Extract<RecordedAddressee, { kind: "person_role" }>,
   deliveries: readonly { readonly recipient: DeliveryRecipient }[],
 ): void {
   const expected = new Map<string, PersonRole>();
   for (const role of ["owner", "admin"] as const) {
+    if (address.kind === "person_role" && address.role !== role) continue;
     const holders = bindings.holdersOf(role);
     const held = holders.length > 0;
-    if (address.roles.some((recorded) => recorded === role) !== held) {
+    if (address.kind === "people" ? address.roles.some((recorded) => recorded === role) !== held : !held) {
       throw new Error("People address disagrees with the roles held at send time");
     }
     for (const person of holders) if (!expected.has(person)) expected.set(person, role);

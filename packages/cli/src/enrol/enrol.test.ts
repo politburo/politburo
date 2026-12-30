@@ -634,7 +634,7 @@ describe("enrol's endings", () => {
 
     expect(ran.exit).toBe(EXIT.refused);
     expect(ran.stderr).toBe(
-      "politburo: refused: enrolment_code_used\nA code is used once: ask an owner of the topology for a new one.\n",
+      "politburo: refused: enrolment_code_used\nA code is used once: ask an owner or admin of the topology for a new one.\n",
     );
   });
 

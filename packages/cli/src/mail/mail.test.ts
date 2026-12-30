@@ -379,7 +379,9 @@ describe("send", () => {
     }));
     for (const option of ["--to-people", "--to-admins"]) {
       const ran = await worker.as(["send", option, "--body", "Help"]);
-      expect(ran.stderr).toContain("no such addressee. Nothing was stored.");
+      expect(ran.stderr).toContain(
+        "no such addressee. This attempt stored nothing. An earlier attempt may have succeeded. Check sent",
+      );
     }
     expect(callsTo("send")).toHaveLength(2);
   });

@@ -1057,7 +1057,9 @@ describe("apply", () => {
     const drain = sentence.slice(sentence.indexOf("heldBy drain"));
     expect(drain).toContain("the refusal lasts until the drain ends");
     expect(drain).toContain("the same file goes through, applied with --fresh");
-    expect(drain).toContain("its session runs politburo hand-over or a topology owner runs politburo end-drain");
+    expect(drain).toContain(
+      "its session runs politburo hand-over or a topology owner or admin runs politburo end-drain",
+    );
     expect(drain.slice(0, drain.indexOf(". If there is no detail"))).not.toContain("not built yet");
   });
 
@@ -2353,7 +2355,9 @@ describe("bind-role and unbind-role", () => {
     }));
     for (const command of ["bind-role", "unbind-role"]) {
       const args = [command, "--topology", "build", "--person", "bea"];
-      expect((await cli([...args, "--role", "admin"])).stderr).toContain("no admin role. Nothing was stored.");
+      expect((await cli([...args, "--role", "admin"])).stderr).toContain(
+        "no admin role. This attempt stored nothing. Check whether an earlier attempt succeeded before trying again.",
+      );
       expect((await cli(args)).stderr).toContain(REFUSAL_SENTENCES.request_invalid);
     }
   });

@@ -560,10 +560,19 @@ describe("a refused send", () => {
     const bindings = topologyWorld();
     try {
       const event = ownerBound("ada");
-      await bindings.given(firstOwnerBound("ada"), { ...event, v: 2, payload: { ...event.payload, role: "admin" } });
+      await bindings.given(firstOwnerBound("ada"));
+      const before = await bindings.loadRoleBindings(BUILD);
+      expect(() => checkPeople(before.model, { kind: "person_role", role: "admin" }, [])).toThrow("roles held");
+      await bindings.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });
       const { model } = await bindings.loadRoleBindings(BUILD);
       const both = { kind: "people", roles: ["owner", "admin"] } as const;
       const delivery = { recipient: { kind: "person", person: "ada", role: "owner" } } as const;
+      const admins = { kind: "person_role", role: "admin" } as const;
+      const admin = { recipient: { ...delivery.recipient, role: "admin" } } as const;
+      expect(() => checkPeople(model, admins, [admin])).not.toThrow();
+      expect(() => checkPeople(model, admins, [delivery])).toThrow("Unexpected delivery");
+      expect(() => checkPeople(model, admins, [])).toThrow("Missing delivery");
+      expect(() => checkPeople(model, admins, [admin, admin])).toThrow("Unexpected delivery");
       expect(() => checkPeople(model, both, [delivery])).not.toThrow();
       expect(() => checkPeople(model, { kind: "people", roles: ["owner"] }, [delivery])).toThrow("roles held");
       expect(() => checkPeople(model, both, [])).toThrow("Missing delivery");
@@ -594,6 +603,17 @@ describe("a refused send", () => {
       sendingAt(6000, "all"),
     );
     expect(all.ok).toBe(true);
+    expect(
+      await world.inTransaction((_, tx) =>
+        tx.query(
+          "SELECT recipient, messages FROM send_counts WHERE recipient_kind = 'person_role' ORDER BY recipient",
+          [],
+        ),
+      ),
+    ).toEqual([
+      { recipient: "admin", messages: 2 },
+      { recipient: "owner", messages: 1 },
+    ]);
     expect((await world.log()).slice(-3)).toMatchObject([
       { type: "MessageStored", v: 3, payload: { to: { kind: "people", roles: ["owner", "admin"] } } },
       { type: "DeliveryCreated", v: 3, payload: { recipient: { person: "ada", role: "owner" } } },

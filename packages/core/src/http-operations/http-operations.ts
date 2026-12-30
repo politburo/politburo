@@ -1102,11 +1102,14 @@ const unbindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
     const { commandId: _given, ...named } = input;
     const stored = await byOwner(call);
     // Asked before the command, since the host's answer is I/O no decision makes.
-    const counting = await countingOwners(host, {
-      topology: named.topology,
-      person: named.person,
-      unboundBy: caller.id,
-    });
+    const counting =
+      named.role === "owner"
+        ? await countingOwners(host, {
+            topology: named.topology,
+            person: named.person,
+            unboundBy: caller.id,
+          })
+        : [];
     return handle(host.storage, {
       handler: unbindRole,
       command: { commandId: stored, ...named, unboundBy: caller, counting },

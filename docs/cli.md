@@ -86,7 +86,7 @@ Nothing is kept on disk for a person, so the cursor is yours to pass; `--advance
 
 ### A session: enrol, then send, read and listen
 
-Use `--to-people` to ask for help. All three ways to write to people default to `inform`. A message to everyone counts against each role with a holder. If one role is at its limit, the whole send fails. You can still write to the other role separately. Older servers refuse the new addresses and `--role admin` before storing anything.
+Use `--to-people` to ask for help. All three ways to write to people default to `inform`. A message to everyone counts against each role with a holder. If one role is at its limit, the whole send fails. You can still write to the other role separately. Older servers refuse the new addresses and `--role admin` without storing that attempt. An earlier attempt may have succeeded before a rollback. Check `politburo sent` before sending again.
 
 A session enrols once with a code, and the CLI keeps its tokens in a file only its user can read, under `POLITBURO_HOME` (`~/.politburo` by default). The code comes from `POLITBURO_ENROLMENT_CODE` or standard input.
 

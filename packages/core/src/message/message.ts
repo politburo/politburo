@@ -529,7 +529,8 @@ export class Message {
     if (!judged.ok) return refuse(judged.error);
     const authorised = authoriseSend(judged.value.source, judged.value.send);
     if (!authorised.ok) return refuse(authorised.error);
-    // Both roles have the same built-in grants today. Judge the second too so a narrower grant cannot leak mail.
+    // Both roles give the same stamp today. Removing this second check cannot fail a test
+    // until their grants differ. Add that test with the first difference in grants.
     const address = to.value.address;
     if (address.kind === "people" && address.roles.length === 2) {
       const admin = judgedSend(reading.topology, {
@@ -569,7 +570,7 @@ export class Message {
     if (!readBack.success) {
       throw new Error(`SendMessage decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
-    if (readBack.data.payload.to.kind === "people") {
+    if (readBack.data.payload.to.kind === "people" || readBack.data.payload.to.kind === "person_role") {
       checkPeople(loadedBindings(reading), readBack.data.payload.to, readBack.data.payload.deliveries);
     }
     return ok([
