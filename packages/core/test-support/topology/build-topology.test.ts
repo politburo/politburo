@@ -152,6 +152,8 @@ describe("this project's topology, topology/build.yaml", () => {
         ({ streamVersion: _v, sequence: _s, recordedAt: _r, ...event }) => event,
       );
       const asVersion1 = written.map((event) => {
+        // The first owner had the same payload in version 1, before admin bindings.
+        if (event.type === "RoleBound") return { ...event, v: 1 };
         if (event.type !== "TopologyApplied") return event;
         const payload = Object.entries(event.payload ?? {}).filter(
           ([key]) => key !== "added" && key !== "kept" && key !== "retired" && key !== "terminated",

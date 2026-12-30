@@ -124,9 +124,10 @@ describe("a workspace's takeover (#462 part 4)", () => {
     await ownedBy("take-close", "p-take-close");
     const closing = { kind: "closes", positionsHeard: 0 };
 
-    expect(await object("take-close").previewRemoval({ removing: "p-take-close", maker: "removed_person" })).toEqual(
-      closing,
-    );
+    expect(await object("take-close").previewRemoval({ removing: "p-take-close", maker: "removed_person" })).toEqual({
+      ...closing,
+      bindingsLeft: [{ topology: "build", role: "owner", owners: [] }],
+    });
     await inDirectory("UPDATE people SET removed = 1 WHERE id = ?", ["p-take-close"]);
     expect(await object("take-close").remove({ run: "removal-1", maker: "removed_person" })).toEqual(closing);
     expect(await object("take-close").remove({ run: "removal-2", maker: "removed_person" })).toEqual(closing);
