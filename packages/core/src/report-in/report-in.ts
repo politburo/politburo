@@ -24,6 +24,7 @@ import type { SessionPositionRetired, SessionReplaced } from "../position/sessio
 import { signSessionToken } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { RedeemRoleInviteError } from "../role-invite/role-invite.ts";
 import { redeemRoleInvite } from "../role-invite/role-invite-handlers.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
@@ -378,17 +379,19 @@ async function sessionFor(
     // (22 Dec 2026, #204); a replaced binding's token no longer works, and it
     // keeps the version it recorded.
     const current = model.state.session.generation === generation;
+    const { model: bindings } = await load(tx, RoleBindings, model.state.topology);
     return {
       state: model.state,
       topology: (await load(tx, Topology, model.state.topology)).model,
       version: current ? model.lastCharterVersion() : charterVersion,
+      namesAdmins: bindings.namesAdminsAt(model.charterSequence(generation)),
     };
   });
   if (read === "retired") return err({ code: "session_position_retired" });
   if (read === "replaced") return err({ code: "session_replaced" });
   const { state, topology, version } = read;
   const membership = { team: state.team, role: state.role };
-  const charters = version === undefined ? [] : [charterAt(topology, membership, version)];
+  const charters = version === undefined ? [] : [charterAt(topology, membership, version, read.namesAdmins)];
   const token = await signSessionToken(credentialKey, { position, generation });
   const mailboxToken = await signMailboxToken(credentialKey, { session: { position, generation }, now: context.now });
   const mail = await handOverWaiting(host, {
@@ -416,7 +419,7 @@ async function sessionFor(
  * over, not the latest. A
  * version the topology never applied is a bug: it throws.
  */
-function charterAt(topology: Topology, membership: RoleInTeam, version: number): Charter {
+function charterAt(topology: Topology, membership: RoleInTeam, version: number, namesAdmins: boolean): Charter {
   if (topology.state.status !== "applied") {
     throw new Error(`A session was bound to a position of a topology never applied, at charter version ${version}`);
   }
@@ -426,7 +429,7 @@ function charterAt(topology: Topology, membership: RoleInTeam, version: number):
       `Topology ${topology.state.document.topology} never applied version ${version}, which was handed over to the binding as its charter version`,
     );
   }
-  return buildCharter(applied, membership);
+  return buildCharter({ ...applied, namesAdmins }, membership);
 }
 
 /** A retry under a command id whose stored outcome belongs to another code: a bug in the caller. */

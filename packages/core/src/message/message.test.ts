@@ -555,6 +555,18 @@ describe("a refused send", () => {
     expect(await world.bodies()).toEqual([]);
   });
 
+  it("refuses a send to admins while the writer can only record an owner recipient", async () => {
+    const event = ownerBound("holder");
+    await world.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });
+    const sent = await world.send(
+      send({ kind: "inform", to: { kind: "person_role", role: "admin" } }),
+      sendingAt(5000),
+    );
+    expect(sent).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "message" } });
+    expect(await world.log()).toHaveLength(GIVEN + 1);
+    expect(await world.bodies()).toEqual([]);
+  });
+
   it("reading an admin binding grants no send while messages still record owners alone", async () => {
     const event = ownerBound("lin");
     await world.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });

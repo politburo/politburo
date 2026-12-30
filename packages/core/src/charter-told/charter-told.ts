@@ -3,6 +3,7 @@ import type { RoleInTeam } from "../grant-set/grant-set.ts";
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { Topology } from "../topology/topology.ts";
 
@@ -66,7 +67,11 @@ export async function sessionHoldingOlder(
   asked: {
     readonly position: PositionId;
     /** A plan's charter, and the membership the plan gives the position, which a refused change can make another. */
-    readonly current?: { readonly charter: CharterSource; readonly membership: RoleInTeam };
+    readonly current?: {
+      readonly charter: CharterSource;
+      readonly membership: RoleInTeam;
+      readonly bindings: RoleBindings;
+    };
   },
 ): Promise<{ readonly generation: number } | undefined> {
   const { model: position } = await load(tx, Position, asked.position);
@@ -85,7 +90,14 @@ export async function sessionHoldingOlder(
   }
   const membership = { team: position.state.team, role: position.state.role };
   const held = asked.current === undefined ? {} : { currentMembership: asked.current.membership };
-  return holdsOlderCharter({ given, current, membership, ...held })
-    ? { generation: position.state.session.generation }
+  const bindings = asked.current?.bindings ?? (await load(tx, RoleBindings, position.state.topology)).model;
+  const generation = position.state.session.generation;
+  return holdsOlderCharter({
+    given: { ...given, namesAdmins: bindings.namesAdminsAt(position.charterSequence(generation)) },
+    current: { ...current, namesAdmins: bindings.firstAdminSequence !== undefined },
+    membership,
+    ...held,
+  })
+    ? { generation }
     : undefined;
 }

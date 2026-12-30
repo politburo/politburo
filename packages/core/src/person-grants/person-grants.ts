@@ -17,17 +17,23 @@ export type PersonRoleGrant = { readonly role: PersonRole; readonly kind: GrantK
 
 /**
  * What the holders of each person role may do to every position of their
- * topology. An owner may direct, message and read the threads of each.
+ * topology. An owner or admin may direct, message and read the threads of each.
  */
 export const PEOPLE_OVER_POSITIONS: readonly PersonRoleGrant[] = [
   { role: "owner", kind: "direct" },
   { role: "owner", kind: "message" },
   { role: "owner", kind: "read_threads" },
+  { role: "admin", kind: "direct" },
+  { role: "admin", kind: "message" },
+  { role: "admin", kind: "read_threads" },
 ];
 
 /**
  * What every position may do to the holders of each person role in its
- * topology. Each may message the owners, which is how a position escalates
+ * topology. Each may message the owners or admins, which is how a position escalates
  * to a person; none may direct a person.
  */
-export const POSITIONS_OVER_PEOPLE: readonly PersonRoleGrant[] = [{ role: "owner", kind: "message" }];
+export const POSITIONS_OVER_PEOPLE: readonly PersonRoleGrant[] = [
+  { role: "owner", kind: "message" },
+  { role: "admin", kind: "message" },
+];

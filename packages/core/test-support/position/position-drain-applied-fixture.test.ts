@@ -85,7 +85,7 @@ describe("the stored PositionDrainApplied v1", () => {
       status: "draining",
       ...created.payload,
       origin: { kind: "apply" },
-      session: { ...bound.payload, boundAt: bound.occurredAt },
+      session: { ...bound.payload, bindingPlace: { sequence: 2 }, boundAt: bound.occurredAt },
       drainAppliedIn: 2,
     });
     // Version 1 could hold no limit, so its upcast drain has none: the key is absent, not invented.
@@ -128,7 +128,7 @@ describe("the stored PositionDrainApplied v2", () => {
       status: "draining",
       ...created.payload,
       origin: { kind: "apply" },
-      session: { ...bound.payload, boundAt: bound.occurredAt },
+      session: { ...bound.payload, bindingPlace: { sequence: 2 }, boundAt: bound.occurredAt },
       drainAppliedIn: 2,
       drainEndsBy: APPLIED_AT + 120_000 + DRAIN_LIMIT,
     });

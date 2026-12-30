@@ -238,7 +238,11 @@ export class RoleBindings {
 
   readonly state: RoleBindingsState;
 
-  private constructor(state: RoleBindingsState) {
+  /** The first admin changes the charter even if the last admin is later unbound. */
+  readonly firstAdminSequence: number | undefined;
+
+  private constructor(state: RoleBindingsState, firstAdminSequence?: number) {
+    this.firstAdminSequence = firstAdminSequence;
     this.state = state;
   }
 
@@ -248,6 +252,11 @@ export class RoleBindings {
 
   static fromEvents(events: readonly StoredEvent<CurrentEvent>[]): RoleBindings {
     return events.reduce((bindings, event) => bindings.#evolve(event), new RoleBindings({ status: "absent" }));
+  }
+
+  /** Whether a charter at this place in the workspace log names admins. */
+  namesAdminsAt(sequence: number): boolean {
+    return this.firstAdminSequence !== undefined && this.firstAdminSequence < sequence;
   }
 
   /** Whether `person` holds `role` in this topology. */
@@ -461,7 +470,10 @@ export class RoleBindings {
         return unreachable(event);
     }
     if (owners(after) === 0) throw new Error(`${event.type} leaves the topology with no owner, ${at}`);
-    return new RoleBindings({ status: "bound", bindings: after });
+    const first =
+      this.firstAdminSequence ??
+      (event.type === "RoleBound" && event.payload.role === "admin" ? event.sequence : undefined);
+    return new RoleBindings({ status: "bound", bindings: after }, first);
   }
 }
 

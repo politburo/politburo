@@ -156,6 +156,48 @@ async function givenApplied(world: HttpWorld, document: object): Promise<void> {
 }
 
 describe("a plan's list of sessions holding an older charter", () => {
+  it("lists all four older charters after the first admin binding even for an unchanged document", async () => {
+    const world = httpWorld();
+    try {
+      world.host.identity.signIn(ADA.person, "issuer");
+      const { tokens } = await staffed(world);
+      const older = async () =>
+        topologyPlanAnswer.parse(
+          resultOf(await world.post("plan_topology", { topology: "build", document: BASE }, ADA)),
+        ).consequences.olderCharters;
+      expect(await older()).toEqual([]);
+      const stream = { kind: "role-bindings", id: "build" };
+      const binder = { kind: "person", id: "issuer" } as const;
+      const at = made(instant(30_000));
+      await world.core((core, host) =>
+        host.storage.transaction(async (tx) => {
+          made(
+            await core.appendEvents(tx, {
+              stream,
+              expectedVersion: 1,
+              recordedAt: at,
+              events: [
+                {
+                  stream,
+                  type: "RoleBound",
+                  v: 2,
+                  commandId: command("bind-admin"),
+                  occurredAt: at,
+                  assertedBy: binder,
+                  payload: { person: "holder", role: "admin", boundBy: binder },
+                },
+              ],
+            }),
+          );
+        }),
+      );
+      expect(tokens.size).toBe(4);
+      expect(await older()).toEqual([...tokens.keys()].map((key) => ({ key, generation: 1 })));
+    } finally {
+      world.dispose();
+    }
+  });
+
   it("judges a kept position by the role the document gives it, a change a re-apply refuses included", async () => {
     const world = httpWorld();
     try {

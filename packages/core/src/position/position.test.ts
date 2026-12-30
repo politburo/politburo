@@ -724,12 +724,30 @@ describe("one bound session at a time", () => {
         } else if (last === undefined) {
           expect(position.state.status).toBe("created");
         } else {
+          const places = stored(events).filter((event) => event.type === "SessionBound");
+          for (const [index, { sequence }] of places.entries()) {
+            const expected =
+              index + 1 === places.length && handedOver !== undefined
+                ? events.findLastIndex((event) => event.type === "CharterHandedOver") + 1
+                : sequence;
+            expect(position.charterSequence(index + 1)).toBe(expected);
+          }
+          const bindingPlace = places.reduce<object | undefined>(
+            (previous, { sequence }) => (previous === undefined ? { sequence } : { sequence, previous }),
+            undefined,
+          );
           const session = {
+            bindingPlace,
             generation: codes.length,
             boundAt,
             boundBy: { kind: "enrolment_code", id: last },
             charterVersion: versionsBound.at(-1),
-            ...(handedOver === undefined ? {} : { charterHandedOver: handedOver }),
+            ...(handedOver === undefined
+              ? {}
+              : {
+                  charterHandedOver: handedOver,
+                  handoverSequence: events.findLastIndex((event) => event.type === "CharterHandedOver") + 1,
+                }),
             ...(lapsed ? { askLapsed: { present: false } } : {}),
           };
           expect(position.state).toEqual({
@@ -834,6 +852,7 @@ describe("replaying a position's stream", () => {
     expect(state.status === "bound" && state.session).toEqual({
       generation: 1,
       boundAt: 600,
+      bindingPlace: { sequence: 2 },
       boundBy: { kind: "role_invite", id: "invite-1" },
       charterVersion: 1,
     });
@@ -849,6 +868,7 @@ describe("replaying a position's stream", () => {
     expect(state.status === "bound" && state.session).toEqual({
       generation: 1,
       boundAt: 600,
+      bindingPlace: { sequence: 2 },
       boundBy: { kind: "enrolment_code", id: "code-1" },
     });
     expect(state.status === "bound" && Object.hasOwn(state.session, "charterVersion")).toBe(false);
@@ -873,6 +893,7 @@ describe("replaying a position's stream", () => {
     expect(state.status === "bound" && state.session).toEqual({
       generation: 1,
       boundAt: 600,
+      bindingPlace: { sequence: 2 },
       boundBy: { kind: "enrolment_code", id: "code-1" },
       charterVersion: 4,
     });
@@ -1040,7 +1061,7 @@ describe("replaying an apply that carried a position to a new version", () => {
       status: "bound",
       ...created("position-1", { topologyVersion: 2 }).payload,
       origin: APPLY,
-      session: { ...bound("position-1", 1).payload, boundAt: 600 },
+      session: { ...bound("position-1", 1).payload, bindingPlace: { sequence: 2 }, boundAt: 600 },
     });
     expect(position.admits(1)).toBe(true);
   });
@@ -1274,7 +1295,13 @@ describe("replaying a charter's handover", () => {
       status: "bound",
       ...created("position-1", { topologyVersion: 2 }).payload,
       origin: APPLY,
-      session: { ...bound("position-1", 1).payload, boundAt: 600, charterHandedOver: 2 },
+      session: {
+        ...bound("position-1", 1).payload,
+        bindingPlace: { sequence: 2 },
+        boundAt: 600,
+        charterHandedOver: 2,
+        handoverSequence: 4,
+      },
     });
     expect(position.admits(1)).toBe(true);
   });
@@ -1722,7 +1749,11 @@ describe("a draining position", () => {
       status: "draining",
       ...created("position-1", { topologyVersion: 2 }).payload,
       origin: APPLY,
-      session: { ...bound("position-1", 2).payload, boundAt: 600 },
+      session: {
+        ...bound("position-1", 2).payload,
+        bindingPlace: { sequence: 3, previous: { sequence: 2 } },
+        boundAt: 600,
+      },
       drainAppliedIn: 3,
     });
   });
@@ -1900,7 +1931,13 @@ describe("replaying a drain", () => {
       status: "draining",
       ...created("position-1", { topologyVersion: 2 }).payload,
       origin: APPLY,
-      session: { ...bound("position-1", 1).payload, boundAt: 600, charterHandedOver: 2 },
+      session: {
+        ...bound("position-1", 1).payload,
+        bindingPlace: { sequence: 2 },
+        boundAt: 600,
+        charterHandedOver: 2,
+        handoverSequence: 5,
+      },
       drainAppliedIn: 3,
     });
     expect(position.lastCharterVersion()).toBe(2);
@@ -2862,7 +2899,7 @@ describe("reading PositionCreated v2 before writing it (#578)", () => {
     expect((await world.loadPosition(id("position-2"))).model.state).toEqual({
       status: "bound",
       ...joined("position-2").payload,
-      session: { ...bound("position-2", 1).payload, boundAt: 600 },
+      session: { ...bound("position-2", 1).payload, bindingPlace: { sequence: 3 }, boundAt: 600 },
     });
     expect((await world.log()).filter((e) => e.type === "PositionCreated").map((e) => e.v)).toEqual([1, 2]);
   });

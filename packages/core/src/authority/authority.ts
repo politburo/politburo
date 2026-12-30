@@ -135,7 +135,7 @@ export type SendNotAuthorised = { readonly code: "send_not_authorised"; readonly
  * message needs that reaches any one of the recipient's holdings: a union,
  * with no deny rules. The grants are the recorded set and the built-in grants
  * between people's roles and positions, read through one rule. When several
- * holdings would do, the stamp names the first in the sender's list. A
+ * holdings would do, the stamp names the first membership or the stronger person role, owner before admin. A
  * recipient in another topology is refused, since bridges do not exist yet.
  *
  * Throws when the source is not the sender's topology, or a position party
@@ -171,7 +171,9 @@ export function authoriseSend(source: AuthoritySource, send: Send): Result<Autho
       return ok({ actedAs: "position", topology, topologyVersion, membership: { role, team }, grantKind });
     }
     case "person": {
-      const role = sender.roles.find((each) => allowed({ kind: "person_role", role: each }));
+      const role = (["owner", "admin"] as const).find(
+        (each) => sender.roles.includes(each) && allowed({ kind: "person_role", role: each }),
+      );
       if (role === undefined) return refused;
       return ok({ actedAs: "person", topology, topologyVersion, person: sender.person, role, grantKind });
     }
@@ -184,7 +186,7 @@ export function authoriseSend(source: AuthoritySource, send: Send): Result<Autho
  * Whether `supervisor` is a supervisor of `position` under `source`: whether
  * one of its holdings (a position's memberships, a person's roles, or the
  * person role addressed) holds a `direct` grant, recorded or built in, that
- * reaches one of the position's. So the owners supervise every position, as
+ * reaches one of the position's. So owners and admins supervise every position, as
  * their built-in grant to direct reaches each. Read through the one rule
  * {@link authoriseSend} reads grants by.
  *

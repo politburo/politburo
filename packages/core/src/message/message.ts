@@ -735,6 +735,9 @@ function recipientParty(
       }
     }
     case "person_role": {
+      // Version 2 can record only owner recipients, even when a rollback
+      // sees an admin binding. The HTTP request already excludes admins.
+      if (to.role === "admin") return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind) });
       const holders = loadedBindings(reading).holdersOf(to.role);
       if (holders.length === 0) return err({ code: "message_recipient_unknown" });
       return ok({

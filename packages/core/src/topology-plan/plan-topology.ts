@@ -268,7 +268,7 @@ export function planTopology(
       if (recipient === undefined) continue;
       const older = await sessionHoldingOlder(tx, {
         position: id,
-        current: { charter: planned, membership: { team: recipient.team, role: recipient.role } },
+        current: { bindings, charter: planned, membership: { team: recipient.team, role: recipient.role } },
       });
       if (older !== undefined) olderCharters.push({ key, generation: older.generation });
       const standing = await standingTo(tx, { position: id, recipient, grants, keyOf, kept });
