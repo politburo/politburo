@@ -259,7 +259,7 @@ export async function returnReplacedSessionMail(
 
 /**
  * The generation of the session bound last to `position`, whether it holds
- * the position now or held it to the end of its drain; none for a position
+ * the position now or held it when the position retired; none for a position
  * never bound, or one an apply retired with none bound.
  */
 function lastBound(position: Position): number | undefined {
@@ -272,7 +272,7 @@ function lastBound(position: Position): number | undefined {
     case "draining":
       return state.session.generation;
     case "retired":
-      return state.retiredBy === "drain_end" ? state.lastGeneration : undefined;
+      return state.retiredBy === "apply" ? undefined : state.lastGeneration;
     default:
       return unreachable(state);
   }

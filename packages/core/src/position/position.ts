@@ -36,7 +36,11 @@ import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-
 import { attendanceOf, lapseStands, TELL_AFTER, UNREAD_GAP } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
+  type EarlierRetirement,
+  type PositionRetiredV1,
+  type PositionRetiredV1Payload,
   upcastPositionDrainAppliedV1,
+  upcastPositionRetiredV1,
   upcastSessionBoundV1,
   upcastSessionBoundV2,
   upcastSessionBoundV3,
@@ -123,25 +127,25 @@ export type CharterHandedOverPayload = {
  * `SessionBound` records; this records each one after it.
  */
 export type CharterHandedOver = NewEvent<"CharterHandedOver", 1, CharterHandedOverPayload>;
+
+type SessionEnd = "hand_over" | "owner" | "replaced";
+
 export type PositionRetiredPayload = {
-  /**
-   * The version of the position's topology whose apply removed its key, later
-   * than the one the position was at. For a position with no session it is the
-   * apply that retired it; for a draining one, the apply that began the drain,
-   * not the time the drain ended, which is the event's own `recordedAt`.
-   */
+  /** The removing apply's version, or the position's own version when its session ends outside a drain. */
   readonly topologyVersion: number;
+  readonly ended:
+    | { readonly by: "apply" }
+    | { readonly by: "drain_end" }
+    | { readonly by: SessionEnd; readonly generation: number };
 };
 
 /**
- * The position is retired: its document no longer holds its key, and nothing
- * is decided for it again. Asserted by the control plane when an apply retires
- * a position with no session bound, or when a draining session's hand-over
- * ends its drain; asserted by the owner who ends a drain by their own command.
- * A draining position that retires is left with no session, so the retirement
- * is the session's unbinding too. It claims nothing about any session or mail.
+ * Retirement ends the position and unbinds any last session. An owner
+ * ending a drain asserts the retirement. The control plane asserts one
+ * from a removal without a session, a hand-over or a drain expiry.
+ * Decisions still write version 1 while readers learn version 2.
  */
-export type PositionRetired = NewEvent<"PositionRetired", 1, PositionRetiredPayload>;
+export type PositionRetired = PositionRetiredV1 | NewEvent<"PositionRetired", 2, PositionRetiredPayload>;
 
 export type PositionDrainAppliedPayload = {
   /** The version of the position's topology whose apply no longer holds its key, later than the one the position is at. */
@@ -330,7 +334,7 @@ export type WakeExpiredPayload = {
  */
 export type WakeExpired = NewEvent<"WakeExpired", 1, WakeExpiredPayload>;
 
-export type PositionEvent =
+type DecidedEvent =
   | PositionCreated
   | SessionBound
   | PositionVersionApplied
@@ -344,6 +348,9 @@ export type PositionEvent =
   | WakeAccepted
   | WakeRejected
   | WakeExpired;
+
+/** A reader can also see the upcast marker. A decision must never write it. */
+export type PositionEvent = DecidedEvent | NewEvent<"PositionRetired", 2, EarlierRetirement>;
 
 const storedEnrolmentCodeId = z.string().transform((input, context) => {
   const made = enrolmentCodeId(input);
@@ -460,11 +467,27 @@ const positionEvents = z.discriminatedUnion("type", [
     v: z.literal(1),
     payload: z.strictObject({ generation: z.int().min(1), charterVersion: z.int().min(1) }),
   }),
-  z.strictObject({
-    type: z.literal("PositionRetired"),
-    v: z.literal(1),
-    payload: z.strictObject({ topologyVersion: z.int().min(1) }),
-  }),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({
+        type: z.literal("PositionRetired"),
+        v: z.literal(1),
+        payload: z.strictObject({ topologyVersion: z.int().min(1) }),
+      })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastPositionRetiredV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("PositionRetired"),
+      v: z.literal(2),
+      payload: z.strictObject({
+        topologyVersion: z.int().min(1),
+        ended: z.discriminatedUnion("by", [
+          z.strictObject({ by: z.literal("apply") }),
+          z.strictObject({ by: z.literal("drain_end") }),
+          z.strictObject({ by: z.enum(["hand_over", "owner", "replaced"]), generation: z.int().min(1) }),
+        ]),
+      }),
+    }),
+  ]),
   // Each released version of PositionDrainApplied is read, and version 1 is
   // upcast, so the fold and every reader see version 2 alone.
   z.discriminatedUnion("v", [
@@ -591,8 +614,9 @@ type Woken = { readonly wake?: WakeHeld };
  * key, and one with no session bound has no generation. A bound position
  * holds one session, the latest bound; the state has room for no other. A
  * retired position keeps what it was, its topology version the last it held,
- * and the version whose apply removed its key; it has no session. It is
- * retired in one of two ways, which `retiredBy` names: by an `apply`, which
+ * and the version it retired in. A group's position can retire at its own
+ * version when its session ends, keeping the generation and cause. The
+ * other two ways to retire are by an `apply`, which
  * retires only a position with no session, or at a `drain_end`, which keeps
  * the last session's generation as well, so that session can be told its
  * position is retired, and how the drain ended, `drainEndedBy`, which a
@@ -621,6 +645,12 @@ export type PositionState =
 
 /** How a retired position was retired: see {@link PositionState}. */
 export type PositionRetirement =
+  | {
+      readonly retiredBy: "session_end";
+      readonly retiredIn: number;
+      readonly lastGeneration: number;
+      readonly sessionEndedBy: SessionEnd;
+    }
   | { readonly retiredBy: "apply"; readonly retiredIn: number }
   | {
       readonly retiredBy: "drain_end";
@@ -793,7 +823,7 @@ export type HandOverCharter = Command & { readonly position: PositionId; readonl
  * and no longer holds its key. Issued by the topology's policy, never by a
  * caller.
  */
-export type RetirePosition = Command & { readonly position: PositionId } & PositionRetiredPayload;
+export type RetirePosition = Command & { readonly position: PositionId } & PositionRetiredV1Payload;
 
 /**
  * Begin the drain of `position` for the apply that made `topologyVersion` of
@@ -892,7 +922,7 @@ export type AnswerWake = Command & {
 /** Record that `request` had no answer after {@link WAKE_ANSWER_WAIT}. Only the alarm asks it. */
 export type ExpireWake = Command & { readonly position: PositionId; readonly request: WakeRequestId };
 
-type Decision = Result<readonly PositionEvent[], PositionError>;
+type Decision = Result<readonly DecidedEvent[], PositionError>;
 
 /** Where one session of a position stands: see {@link Position.standing}. */
 export type SessionStanding = "current" | "replaced" | "retired" | "unbound";
@@ -1124,7 +1154,7 @@ export class Position {
     // Copied field by field, as the creation's payload is: the event's schema
     // is strict, and a key the command happened to carry would make the stream
     // unloadable.
-    const payload: PositionRetiredPayload = { topologyVersion: command.topologyVersion };
+    const payload: PositionRetiredV1Payload = { topologyVersion: command.topologyVersion };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
     const readBack = Position.events.safeParse({ type: "PositionRetired", v: 1, payload });
@@ -1690,11 +1720,13 @@ export class Position {
    * Why the mail no session of this retired position collected goes back to
    * its senders: how its drain ended, or `no_session` for a position an
    * apply retired with no session bound (24 Dec 2026, #259). Absent while it
-   * has not retired, when nothing goes back.
+   * has not retired. A direct group session end has no numbered-position
+   * return reason. Groups step 4 introduces its DeliveryReturned v4 reader.
+   * Earlier generations still return as session_replaced through lastBound.
    */
   returnReason(): ReturnReason | undefined {
     const { state } = this;
-    if (state.status !== "retired") return undefined;
+    if (state.status !== "retired" || state.retiredBy === "session_end") return undefined;
     return state.retiredBy === "apply" ? "no_session" : RETURN_REASONS[state.drainEndedBy];
   }
 
@@ -1802,9 +1834,46 @@ export class Position {
         return new Position({ ...this.state, session: { ...this.state.session, charterHandedOver: charterVersion } });
       }
       case "PositionRetired": {
-        // Nothing follows a retirement. A draining position retires at the
-        // version whose apply began its drain, and keeps its last session's
-        // generation; one with no session retires at a later version.
+        // Stored events arrive upcast. A decision folded directly still gives version 1.
+        const { ended, topologyVersion: version } =
+          event.v === 1 ? upcastPositionRetiredV1(event.payload) : event.payload;
+        switch (ended.by) {
+          case "earlier":
+            // The state alone says which of the two paths below version 1 took.
+            break;
+          case "apply":
+            if (this.state.status !== "created")
+              throw new Error(`PositionRetired by apply requires an unbound position, ${at}`);
+            break;
+          case "drain_end":
+            if (this.state.status !== "draining")
+              throw new Error(`PositionRetired by drain_end requires a drain, ${at}`);
+            break;
+          case "hand_over":
+          case "owner":
+          case "replaced": {
+            if (
+              this.state.status !== "bound" ||
+              this.state.session.generation !== ended.generation ||
+              this.state.topologyVersion !== version
+            ) {
+              throw new Error(
+                `PositionRetired by ${ended.by} requires generation ${ended.generation} bound at version ${version}, ${at}`,
+              );
+            }
+            const { session, ...position } = this.state;
+            return new Position({
+              ...position,
+              status: "retired",
+              retiredBy: "session_end",
+              retiredIn: version,
+              lastGeneration: session.generation,
+              sessionEndedBy: ended.by,
+            });
+          }
+          default:
+            return unreachable(ended);
+        }
         if (this.state.status === "draining") {
           if (event.payload.topologyVersion !== this.state.drainAppliedIn) {
             throw new Error(
@@ -2004,7 +2073,7 @@ function endOfDrain({
   readonly context: CallContext;
   readonly decidedBy: string;
 }): PositionRetired {
-  const payload: PositionRetiredPayload = { topologyVersion: drainAppliedIn };
+  const payload: PositionRetiredV1Payload = { topologyVersion: drainAppliedIn };
   return readBack(
     {
       type: "PositionRetired",
@@ -2021,7 +2090,7 @@ function endOfDrain({
 
 // Read back as a load will read it, so an event the model could not load is
 // never appended: that would make every later load of the stream throw.
-function readBack<E extends PositionEvent>(event: E, decidedBy: string): E {
+function readBack<E extends DecidedEvent>(event: E, decidedBy: string): E {
   const read = Position.events.safeParse({ type: event.type, v: event.v, payload: event.payload });
   if (!read.success) {
     throw new Error(`${decidedBy} decided an event its own schema refuses:\n${z.prettifyError(read.error)}`);
