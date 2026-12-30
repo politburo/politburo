@@ -148,7 +148,7 @@ export type TopologyPlan = {
 
 export type TopologyPlanError =
   | TooLarge
-  | Extract<TopologyError, { code: "group_role_changed" }>
+  | Extract<TopologyError, { code: "group_role_changed" | "group_not_empty" }>
   /**
    * The person is neither an owner nor an admin of the topology, or the topology was never
    * applied, so it has no owner: one code for both, so a person learns

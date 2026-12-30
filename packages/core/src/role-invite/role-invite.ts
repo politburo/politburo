@@ -25,11 +25,7 @@ import {
 } from "../topology-document/topology-document.ts";
 import type { GroupKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
-import {
-  type RoleInviteIssuedV1,
-  type RoleInviteIssuedV1Payload,
-  upcastRoleInviteIssuedV1,
-} from "./role-invite-upcasters.ts";
+import { upcastRoleInviteIssuedV1 } from "./role-invite-upcasters.ts";
 
 // An invitation to hold a role in a team, in a stream of its own whose id is
 // the invite's id. For numbered positions an owner or admin issues it for some
@@ -146,6 +142,7 @@ export type RoleInviteIssueError =
   /** The person issuing is neither an owner nor an admin of the topology the command names. */
   | { readonly code: "role_invite_not_owner" }
   /** The topology was never applied, or holds no position of the role in the team. */
+  | { readonly code: "group_unknown" }
   | { readonly code: "role_unknown" }
   /** The uses asked for are outside 1 to the number of the role's positions in the team. */
   | { readonly code: "role_invite_uses_out_of_range" }
@@ -162,6 +159,7 @@ export type IssueRoleInviteRefusal = RoleInviteIssueError & { readonly issuer: s
 const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
 export const issueRoleInviteRefusal: z.ZodType<IssueRoleInviteRefusal> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("role_invite_not_owner"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("group_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("role_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("role_invite_uses_out_of_range"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("role_invite_lifetime_out_of_range"), issuer: refusedIssuer }),
@@ -176,11 +174,14 @@ export type RedeemRoleInviteError =
   /** The call's time is at or past the invite's expiry. */
   | { readonly code: "role_invite_expired" }
   /**
-   * Until step 7a this also covers a live group invite. For numbered positions,
+   * For numbered positions,
    * a position the invite recorded is one the topology no longer has, or no
    * position of the invite is free and an apply retired one of them: the
    * role is not the role it was issued for.
    */
+  | { readonly code: "group_joins_closed" }
+  | { readonly code: "group_full" }
+  | { readonly code: "position_names_exhausted" }
   | { readonly code: "role_invite_outdated" }
   /**
    * No position of the invite is free, none was retired, and an apply removed
@@ -205,6 +206,9 @@ export const redeemRoleInviteRefusal: z.ZodType<RedeemRoleInviteRefusal> = z.dis
   z.strictObject({ code: z.literal("role_invite_invalid"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("role_invite_used"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("role_invite_expired"), invite: refusedInvite }),
+  z.strictObject({ code: z.literal("group_joins_closed"), invite: refusedInvite }),
+  z.strictObject({ code: z.literal("group_full"), invite: refusedInvite }),
+  z.strictObject({ code: z.literal("position_names_exhausted"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("role_invite_outdated"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("position_draining"), invite: refusedInvite }),
   z.strictObject({ code: z.literal("role_invite_no_position"), invite: refusedInvite }),
@@ -219,12 +223,10 @@ export const redeemRoleInviteRefusal: z.ZodType<RedeemRoleInviteRefusal> = z.dis
  */
 export type IssueRoleInvite = Command & {
   readonly topology: TopologyName;
-  readonly team: TeamPath;
-  readonly role: RoleName;
   readonly uses?: number;
   readonly lifetime?: Duration;
   readonly issuedBy: Issuer;
-};
+} & ({ readonly group: GroupKey } | { readonly team: TeamPath; readonly role: RoleName });
 
 /** The command as handled: with the id of the invite to issue, which names its stream before anything is loaded. */
 export type IssueRoleInviteAs = IssueRoleInvite & { readonly invite: RoleInviteId };
@@ -236,7 +238,7 @@ export type IssueRoleInviteAs = IssueRoleInvite & { readonly invite: RoleInviteI
  */
 export type RedeemRoleInvite = Command & { readonly invite: RoleInviteId; readonly positions: readonly PositionId[] };
 
-type Decision<E extends DomainError> = Result<readonly (RoleInviteIssuedV1 | RoleInviteRedeemed)[], E>;
+type Decision<E extends DomainError> = Result<readonly RoleInviteEvent[], E>;
 
 export class RoleInvite {
   static readonly streamKind: string = "role-invite";
@@ -280,37 +282,48 @@ export class RoleInvite {
     }
     const issuer = command.issuedBy.id;
     if (!bindings.mayManage(issuer)) return err({ code: "role_invite_not_owner", issuer });
-    const positions = rolePositions(topology, command);
-    if (positions.length === 0) return err({ code: "role_unknown", issuer });
+    let target: RoleInviteIssuedPayload["target"];
+    let address: { readonly team: TeamPath; readonly role: RoleName };
+    if ("group" in command) {
+      const group = currentGroup(topology, command.group);
+      if (group === undefined) return err({ code: "group_unknown", issuer });
+      address = group;
+      target = { kind: "group", group: command.group, role: group.role, appliedIn: group.appliedIn };
+    } else {
+      const positions = rolePositions(topology, command);
+      if (positions.length === 0) return err({ code: "role_unknown", issuer });
+      address = command;
+      target = { kind: "positions", positions };
+    }
     const uses = command.uses ?? 1;
-    if (!Number.isSafeInteger(uses) || uses < 1 || uses > positions.length) {
+    if (!Number.isSafeInteger(uses) || uses < 1 || (target.kind === "positions" && uses > target.positions.length)) {
       return err({ code: "role_invite_uses_out_of_range", issuer });
     }
     const lifetime = command.lifetime ?? ENROLMENT_CODE_LIFETIME_DEFAULT;
     if (lifetime < ENROLMENT_CODE_LIFETIME_MIN || lifetime > ENROLMENT_CODE_LIFETIME_MAX) {
       return err({ code: "role_invite_lifetime_out_of_range", issuer });
     }
-    const payload: RoleInviteIssuedV1Payload = {
+    const payload: RoleInviteIssuedPayload = {
       topology: command.topology,
-      team: command.team,
-      role: command.role,
+      team: address.team,
+      role: address.role,
       uses,
       expiresAt: addDuration(context.now, lifetime),
       // Copied field by field: the event's schema is strict, and a key the
       // caller's object happened to carry would make the stream unloadable.
       issuedBy: { kind: "person", id: command.issuedBy.id },
-      positions,
+      target,
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = RoleInvite.events.safeParse({ type: "RoleInviteIssued", v: 1, payload });
+    const readBack = RoleInvite.events.safeParse({ type: "RoleInviteIssued", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`IssueRoleInvite decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "RoleInviteIssued",
-        v: 1,
+        v: 2,
         stream: RoleInvite.stream(command.invite),
         assertedBy: { kind: "person", id: payload.issuedBy.id },
         occurredAt: context.now,
@@ -325,8 +338,7 @@ export class RoleInvite {
    * positions loaded from their streams in the order its issue recorded. An
    * invite never issued is `role_invite_invalid`; one whose uses are all
    * taken is `role_invite_used`, judged before its expiry; one whose expiry is
-   * at or before the call's time is `role_invite_expired`. Until step 7a a live
-   * group invite is `role_invite_outdated`. A numbered invite with a
+   * at or before the call's time is `role_invite_expired`. A fresh group join waits for step 7b. A numbered invite with a
    * position the topology no longer has is `role_invite_outdated`, since the
    * role it was issued for is not the role as it stands. Otherwise it takes
    * the first position with no session bound now that is not retired, and
@@ -364,9 +376,7 @@ export class RoleInvite {
     }
     if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
     if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
-    // A rollback to this reader can encounter group invites. Only the group
-    // join can create a position, so never try to bind one here.
-    if (recorded === undefined) return err({ code: "role_invite_outdated", invite });
+    if (recorded === undefined) return err({ code: "group_joins_closed", invite });
     let free: PositionId | undefined;
     let anyRetired = false;
     let anyDraining = false;
@@ -446,6 +456,19 @@ export class RoleInvite {
         return unreachable(event);
     }
   }
+}
+
+/** A group survives a ceiling edit, but neither removal nor a different role, even if later undone. */
+function currentGroup(topology: Topology, key: GroupKey) {
+  const group = topology.at(topology.version)?.document.groups?.find((each) => each.key === key);
+  if (group === undefined) return undefined;
+  let appliedIn = topology.version;
+  while (
+    appliedIn > 1 &&
+    topology.at(appliedIn - 1)?.document.groups?.some((each) => each.key === key && each.role === group.role)
+  )
+    appliedIn--;
+  return { ...group, appliedIn };
 }
 
 /** The ids of the positions of `role` in `team` in the applied topology, in the topology's order; none if it was never applied. */

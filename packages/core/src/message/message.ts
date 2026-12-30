@@ -308,6 +308,7 @@ export type SendError =
    * addressed.
    */
   | { readonly code: "message_recipient_unknown" }
+  | { readonly code: "client_too_old_for_group" }
   /** The position addressed is a position of the topology the send names that an apply retired: nothing is delivered to it again. */
   | { readonly code: "message_recipient_retired" }
   /**
@@ -382,6 +383,7 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
   z.strictObject({ code: z.literal("message_sender_unknown"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_sender_not_current"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("session_position_retired"), sender: storedMessageSender }),
+  z.strictObject({ code: z.literal("client_too_old_for_group"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_unknown"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_retired"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_recipient_session_not_current"), sender: storedMessageSender }),
@@ -403,6 +405,7 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
  * The command id is the dedupe key.
  */
 export type SendMessage = Command & {
+  readonly readsSessions?: boolean;
   readonly topology: TopologyName;
   readonly sender: MessageSender;
   readonly to: Addressee | { readonly kind: "people" };
@@ -746,7 +749,8 @@ function recipientParty(
     case "position":
     case "session": {
       // A session is judged as its position is, and whether it holds the position only once the check allows the send.
-      const party = positionParty(loadedPosition(reading, to.position), command.topology);
+      const recipient = loadedPosition(reading, to.position);
+      const party = positionParty(recipient, command.topology);
       switch (party.kind) {
         case "unknown":
           return err({ code: "message_recipient_unknown" });
@@ -754,6 +758,8 @@ function recipientParty(
           return err({ code: "message_recipient_retired" });
         case "holding":
         case "draining":
+          if (!command.readsSessions && recipient.state.status !== "absent" && recipient.state.origin.kind === "join")
+            return err({ code: "client_too_old_for_group" });
           return ok({
             address: copyAddressee(to),
             side: party,

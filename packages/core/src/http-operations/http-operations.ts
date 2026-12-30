@@ -124,8 +124,10 @@ import {
   LIMIT_NAMES,
   type LimitName,
   type LimitValue,
+  storedGroupKey,
   storedPositionKey,
 } from "../topology-document/topology-document.ts";
+import type { GroupKey } from "../topology-document/topology-names.ts";
 import {
   parsePositionKey,
   parseTeamPath,
@@ -402,14 +404,12 @@ const issueEnrolmentCodeRoute: Route<CallerRefusal | EnrolmentCodeError> = route
 export type IssueRoleInviteRequest = {
   readonly commandId: CommandId;
   readonly topology: TopologyName;
-  readonly team: TeamPath;
-  readonly role: RoleName;
   readonly uses?: number;
   /** In milliseconds; an hour when absent. */
   readonly lifetime?: Duration;
-};
+} & ({ readonly group: GroupKey } | { readonly team: TeamPath; readonly role: RoleName });
 
-export const issueRoleInviteRequest: z.ZodType<IssueRoleInviteRequest> = z.strictObject({
+const roleFields = z.strictObject({
   commandId: givenCommandId,
   topology: idOf(topologyName),
   team: z.string().transform((input, context) => {
@@ -432,8 +432,24 @@ export const issueRoleInviteRequest: z.ZodType<IssueRoleInviteRequest> = z.stric
     .exactOptional(),
 });
 
+export const issueRoleInviteRequest: z.ZodType<IssueRoleInviteRequest> = roleFields
+  .partial({ team: true, role: true })
+  .extend({ group: storedGroupKey.exactOptional() })
+  .transform(({ group, team, role, ...fields }, ctx) => {
+    if (group !== undefined && team === undefined && role === undefined) return { ...fields, group };
+    if (group === undefined && team !== undefined && role !== undefined) return { ...fields, team, role };
+    ctx.issues.push({
+      code: "custom",
+      input: undefined,
+      path: [group !== undefined ? "group" : team === undefined ? "team" : "role"],
+      message: "Give a group or a team and role",
+    });
+    return z.NEVER;
+  });
+
 /** An issued invite, with its text in `code`: give it to the sessions that are to join, and nowhere else. */
 export type IssuedRoleInviteAnswer = {
+  readonly group?: string;
   readonly id: string;
   readonly topology: string;
   readonly team: string;
@@ -444,6 +460,7 @@ export type IssuedRoleInviteAnswer = {
 };
 
 export const issuedRoleInviteAnswer: z.ZodType<IssuedRoleInviteAnswer> = answerObject({
+  group: z.string().exactOptional(),
   id: z.string(),
   topology: z.string(),
   team: z.string(),
@@ -475,6 +492,7 @@ const issueRoleInviteRoute: Route<CallerRefusal | RoleInviteIssueError> = route(
   answer: (issued: IssuedRoleInvite) => ({
     id: issued.id,
     topology: issued.topology,
+    ...(issued.group === undefined ? {} : { group: issued.group }),
     team: issued.team,
     role: issued.role,
     uses: issued.uses,
@@ -1190,7 +1208,7 @@ const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> 
     const { caller, input, context } = call;
     const { commandId: _given, reference, ...named } = input;
     const stored = await byOwner(call);
-    const command = { commandId: stored, ...named, sender: senderOf(caller) };
+    const command = { commandId: stored, ...named, readsSessions: call.readsSessions, sender: senderOf(caller) };
     const sent = await sendMessage(host, {
       command: reference === undefined ? command : { ...command, reference },
       context,

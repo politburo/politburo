@@ -214,6 +214,13 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A position that keeps its key must keep its role, even if no session holds it. If the detail says position_role_changed, replace the position. Add a position with the new role under another key and remove the old position in the same file. The old session can hand over before a new session joins. A key removed that no session holds retires at once and the mail no session collected goes back to its senders; one a session holds is left to drain, its session handing its mail over, unless it is named with --terminate or covered by --terminate-removed, when its session is cut off and the mail it has not collected goes back. Shown as a key added with heldBy drain, the topology held that key before and the position it had is still draining, its session handing over: the refusal lasts until the drain ends, when its session runs politburo hand-over or a topology owner or admin runs politburo end-drain; once it ends, the same file goes through, applied with --fresh, since this answer is stored under the file's command. If there is no detail, or detail.change is position_removed, teams, memberships or roles, the server may be replaying a stored refusal. In that case, try again with --fresh. Just after a deploy, the workspace may still be running the previous version even with --fresh. Wait a few minutes for the update, then try again with --fresh.",
   topology_terminate_not_removed:
     "A key given to --terminate, shown as key, is not one the file removes, so nothing was applied: run politburo plan on the file, which lists each position it removes, and give --terminate only those, or --terminate-removed for all of them. Shown with no key, this is a stored answer to an earlier run under the same command id that named other keys: run politburo plan on the file, which names the key it refuses.",
+  group_unknown: "This topology has no such group. Run politburo positions and check the group key.",
+  group_joins_closed: "This release cannot yet end group sessions. Wait for a release that opens group joins.",
+  group_full: "The group has reached its ceiling. Wait for a place to open before joining again.",
+  position_names_exhausted: "No unused position names remain. Tell a workspace owner.",
+  position_in_group: "This position belongs to a group. Issue an invite with issue-code --group instead.",
+  client_too_old_for_group: "Upgrade the CLI to 0.18.0 or later before sending to a group position.",
+  group_not_empty: "The group still has open positions. End those sessions before removing the group.",
   group_role_changed:
     "The group shown as key still has open positions. Once the group is empty, run politburo plan again and apply with --fresh to retry a refused apply.",
   topology_too_large:
@@ -349,6 +356,7 @@ const SESSION_ONLY = "Only a session's call is answered so, not a person's: repo
 
 /** One sentence for each code a person is told in words of their own, as `REFUSAL_SENTENCES` says them to a session. */
 export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
+  client_too_old_for_group: REFUSAL_SENTENCES.client_too_old_for_group,
   session_token_invalid: SESSION_ONLY,
   session_replaced: SESSION_ONLY,
   session_position_retired: SESSION_ONLY,

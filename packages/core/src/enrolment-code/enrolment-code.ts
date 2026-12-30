@@ -82,6 +82,7 @@ export type EnrolmentCodeError =
   /** The person issuing is neither an owner nor an admin of the topology the command names. */
   | { readonly code: "enrolment_code_not_owner" }
   /** The position named was never created, or is not a position of the topology the command names. */
+  | { readonly code: "position_in_group" }
   | { readonly code: "position_unknown" }
   /** The position named is a position of the topology the command names that an apply retired: no session works as it again. */
   | { readonly code: "position_retired" }
@@ -103,6 +104,7 @@ const refusedIssuer = z.string().refine(isPersonId, "not a person's id");
 
 export const issueRefusal: z.ZodType<IssueRefusal> = z.discriminatedUnion("code", [
   z.strictObject({ code: z.literal("enrolment_code_not_owner"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("position_in_group"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_retired"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_draining"), issuer: refusedIssuer }),
@@ -250,6 +252,7 @@ export class EnrolmentCode {
       case "bound":
         // A bound position takes a code too: its redemption replaces the session.
         if (position.state.topology !== command.topology) return err({ code: "position_unknown", issuer });
+        if (position.state.origin.kind === "join") return err({ code: "position_in_group", issuer });
         break;
       case "retired":
         // Another topology's position is unknown whatever its state, so an owner learns nothing of it.

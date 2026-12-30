@@ -46,6 +46,7 @@ export type RoleInviteRedeemHost = Pick<Host, "storage">;
 export type IssuedRoleInvite = {
   readonly id: RoleInviteId;
   readonly topology: TopologyName;
+  readonly group?: string;
   readonly team: TeamPath;
   readonly role: RoleName;
   readonly uses: number;
@@ -147,7 +148,16 @@ export async function issueRoleInvite(
   if (!id.ok) throw new Error(`RoleInviteIssued is stored in a stream whose id does not parse: ${id.error.code}`);
   const { topology, team, role, uses, expiresAt } = event.payload;
   const text = await key.sign("role_invite", id.value);
-  return ok({ id: id.value, topology, team, role, uses, expiresAt, text });
+  return ok({
+    id: id.value,
+    topology,
+    team,
+    role,
+    uses,
+    expiresAt,
+    text,
+    ...(event.payload.target.kind === "group" ? { group: event.payload.target.group } : {}),
+  });
 }
 
 /** A retry under a command id whose stored outcome was judged for another issuer. */
@@ -262,7 +272,8 @@ function redemption(stored: readonly StoredEvent[]): {
   readonly generation: number;
   readonly charterVersion: number;
 } {
-  const [redeemedEvent, boundEvent, ...rest] = stored;
+  // A rollback to the closed gate must replay a group join already committed.
+  const [redeemedEvent, boundEvent, ...rest] = stored.length === 3 ? [stored[0], stored[2]] : stored;
   if (redeemedEvent === undefined || boundEvent === undefined || rest.length > 0) {
     throw new Error(`RedeemRoleInvite stored ${stored.length} events where a redemption and a binding belong`);
   }
@@ -273,6 +284,23 @@ function redemption(stored: readonly StoredEvent[]): {
   const bound = parseEvent(Position, boundEvent);
   if (bound.type !== "SessionBound" || bound.stream.id !== redeemed.payload.position) {
     throw new Error("RedeemRoleInvite stored a binding of another position than the one its redemption took");
+  }
+  if (stored.length === 3) {
+    const middle = stored[1];
+    if (middle === undefined) throw new Error("Missing group creation");
+    const created = parseEvent(Position, middle);
+    if (
+      created.type !== "PositionCreated" ||
+      created.stream.id !== bound.stream.id ||
+      created.payload.origin.kind !== "join" ||
+      created.payload.origin.credential.kind !== "role_invite" ||
+      created.payload.origin.credential.id !== redeemed.stream.id ||
+      bound.payload.generation !== 1 ||
+      bound.payload.boundBy.kind !== "role_invite" ||
+      bound.payload.boundBy.id !== redeemed.stream.id ||
+      bound.payload.charterVersion !== created.payload.topologyVersion
+    )
+      throw new Error("RedeemRoleInvite stored a creation that disagrees with its redemption or binding");
   }
   // Every binding since charters were given records its version, and invites came after them.
   const { generation, charterVersion } = bound.payload;

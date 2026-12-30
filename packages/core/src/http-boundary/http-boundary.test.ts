@@ -771,6 +771,13 @@ describe("refusals", () => {
       | "topology_plan_stale"
       | "topology_plan_not_owner"
       | "topology_terminate_not_removed"
+      | "group_not_empty"
+      | "group_full"
+      | "group_joins_closed"
+      | "position_names_exhausted"
+      | "client_too_old_for_group"
+      | "position_in_group"
+      | "group_unknown"
       | "group_role_changed"
       | "topology_too_large"
       | "topology_drain_limit_unused"
@@ -914,6 +921,46 @@ describe("command ids", () => {
     await apply();
 
     expect(await world.outcomeIds()).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+  });
+});
+
+describe("role invites to a group", () => {
+  const group = "payments/builders";
+  const body = { commandId: "invite", topology: "build", group, uses: 3 };
+  const invite = (person: string = ADA.person, fields: object = body) =>
+    world.post("issue_role_invite", fields, { person, now: 20_000 });
+
+  beforeEach(async () => {
+    resultOf(
+      await apply(ADA, {
+        document: {
+          topology: "build",
+          teams: { payments: { lead: { role: "lead" }, builders: { role: "worker", up_to: 2 } } },
+        },
+      }),
+    );
+  });
+
+  it("keeps joins closed until a session can end, including on retry", async () => {
+    const answer = issuedRoleInviteAnswer.parse(resultOf(await invite()));
+    expect(answer).toMatchObject({ group, team: "payments", role: "worker", uses: 3 });
+    expect(resultOf(await invite())).toEqual(answer);
+    const before = await world.log();
+    expect(before.at(-1)).toMatchObject({
+      type: "RoleInviteIssued",
+      v: 2,
+      payload: { target: { kind: "group", group, role: "worker", appliedIn: 1 } },
+    });
+    for (const id of ["join", "join", "other"])
+      expect(refusal(await reportIn(answer.code, id))).toEqual({ status: 409, error: { code: "group_joins_closed" } });
+    expect(await world.log()).toEqual(before);
+  });
+
+  it("checks management before revealing the group, and rejects mixed targets", async () => {
+    const missing = { ...body, group: "payments/absent" };
+    expect(refusal(await invite(BEA.person, missing)).error.code).toBe("role_invite_not_owner");
+    expect(refusal(await invite(ADA.person, missing)).error.code).toBe("group_unknown");
+    expect(refusal(await invite(ADA.person, { ...body, role: "worker" })).error.code).toBe("request_invalid");
   });
 });
 

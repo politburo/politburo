@@ -54,6 +54,7 @@ const OPTIONS = {
   topology: { type: "string" },
   "command-id": { type: "string" },
   "cli-version": { type: "string" },
+  group: { type: "string" },
   team: { type: "string" },
   role: { type: "string" },
   uses: { type: "string" },
@@ -105,6 +106,7 @@ const issuedInvite: z.ZodType<IssuedInvite, unknown> = issuedRoleInviteAnswer.tr
 
 /** What issue-code issues: a code for one position, or a role invite for a role in a team. */
 type Target =
+  | { readonly kind: "group"; readonly group: string; readonly uses: number | undefined }
   | { readonly kind: "position"; readonly position: string }
   | { readonly kind: "key"; readonly key: string }
   | { readonly kind: "role"; readonly team: string; readonly role: string; readonly uses: number | undefined };
@@ -115,11 +117,19 @@ const ONE_TARGET =
 /** The target the arguments name, or the usage error that says what to give; nothing given is repeated. */
 function targetFrom(given: {
   readonly argument: string | undefined;
+  readonly group: string | undefined;
   readonly team: string | undefined;
   readonly role: string | undefined;
   readonly uses: string | undefined;
 }): { readonly ok: true; readonly value: Target } | { readonly ok: false; readonly message: string } {
-  const { argument, team, role, uses } = given;
+  const { argument, team, role, uses, group } = given;
+  if (group !== undefined) {
+    if (argument !== undefined || team !== undefined || role !== undefined || !group)
+      return { ok: false, message: "Give --group <team/name> without a position, --team or --role." };
+    if (uses !== undefined && (!USES.test(uses) || !Number.isSafeInteger(Number(uses))))
+      return { ok: false, message: "--uses takes a whole number of sessions, from 1, such as 3." };
+    return { ok: true, value: { kind: "group", group, uses: uses === undefined ? undefined : Number(uses) } };
+  }
   const forRole = team !== undefined || role !== undefined || uses !== undefined;
   if (argument !== undefined) {
     if (forRole) return { ok: false, message: ONE_TARGET };
@@ -177,7 +187,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
       message: "A standing invite counts no uses: give --seats for the positions it covers.",
     });
   }
-  const target = targetFrom({ argument, team: values.team, role: values.role, uses: values.uses });
+  const target = targetFrom({ argument, group: values.group, team: values.team, role: values.role, uses: values.uses });
   if (!target.ok) return failUsage(io, { json, message: target.message });
   if (standing !== undefined) {
     const usage = standingUsage({ ...standing, forRole: target.value.kind === "role" });
@@ -204,7 +214,7 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
     );
   }
   let handed: Handed;
-  if (target.value.kind === "role") {
+  if (target.value.kind === "role" || target.value.kind === "group") {
     handed = await issueForRole(call, { commandId, ...target.value });
   } else if (target.value.kind === "position") {
     handed = await issueForPosition(call, { commandId, position: target.value.position });
@@ -270,6 +280,11 @@ async function standingPlace(
 > {
   const { io, json, topology } = call;
   const target = given.target;
+  if (target.kind === "group")
+    return {
+      kind: "ended",
+      exit: failUsage(io, { json, message: "A group takes a role invite. Leave out --standing." }),
+    };
   if (target.kind === "role") {
     const seats = given.seats === undefined ? undefined : Number(given.seats);
     return { kind: "place", place: { kind: "role", team: target.team, role: target.role, seats } };
@@ -373,12 +388,7 @@ async function issueForPosition(
 
 async function issueForRole(
   call: Call,
-  given: {
-    readonly commandId: string;
-    readonly team: string;
-    readonly role: string;
-    readonly uses: number | undefined;
-  },
+  given: { readonly commandId: string } & Extract<Target, { kind: "role" | "group" }>,
 ): Promise<Handed> {
   const { io, json, server, credential, topology } = call;
   const result = await callRetrying(
@@ -388,8 +398,7 @@ async function issueForRole(
       body: {
         commandId: given.commandId,
         topology,
-        team: given.team,
-        role: given.role,
+        ...(given.kind === "group" ? { group: given.group } : { team: given.team, role: given.role }),
         ...(given.uses === undefined ? {} : { uses: given.uses }),
       },
       credential,
@@ -397,7 +406,23 @@ async function issueForRole(
     },
     io.sleep,
   );
-  if (result.kind !== "ok") return { kind: "ended", exit: failCall(io, { json, failure: result, caller: "person" }) };
+  if (result.kind !== "ok")
+    return {
+      kind: "ended",
+      exit: failCall(io, {
+        json,
+        failure: result,
+        caller: "person",
+        ...(given.kind === "group"
+          ? {
+              sentences: {
+                request_invalid:
+                  "Check the group key and the use count. An older server cannot issue group invites. Update it to a release that supports groups.",
+              },
+            }
+          : {}),
+      }),
+    };
   const invite = result.value;
   // As for a code: an id reused for another topology, role, team or count
   // gives back the first one's invite. The id is scoped to the person, not
@@ -406,8 +431,9 @@ async function issueForRole(
   // it could not keep.
   if (
     invite.topology !== topology ||
-    invite.team !== given.team ||
-    invite.role !== given.role ||
+    (given.kind === "group"
+      ? invite.group !== given.group
+      : invite.group !== undefined || invite.team !== given.team || invite.role !== given.role) ||
     (given.uses !== undefined && invite.uses !== given.uses)
   ) {
     return {
@@ -426,8 +452,14 @@ async function issueForRole(
     answer: { ...invite, code: invite.code.reveal() },
     invite: inviteText({ server, topology, code: invite.code }),
     // No article fits every role a topology may name, so the role follows "the role of" (#335).
-    staffing: `You are invited to join a team called ${invite.team} in a Politburo workspace, in the role of ${invite.role}.`,
-    expiry: `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`,
+    staffing:
+      invite.group === undefined
+        ? `You are invited to join a team called ${invite.team} in a Politburo workspace, in the role of ${invite.role}.`
+        : `You are invited to join group ${invite.group} in a Politburo workspace, in the role of ${invite.role}.`,
+    expiry:
+      invite.group === undefined
+        ? `The invite to role ${invite.role} in team ${invite.team} expires at ${when(invite.expiresAt)}. It takes positions for ${sessions}.\n`
+        : `The invite to group ${invite.group} expires at ${when(invite.expiresAt)}. It admits ${sessions}.\n`,
   };
 }
 

@@ -2794,6 +2794,32 @@ teams:
     ...argv,
   ];
 
+  it("issues a group invite with more uses than its ceiling and rejects mismatched retries", async () => {
+    const applied = await cli(["apply", file("group.yaml", YAML_BUILDERS.replace("count: 2", "up_to: 2"))]);
+    expect(applied.exit).toBe(EXIT.ok);
+    const args = [
+      "issue-code",
+      "--group",
+      "payments/builders",
+      "--uses",
+      "3",
+      "--topology",
+      "build",
+      "--command-id",
+      "group-invite",
+    ];
+    const ran = await cli(args);
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain("group payments/builders");
+    const { code } = inviteIn(ran.stdout);
+    expect(bodyOf(callsTo("issue_role_invite")[0])).toMatchObject({ group: "payments/builders", uses: 3 });
+    expect(inviteIn((await cli(args)).stdout).code).toBe(code);
+    const retry = await cli(forRole("--command-id", "group-invite"));
+    expect(retry.exit).toBe(EXIT.usage);
+    expect(retry.stdout).toBe("");
+    expect(retry.stderr).not.toContain(code);
+  });
+
   it("prints the prompt to paste with a role invite, and the invite's expiry and uses on standard error", async () => {
     await appliedBuilders();
 

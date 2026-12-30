@@ -531,6 +531,9 @@ const PERSON_SECTIONS: readonly Section[] = [
             sessions joins with, each taking a free position of the role
             in the team (default 1, at most the role's positions there).
             Takes the options above but a position.
+  issue-code --group <team/name> [--uses <n>]
+            Invite sessions to a group. The use count defaults to 1.
+            Group joins stay closed until sessions can end.
 `,
   },
   {

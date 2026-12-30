@@ -489,6 +489,7 @@ export type TopologyError =
    * limit a drain learns that none would run.
    */
   | { readonly code: "topology_drain_limit_unused" }
+  | { readonly code: "group_not_empty"; readonly key: GroupKey }
   | { readonly code: "group_role_changed"; readonly key: GroupKey }
   /**
    * The base is current, but the re-apply refuses a change to
@@ -652,6 +653,7 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   z.strictObject({ code: z.literal("topology_plan_stale"), current: storedPlanHash }),
   z.strictObject({ code: z.literal("topology_terminate_not_removed"), key: storedPositionKey }),
   z.strictObject({ code: z.literal("topology_drain_limit_unused") }),
+  z.strictObject({ code: z.literal("group_not_empty"), key: storedGroupKey }),
   z.strictObject({ code: z.literal("group_role_changed"), key: storedGroupKey }),
   z.strictObject({ code: z.literal("topology_too_large"), bytes: z.int().positive(), budget: z.int().positive() }),
 ]);
@@ -725,6 +727,7 @@ export type ApplyTopology = Command & {
  * takes it and the decision stays a pure function.
  */
 export type ApplyJudgement = {
+  readonly joined?: readonly PositionIdEntry[];
   readonly bindings: RoleBindings;
   readonly context: CallContext;
   readonly removing: ReadonlyMap<PositionId, Position>;
@@ -830,6 +833,7 @@ export class Topology {
     });
     const payload: TopologyAppliedV7Payload = {
       ...contents.value,
+      kept: [...contents.value.kept, ...(judgement.joined ?? [])],
       positions,
       ...(command.drainLimit === undefined ? {} : { drainEndsBy: addDuration(context.now, command.drainLimit) }),
     };
@@ -978,7 +982,11 @@ export class Topology {
    */
   #judge(
     command: ApplyTopology,
-    judgement: { readonly bindings: RoleBindings; readonly currentHash?: PlanHash },
+    judgement: {
+      readonly bindings: RoleBindings;
+      readonly currentHash?: PlanHash;
+      readonly joined?: readonly PositionIdEntry[];
+    },
     holdsOf: (addedBack: readonly { readonly key: PositionKey; readonly id: PositionId }[]) => AddedBackHolds,
   ): Result<Judged, TopologyError> {
     const { bindings } = judgement;
@@ -1040,7 +1048,7 @@ export class Topology {
       if (currentHash !== command.planHash) return err({ code: "topology_plan_stale", current: currentHash });
     }
     if (before !== undefined) {
-      const changed = changedGroupRole(before, document.value);
+      const changed = changedGroupRole(before, document.value, judgement.joined);
       if (changed !== undefined) return err(changed);
       const holds = holdsOf(addedBack);
       for (const change of topologyDiff(before.document, document.value)) {
@@ -1406,15 +1414,18 @@ function drainHolds(
   );
 }
 
-/** A group's open positions keep their role. Until joins supply the index,
- * the only open positions known to an apply are the recorded carries. */
+/** An open position needs its group and role until it retires. */
 export function changedGroupRole(
   before: TopologyAppliedV7Payload,
   after: GroupDocument,
-): Extract<TopologyError, { code: "group_role_changed" }> | undefined {
-  const open = new Set(before.kept.flatMap((entry) => (typeof entry === "string" ? [] : [entry.key.split(".")[0]])));
+  joined: readonly PositionIdEntry[] = [],
+): Extract<TopologyError, { code: "group_role_changed" | "group_not_empty" }> | undefined {
+  const open = new Set(
+    [...before.kept, ...joined].flatMap((entry) => (typeof entry === "string" ? [] : [entry.key.split(".")[0]])),
+  );
   const roles = new Map(after.groups?.map(({ key, role }) => [key, role]));
   for (const { key, role } of before.document.groups ?? []) {
+    if (open.has(key) && !roles.has(key)) return { code: "group_not_empty", key };
     if (open.has(key) && roles.has(key) && roles.get(key) !== role) return { code: "group_role_changed", key };
   }
   return undefined;

@@ -115,7 +115,7 @@ describe("issuing an invite", () => {
     expect(log.slice(before)).toEqual([
       {
         type: "RoleInviteIssued",
-        v: 1,
+        v: 2,
         stream: { kind: "role-invite", id: "invite-1" },
         streamVersion: 1,
         sequence: before + 1,
@@ -130,7 +130,7 @@ describe("issuing an invite", () => {
           uses: 2,
           expiresAt: 5_000 + HOUR,
           issuedBy: { kind: "person", id: "ada" },
-          positions: WORKERS,
+          target: { kind: "positions", positions: WORKERS },
         },
       },
     ]);
