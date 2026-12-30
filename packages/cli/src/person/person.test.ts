@@ -2997,9 +2997,17 @@ it("shows a group ceiling on apply's plan and the person's list, even when only 
   expect((await cli(args)).stdout).toContain("Group payments/pool · role worker · up to 6");
   const list = await cli([...args, "--json"]);
   expect(JSON.parse(list.stdout)).toMatchObject({ groups: [{ key: "payments/pool", role: "worker", ceiling: 6 }] });
+  const waiting = await cli([...args, "--waiting", "--json"]);
+  expect(waiting.exit).toBe(EXIT.ok);
+  expect(JSON.parse(waiting.stdout)).not.toHaveProperty("groups");
   const raised = await cli(["plan", file("more.yaml", `${YAML_TEAM}    pool: { role: worker, up_to: 9 }\n`)]);
   expect(raised.stdout).toContain("Group payments/pool · role worker · up to 9 · changed");
   expect(raised.stdout).not.toContain("No change.");
+  expect(raised.stdout).toContain("An apply over version 2 takes every change.");
+  const unchanged = await cli(["plan", path]);
+  expect(unchanged.stdout).toContain("No change.");
+  expect(unchanged.stdout).toContain("Groups:\n  Group payments/pool · role worker · up to 6 · kept");
+  expect(unchanged.stdout).not.toContain("takes every change");
   expect((await cli(["plan", file("removed.yaml", YAML_TEAM)])).stdout).toContain(
     "Group payments/pool · role worker · up to 6 · removed",
   );
@@ -3025,4 +3033,8 @@ it("explains a refused group role change in both plan and apply", async () => {
     expect(ran.stderr).toContain("payments/pool");
     expect(ran.stderr).toContain("still has open positions");
   }
+});
+
+it("explains key_unknown for up_to on an older server and the retry after upgrade", () => {
+  expect(REFUSAL_SENTENCES.topology_invalid).toMatch(/key_unknown at a path ending in up_to.*older server.*--fresh/);
 });

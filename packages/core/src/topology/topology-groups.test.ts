@@ -345,7 +345,7 @@ it.each(["kept-id", "drained-id", "terminated-id"])("never gives a new numbered 
   expect(() => apply(id)).toThrow(/an id an earlier version or key holds/);
 });
 
-// Before #583 writes v7, pin the grouped shape the schema accepts and the
+// Pin the grouped shape the schema accepts and the
 // store appends. The base v7 fixture separately pins an apply without groups.
 it("reopens a stored apply keeping one group and retiring another", async () => {
   const world = topologyWorld();

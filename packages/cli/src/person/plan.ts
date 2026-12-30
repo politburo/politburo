@@ -157,8 +157,9 @@ function limitText(value: number | "none"): string {
 // is it when only some changes are marked, since a change with no mark may
 // be the one an apply refuses at.
 function verdict(planned: TopologyPlanAnswer): readonly string[] {
-  if (planned.changes.length === 0) return [];
   const over = `An apply over version ${planned.baseVersion}`;
+  // A change to a group is accepted if planning succeeded. It has no position mark.
+  if (planned.changes.length === 0) return [`${over} takes every change.`];
   const unmarked = planned.changes.filter(({ mark }) => mark === undefined).length;
   if (unmarked === planned.changes.length) {
     return [`This server marks no change, so whether ${over.toLowerCase()} takes them is not known.`];
@@ -301,22 +302,23 @@ function describe(
     now,
   }: { readonly terminate: Termination | undefined; readonly drainLimit: number | undefined; readonly now: number },
 ): string {
+  const groups = planned.groups ?? [];
+  const changed = planned.changes.length > 0 || groups.some((group) => group.change !== "kept");
   const { positions, olderCharters, standingDirectives, draining } = planned.consequences;
   const mail = (count: number) => (count === 1 ? "1 delivery open" : `${count} deliveries open`);
   return [
     `Plan for topology ${visibleLine(planned.topology)} over version ${planned.baseVersion}.`,
-    planned.changes.length === 0 && !planned.groups?.some((group) => group.change !== "kept")
-      ? "No change."
-      : "Changes:",
-    ...(planned.groups ?? []).map(
-      ({ key, role, ceiling, change }) =>
-        `  Group ${visibleLine(key)} · role ${visibleLine(role)} · up to ${ceiling} · ${change}`,
-    ),
+    ...(planned.changes.length > 0 ? ["Changes:"] : changed ? [] : ["No change."]),
     ...planned.changes.flatMap((change) => [
       `  ${changeLine(change)}: ${change.mark ?? "not marked"}${holds(change, positions)}`,
       ...(change.settings ?? []).map((setting) => `    ${settingLine(setting)}`),
     ]),
-    ...verdict(planned),
+    ...(groups.length > 0 ? ["Groups:"] : []),
+    ...groups.map(
+      ({ key, role, ceiling, change }) =>
+        `  Group ${visibleLine(key)} · role ${visibleLine(role)} · up to ${ceiling} · ${change}`,
+    ),
+    ...(changed ? verdict(planned) : []),
     "Positions of that version:",
     ...positions.map(
       (position) =>
