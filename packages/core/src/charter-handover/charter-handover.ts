@@ -10,6 +10,7 @@ import { Position } from "../position/position.ts";
 import type { SessionPositionRetired } from "../position/session-token.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { Topology } from "../topology/topology.ts";
 
 // A session asks for its charter, and the control plane hands it over at the
@@ -97,7 +98,7 @@ export async function fetchCharter(
     if (position !== command.position || generation !== command.generation) throw handledForAnother(command);
     return err(error);
   }
-  const version = handedOverVersion(command, handled.value);
+  const { version, sequence } = handedOver(command, handled.value);
   return host.storage.transaction(async (tx) => {
     const { model: position } = await load(tx, Position, command.position);
     // A draining session still takes its charter at its own version, as handing over goes on (issue #257), and the
@@ -117,12 +118,14 @@ export async function fetchCharter(
         `Topology ${position.state.topology} never applied version ${version}, which a handover recorded`,
       );
     }
-    return ok({ version, charters: [buildCharter(applied, { team: position.state.team, role: position.state.role })] });
+    const { model: bindings } = await load(tx, RoleBindings, position.state.topology);
+    const source = { ...applied, namesAdmins: bindings.namesAdminsAt(sequence) };
+    return ok({ version, charters: [buildCharter(source, { team: position.state.team, role: position.state.role })] });
   });
 }
 
 /** The version the stored outcome handed over, checked to be the one handover of the command's session. */
-function handedOverVersion(command: FetchCharter, stored: readonly StoredEvent[]): number {
+function handedOver(command: FetchCharter, stored: readonly StoredEvent[]): { version: number; sequence: number } {
   const [first, ...rest] = stored;
   if (first?.stream.kind !== Position.streamKind || rest.length > 0) {
     throw new Error("HandOverCharter stored an outcome other than one CharterHandedOver");
@@ -135,7 +138,7 @@ function handedOverVersion(command: FetchCharter, stored: readonly StoredEvent[]
   ) {
     throw handledForAnother(command);
   }
-  return event.payload.charterVersion;
+  return { version: event.payload.charterVersion, sequence: event.sequence };
 }
 
 function handledForAnother(command: FetchCharter): Error {

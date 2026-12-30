@@ -11,15 +11,16 @@ import type { GrantKind } from "../topology-document/topology-roles.ts";
 // what a session is told and what the control plane enforces cannot drift.
 // The grants between people's roles and positions are built into every
 // topology, and the charter reads them from the same lists the check does. It
-// names people's roles, never a person, so who holds a role changes no
-// charter. It is not stored: report-in builds it again from the applied topology, and
-// the binding records only its version.
+// names roles, never a person. The first admin binding makes that role
+// visible from then on, including after its last holder leaves.
 
 /** What a charter is built from: an applied version of a topology, with the grant set it recorded. */
 export type CharterSource = {
   readonly version: number;
   readonly document: NormalisedTopology;
   readonly grants: GrantSet;
+  /** True from the first admin binding in this topology. */
+  readonly namesAdmins?: boolean;
 };
 
 /**
@@ -59,7 +60,7 @@ export type Charter = {
 
 /**
  * The charter of `membership` in the applied topology `source`. Pure: the same
- * grant set, document and membership always give the same charter, text
+ * grant set, document, visible roles and membership always give the same charter, text
  * included, byte for byte, whatever the order of the grant set's entries.
  */
 export function buildCharter(source: CharterSource, membership: RoleInTeam): Charter {
@@ -74,6 +75,12 @@ export function buildCharter(source: CharterSource, membership: RoleInTeam): Cha
   };
   const directedBy = holders("direct");
   // The built-in grants reach every membership, so they are the same for each.
+  const personRoles = (grants: readonly PersonRoleGrant[], kind: GrantKind): readonly PersonRole[] => {
+    const roles = grants
+      .filter((grant) => grant.kind === kind && (grant.role !== "admin" || source.namesAdmins))
+      .map(({ role }) => role);
+    return distinct(roles.sort(compareText), compareText);
+  };
   const directedByPeople = personRoles(PEOPLE_OVER_POSITIONS, "direct");
   const data = {
     topology: source.document.topology,
@@ -95,12 +102,6 @@ export function buildCharter(source: CharterSource, membership: RoleInTeam): Cha
     mayMessagePeople: personRoles(POSITIONS_OVER_PEOPLE, "message"),
   };
   return { ...data, text: charterText(data) };
-}
-
-/** The person roles holding, or reached by, a built-in grant of `kind`, sorted, without repeats. */
-function personRoles(grants: readonly PersonRoleGrant[], kind: GrantKind): readonly PersonRole[] {
-  const roles = grants.filter((grant) => grant.kind === kind).map(({ role }) => role);
-  return distinct(roles.sort(compareText), compareText);
 }
 
 /** How the text names the holders of each person role. */

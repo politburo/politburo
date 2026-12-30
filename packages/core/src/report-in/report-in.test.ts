@@ -236,6 +236,86 @@ describe("the charter a report-in returns", () => {
     );
   });
 
+  const session = { position: made(positionId("position-1")), generation: 1 };
+  const fetch = (id: string) => world.fetchCharter({ ...session, commandId: command(id) }, noNewIds(6000));
+  // The bindings and handovers have the same occurredAt. Only the workspace sequence orders them.
+  const binder = { kind: "person", id: topologyApplied().payload.appliedBy.id } as const;
+  const admin = {
+    ...firstOwnerBound("holder"),
+    v: 2,
+    commandId: command("bind-admin"),
+    occurredAt: made(instant(6000)),
+    assertedBy: binder,
+    payload: { person: "holder", role: "admin", boundBy: binder },
+  } as const;
+
+  it("tells a session that only reported in about the first admin, without changing a retry", async () => {
+    const first = made(await reportIn(text, 6000));
+    expect(first.charters[0]?.text).not.toContain("admins");
+    expect(await world.charterChanged(session)).toBe(false);
+    await world.given(firstOwnerBound("other", "elsewhere"), {
+      ...admin,
+      stream: { ...admin.stream, id: "elsewhere" },
+    });
+    expect(await world.charterChanged(session)).toBe(false);
+    await world.given(admin);
+    expect(await world.charterChanged(session)).toBe(true);
+    expect(made(await reportIn(text, 6000)).charters).toEqual(first.charters);
+    expect(await world.charterChanged(session)).toBe(true);
+
+    const later = made(await reportIn(await issue("next"), 6000, "next-report"));
+    expect(later.charters[0]?.directedByPeople).toEqual(["admin", "owner"]);
+    expect(await world.charterChanged({ ...session, generation: 2 })).toBe(false);
+    expect(made(await reportIn(text, 6000)).charters).toEqual(first.charters);
+  });
+
+  it("tells until a fresh handover, even at one version, and keeps naming admins after the last leaves", async () => {
+    const first = made(await reportIn(text, 6000));
+    const before = made(await fetch("before"));
+    expect(before.charters).toEqual(first.charters);
+    await world.given(admin);
+    expect(await world.charterChanged(session)).toBe(true);
+    expect(made(await fetch("before"))).toEqual(before);
+    expect(await world.charterChanged(session)).toBe(true);
+
+    const after = made(await fetch("after"));
+    expect(after.version).toBe(before.version);
+    expect(after.charters[0]).toMatchObject({
+      directedByPeople: ["admin", "owner"],
+      messagedOnlyByPeople: [],
+      mayMessagePeople: ["admin", "owner"],
+      mayDirectPeople: [],
+    });
+    expect(after.charters[0]?.text).toContain(
+      "Which people may direct you: the admins of this topology, the owners of this topology.",
+    );
+    expect(after.charters[0]?.text).toContain(
+      "Which people you may message, to escalate to a person: the admins of this topology, the owners of this topology.",
+    );
+    expect(await world.charterChanged(session)).toBe(false);
+    expect(made(await fetch("before"))).toEqual(before);
+    expect(made(await reportIn(text, 6000)).charters).toEqual(after.charters);
+    await world.given({
+      ...admin,
+      type: "RoleUnbound",
+      commandId: command("unbind-admin"),
+      payload: { person: "holder", role: "admin", unboundBy: binder },
+    });
+    expect(await world.charterChanged(session)).toBe(false);
+    expect(made(await fetch("unbound"))).toEqual(after);
+    await world.given({ ...admin, commandId: command("bind-again") });
+    expect(await world.charterChanged(session)).toBe(false);
+    expect(made(await fetch("after"))).toEqual(after);
+    expect((await world.log()).map(({ type }) => type).slice(6)).toEqual([
+      "CharterHandedOver",
+      "RoleBound",
+      "CharterHandedOver",
+      "RoleUnbound",
+      "CharterHandedOver",
+      "RoleBound",
+    ]);
+  });
+
   it("is stored nowhere: its text is in no table", async () => {
     const result = await reportIn(text, 6_000);
 

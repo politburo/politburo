@@ -1009,7 +1009,12 @@ export class Position {
 
   readonly state: PositionState;
 
-  private constructor(state: PositionState) {
+  readonly #bindings: readonly number[];
+  readonly #handover: number | undefined;
+
+  private constructor(state: PositionState, bindings: readonly number[] = [], handover?: number) {
+    this.#bindings = bindings;
+    this.#handover = handover;
     this.state = state;
   }
 
@@ -1018,7 +1023,30 @@ export class Position {
   }
 
   static fromEvents(events: readonly StoredEvent<PositionEvent>[]): Position {
-    return events.reduce((position, event) => position.#evolve(event), new Position({ status: "absent" }));
+    const bindings: number[] = [];
+    let handover: number | undefined;
+    let position = new Position({ status: "absent" });
+    for (const event of events) {
+      position = position.#evolve(event);
+      if (event.type === "SessionBound") {
+        bindings.push(event.sequence);
+        handover = undefined;
+      } else if (event.type === "CharterHandedOver") {
+        handover = event.sequence;
+      }
+    }
+    return new Position(position.state, bindings, handover);
+  }
+
+  /**
+   * Where the charter a report-in returns was given. Generations start
+   * at one without gaps. A replaced session gets its original binding,
+   * the current session its latest handover if it fetched one.
+   */
+  charterSequence(generation: number): number {
+    const bound = this.#bindings[generation - 1];
+    if (bound === undefined) throw new Error(`No binding for generation ${generation}`);
+    return generation === this.#bindings.length ? (this.#handover ?? bound) : bound;
   }
 
   create(command: CreatePosition, context: CallContext): Decision {
