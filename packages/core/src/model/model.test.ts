@@ -115,7 +115,9 @@ describe("load, for any history", () => {
         }
       }),
     );
-    // A hundred runs of a dozen calls each through the harness take a few
-    // seconds, and several times that on a CI runner: past Vitest's default.
-  }, 60_000);
+    // A hundred histories took 16.27 s on CI (PR #626). On a development
+    // machine they took 46.47 s alone and 76 s beside a full check. Each cut
+    // adds a fresh core and connection. Allow roughly twice the busiest run
+    // because the number of cuts and the load on the runner vary.
+  }, 150_000);
 });

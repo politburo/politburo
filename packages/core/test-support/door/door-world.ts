@@ -25,14 +25,23 @@ import {
 
 /** The core, the door model and the door's handlers, loaded afresh for one call. */
 export type DoorModules = {
-  readonly core: typeof import("../../src/index.ts");
+  readonly core: Pick<
+    typeof import("../../src/index.ts"),
+    "readStream" | "appendEvents" | "readLog" | "load" | "handle" | "openWorkspace"
+  >;
   readonly door: typeof import("./door.ts");
   readonly handlers: typeof import("./door-handlers.ts");
 };
 
+// The harness reloads these on every call. Importing the public entry point
+// here would also reload unrelated code, such as the HTTP routes (#625).
 async function modules(): Promise<DoorModules> {
+  const { readStream, appendEvents, readLog } = await import("../../src/event-store/event-store.ts");
+  const { load } = await import("../../src/model/model.ts");
+  const { handle } = await import("../../src/handler/handler.ts");
+  const { openWorkspace } = await import("../../src/workspace/workspace.ts");
   return {
-    core: await import("../../src/index.ts"),
+    core: { readStream, appendEvents, readLog, load, handle, openWorkspace },
     door: await import("./door.ts"),
     handlers: await import("./door-handlers.ts"),
   };
