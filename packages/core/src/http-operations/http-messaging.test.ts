@@ -1224,3 +1224,58 @@ it.each([
     error: { code: "request_invalid" },
   });
 });
+
+// The person branches of fetchedAnswer and listedSentAnswer in cli-v0.26.0.
+// Both read a role as text, including one the CLI cannot itself bind.
+it("keeps an admin's stamp and a delivery to an admin readable by CLI 0.26.0", async () => {
+  const { worker } = await staffed();
+  resultOf(
+    await world.post("bind_role", { commandId: "bind-admin", topology: "build", person: "bea", role: "admin" }, ADA),
+  );
+  const directive = onlyDelivery(await send(BEA, toPosition(worker.position)));
+  const fetched = z.object({
+    kind: z.string(),
+    sender: z.object({ kind: z.literal("person"), person: z.string() }),
+    stamp: z.object({
+      actedAs: z.literal("person"),
+      topology: z.string(),
+      topologyVersion: z.int(),
+      person: z.string(),
+      role: z.string(),
+      grantKind: z.string(),
+    }),
+    reference: z.string().exactOptional(),
+    body: z.string(),
+    to: z.object({ kind: z.literal("session"), generation: z.int().min(1) }).exactOptional(),
+  });
+  const session = as(worker.token);
+  const answer = await fetchMail(session, directive);
+  expect(fetched.parse(RELEASED.envelope.parse(answer.body).result)).toMatchObject({
+    body: BODY,
+    stamp: { role: "admin" },
+  });
+  const reply = onlyDelivery(
+    await send(session, { kind: "person_role", role: "admin" }, { commandId: "reply", kind: "inform" }),
+  );
+  const listed = z.object({
+    sent: z.array(
+      z.object({
+        delivery: z.string(),
+        message: z.string(),
+        cursor: z.int(),
+        kind: z.string(),
+        recipient: z.object({ kind: z.literal("person"), role: z.string() }),
+        reference: z.string().exactOptional(),
+        state: z.string(),
+        reason: z.string().exactOptional(),
+      }),
+    ),
+    next: z.int().exactOptional(),
+    more: z.boolean(),
+  });
+  const sent = await world.post("list_sent", { topology: "build", delivery: reply }, session);
+  expect(listed.parse(RELEASED.envelope.parse(sent.body).result).sent).toMatchObject([
+    { delivery: reply, recipient: { role: "admin" } },
+  ]);
+  expect(resultOf(await fetchMail(BEA, reply))).toMatchObject({ body: BODY });
+});
