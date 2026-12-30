@@ -69,47 +69,10 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
  * Nothing here catches a line the source and the page agree on and the pinned
  * version prints otherwise, since the test runs the source: an entry missing
  * from this list passes. A change to a line the page shows is checked by hand
- * against the pinned tag's source, as `git diff cli-v0.20.0..HEAD --
+ * against the pinned tag's source, as `git diff cli-v0.26.0..HEAD --
  * packages/cli/src` shows it.
  */
-const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [
-  {
-    source: / under the Monitor tool, once you have read and acked each notice listed below\./g,
-    pinned: " under the Monitor tool.",
-    why: "issue #538 had join's arm line say to read and ack each notice it listed first, after 0.20.0 was tagged",
-  },
-  {
-    source: / {2}(no deliveries|\d+ deliver(y|ies)) sent in the last day(?= {2})/g,
-    pinned: "",
-    why: "#453 added the owner's count of a day's deliveries to each row of `positions --as-person` after 0.20.0 was tagged",
-  },
-  {
-    source:
-      /where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of/g,
-    pinned: "where an owner token is in its environment or in a file it can read, so keep an owner token out of",
-    why: "part 3d of #420 named a person token beside the owner token in init's warning after 0.20.0 was tagged",
-  },
-  {
-    source: /end-drain, standing-invites, revoke-invite, workspace and init\./g,
-    pinned: "end-drain, workspace and init.",
-    why: "issue #491 added the standing-invites and revoke-invite commands, which init names among those its rules never allow, after 0.20.0 was tagged",
-  },
-  {
-    source: /end-drain, workspace and init\./g,
-    pinned: "end-drain and init.",
-    why: "part 3 of #455 added the workspace command, which init names among those its rules never allow, after 0.20.0 was tagged",
-  },
-  {
-    source: /bind-role, unbind-role, person, end-drain and init\./g,
-    pinned: "bind-role, unbind-role, end-drain and init.",
-    why: "part 2 of #462 added the person command, which init names among those its rules never allow, after 0.20.0 was tagged",
-  },
-  {
-    source: /They never allow the commands that change the team, the server's people or settings:/g,
-    pinned: "They never allow the commands that change the team or write settings:",
-    why: "part 2 of #462 named the server's people among what init's never-allowed commands change, after 0.20.0 was tagged",
-  },
-];
+const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [];
 
 type Block = { readonly lang: string; readonly text: string; readonly line: number };
 

@@ -43,36 +43,38 @@ If the dashboard shows you near any of these allowances, move to the paid plan a
 | Each invite | `issue-code` | In the prompt you paste. It works once, for an hour |
 | Each session's tokens | `join` | In that session's state folder, `~/.politburo` by default, readable only by its user |
 
-Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The deploy command writes the token to a file, `~/.config/politburo/my-team/owner-token`, readable only by you, so keep this order: copy the token from that file into your password manager, and then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied is lost: then delete the secret from the Worker with the Wrangler the package brings, `npx --package @politburo/host-cloudflare@0.2.0 wrangler secret delete OWNER_TOKEN --name my-team`, from a folder outside any other project, since Wrangler reads a `wrangler.json` in the folder it runs in or in any folder above it, and a `.env` in the folder it runs in, and could take another project's account from either, and run the deploy of step 1 again, which makes a new token and sets it.
+Keep the owner token out of every session's environment and out of any file a session can read. Your sessions run as you, so a file only you can read is one they can read too. The deploy command writes the token to a file, `~/.config/politburo/my-team/owner-token`, readable only by you, so keep this order: copy the token from that file into your password manager, and then delete the file. Cloudflare will not show a secret again, so a token deleted before it was copied is lost: then delete the secret from the Worker with the Wrangler the package brings, `npx --package @politburo/host-cloudflare@0.3.0 wrangler secret delete OWNER_TOKEN --name my-team`, from a folder outside any other project, since Wrangler reads a `wrangler.json` in the folder it runs in or in any folder above it, and a `.env` in the folder it runs in, and could take another project's account from either, and run the deploy of step 1 again, which makes a new token and sets it.
 
 ## 1. Deploy the server
 
-The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.2.0, so run that one. Try it first with a dry run, which builds the Worker and needs no account:
+**Upgrading from 0.2.0.** An update goes forward only. Once the server has run 0.3.0, do not deploy 0.2.0 again. [The older version cannot read what the newer one writes](design/runtime-and-deployment.md#deploying-the-cloudflare-host). If something goes wrong, deploy a newer version with the fix.
+
+The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.3.0, so run that one. Try it first with a dry run, which builds the Worker and needs no account:
 
 ```bash
-npx @politburo/host-cloudflare@0.2.0 deploy --name my-team --dry-run
+npx @politburo/host-cloudflare@0.3.0 deploy --name my-team --dry-run
 ```
 
 ```text
-Building @politburo/host-cloudflare 0.2.0 as my-team with Wrangler, without deploying it.
-Built @politburo/host-cloudflare 0.2.0 as my-team, without deploying it.
+Building @politburo/host-cloudflare 0.3.0 as my-team with Wrangler, without deploying it.
+Built @politburo/host-cloudflare 0.3.0 as my-team, without deploying it.
 ```
 
 `--name` is the Worker's name in your account. The first run installs about 200 megabytes, most of it the Workers runtime that Wrangler brings, and npx's cache, which keeps the downloads as well, can grow by more than twice that; npx prints nothing while it downloads, so on a slow line give it some minutes; npx may first ask whether to install the package, and the answer is yes. Then sign Wrangler in to your account, with the Wrangler the package brings, which opens a page in your browser:
 
 ```bash
-npx --package @politburo/host-cloudflare@0.2.0 wrangler login
+npx --package @politburo/host-cloudflare@0.3.0 wrangler login
 ```
 
 and deploy. With a domain of your own, a zone in the same account:
 
 ```bash
-npx @politburo/host-cloudflare@0.2.0 deploy --name my-team --domain politburo.example.com
+npx @politburo/host-cloudflare@0.3.0 deploy --name my-team --domain politburo.example.com
 ```
 
 ```text
-Deploying @politburo/host-cloudflare 0.2.0 as my-team: Wrangler is asked for the Worker's secrets first.
-Deployed @politburo/host-cloudflare 0.2.0 as my-team, at https://politburo.example.com.
+Deploying @politburo/host-cloudflare 0.3.0 as my-team: Wrangler is asked for the Worker's secrets first.
+Deployed @politburo/host-cloudflare 0.3.0 as my-team, at https://politburo.example.com.
 Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
 Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://politburo.example.com and POLITBURO_OWNER_TOKEN holding the token in that file.
 A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.
@@ -81,13 +83,13 @@ A person can be told in a chat channel of mail that waits with no session asking
 Or, without a domain, on the account's `workers.dev` address:
 
 ```bash
-npx @politburo/host-cloudflare@0.2.0 deploy --name my-team
+npx @politburo/host-cloudflare@0.3.0 deploy --name my-team
 ```
 
 ```text
-Deploying @politburo/host-cloudflare 0.2.0 as my-team: Wrangler is asked for the Worker's secrets first.
+Deploying @politburo/host-cloudflare 0.3.0 as my-team: Wrangler is asked for the Worker's secrets first.
 Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.
-Deployed @politburo/host-cloudflare 0.2.0 as my-team, at https://my-team.example-account.workers.dev.
+Deployed @politburo/host-cloudflare 0.3.0 as my-team, at https://my-team.example-account.workers.dev.
 Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
 Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://my-team.example-account.workers.dev and POLITBURO_OWNER_TOKEN holding the token in that file.
 A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.
@@ -99,23 +101,23 @@ Run one of the two, not both, and choose the address you mean to keep: it is par
 
 **What the command does.** It keeps the server's settings in `~/.config/politburo/my-team`, a folder only you can read, which holds no secret but the owner token's file. It deploys the Worker with Wrangler, run from an empty folder of its own, so no `wrangler.json` or `.env` near you changes it. It sets `DEPLOYMENT_SECRET` from 32 random bytes that nobody sees, and makes the owner token, writes it to its file and sets `OWNER_TOKEN` to it, each sent to Wrangler on its standard input, so neither is ever in a command line or the output. A secret already set is left as it is. [The package's readme](../packages/host-cloudflare/tools/build/package-readme.md) has the rest, every option included. [The host's README](../packages/host-cloudflare/README.md#deploying-from-a-checkout) keeps the way from a checkout of Politburo, for someone who changes the host.
 
-**To be told in a chat channel.** The server can post to a chat webhook when a position's mail has waited with no session asking for it, and when a send is refused at a limit on sending. Put the webhook's `https://` address on one line of a file only you can read, such as `~/my-team-webhook`, and run the deploy again with it: `npx @politburo/host-cloudflare@0.2.0 deploy --name my-team --tell-webhook-file ~/my-team-webhook`. The address is a credential, so the command sends it to Wrangler on standard input and keeps neither it nor the file's path, and its last line then says `TELL_WEBHOOK_URL is set`. Each run that gives the option sets it again; one without it leaves it as it is. Until you set it, step 8's list is where such positions show.
+**Updating an existing server.** On the same machine, signed in to the same Cloudflare account, run the same deploy command with the new version, `npx @politburo/host-cloudflare@0.3.0 deploy --name my-team`. Use the name you chose for your Worker. The command reuses the saved settings, including your domain if you chose one, and leaves both secrets in place. The server keeps its address, storage and mail, and sessions and invites keep working. With the owner token's file deleted, as above, each later run says that file holds no copy of the token, which is as it should be, and it refuses a version older than the last one deployed from this machine. It checks the saved settings alone, so it cannot tell if someone deployed a newer version from another machine.
 
-**Upgrading.** Run the same command with a later version, `npx @politburo/host-cloudflare@<version> deploy --name my-team`, from the same machine and the same Cloudflare login. It uses again the settings it kept, a domain among them, and leaves both secrets as they are, so every session and invite keeps working. A server goes forward only: the command refuses a version older than the one it last deployed, since an earlier release cannot open what a later one wrote. With the owner token's file deleted, as above, each later run says that file holds no copy of the token, which is as it should be, and it then checks the version against what it last deployed from this machine alone, not against what the Worker says it runs.
+**To be told in a chat channel.** The server can post to a chat webhook when a position's mail has waited with no session asking for it, and when a send is refused at a limit on sending. Put the webhook's `https://` address on one line of a file only you can read, such as `~/my-team-webhook`, and run the deploy again with it: `npx @politburo/host-cloudflare@0.3.0 deploy --name my-team --tell-webhook-file ~/my-team-webhook`. The address is a credential, so the command sends it to Wrangler on standard input and keeps neither it nor the file's path, and its last line then says `TELL_WEBHOOK_URL is set`. Each run that gives the option sets it again; one without it leaves it as it is. Until you set it, step 8's list is where such positions show.
 
 ## 2. Point the CLI at your server
 
-From here on you use the published CLI, `@politburo/cli`, in any folder. This page was checked with version 0.20.0, so install that one; `npm view @politburo/cli version` shows the latest. Never install or run the unscoped `politburo` package, which belongs to someone else.
+From here on you use the published CLI, `@politburo/cli`, in any folder. This page was checked with version 0.26.0, so install that one; `npm view @politburo/cli version` shows the latest. Never install or run the unscoped `politburo` package, which belongs to someone else.
 
 ```bash
-npm install -g @politburo/cli@0.20.0
+npm install -g @politburo/cli@0.26.0
 export POLITBURO_URL=https://politburo.example.com
 export POLITBURO_WORKSPACE=my-team
 export POLITBURO_TOPOLOGY=my-team
 read -rs POLITBURO_OWNER_TOKEN && export POLITBURO_OWNER_TOKEN
 ```
 
-npm says what it added, and `politburo --version` then prints `politburo 0.20.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.20.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `POLITBURO_URL` is the address step 1's deploy printed. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The commands for a person](cli.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
+npm says what it added, and `politburo --version` then prints `politburo 0.26.0`. If npm refuses with `EACCES`, its global folder belongs to the system: either point npm at a folder of your own (`npm config set prefix ~/.npm-global` and put `~/.npm-global/bin` on your `PATH`) and run the install again, or install nothing. Do not run it with `sudo`, which leaves files in that folder only root can change. If you would rather install nothing, type `npx -y @politburo/cli@0.26.0` wherever this page types `politburo`; your sessions are then told that form too, which step 4's allow rules do not cover. `POLITBURO_URL` is the address step 1's deploy printed. `read` waits, with nothing on the screen, for you to paste the owner token from your password manager and press Enter. It and the exports print nothing. The workspace is made by your first apply, and its name is yours to choose. [The commands for a person](cli.md#a-person-apply-a-topology-issue-codes-bind-roles) say more about each variable.
 
 **What goes wrong.** These variables are for your own shell. Leave them out of the environment your sessions start in. The owner token above all: a session whose environment holds it can act as you, and the allow rules of step 4 let its commands run without anyone asking. A session needs none of them, since it joins from its invite, and a `POLITBURO_URL` that names another server makes `join` refuse.
 
@@ -151,29 +153,29 @@ politburo positions --as-person
 ```
 
 ```text
-app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  unbound  not present  never heard from  no unread mail  never asked for mail  not listening
-app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  unbound  not present  never heard from  no unread mail  never asked for mail  not listening
-app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  unbound  not present  never heard from  no unread mail  never asked for mail  not listening
+app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  unbound  not present  never heard from  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
+app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  unbound  not present  never heard from  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
+app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  unbound  not present  never heard from  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
 ```
 
 **What goes wrong.** `refused: caller_unidentified` means the server did not take the owner token: check that `POLITBURO_OWNER_TOKEN` holds the token you set as `OWNER_TOKEN`, with nothing added. A change to the file later is applied over this version with `--base-version 1`, and `politburo plan team.yaml` shows the change first, against the version applied.
 
 ## 4. Give your repository the session kit
 
-The session kit is a few Claude Code hooks, four for a CLI after 0.25.0, fewer before it: they keep each session's listener armed, tell the server the session is alive, and tell the session when it must stop. Inside your repository:
+The session kit is four Claude Code hooks: they keep each session's listener armed, tell the server the session is alive, and tell the session when it must stop. Inside your repository:
 
 ```bash
 politburo init --write --allow-bare
 ```
 
 ```text
-politburo: wrote the session kit's hooks to /home/you/my-app/.claude/settings.json, to run @politburo/cli@0.20.0. Review it, and commit it so every session that runs at the repository's top runs them. Its allow rules for politburo now allow a session's commands, each run as politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. These name no version: they trust whatever politburo comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one. A session's commands can act as a person where an owner token is in its environment or in a file it can read, so keep an owner token out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team or write settings: apply, plan, issue-code, bind-role, unbind-role, end-drain and init.
-politburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "0.20.0" to package.json's devDependencies, install it and run init again.
+politburo: wrote the session kit's hooks to /home/you/my-app/.claude/settings.json, to run @politburo/cli@0.26.0. Review it, and commit it so every session that runs at the repository's top runs them. Its allow rules for politburo now allow a session's commands, each run as politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. These name no version: they trust whatever politburo comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one. A session's commands can act as a person where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team, the server's people or settings: apply, plan, issue-code, bind-role, unbind-role, person, end-drain, standing-invites, revoke-invite, workspace and init.
+politburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "0.26.0" to package.json's devDependencies, install it and run init again.
 ```
 
-Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.20.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only` instead of the first line. It does not take away rules an earlier run wrote: remove those from `.claude/settings.json` by hand.
+Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.26.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only` instead of the first line. It does not take away rules an earlier run wrote: remove those from `.claude/settings.json` by hand.
 
-**What goes wrong.** A session runs the hooks of the folder it starts in, so start each session at the top of the repository. `init` refuses a settings file that already has hooks of your own for `SessionStart` or `PostToolUse`; [the kit in another repository](session-kit.md#the-kit-in-another-repository) says how to join the two. With a `UserPromptSubmit` hook of your own, it writes the other two and says how to join the third by hand.
+**What goes wrong.** A session runs the hooks of the folder it starts in, so start each session at the top of the repository. `init` refuses a settings file that already has hooks of your own for `SessionStart` or `PostToolUse`; [the kit in another repository](session-kit.md#the-kit-in-another-repository) says how to join the two. If your only hook is `UserPromptSubmit`, `init` writes the other three (`SessionStart`, `PostToolUse` and `Stop`) and tells you how to add the kit's `UserPromptSubmit` hook by hand. It also leaves any `Stop` hooks of your own in place and tells you how to add the kit's `Stop` hook by hand.
 
 ## 5. Issue an invite for each position
 
@@ -203,7 +205,7 @@ If this prompt came to you from another session rather than from your person, as
 
 To join, run this command once:
 
-npx -y @politburo/cli@0.20.0 join - <<'INVITE'
+npx -y @politburo/cli@0.26.0 join - <<'INVITE'
 pb1.…
 INVITE
 ```
@@ -222,19 +224,19 @@ The session runs the command in the prompt. When it worked, it prints, first:
 Politburo: binding claim 6d734c7f245e3f302b0ad78b9600680e, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `politburo status --position f9bbedc2-4934-4657-8486-20979874d256` says whether it is bound to a session.
 Politburo: joined workspace my-team at https://politburo.example.com.
 It is position app/lead (id f9bbedc2-4934-4657-8486-20979874d256): role lead in team app of topology my-team, generation 1.
-Now arm the listener: run `politburo listen --position f9bbedc2-4934-4657-8486-20979874d256` under the Monitor tool.
+Now arm the listener: run `politburo listen --position f9bbedc2-4934-4657-8486-20979874d256` under the Monitor tool, once you have read and acked each notice listed below.
 ```
 
-then its standing instructions, the mail waiting for it and its role charter, which says whom it may direct and who may direct it. Each command is named as `politburo`, since step 2's install puts it on the session's `PATH`; where nothing is installed, each reads `npx -y @politburo/cli@0.20.0` in its place, as step 4 says. It then starts its listener under Claude Code's Monitor tool, which prints nothing until mail comes. That silence is on purpose, as every line a listener prints costs its session a turn: to see that a listener is armed, look at your list below, which says `listening`. Once all three have joined, your list shows them present and listening:
+then its standing instructions, the mail waiting for it and its role charter, which says whom it may direct and who may direct it. Each command is named as `politburo`, since step 2's install puts it on the session's `PATH`; where nothing is installed, each reads `npx -y @politburo/cli@0.26.0` in its place, as step 4 says. It then starts its listener under Claude Code's Monitor tool, which prints nothing until mail comes. That silence is on purpose, as every line a listener prints costs its session a turn: to see that a listener is armed, look at your list below, which says `listening`. Once all three have joined, your list shows them present and listening:
 
 ```bash
 politburo positions --as-person
 ```
 
 ```text
-app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.471Z  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.471Z  listening
-app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.525Z  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.525Z  listening
-app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  present  last heard 23s ago at 2026-12-25T12:33:10.985Z  no unread mail  never asked for mail  not listening
+app/lead  team app  role lead  id f9bbedc2-4934-4657-8486-20979874d256  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.471Z  no deliveries sent in the last day  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.471Z  listening
+app/workers-1  team app  role worker  id effee576-01dc-429e-ab7c-17a08c49c315  generation 1  present  last heard 15s ago at 2026-12-25T12:33:19.525Z  no deliveries sent in the last day  no unread mail  last asked 15s ago at 2026-12-25T12:33:19.525Z  listening
+app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  present  last heard 23s ago at 2026-12-25T12:33:10.985Z  no deliveries sent in the last day  no unread mail  never asked for mail  not listening
 ```
 
 A cloud session's line ends with a link to that session. Here `workers-2` has joined but not yet armed its listener.
@@ -318,7 +320,7 @@ politburo join --again --position app/workers-2
 Politburo: binding claim 0c3e8a91d2b47f5e6a1c9d08b3f27e64, for the kit's tool-use hook: this position is bound to this session only once that hook has run after this command, and a harness runs the hooks of the folder the session runs in, not of the repository it works on. `politburo status --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` says whether it is bound to a session.
 Politburo: this session joined workspace my-team at https://politburo.example.com.
 It is position app/workers-2 (id 49da4e17-4d26-4d86-8254-aa3739fa9b93): role worker in team app of topology my-team, generation 1.
-Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool.
+Now arm the listener: run `politburo listen --position 49da4e17-4d26-4d86-8254-aa3739fa9b93` under the Monitor tool, once you have read and acked each notice listed below.
 ```
 
 Without the kit's hooks nothing takes the binding claim the join kept, so it waits five minutes and then lapses. Run within those five minutes, the command binds nothing, since the claim waits for the tool call that printed it, and prints this paragraph, a blank line and the lines above but the first, the binding claim's:
@@ -350,7 +352,7 @@ politburo positions --as-person --waiting
 ```
 
 ```text
-app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  not present  last heard 16m ago at 2026-12-25T12:34:54.831Z  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener: its session is not present, open it again
+app/workers-2  team app  role worker  id 49da4e17-4d26-4d86-8254-aa3739fa9b93  generation 1  not present  last heard 16m ago at 2026-12-25T12:34:54.831Z  no deliveries sent in the last day  1 unread, oldest 17m ago  never asked for mail  not listening  mail waiting, no listener: its session is not present, open it again
 ```
 
 When nothing waits, it says so, and how long mail must wait before a position is listed:
