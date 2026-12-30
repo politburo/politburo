@@ -555,6 +555,15 @@ describe("a refused send", () => {
     expect(await world.bodies()).toEqual([]);
   });
 
+  it("reading an admin binding grants no send while messages still record owners alone", async () => {
+    const event = ownerBound("lin");
+    await world.given({ ...event, v: 2, payload: { ...event.payload, role: "admin" } });
+    const result = await world.send(send({ sender: { kind: "person", person: "lin" } }), sendingAt(5000));
+    expect(result).toEqual({ ok: false, error: { code: "send_not_authorised", grantKind: "direct" } });
+    expect(await world.log()).toHaveLength(GIVEN + 1);
+    expect(await world.bodies()).toEqual([]);
+  });
+
   it("is send_not_authorised for a person holding no role, who learns nothing of the topology's positions", async () => {
     const lin = { kind: "person", person: "lin" } as const;
 
@@ -924,6 +933,30 @@ describe("a send to the owners of a topology", () => {
 
 describe("an owner's send", () => {
   const ADA = { kind: "person", person: "ada" } as const;
+
+  it("a sender who keeps only admin after losing ownership cannot retry an owner's send", async () => {
+    const event = ownerBound("lin");
+    await world.given(
+      { ...event, commandId: command("admin"), v: 2, payload: { ...event.payload, role: "admin" } },
+      event,
+    );
+    const request = send({ sender: { kind: "person", person: "lin" } });
+    const first = await world.send(request, sendingAt(5000));
+    expect(first.ok).toBe(true);
+    expect((await world.log()).at(-1)?.payload).toMatchObject({ stamp: { role: "owner" } });
+
+    await world.given({
+      ...event,
+      commandId: command("remove-owner"),
+      type: "RoleUnbound",
+      v: 2,
+      payload: { person: "lin", role: "owner", unboundBy: { kind: "person", id: "ada" } },
+    });
+    expect(await world.send(request, sendingAt(6000, "retry"))).toEqual({
+      ok: false,
+      error: { code: "send_not_authorised", grantKind: "direct" },
+    });
+  });
 
   it("to a position of their topology is stamped as a person's", async () => {
     const result = await world.send(send({ sender: ADA }), sendingAt(5_000));

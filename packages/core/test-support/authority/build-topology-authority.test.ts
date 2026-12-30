@@ -30,9 +30,8 @@ afterEach(() => world.dispose());
 /** A person as a sender, with the roles the topology's loaded bindings give them. */
 async function person(id: string): Promise<PersonParty> {
   const topology = made(topologyName("build"));
-  const { state } = (await world.loadRoleBindings(topology)).model;
-  const roles =
-    state.status === "bound" ? state.bindings.filter((each) => each.person === id).map(({ role }) => role) : [];
+  const { model } = await world.loadRoleBindings(topology);
+  const roles = model.rolesForSend(id);
   return { kind: "person", topology, person: id, roles };
 }
 

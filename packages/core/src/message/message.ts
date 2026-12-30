@@ -541,7 +541,7 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Side<
       }
     }
     case "person": {
-      const roles = loadedBindings(reading).rolesOf(sender.person);
+      const roles = loadedBindings(reading).rolesForSend(sender.person);
       // Judged before the recipient, so a person with no role learns nothing of the topology's positions.
       if (roles.length === 0) return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind) });
       return ok({

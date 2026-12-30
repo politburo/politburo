@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StoredEvent } from "../../src/event/event.ts";
+import { parseEvent } from "../../src/model/model.ts";
+import { RoleBindings } from "../../src/role-bindings/role-bindings.ts";
 import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
@@ -33,25 +35,35 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   return event;
 }
 
-describe("the stored RoleBound v1", () => {
-  // While v1 is the version the code writes. When v2 arrives, this test moves
-  // to the v2 fixture, and this one is only reopened.
+describe("the stored RoleBound versions", () => {
+  // The reader ships before the writer (#557). Only the upcaster produces v2 here.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
+    expect(written.v).toBe(1);
     expect(eventFixture(written)).toEqual(written);
   });
 
-  it("reopens: it appends to a fresh log unchanged and loads into the state it records", async () => {
-    const fixture = readEventFixture("RoleBound", 1);
-    const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
-
-    await world.record([event], recordedAt);
-
-    // Alone in a fresh log it is the first event; written after its apply and its position, it was the third.
-    expect(await world.log()).toEqual([{ ...fixture, sequence: 1 }]);
-    const { model } = await world.loadRoleBindings(BUILD);
-    expect(model.state).toEqual({ status: "bound", bindings: [{ person: "ada", role: "owner" }] });
-    expect(fixture.payload).toEqual({ person: "ada", role: "owner", boundBy: { kind: "control_plane" } });
+  it("upcasts the released fixture to version 2 without changing any facts", () => {
+    const original = readEventFixture("RoleBound", 1);
+    const current = parseEvent(RoleBindings, original);
+    expect(current).toEqual({ ...original, v: 2 });
+    expect(eventFixture(current)).toEqual(current);
   });
+
+  it.each([1, 2])(
+    "version %i reopens: it appends to a fresh log unchanged and loads into the state it records",
+    async (version) => {
+      const fixture = readEventFixture("RoleBound", version);
+      const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+
+      await world.record([event], recordedAt);
+
+      // Alone in a fresh log it is the first event; written after its apply and its position, it was the third.
+      expect(await world.log()).toEqual([{ ...fixture, sequence: 1 }]);
+      const { model } = await world.loadRoleBindings(BUILD);
+      expect(model.state).toEqual({ status: "bound", bindings: [{ person: "ada", role: "owner" }] });
+      expect(fixture.payload).toEqual({ person: "ada", role: "owner", boundBy: { kind: "control_plane" } });
+    },
+  );
 });

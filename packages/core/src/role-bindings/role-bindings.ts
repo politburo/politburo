@@ -7,6 +7,14 @@ import type { EventBody } from "../model/model.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import {
+  type RoleBoundV1,
+  type RoleBoundV1Payload,
+  type RoleUnboundV1,
+  type RoleUnboundV1Payload,
+  upcastRoleBoundV1,
+  upcastRoleUnboundV1,
+} from "./role-bindings-upcasters.ts";
 
 // Which people hold which roles in one topology, in a stream of its own whose
 // id is the topology's name. The first apply of the topology binds the person
@@ -18,18 +26,17 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // A person is named by the id of the workspace user they sign in as, which
 // need not fit the id syntax, so it is in the payload and never in a stream id.
 
-/**
- * A role a person can hold in a topology. One is built in today; roles
- * declared in the topology file arrive with sign-in (package 14), as more
- * members of this union.
- */
+/** The only role accepted in requests and recorded in messages and deliveries. */
 export type PersonRole = "owner";
+
+/** Bindings can already read the next role, before a command can grant it (#557). */
+type BindingRole = PersonRole | "admin";
 
 /** A person the host identified, acting on a topology's bindings. */
 export type RoleBinder = Extract<Caller, { readonly kind: "person" }>;
 
 /** One role one person holds. */
-export type RoleBinding = { readonly person: string; readonly role: PersonRole };
+export type RoleBinding = { readonly person: string; readonly role: BindingRole };
 
 /** The most bindings one topology holds, counting each role of each person once. */
 export const ROLE_BINDINGS_MAX = 100;
@@ -43,7 +50,8 @@ export type RoleBoundPayload = RoleBinding & {
  * Asserted by whoever bound the role: the person who did, recording their
  * act, or the control plane for the first owner, which is its own decision.
  */
-export type RoleBound = NewEvent<"RoleBound", 1, RoleBoundPayload>;
+type RoleBoundV2 = NewEvent<"RoleBound", 2, RoleBoundPayload>;
+export type RoleBound = RoleBoundV1 | RoleBoundV2;
 
 export type RoleUnboundPayload = RoleBinding & {
   /** The person who unbound the role. */
@@ -51,7 +59,8 @@ export type RoleUnboundPayload = RoleBinding & {
 };
 
 /** Asserted by the person who unbound the role, recording their act. */
-export type RoleUnbound = NewEvent<"RoleUnbound", 1, RoleUnboundPayload>;
+type RoleUnboundV2 = NewEvent<"RoleUnbound", 2, RoleUnboundPayload>;
+export type RoleUnbound = RoleUnboundV1 | RoleUnboundV2;
 
 /**
  * Why the owner whose binding a reassignment ends no longer counts: the
@@ -78,26 +87,43 @@ export type RoleReassignedPayload = {
 export type RoleReassigned = NewEvent<"RoleReassigned", 1, RoleReassignedPayload>;
 export type RoleBindingsEvent = RoleBound | RoleUnbound | RoleReassigned;
 
+type ReadEvent = RoleBoundV2 | RoleUnboundV2 | RoleReassigned;
+type WrittenEvent = RoleBoundV1 | RoleUnboundV1 | RoleReassigned;
+
 const storedPerson = z.string().refine(isPersonId, "not a person's id");
-/** A person role as an event records it. */
+/** The owner-only schema shared by released events and requests. */
 export const storedPersonRole: z.ZodType<PersonRole> = z.literal("owner");
 const storedBinder = z.strictObject({ kind: z.literal("person"), id: storedPerson });
 
+const storedBindingRole = z.enum(["owner", "admin"]);
+const boundV1 = z.strictObject({
+  person: storedPerson,
+  role: storedPersonRole,
+  boundBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("control_plane") }), storedBinder]),
+});
+const unboundV1 = z.strictObject({ person: storedPerson, role: storedPersonRole, unboundBy: storedBinder });
+
 const roleBindingsEvents = z.discriminatedUnion("type", [
-  z.strictObject({
-    type: z.literal("RoleBound"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      person: storedPerson,
-      role: storedPersonRole,
-      boundBy: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("control_plane") }), storedBinder]),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({ type: z.literal("RoleBound"), v: z.literal(1), payload: boundV1 })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastRoleBoundV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("RoleBound"),
+      v: z.literal(2),
+      payload: boundV1.extend({ role: storedBindingRole }),
     }),
-  }),
-  z.strictObject({
-    type: z.literal("RoleUnbound"),
-    v: z.literal(1),
-    payload: z.strictObject({ person: storedPerson, role: storedPersonRole, unboundBy: storedBinder }),
-  }),
+  ]),
+  z.discriminatedUnion("v", [
+    z
+      .strictObject({ type: z.literal("RoleUnbound"), v: z.literal(1), payload: unboundV1 })
+      .transform((body) => ({ type: body.type, v: 2 as const, payload: upcastRoleUnboundV1(body.payload) })),
+    z.strictObject({
+      type: z.literal("RoleUnbound"),
+      v: z.literal(2),
+      payload: unboundV1.extend({ role: storedBindingRole }),
+    }),
+  ]),
   z.strictObject({
     type: z.literal("RoleReassigned"),
     v: z.literal(1),
@@ -207,11 +233,11 @@ export type ReassignRole = Command & {
   readonly judged: readonly string[];
 };
 
-type Decision<E extends DomainError> = Result<readonly RoleBindingsEvent[], E>;
+type Decision<E extends DomainError> = Result<readonly WrittenEvent[], E>;
 
 export class RoleBindings {
   static readonly streamKind: string = "role-bindings";
-  static readonly events: z.ZodType<EventBody<RoleBindingsEvent>> = roleBindingsEvents;
+  static readonly events: z.ZodType<EventBody<ReadEvent>> = roleBindingsEvents;
 
   readonly state: RoleBindingsState;
 
@@ -228,7 +254,7 @@ export class RoleBindings {
   }
 
   /** Whether `person` holds `role` in this topology. */
-  holds(person: string, role: PersonRole): boolean {
+  holds(person: string, role: BindingRole): boolean {
     switch (this.state.status) {
       case "absent":
         return false;
@@ -240,14 +266,19 @@ export class RoleBindings {
   }
 
   /** The roles `person` holds in this topology, in the order they were bound: none for a person who holds none. */
-  rolesOf(person: string): readonly PersonRole[] {
+  rolesOf(person: string): readonly BindingRole[] {
     return this.#bindings()
       .filter((binding) => binding.person === person)
       .map((binding) => binding.role);
   }
 
+  /** A rollback can see admin bindings before a message can record that role (#557). */
+  rolesForSend(person: string): readonly PersonRole[] {
+    return this.rolesOf(person).filter((role) => role === "owner");
+  }
+
   /** The people who hold `role` in this topology, in the order they were bound. */
-  holdersOf(role: PersonRole): readonly string[] {
+  holdersOf(role: BindingRole): readonly string[] {
     return this.#bindings()
       .filter((binding) => binding.role === role)
       .map((binding) => binding.person);
@@ -263,7 +294,7 @@ export class RoleBindings {
       default:
         return unreachable(this.state);
     }
-    const payload: RoleBoundPayload = { person: command.person, role: "owner", boundBy: { kind: "control_plane" } };
+    const payload: RoleBoundV1Payload = { person: command.person, role: "owner", boundBy: { kind: "control_plane" } };
     return ok([
       readBack(RoleBindings.events, {
         type: "RoleBound",
@@ -291,7 +322,7 @@ export class RoleBindings {
     // Copied field by field: the event's schema is strict, and a key the
     // caller's object happened to carry would make the stream unloadable.
     const boundBy: RecordedPerson = { kind: "person", id: command.boundBy.id };
-    const payload: RoleBoundPayload = { person: command.person, role: command.role, boundBy };
+    const payload: RoleBoundV1Payload = { person: command.person, role: command.role, boundBy };
     return ok([
       readBack(RoleBindings.events, {
         type: "RoleBound",
@@ -318,7 +349,7 @@ export class RoleBindings {
       return err({ code: "role_binding_last_owner" });
     }
     const unboundBy: RecordedPerson = { kind: "person", id: command.unboundBy.id };
-    const payload: RoleUnboundPayload = { person: command.person, role: command.role, unboundBy };
+    const payload: RoleUnboundV1Payload = { person: command.person, role: command.role, unboundBy };
     return ok([
       readBack(RoleBindings.events, {
         type: "RoleUnbound",
@@ -448,7 +479,7 @@ function owners(bindings: readonly RoleBinding[]): number {
  * could not load is never appended: that would make every later load of the
  * stream throw.
  */
-function readBack(events: z.ZodType<EventBody<RoleBindingsEvent>>, event: RoleBindingsEvent): RoleBindingsEvent {
+function readBack(events: z.ZodType<EventBody<ReadEvent>>, event: WrittenEvent): WrittenEvent {
   const parsed = events.safeParse({ type: event.type, v: event.v, payload: event.payload });
   if (!parsed.success) {
     throw new Error(`A role binding decided an event its own schema refuses:\n${z.prettifyError(parsed.error)}`);
