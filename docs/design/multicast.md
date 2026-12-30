@@ -36,13 +36,13 @@ For a session, check any smaller finite sender hour or day too. Refuse a set tha
 
 ## 6. What does the log keep?
 
-**Share the next event versions with collection limits (#297) and groups (#559).** Under [the ruling on #297](https://github.com/politburo/politburo/issues/297#issuecomment-8211549864), the three designs share one `MessageStored` version 4 and one `DeliveryReturned` version 4. The first reader must understand the fields of all three designs. No writer starts until all three shapes are settled and their reader has shipped. Multicast adds no return reason and takes no collection limit, even for an explicit selection.
+**Share the next event versions with collection limits (#297) and groups (#559).** Under [the ruling on #297](https://github.com/politburo/politburo/issues/297#issuecomment-8211549864), the three designs share one `MessageStored` version 4 and one `DeliveryReturned` version 4. The first reader must understand the fields of all three designs. No writer starts until all three shapes are settled and their reader has shipped. Multicast adds no return reason. The ruling allows a collection limit on mail to one named session and excludes team and group addresses for now. It leaves an explicit list of sessions open.
 
 The admin and people steps come first. [PR #565](https://github.com/politburo/politburo/pull/565) for [#558](https://github.com/politburo/politburo/issues/558) proposes a reader for version 3 of `MessageStored` and `DeliveryCreated`. Its people address keeps the roles held then, even when one person gets one delivery for two roles. Preserve that rule and every earlier address through the upcasters.
 
 For multicast, record the requested team key, group key or explicit selection as distinct forms of `to`. Keep the sender, kind, reference and body size. In this form move the authority stamp from the message as a whole to each entry of `deliveries`. Each entry holds its delivery id, position id, generation and the stamp that passed for that recipient. Different recipients may rely on different grants. For a selection the entries themselves give the selected sessions. Require one to 30 distinct positions in order. Other forms retain their single stamp.
 
-Once the people writer ships, each multicast delivery can use `DeliveryCreated` version 3 to record the message id, one session recipient, sender, kind, stamp, body size and optional reference. Copy the matching entry's recipient and stamp. No new delivery version or address in the mailbox is needed. Rebuild pair and sender counts from the recorded multicast entries and untaken counts from delivery events. Never resolve a team again on replay.
+Use the current writer of `DeliveryCreated` for each multicast delivery. If collection limits ship first, use the next version shared with #297, which also allows an optional `collectBy`. Each version from the people writer onward records the message id, one session recipient, sender, kind, stamp, body size and optional reference. Copy the matching entry's recipient and stamp. Multicast needs no version of its own for this event and no new address in the mailbox. Rebuild pair and sender counts from the recorded multicast entries and untaken counts from delivery events. Never resolve a team again on replay.
 
 Ship the version 4 reader and count rebuild first, still writing version 3 and refusing new addresses. Once all three designs have settled their fields, one writer writes version 4 for every message, including one to a person. Roll back only to the reader once any version 4 is stored. An earlier reader cannot load that mail. Test old fixtures, mixed replay and equal counts after a membership change before enabling sends.
 
@@ -66,5 +66,7 @@ Keep the original generation on screen after the session ends. A completed deliv
 | `hand_over` | returned: its position handed over before the session it was sent to was done with it |
 | `owner_ended` | returned: a topology owner ended its position's drain before the session it was sent to was done with it |
 | `drain_expired` | returned: its position's drain ran out of time before the session it was sent to was done with it |
+
+The shared version 4 of `DeliveryReturned` adds a row for [groups](groups.md#joining). When a standing join retires a silent session’s position and opens another, use the words `sent` gains for `replaced`. The new position never receives that mail.
 
 Read whether it was taken from the return record and show it separately, as `fetch-return` does. A return alone says nothing about receipt.
