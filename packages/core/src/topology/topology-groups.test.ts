@@ -375,3 +375,41 @@ it("reopens a stored apply keeping one group and retiring another", async () => 
     world.dispose();
   }
 });
+
+it("keeps or retires a group's own id but never reuses a numbered position's id", () => {
+  const document = made(
+    normaliseTopology({
+      topology: "build",
+      teams: { tools: { lead: { role: "lead" }, worker: { role: "worker" }, extra: { role: "worker" } } },
+    }),
+  );
+  const extra = { key: "tools/extra", id: "old-id" };
+  const before = { ...initial, document, positions: [extra, ...positions], added: [extra.key, ...keys] };
+  const prefix = [
+    parseEvent(Topology, { ...event(initial, 6), payload: before }),
+    parseEvent(Topology, { ...event(added), payload: { ...added, retired: [extra] } }),
+  ];
+  const keep = (id: string) => parseEvent(Topology, event({ ...kept, kept: [...keys, { key: open.key, id }] }));
+  const retire = (drained: string[], terminated: string[], key = pool.key) =>
+    parseEvent(
+      Topology,
+      event({
+        ...removed,
+        groupsRetired: [pool.key, team.key].map((group) => ({
+          key: group,
+          drained: group === key ? drained : [],
+          terminated: group === key ? terminated : [],
+        })),
+      }),
+    );
+  const history = [...prefix, keep(open.id)];
+  const again = parseEvent(Topology, event({ ...kept, version: 4, kept: [...keys, open] }));
+  expect(Topology.fromEvents([...history, again]).version).toBe(4);
+  expect(Topology.fromEvents([...history, retire([open.id], ["joined-later"])]).version).toBe(4);
+  expect.soft(() => Topology.fromEvents([...prefix, keep(extra.id)])).toThrow(/reuses/);
+  expect.soft(() => Topology.fromEvents([...history, retire([extra.id], [])])).toThrow(/reuses/);
+  expect.soft(() => Topology.fromEvents([...history, retire([open.id], [extra.id])])).toThrow(/reuses/);
+  expect.soft(() => Topology.fromEvents([...history, retire([open.id], [], team.key)])).toThrow(/reuses/);
+  const renamed = parseEvent(Topology, event({ ...kept, version: 4, kept: [...keys, { ...other, id: open.id }] }));
+  expect(() => Topology.fromEvents([...history, renamed])).toThrow(/reuses/);
+});

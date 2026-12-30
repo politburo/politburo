@@ -1066,7 +1066,7 @@ export class Topology {
   // A join may have opened a position since the previous apply. The
   // topology knows its group and role, but only the position stream knows
   // when it joined or left. An empty group removed is still a retirement.
-  #checkGroups(payload: TopologyAppliedV7Payload, at: string): void {
+  #checkGroups(payload: TopologyAppliedV7Payload, at: string, given: ReadonlySet<PositionId>): void {
     const prior = this.state.status === "applied" ? (this.state.document.groups ?? []) : [];
     const current = new Map<string, string>(payload.document.groups?.map(({ key, role }) => [key, role]));
     const removed = prior.filter(({ key }) => !current.has(key));
@@ -1076,9 +1076,25 @@ export class Topology {
     ) {
       throw new Error(`TopologyApplied in ${at} must retire exactly the groups removed from the version before`);
     }
+    // A join can first appear here, even at retirement. An id already
+    // recorded must still belong to the same open position.
+    const open = new Map<PositionId, PositionKey>();
+    if (this.state.status === "applied") {
+      for (const entry of this.state.kept) if (typeof entry !== "string") open.set(entry.id, entry.key);
+    }
+    for (const group of payload.groupsRetired) {
+      for (const id of [...group.drained, ...group.terminated]) {
+        if (given.has(id) && !open.get(id)?.startsWith(`${group.key}.`)) {
+          throw new Error(`TopologyApplied in ${at} reuses ${id} when retiring ${group.key}`);
+        }
+      }
+    }
     const previous = new Map<string, string>(prior.map(({ key, role }) => [key, role]));
     for (const entry of payload.kept) {
       if (typeof entry === "string") continue;
+      if (given.has(entry.id) && open.get(entry.id) !== entry.key) {
+        throw new Error(`TopologyApplied in ${at} reuses ${entry.id} when keeping ${entry.key}`);
+      }
       const group = entry.key.slice(0, entry.key.indexOf("."));
       if (previous.get(group) !== current.get(group)) {
         throw new Error(
@@ -1109,7 +1125,13 @@ export class Topology {
         // there, so a first apply can keep none.
         const before = new Map(this.state.status === "applied" ? this.state.positions.map((e) => [e.key, e.id]) : []);
         const ids = new Map(payload.positions.map((entry) => [entry.key, entry.id]));
-        this.#checkGroups(payload, at);
+        // Only scan history when this apply can introduce a position id.
+        const introducesIds =
+          payload.added.length > 0 ||
+          payload.groupsRetired.length > 0 ||
+          payload.kept.some((entry) => typeof entry !== "string");
+        const given = introducesIds ? this.#idsGiven() : new Set<PositionId>();
+        this.#checkGroups(payload, at, given);
         const strayKept = payload.kept.find((key) => typeof key === "string" && before.get(key) !== ids.get(key));
         if (strayKept !== undefined) {
           throw new Error(
@@ -1147,9 +1169,6 @@ export class Topology {
         // A key added is a new position, under an id no earlier version gave,
         // so a key that comes back after it was retired never reaches the
         // retired position's log or mail.
-        // Gathered only for an apply that adds a key, since it costs every id
-        // of every earlier version, and most applies change grants alone.
-        const given = payload.added.length === 0 ? new Set<PositionId>() : this.#idsGiven();
         const reused = payload.added.find((key) => {
           const id = ids.get(key);
           return id !== undefined && given.has(id);
