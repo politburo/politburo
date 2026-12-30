@@ -143,24 +143,52 @@ it.each([people, { kind: "person_role", role: "admin" }])("keeps one stamp and n
   expect(Message.events.safeParse(body({ ...common, to, deliveries: [first] })).success).toBe(false);
 });
 
+it("names the bad field when loading a malformed address or delivery", () => {
+  const missing = Message.events.safeParse(body({ ...common, to: people, deliveries: peopleDeliveries }));
+  expect(missing.error?.issues[0]?.path).toEqual(["payload", "stamp"]);
+  const bad = Message.events.safeParse(body({ ...prior.payload, collectBy: GIVEN_AT }));
+  expect(bad.error?.issues).toMatchObject([{ code: "unrecognized_keys", keys: ["collectBy"], path: ["payload"] }]);
+  const payload = {
+    ...multicast,
+    deliveries: [first, { ...second, recipient: { ...second.recipient, generation: 0 } }],
+  };
+  expect(() => parseEvent(Message, { ...prior, v: 4, payload })).toThrow(
+    /payload\.deliveries\[1\]\.recipient\.generation/,
+  );
+});
+
+it.each(addresses)("refuses a $kind message that crosses topologies", (to) => {
+  const deliveries = [first, { ...second, stamp: { ...second.stamp, topology: "other" } }];
+  expect(Message.events.safeParse(body({ ...multicast, to, deliveries })).success).toBe(false);
+});
+
 it("fails a multicast rebuild until #592 can count every delivery", async () => {
   await world.given({ ...prior, v: 4, payload: multicast });
   const log = await world.log();
   await expect(world.inTransaction((_core, tx) => countSending(tx, log))).rejects.toThrow(/multicast.*#592/);
 });
 
+const unexpected = (): never => {
+  throw new Error("unexpected access");
+};
+const models = { load: unexpected, readIndex: unexpected };
+
+it.each([{ kind: "position", position: "p" }, first.recipient])(
+  "blocks creation for a $kind with collectBy until #297",
+  async (to) => {
+    const payload = { ...common, to, stamp, collectBy: 0, deliveries: [{ delivery: "d", recipient: to }] };
+    const event = parseEvent(Message, { ...prior, v: 4, payload });
+    await expect(createDeliveries.decide(models, event, sendingAt(GIVEN_AT))).rejects.toThrow(/collectBy.*#297/);
+  },
+);
+
 it("fails multicast creation until #594 can use each delivery's stamp", async () => {
   const event = parseEvent(Message, { ...prior, v: 4, payload: multicast });
-  const unexpected = (): never => {
-    throw new Error("unexpected access");
-  };
-  await expect(
-    createDeliveries.decide({ load: unexpected, readIndex: unexpected }, event, sendingAt(GIVEN_AT)),
-  ).rejects.toThrow(/multicast.*#594/);
+  await expect(createDeliveries.decide(models, event, sendingAt(GIVEN_AT))).rejects.toThrow(/multicast.*#594/);
 });
 
-it.each([BUILD, "other"])("checks even the last stamp's topology (%s) on a person's retry", async (topology) => {
-  const deliveries = [first, { ...second, stamp: { ...second.stamp, topology } }];
+it.each([BUILD, "other"])("checks the multicast topology (%s) on a person's retry", async (topology) => {
+  const deliveries = [first, second].map((entry) => ({ ...entry, stamp: { ...entry.stamp, topology } }));
   const created = readEventFixture("DeliveryCreated", 3);
   await world.given(
     { ...prior, v: 4, payload: { ...multicast, deliveries } },

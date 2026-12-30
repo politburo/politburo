@@ -162,6 +162,10 @@ const multicast = singleStamp.omit({ stamp: true }).extend({
     .min(1)
     .max(30)
     .refine(
+      (entries) => entries.every(({ stamp }) => stamp.topology === entries[0]?.stamp.topology),
+      "every delivery must belong to the same topology",
+    )
+    .refine(
       (entries) => new Set(entries.map(({ delivery }) => delivery)).size === entries.length,
       "duplicate delivery id",
     )
@@ -174,6 +178,31 @@ const multicast = singleStamp.omit({ stamp: true }).extend({
       "position ids must be strictly increasing",
     ),
 });
+
+// Zod discriminates on a direct key. Lift the address kind for dispatch
+// only, keeping every field for the strict schema of that address. This
+// gives a bad delivery its path in the original payload.
+const messageStoredV4 = z
+  .strictObject({
+    type: z.literal("MessageStored"),
+    v: z.literal(4),
+    payload: z.looseObject({ to: z.looseObject({ kind: z.string() }) }),
+  })
+  .transform(({ payload }): { kind: string; payload: unknown } => ({ kind: payload.to.kind, payload }))
+  .pipe(
+    z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.enum(["person_role", "people"]), payload: singleStamp }),
+      z.strictObject({
+        kind: z.enum(["position", "session"]),
+        payload: singleStamp.extend({
+          to: storedPositionOrSession,
+          collectBy: storedInstant.exactOptional(),
+        }),
+      }),
+      z.strictObject({ kind: z.enum(["team", "group", "selection"]), payload: multicast }),
+    ]),
+  )
+  .transform(({ payload }) => ({ type: "MessageStored" as const, v: 4 as const, payload }));
 
 const messageEvents = z.discriminatedUnion("type", [
   z.discriminatedUnion("v", [
@@ -208,15 +237,7 @@ const messageEvents = z.discriminatedUnion("type", [
         payload: singleStamp,
       })
       .transform((body) => ({ type: body.type, v: 4 as const, payload: upcastMessageStoredV3(body.payload) })),
-    z.strictObject({
-      type: z.literal("MessageStored"),
-      v: z.literal(4),
-      payload: z.union([
-        singleStamp,
-        singleStamp.extend({ to: storedPositionOrSession, collectBy: storedInstant.exactOptional() }),
-        multicast,
-      ]),
-    }),
+    messageStoredV4,
   ]),
 ]);
 
