@@ -234,7 +234,7 @@ export function standingInstructions(cli: string, position?: string): string {
     `- A line that begins \`returned:\`, or one \`inbox\` lists ending in \`returned\`, is mail your position sent that came back: read it once with \`${command("fetch-return <delivery>")}\`, which says why it came back, never ack it, and decide whether to send it again or to someone else.`,
     `- Lines that begin \`server failing:\` or \`server answering:\` need no ack and do not end the listener: keep the listener armed and carry on. Once you have seen \`server failing:\`, also run \`${command("inbox")}\` about every 15 minutes, whatever \`server answering:\` says, until it lists, empty or not, as \`inbox --help\` says.`,
     `- Find whom you may send to with \`${command("positions")}\`; send to one by its key with \`${command("send --to <key>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
-    `- Escalate to owners and admins with \`${command("send --to-people --kind inform")}\`. If the server has no such addressee, use \`${command("send --to-owners --kind inform")}\`. Use that for role changes too. Only owners can make them.`,
+    `- Escalate to owners and admins with \`${command("send --to-people --kind inform")}\`. For role changes or if the server has no such addressee, replace \`--to-people\` with \`--to-owners\`.`,
     ...(cli === INSTALLED_CLI
       ? [
           "- Run each command alone and as printed, from this folder's root, and give a body by a heredoc on standard input or by `--body-file`: a pipe, an echo or a shell function around a command puts it back before the harness's classifier.",
