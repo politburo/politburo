@@ -72,7 +72,7 @@ are examples. Replace each <...> before running a command.
 
 6. The new session uses the key printed when it joined, including for
    a group. If its role's grants allow it, ask it to send a first message:
-   politburo send --to <coordinator-key> --kind inform --body "Joined"
+   politburo send --to <coordinator-key> --kind inform --body "Joined" --position <key>
    Without a monitor, as in Codex, the new session runs
    politburo listen --once --position <key>
    in the foreground, handles each delivery and repeats while its turn

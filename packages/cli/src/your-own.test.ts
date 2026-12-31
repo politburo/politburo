@@ -590,15 +590,20 @@ describe("docs/your-own.md", () => {
     expect((await joins("new-worker")).stdout.includes("app/workers-3")).toBe(true);
     const listed = only(await runs(team));
     expect(listed.stdout).toMatch(/^app\/workers-3 .*generation 1/m);
-    const firstMessage = await asSession("app/workers-3", [
-      "send",
-      "--to",
-      "app/lead",
-      "--kind",
-      "inform",
-      "--body",
-      "Joined",
-    ]);
+    // Run the topic's example without asSession adding a position. All four sessions share this home.
+    const help = await asSession(lead, ["help", "add-position"]);
+    const example = help.stdout.split("\n").find((line) => line.trimStart().startsWith("politburo send "));
+    if (!example) throw new Error("Missing first-message example");
+    const args = example
+      .trim()
+      .replace("<coordinator-key>", "app/lead")
+      .replace("<key>", "app/workers-3")
+      .replace('"Joined"', "Joined")
+      .split(/\s+/)
+      .slice(1);
+    const firstMessage = await cli(args, { env: session, cwd: repo });
+    expect(firstMessage.exit, firstMessage.stderr).toBe(0);
+    expect(args).toContain("app/workers-3");
     const messageId = firstMessage.stdout.trim();
     expect(messageId).not.toBe("");
     expect(
