@@ -172,12 +172,12 @@ export async function markUnasked(
   const { position, now, generation, judged } = seen;
   const marked = await dueAt(tx, { kind: "unasked", stream: position });
   if (marked !== undefined && judged !== "afresh") return marked;
-  if (generation !== undefined && (await readUnread(tx, { position, generation })).kind === "none") return marked;
+  if (generation !== undefined && (await readUnread(tx, { position, now, generation })).kind === "none") return marked;
   const { model } = await load(tx, Position, position);
   const held = model.heldBy();
   if (held === undefined || (generation !== undefined && held !== generation)) return marked;
   const heard = await lastHeardFrom(tx, position);
-  const unread = await readUnread(tx, { position, generation: held });
+  const unread = await readUnread(tx, { position, now, generation: held });
   const watch = model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
   if (watch === undefined) return marked;
   const attendance = attendanceOf({
@@ -280,7 +280,7 @@ export async function lapseUnasked(
     const { model } = await load(tx, Position, position);
     const generation = model.heldBy();
     const heard = await lastHeardFrom(tx, position);
-    const unread = generation === undefined ? undefined : await readUnread(tx, { position, generation });
+    const unread = generation === undefined ? undefined : await readUnread(tx, { position, now, generation });
     const watch =
       unread === undefined ? undefined : model.unaskedWatch({ ...(heard === undefined ? {} : { heard }), now });
     if (generation === undefined || unread === undefined || watch === undefined) {

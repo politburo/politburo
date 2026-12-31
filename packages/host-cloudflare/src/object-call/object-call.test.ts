@@ -2,6 +2,7 @@ import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FAULT_POINTER } from "../host-answer/host-answer.ts";
 import {
+  COLLECTION_LEFT_HEADER,
   HOLD_BODY_HEADER,
   HOLD_FOR_HEADER,
   HOLD_HEADER,
@@ -124,9 +125,9 @@ describe("the Worker's call to the object", () => {
     const tries = stubs([thrown({ retryable: true })]);
     const body = JSON.stringify({ topology: "build", after: 3, wait: 50_000 });
 
-    const answer = await answerOf(
-      await callObject({ request: receiveRequest({ body }), url: URL_TO_OBJECT, stub: tries.stub, now: still }),
-    );
+    const request = receiveRequest({ body });
+    request.headers.set(COLLECTION_LEFT_HEADER, "9");
+    const answer = await answerOf(await callObject({ request, url: URL_TO_OBJECT, stub: tries.stub, now: still }));
 
     expect(answer).toEqual({ status: 200, retryAfter: null, body: { result: { answered: 2 } } });
     expect(tries.made()).toBe(2);
@@ -143,7 +144,10 @@ describe("the Worker's call to the object", () => {
       },
       body: new Uint8Array(),
     };
-    expect(tries.seen).toEqual([expected, { ...expected, headers: { ...expected.headers, [WAIT_SPENT_HEADER]: "0" } }]);
+    expect(tries.seen).toEqual([
+      expected,
+      { ...expected, headers: { ...expected.headers, [WAIT_SPENT_HEADER]: "0", [COLLECTION_LEFT_HEADER]: "0" } },
+    ]);
     expect(notices).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(notices.mock.calls)).toContain("receive");
     expect(JSON.stringify(notices.mock.calls)).toContain(RESET);

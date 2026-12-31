@@ -4,6 +4,7 @@ import {
   type AckProcessing,
   type AckReceipt,
   asserter,
+  collectionExpired,
   Delivery,
   type GivenReturnReason,
   type HandOverDelivery,
@@ -16,16 +17,18 @@ import {
 } from "../delivery/delivery.ts";
 import { countDeliveries } from "../delivery/delivery-counts.ts";
 import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
+import { expireCollection } from "../delivery-return/delivery-return.ts";
 import { type AssertedBy, type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle, type ModelLoader } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import {
+  COLLECTION_BATCH,
   INBOX_PAGE_MAX,
   lastCursor,
   lastReturnCursor,
   type Mailbox,
-  readInbox,
+  readForReceive,
   readOpenDeliveries,
   readReturn,
   readReturns,
@@ -76,7 +79,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // call did.
 
 /** What receiving, fetching and acking need of the host: its storage alone. */
-export type MailboxHost = Pick<Host, "storage">;
+export type MailboxHost = Pick<Host, "storage"> & Partial<Pick<Host, "notify">>;
 
 /**
  * Receive the mail in `caller`'s mailbox after `after`, a cursor of zero or
@@ -242,6 +245,7 @@ const HAND_OVER_CODES: { readonly [Code in HandOverError["code"]]: Code } = {
   mailbox_session_not_current: "mailbox_session_not_current",
   session_position_retired: "session_position_retired",
   delivery_unknown: "delivery_unknown",
+  delivery_collection_expired: "delivery_collection_expired",
 };
 
 const handOverError: z.ZodType<HandOverError> = z.strictObject({ code: z.enum(HAND_OVER_CODES) });
@@ -309,6 +313,7 @@ const RECEIPT_ACK_CODES: { readonly [Code in ReceiptAckError["code"]]: Code } = 
   mailbox_session_not_current: "mailbox_session_not_current",
   session_position_retired: "session_position_retired",
   delivery_unknown: "delivery_unknown",
+  delivery_collection_expired: "delivery_collection_expired",
   delivery_not_handed_over: "delivery_not_handed_over",
   delivery_receipt_already_acked: "delivery_receipt_already_acked",
   delivery_processing_already_acked: "delivery_processing_already_acked",
@@ -319,6 +324,7 @@ const PROCESSING_ACK_CODES: { readonly [Code in ProcessingAckError["code"]]: Cod
   mailbox_session_not_current: "mailbox_session_not_current",
   session_position_retired: "session_position_retired",
   delivery_unknown: "delivery_unknown",
+  delivery_collection_expired: "delivery_collection_expired",
   delivery_receipt_not_acked: "delivery_receipt_not_acked",
   delivery_processing_already_acked: "delivery_processing_already_acked",
 };
@@ -386,7 +392,7 @@ const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
   },
   // A first receipt ack frees the place the delivery took among its pair's mail not taken.
   async writeIndexes(tx, { events }) {
-    await countDeliveries(tx, events);
+    await countDeliveries(tx, events, "append");
   },
   // A session's retry is judged by its token; a person's by whether they still hold a role in the topology.
   async judgeRetry(models, command) {
@@ -444,6 +450,8 @@ export async function ackReceipt(
   const handled = await handle(host.storage, { handler: ackReceiptHandler, command, context });
   if (!handled.ok) {
     if (!(await judgedForAck(handled.error, command))) throw ackedByAnother(command);
+    if (handled.error.code === "delivery_collection_expired")
+      await expireCollection(host, { delivery: command.delivery, context });
     return err({ code: handled.error.code });
   }
   if (!recordsAck(onlyEvent(handled.value, "AckReceipt"), command)) throw ackedByAnother(command);
@@ -470,6 +478,8 @@ export async function ackProcessing(
   const handled = await handle(host.storage, { handler: ackProcessingHandler, command, context });
   if (!handled.ok) {
     if (!(await judgedForAck(handled.error, command))) throw ackedByAnother(command);
+    if (handled.error.code === "delivery_collection_expired")
+      await expireCollection(host, { delivery: command.delivery, context });
     return err({ code: handled.error.code });
   }
   if (!recordsAck(onlyEvent(handled.value, "AckProcessing"), command)) throw ackedByAnother(command);
@@ -520,11 +530,19 @@ export async function receiveMail(
     const reading = await readCaller(models, { caller, topology });
     const judged = judgeCaller({ caller, topology, reading });
     if (!judged.ok) return judged;
-    const read = await readReceivePage(tx, { mailbox: mailboxOf(caller), after, returns });
+    const read = await readReceivePage(tx, { now: context.now, mailbox: mailboxOf(caller), after, returns });
     const deliveries = read.items.flatMap((item) => (item.kind === "delivery" ? [item.delivery] : []));
-    return ok({ ...read, adding: await addingFact(models, { ...request, deliveries, reading }) });
+    return ok({ ...read, adding: await addingFact(models, context, { ...request, deliveries, reading }) });
   });
   if (!page.ok) return page;
+  // Reserve before issuing a command. A retry after a lost response may
+  // have no evidence of how many of the commands already committed.
+  const budget = context.receiveBudget ?? { remaining: COLLECTION_BATCH };
+  for (const delivery of page.value.expired) {
+    if (budget.remaining <= 0) break;
+    budget.remaining -= 1;
+    await expireCollection(host, { delivery, context });
+  }
   // One after another: each handover is a command, and a later one must not start before an earlier commits.
   const notices: MailNotice[] = [];
   const given: ReturnNotice[] = [];
@@ -546,6 +564,7 @@ export async function receiveMail(
     const handed = await handOver(host, { request, delivery: notice.delivery, route: "receive", context });
     if (!handed.ok) {
       // The inbox listed the delivery in this caller's mailbox, so only the caller can be refused.
+      if (handed.error.code === "delivery_collection_expired") continue;
       if (handed.error.code === "delivery_unknown") {
         throw new Error(`Delivery ${notice.delivery} is in the inbox of a caller its delivery does not name`);
       }
@@ -570,15 +589,20 @@ type ReceiveItem = ({ readonly kind: "delivery" } & MailNotice) | ({ readonly ki
  * A receive's page, in cursor order, and the cursor of the last return it
  * passes over, which `next` moves to once every item is given, or 0.
  */
-type ReceivePage = { readonly items: readonly ReceiveItem[]; readonly passedTo: number };
+type ReceivePage = {
+  readonly expired: readonly DeliveryId[];
+  readonly items: readonly ReceiveItem[];
+  readonly passedTo: number;
+};
 
 async function readReceivePage(
   tx: StorageTransaction,
-  read: { readonly mailbox: Mailbox; readonly after: number; readonly returns: ReturnsRead },
+  read: { readonly now: Instant; readonly mailbox: Mailbox; readonly after: number; readonly returns: ReturnsRead },
 ): Promise<ReceivePage> {
   const { mailbox, after } = read;
   const page = { mailbox, after, limit: INBOX_PAGE_MAX };
-  const deliveries = (await readInbox(tx, page)).entries.map(
+  const { entries, expired } = await readForReceive(tx, { ...page, now: read.now });
+  const deliveries = entries.map(
     ({ delivery, message, cursor }): ReceiveItem => ({ kind: "delivery", delivery, message, cursor }),
   );
   switch (read.returns) {
@@ -586,6 +610,7 @@ async function readReceivePage(
       // A full page may have deliveries after it, which come before a later
       // return, so the returns past it are passed by the receive that reads them.
       return {
+        expired,
         items: deliveries,
         passedTo: deliveries.length < INBOX_PAGE_MAX ? await lastReturnCursor(tx, mailbox) : 0,
       };
@@ -595,7 +620,7 @@ async function readReceivePage(
       );
       // Each read holds the first page of its own kind, so the first page of both is among them.
       const items = [...deliveries, ...returned].sort((a, b) => a.cursor - b.cursor).slice(0, INBOX_PAGE_MAX);
-      return { items, passedTo: 0 };
+      return { expired, items, passedTo: 0 };
     }
     default:
       return unreachable(read.returns);
@@ -643,12 +668,18 @@ export async function handOverWaiting(
   const mailbox = mailboxOf(request.caller);
   const read = await host.storage.transaction(async (tx) => {
     const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
-    const page = await readOpenDeliveries(tx, { mailbox, after: 0, limit: INBOX_PAGE_MAX });
-    const beyond = await readOpenDeliveries(tx, { mailbox, after: page.next, limit: 1 });
+    const page = await readForReceive(tx, {
+      now: context.now,
+      mailbox,
+      after: 0,
+      limit: INBOX_PAGE_MAX,
+      openOnly: true,
+    });
+    const beyond = await readOpenDeliveries(tx, { now: context.now, mailbox, after: page.next, limit: 1 });
     const deliveries = page.entries.map(({ delivery }) => delivery);
     return {
       page,
-      adding: await addingFact(models, {
+      adding: await addingFact(models, context, {
         ...request,
         deliveries,
         reading: await readCaller(models, request),
@@ -658,6 +689,7 @@ export async function handOverWaiting(
       returned: await waitingReturns(tx, { mailbox, returns: call.returns }),
     };
   });
+  for (const delivery of read.page.expired) await expireCollection(host, { delivery, context });
   const waiting = (mail: WaitingDeliveries): WaitingMail =>
     read.returned === undefined ? mail : { ...mail, ...read.returned };
   const notices: MailNotice[] = [];
@@ -669,6 +701,7 @@ export async function handOverWaiting(
     const handed = await handOver(host, { request, delivery, route: "report_in", context });
     if (!handed.ok) {
       // The inbox listed the delivery in this caller's mailbox, so only the caller can be refused.
+      if (handed.error.code === "delivery_collection_expired") continue;
       if (handed.error.code === "delivery_unknown") {
         throw new Error(`Delivery ${delivery} is in the inbox of a caller its delivery does not name`);
       }
@@ -725,33 +758,37 @@ export async function fetchMessage(
   const adding = await host.storage.transaction(async (tx) => {
     const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const reading = await readCaller(models, request);
-    return addingFact(models, { ...request, deliveries: [request.delivery], reading });
+    return addingFact(models, context, { ...request, deliveries: [request.delivery], reading });
   });
   if (adding.has(request.delivery)) {
     const handed = await handOver(host, { request, delivery: request.delivery, route: "fetch", context });
-    if (!handed.ok) return handed;
+    if (!handed.ok) {
+      if (handed.error.code === "delivery_collection_expired")
+        await expireCollection(host, { delivery: request.delivery, context });
+      return handed;
+    }
   }
-  return ok(
-    await host.storage.transaction(async (tx) => {
-      const { state } = (await load(tx, Delivery, request.delivery)).model;
-      if (state.status === "absent") throw new Error(`Delivery ${request.delivery} was handed over and is absent`);
-      const body = await readMessageBody(tx, state.message);
-      if (body === undefined) throw new Error(`Message ${state.message} of delivery ${request.delivery} has no body`);
-      const { kind, sender, stamp, reference, recipient } = state;
-      const senderKey = names === "given" ? await keyOf(tx, sender) : undefined;
-      const forSession = sessions === "given" && recipient.kind === "session" ? recipient.generation : undefined;
-      return {
-        kind,
-        sender,
-        stamp,
-        ...(reference === undefined ? {} : { reference }),
-        body,
-        ...(senderKey === undefined ? {} : { senderKey }),
-        ...(call.readsMulticast ? await recipientCount(tx, state.message) : {}),
-        ...(forSession === undefined ? {} : { forSession }),
-      };
-    }),
-  );
+  const fetched = await host.storage.transaction(async (tx) => {
+    const { state } = (await load(tx, Delivery, request.delivery)).model;
+    if (state.status === "absent") throw new Error(`Delivery ${request.delivery} was handed over and is absent`);
+    if (collectionExpired(state, context.now)) return undefined;
+    const body = await readMessageBody(tx, state.message);
+    if (body === undefined) throw new Error(`Message ${state.message} of delivery ${request.delivery} has no body`);
+    const { kind, sender, stamp, reference, recipient } = state;
+    const senderKey = names === "given" ? await keyOf(tx, sender) : undefined;
+    const forSession = sessions === "given" && recipient.kind === "session" ? recipient.generation : undefined;
+    return {
+      kind,
+      sender,
+      stamp,
+      ...(reference === undefined ? {} : { reference }),
+      body,
+      ...(senderKey === undefined ? {} : { senderKey }),
+      ...(call.readsMulticast ? await recipientCount(tx, state.message) : {}),
+      ...(forSession === undefined ? {} : { forSession }),
+    };
+  });
+  return fetched === undefined ? err({ code: "delivery_collection_expired" }) : ok(fetched);
 }
 
 /**
@@ -963,7 +1000,7 @@ export type UnackedPage = {
  */
 export async function listUnacked(
   host: MailboxHost,
-  call: { readonly request: ListUnacked },
+  call: { readonly request: ListUnacked; readonly now: Instant },
 ): Promise<Result<UnackedPage, ReceiveError>> {
   const { topology, caller, after, through } = call.request;
   if (!Number.isSafeInteger(after) || after < 0) return err({ code: "receive_cursor_invalid" });
@@ -972,7 +1009,7 @@ export async function listUnacked(
     const models: ModelLoader = { load: (model, id) => load(tx, model, id), readIndex: (read) => read(tx) };
     const judged = judgeCaller({ caller, topology, reading: await readCaller(models, { caller, topology }) });
     if (!judged.ok) return judged;
-    const read = { position: caller.position, generation: caller.generation, through };
+    const read = { now: call.now, position: caller.position, generation: caller.generation, through };
     const page = await readUnacked(tx, { ...read, after, limit: INBOX_PAGE_MAX });
     const beyond = await readUnacked(tx, { ...read, after: page.next, limit: 1 });
     return ok({
@@ -1102,6 +1139,7 @@ async function named(
  */
 async function addingFact(
   models: ModelLoader,
+  context: CallContext,
   read: {
     readonly caller: MailboxCaller;
     readonly topology: TopologyName;
@@ -1114,7 +1152,7 @@ async function addingFact(
   const adding = new Set<DeliveryId>();
   for (const id of read.deliveries) {
     const { model: delivery } = await models.load(Delivery, id);
-    const adds = delivery.handOverAddsFact({ caller, topology }, reading);
+    const adds = delivery.handOverAddsFact({ caller, topology }, reading, context.now);
     if (!adds.ok || adds.value) adding.add(id);
   }
   return adding;

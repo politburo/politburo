@@ -1,5 +1,5 @@
 import { lapseUnasked } from "../ask-lapse/ask-lapse.ts";
-import { returnReplacedSessionMail, returnUncollected } from "../delivery-return/delivery-return.ts";
+import { expireCollection, returnReplacedSessionMail, returnUncollected } from "../delivery-return/delivery-return.ts";
 import { expireDrain } from "../drain-end/drain-end.ts";
 import { DUE_PAGE, DUE_RETRY, type Due, type DueKind, earliestDue, postponeDue, readDue } from "../due/due.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -115,7 +115,11 @@ export async function runDue(
         const moved = await postponeAfterHostFault(host, { work, context });
         throw hostFault({ work, error, moved });
       }
-      once({ kind: work.kind, position: work.position, error });
+      once(
+        work.kind === "collection"
+          ? { kind: work.kind, delivery: work.delivery, error }
+          : { kind: work.kind, position: work.position, error },
+      );
       await postpone(host, { work, context });
     }
   }
@@ -176,13 +180,23 @@ function hostFault(fault: {
   const said = error instanceof Error ? error.message : typeof error;
   const retry = work.kind === "wake" ? "a retry past the providers' wait" : "a retry";
   const move = moved === "moved" ? `moved ${retry} on` : "not moved, as its move failed too";
-  return new Error(`A host part failed the work due of kind ${work.kind} for ${work.position}, ${move}: ${said}`, {
-    cause: error,
-  });
+  return new Error(
+    `A host part failed the work due of kind ${work.kind} for ${work.kind === "collection" ? work.delivery : work.position}, ${move}: ${said}`,
+    {
+      cause: error,
+    },
+  );
 }
 
 /** A mark whose work threw, passed over by a call of {@link runDue}, and what its work threw. */
-export type PassedOver = { readonly kind: DueKind; readonly position: PositionId; readonly error: unknown };
+export type PassedOver =
+  | {
+      readonly kind: "collection";
+      readonly position?: never;
+      readonly delivery: Extract<Due, { kind: "collection" }>["delivery"];
+      readonly error: unknown;
+    }
+  | { readonly kind: Exclude<DueKind, "collection">; readonly position: PositionId; readonly error: unknown };
 
 async function run(
   host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
@@ -195,6 +209,9 @@ async function run(
 ): Promise<void> {
   const { work, context, passedOver, wait } = task;
   switch (work.kind) {
+    case "collection":
+      await expireCollection(host, { delivery: work.delivery, context });
+      return;
     case "returns":
       await returnUncollected(host, { position: work.position, context });
       return;
@@ -228,7 +245,7 @@ async function run(
       await expireWakeAnswer(host, { position: work.position, context });
       return;
     default:
-      unreachable(work.kind);
+      unreachable(work);
   }
 }
 

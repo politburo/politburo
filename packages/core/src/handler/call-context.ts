@@ -16,4 +16,6 @@ export type CallContext = {
    * A model brands it with the constructor for the kind of id it needs.
    */
   readonly newId: () => string;
+  /** Shared only by asks of one held receive. A host that asks once can omit it. */
+  readonly receiveBudget?: { remaining: number };
 };

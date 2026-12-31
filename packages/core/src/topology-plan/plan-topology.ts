@@ -204,7 +204,7 @@ export type TopologyPlanError =
  */
 export function planTopology(
   host: Pick<Host, "storage">,
-  call: { readonly request: PlanTopology },
+  call: { readonly request: PlanTopology; readonly now: Instant },
 ): Promise<Result<TopologyPlan, TopologyPlanError>> {
   const { topology, caller, document: given, terminate, drainLimit } = call.request;
   return host.storage.transaction(async (tx) => {
@@ -245,7 +245,7 @@ export function planTopology(
       if (group !== undefined) kept.set(key, { key, team: group.team, role: group.role });
     }
     const grants = grantSet(document.value);
-    const holdings = await readHoldings(tx, members);
+    const holdings = await readHoldings(tx, members, call.now);
     // Each position removed, read as the apply's handler reads it, so the plan's hash and the apply's agree.
     const removedPositions = new Map<PositionId, Position>();
     const removed = applied.removedBy({ document: given }, joined);
@@ -304,7 +304,7 @@ export function planTopology(
         current: { bindings, charter: planned, membership: { team: recipient.team, role: recipient.role } },
       });
       if (older !== undefined) olderCharters.push({ key, generation: older.generation });
-      const standing = await standingTo(tx, { position: id, recipient, grants, keyOf, kept });
+      const standing = await standingTo(tx, { now: call.now, position: id, recipient, grants, keyOf, kept });
       standingDirectives.push(...standing);
     }
     const groups = plannedGroups(listedGroups(before.document), listedGroups(document.value), joined);
@@ -338,6 +338,7 @@ async function standingTo(
   tx: StorageTransaction,
   to: {
     readonly position: PositionId;
+    readonly now: Instant;
     readonly recipient: Member;
     readonly grants: GrantSet;
     readonly keyOf: ReadonlyMap<PositionId, PositionKey>;
@@ -347,7 +348,7 @@ async function standingTo(
   const { position, recipient, grants, keyOf, kept } = to;
   const membership = { team: recipient.team, role: recipient.role };
   const listed: StandingDirective[] = [];
-  for (const directive of await readOpenDirectives(tx, position)) {
+  for (const directive of await readOpenDirectives(tx, position, to.now)) {
     const sender = keptSender(directive.sender, { keyOf, kept });
     if (sender === undefined) continue;
     if (grantStands(grants, { relied: directive.relied, recipient: [membership] })) continue;

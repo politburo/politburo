@@ -25,7 +25,13 @@ export type ReplyRefusal = ReplyError & { readonly sender: MessageSender };
 export const replyRefusal: z.ZodType<ReplyRefusal> = z.union([
   sendRefusal,
   z.strictObject({
-    code: z.enum(["delivery_unknown", "mailbox_unknown", "mailbox_session_not_current", "reply_target_mismatch"]),
+    code: z.enum([
+      "delivery_unknown",
+      "delivery_collection_expired",
+      "mailbox_unknown",
+      "mailbox_session_not_current",
+      "reply_target_mismatch",
+    ]),
     sender: storedMessageSender,
   }),
   z.strictObject({

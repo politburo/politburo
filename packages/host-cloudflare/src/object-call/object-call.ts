@@ -1,5 +1,6 @@
 import { faultResponse, logFault, logNotice, unavailableResponse } from "../host-answer/host-answer.ts";
 import {
+  COLLECTION_LEFT_HEADER,
   HOLD_BODY_HEADER,
   HOLD_FOR_HEADER,
   HOLD_HEADER,
@@ -85,6 +86,7 @@ export async function callObject(given: {
   headers.delete(WAIT_SPENT_HEADER);
   headers.delete(HOLD_HEADER);
   headers.delete(HOLD_BODY_HEADER);
+  headers.delete(COLLECTION_LEFT_HEADER);
   headers.delete(HOLD_FOR_HEADER);
   headers.delete("upgrade");
   const holdable = method === "POST" && url.pathname === RECEIVE_PATH;
@@ -127,6 +129,9 @@ export async function callObject(given: {
       error: cause,
       ending: "plain",
     });
+    // A cut-off can follow a commit. With no reply to vouch for the
+    // balance, retry the read but reserve no further returns.
+    if (holdable) headers.set(COLLECTION_LEFT_HEADER, "0");
     askedAgain = true;
     mark = holdable;
     return undefined;
@@ -181,6 +186,8 @@ export async function callObject(given: {
       if (answer !== undefined) return answer;
       continue;
     }
+    const left = response.headers.get(COLLECTION_LEFT_HEADER);
+    if (left !== null) headers.set(COLLECTION_LEFT_HEADER, left);
     mark = false;
   }
 }

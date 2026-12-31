@@ -2,13 +2,16 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   ASK_GRANULARITY,
+  appendEvents,
   appliedTopologyAnswer,
   CONTACT_GRANULARITY,
   fetchedAnswer,
   issuedEnrolmentCodeAnswer,
   type LastHeard,
   lastHeardFrom,
+  PROJECTORS,
   positionId,
+  projectEvents,
   RECEIVE_WAIT_MAX,
   RETURNS_HEADER,
   readLog,
@@ -34,10 +37,9 @@ import {
 
 // The waiting receive through the Worker, in the Workers runtime against a
 // real Durable Object: a listener's receive is held by the object while
-// other requests, on other connections, are served. Every step is a request
-// to the Worker's default export. The object is reached into only to read
-// how many receives it holds, so a test knows when to act, polled from the
-// test's own timers, and to read the log at the end.
+// other requests, on other connections, are served. The tests inspect the
+// log, seed overdue deliveries inside the object and poll the number of
+// holds from their own timers to know when to act.
 
 const ORIGIN = "https://politburo.invalid";
 
@@ -192,7 +194,8 @@ async function world(workspace: string) {
     listenMarked: async (
       marks: Readonly<Record<string, boolean>>,
       wait: number,
-      object: "reached" | "throws" = "reached",
+      object: "reached" | "throws" | "lost" = "reached",
+      after = worker.mail.next,
     ) => {
       let made = 0;
       const stub = (): ObjectStub => {
@@ -200,18 +203,25 @@ async function world(workspace: string) {
         const real = stubOf(workspace);
         return {
           fetch: (request) =>
-            (object === "throws" ? Promise.reject(new Error("the object was reset")) : real.fetch(request)).catch(
-              (error: unknown) => {
-                throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), marks);
-              },
-            ),
+            (object === "throws"
+              ? Promise.reject(new Error("the object was reset"))
+              : real.fetch(request).then(async (response) => {
+                  if (object === "lost" && made === 1) {
+                    await response.body?.cancel();
+                    throw new Error("lost the committed answer");
+                  }
+                  return response;
+                })
+            ).catch((error: unknown) => {
+              throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), marks);
+            }),
         };
       };
       const response = await callObject({
         request: new Request(`${ORIGIN}/w/${workspace}/v1/receive`, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${worker.mailboxToken.text}` },
-          body: JSON.stringify({ topology: "build", after: worker.mail.next, wait }),
+          body: JSON.stringify({ topology: "build", after, wait }),
         }),
         url: new URL(`${ORIGIN}/v1/receive`),
         stub,
@@ -1003,4 +1013,76 @@ describe("a held socket the platform reports to the object (#481)", () => {
       open: false,
     });
   });
+});
+
+// Seed only the delivery streams and marks. Public sends do not set limits
+// yet. The ordinary delivery supplies the stamp and sits behind the cursor.
+async function overdue(workspace: string, count: number) {
+  const team = await world(workspace);
+  await team.send();
+  const creation = (await log(workspace)).find((e) => e.type === "DeliveryCreated");
+  if (creation === undefined) throw new Error("Expected a creation");
+  const seed = (start: number, size: number) =>
+    runInDurableObject(stubOf(workspace), ({ storage }) =>
+      storage.transaction(async (tx) => {
+        for (let i = start; i < start + size; i++) {
+          const stream = { kind: "delivery", id: `late-${i}` };
+          const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = creation;
+          const appended = await appendEvents(tx, {
+            stream,
+            expectedVersion: 0,
+            recordedAt,
+            events: [{ ...event, stream, payload: { ...event.payload, collectBy: creation.occurredAt } }],
+          });
+          if (!appended.ok) throw new Error(appended.error.code);
+          await projectEvents(tx, { projectors: PROJECTORS, events: appended.value });
+          await tx.exec("INSERT INTO due (kind,stream_id,due_at) VALUES ('collection',?,?)", [
+            stream.id,
+            creation.occurredAt + 1,
+          ]);
+        }
+      }),
+    );
+  await seed(0, count);
+  return { ...team, after: creation.sequence, seed };
+}
+const remaining = (workspace: string) =>
+  runInDurableObject(stubOf(workspace), ({ storage }) =>
+    storage.transaction((tx) => tx.query("SELECT stream_id FROM due WHERE kind = 'collection'", [])),
+  );
+
+it.each([16, 17])("caps immediate and held receives independently with %i late deliveries", async (count) => {
+  for (const wait of [0, 1500]) {
+    const workspace = `cap-${count}-${wait}`;
+    const { listen, after } = await overdue(workspace, count);
+    const answer = await listen({ wait, after });
+    expect(resultOf(answer)).toMatchObject({ notices: [] });
+    expect((await log(workspace)).filter((e) => e.type === "DeliveryReturned")).toHaveLength(16);
+    expect(await remaining(workspace)).toHaveLength(count - 16);
+    if (count > 16) {
+      await listen({ wait: 0, after });
+      expect(await remaining(workspace)).toHaveLength(0);
+    }
+  }
+});
+
+it("spends only the last return on wake and still delivers fresh mail", async () => {
+  const workspace = "partial-cap";
+  const { listen, after, seed, send } = await overdue(workspace, 15);
+  const waiting = listen({ wait: RECEIVE_WAIT_MAX, after });
+  await held(workspace, 1);
+  await seed(15, 2);
+  const fresh = await send();
+  const answer = receivedAnswer.parse(resultOf(await waiting));
+  expect(answer.notices.map((n) => n.delivery)).toEqual(fresh.deliveries);
+  expect(await remaining(workspace)).toHaveLength(1);
+});
+it("retries a lost answer without spending a second batch", async () => {
+  const workspace = "retry-cap";
+  const { listenMarked, after, send } = await overdue(workspace, 17);
+  const fresh = await send();
+  const answer = await listenMarked({ retryable: true }, 0, "lost", after);
+  expect(answer.stubs).toBe(2);
+  expect(receivedAnswer.parse(resultOf(answer)).notices.map((n) => n.delivery)).toEqual(fresh.deliveries);
+  expect(await remaining(workspace)).toHaveLength(1);
 });

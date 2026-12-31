@@ -45,6 +45,7 @@ import {
 } from "../../src/http-operations/http-operations.ts";
 import type { Route } from "../../src/http-route/http-route.ts";
 import type { Caller } from "../../src/identity/identity.ts";
+import { COLLECTION_BATCH } from "../../src/inbox/inbox.ts";
 import type { DomainError } from "../../src/result/result.ts";
 import type { SqlValue } from "../../src/storage/storage.ts";
 import { instant } from "../../src/time/time.ts";
@@ -104,7 +105,7 @@ export interface HttpWorld {
     },
   ): Promise<Answer>;
   /** Sends the request `make` builds, made inside the call, at `now`, 10 000 when absent. */
-  send(make: () => Request, now?: number): Promise<Answer>;
+  send(make: () => Request, now?: number, receiveBudget?: CallContext["receiveBudget"]): Promise<Answer>;
   /**
    * Serves a request through a table of routes of the test's own, with what
    * each does with a draining session's token, which `table` builds from
@@ -188,9 +189,15 @@ export function httpWorld(): HttpWorld {
     };
   }
 
-  function send(make: () => Request, now = 10_000): Promise<Answer> {
+  function send(make: () => Request, now = 10_000, receiveBudget?: CallContext["receiveBudget"]): Promise<Answer> {
     return call(core, async (loaded, host) =>
-      read(await loaded.serveHttp({ request: make(), host, context: at(now) })),
+      read(
+        await loaded.serveHttp({
+          request: make(),
+          host,
+          context: { ...at(now), ...(receiveBudget === undefined ? {} : { receiveBudget }) },
+        }),
+      ),
     );
   }
 
@@ -198,7 +205,12 @@ export function httpWorld(): HttpWorld {
     return call(core, (_loaded, { storage }) => storage.transaction((tx) => tx.query(sql, [])));
   }
 
-  async function post(operation: string, body: unknown, options: PostOptions = {}): Promise<Answer> {
+  async function post(
+    operation: string,
+    body: unknown,
+    options: PostOptions = {},
+    receiveBudget?: CallContext["receiveBudget"],
+  ): Promise<Answer> {
     const headers: Record<string, string> = { ...options.headers, "content-type": "application/json" };
     if (options.authorization !== undefined) headers.authorization = options.authorization;
     if (options.person !== undefined) headers.authorization = personAuthorization(options.person);
@@ -212,6 +224,7 @@ export function httpWorld(): HttpWorld {
             : { body: options.text ?? JSON.stringify(body) }),
         }),
       options.now,
+      receiveBudget,
     );
     readsWhole(operation, answer);
     return answer;
@@ -222,10 +235,11 @@ export function httpWorld(): HttpWorld {
     post,
     receiveHeld: (body, { limit, answered, ...options }) => {
       let asks = 0;
+      const budget = { remaining: COLLECTION_BATCH };
       return holdReceive(harness.host.notify, {
         serve: async () => {
           asks += 1;
-          const answer = await post("receive", body, options);
+          const answer = await post("receive", body, options, budget);
           answered?.(asks);
           return answer.wait === undefined ? { answer } : { answer, wait: answer.wait };
         },

@@ -46,7 +46,7 @@ import {
 import { ObjectWake } from "../object-wake/object-wake.ts";
 import { OwnerIdentity } from "../owner-identity/owner-identity.ts";
 import { logPassedOver } from "../passed-over/passed-over.ts";
-import { heldRequestOf, holdReceive, SocketHolds } from "../receive-hold/receive-hold.ts";
+import { collectionLeft, heldRequestOf, holdReceive, SocketHolds } from "../receive-hold/receive-hold.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { waitSpent } from "../wait-spent/wait-spent.ts";
 import { tellPeopleFor } from "../webhook-tell-people/webhook-tell-people.ts";
@@ -159,8 +159,10 @@ export class WorkspaceObject extends DurableObject {
       const topology = found === "claim" ? "none" : found;
       const host = this.#hostFor(workspace, topology);
       await openWorkspace(this.storage, { at: callContext().now });
+      const receiveBudget = { remaining: collectionLeft(request.headers) };
       const response = await holdReceive({
-        ask: await askFor(request, host),
+        receiveBudget,
+        ask: await askFor(request, host, receiveBudget),
         holds: this.holds,
         limit: () => holdLimit(this.env.RECEIVE_HOLD_LIMIT_MS),
         spent,
@@ -638,14 +640,18 @@ function secretOf(value: string | undefined): Secret<string> | undefined {
 // One ask of the request: served a request built afresh from the body's
 // bytes, read once here and no further than the core would, with a new call
 // context, so every ask reads the body whole and none reuses another's.
-async function askFor(request: Request, host: Host): Promise<() => Promise<Served>> {
+async function askFor(
+  request: Request,
+  host: Host,
+  receiveBudget: { remaining: number },
+): Promise<() => Promise<Served>> {
   const { url, method, headers } = request;
   const body = await readBody(request);
   return () =>
     serveHttp({
       request: new Request(url, { method, headers, body: body === null ? null : body.slice() }),
       host,
-      context: callContext(),
+      context: { ...callContext(), receiveBudget },
     });
 }
 

@@ -66,7 +66,7 @@ export type DeliveryCreatedPayload = {
   /** The size of the message's body in bytes of UTF-8. The body itself is kept outside the log. */
   readonly bodyBytes: number;
   readonly reference?: string;
-  /** The last instant to ack receipt, if recorded. Kept in state. No decision uses it yet (#297). */
+  /** The last instant to ack receipt, if recorded. */
   readonly collectBy?: Instant;
 };
 
@@ -502,6 +502,16 @@ export type DeliveryState =
  */
 export type HandedOverTo = { readonly generation?: number };
 
+/** Once returned for expiry the refusal holds even if the clock moves back. */
+export function collectionExpired(state: DeliveryState, now: Instant): boolean {
+  if (state.status === "returned") return state.returned.reason === "collection_expired";
+  return (
+    (state.status === "created" || state.status === "handed_over") &&
+    state.collectBy !== undefined &&
+    now > state.collectBy
+  );
+}
+
 /** The delivery's stream is already open. Only a policy creates deliveries, with new ids, so this is a bug where it is seen. */
 export type DeliveryError = { readonly code: "delivery_already_created" };
 
@@ -511,7 +521,8 @@ export type HandOverError =
    * No such delivery, or one in another mailbox than the caller's, alike, so
    * a caller learns nothing of deliveries that are not theirs.
    */
-  | { readonly code: "delivery_unknown" };
+  | { readonly code: "delivery_unknown" }
+  | { readonly code: "delivery_collection_expired" };
 
 export type ReceiptAckError =
   | HandOverError
@@ -564,7 +575,7 @@ export type AckProcessing = AckReceipt;
 export type ReturnDelivery = Command & {
   readonly delivery: DeliveryId;
   readonly position: PositionId;
-  readonly reason: ReturnReason | SessionReturnReason | "replaced";
+  readonly reason: GivenReturnReason;
   /** Only a group position returns its own mail with the last generation. */
   readonly groupGeneration?: number;
 };
@@ -677,7 +688,7 @@ export class Delivery {
    * {@link handOverAddsFact} says, records nothing.
    */
   handOver(command: HandOverDelivery, reading: CallerReading, context: CallContext): Decision<HandOverError> {
-    const adds = this.handOverAddsFact(command, reading);
+    const adds = this.handOverAddsFact(command, reading, context.now);
     if (!adds.ok) return adds;
     if (!adds.value) return ok([]);
     const payload: DeliveryHandedOverPayload = { route: command.route, ...sessionOf(command.caller) };
@@ -705,8 +716,9 @@ export class Delivery {
   handOverAddsFact(
     command: { readonly topology: TopologyName; readonly caller: MailboxCaller },
     reading: CallerReading,
+    now: Instant,
   ): Result<boolean, HandOverError> {
-    const mine = this.#recipients(command, reading);
+    const mine = this.#recipients(command, reading, now);
     if (!mine.ok) return mine;
     const state = mine.value;
     switch (state.status) {
@@ -731,7 +743,7 @@ export class Delivery {
    * match.
    */
   ackReceipt(command: AckReceipt, reading: CallerReading, context: CallContext): Decision<ReceiptAckError> {
-    const mine = this.#recipients(command, reading);
+    const mine = this.#recipients(command, reading, context.now);
     if (!mine.ok) return mine;
     const state = mine.value;
     switch (state.status) {
@@ -784,7 +796,7 @@ export class Delivery {
    * delivery found in their mailbox as for a handover.
    */
   ackProcessing(command: AckProcessing, reading: CallerReading, context: CallContext): Decision<ProcessingAckError> {
-    const mine = this.#recipients(command, reading);
+    const mine = this.#recipients(command, reading, context.now);
     if (!mine.ok) return mine;
     const state = mine.value;
     switch (state.status) {
@@ -843,6 +855,8 @@ export class Delivery {
         `Delivery ${command.delivery} is returned from another mailbox than position ${command.position}'s`,
       );
     }
+    if (command.reason === "collection_expired" && !collectionExpired(state, context.now))
+      throw new Error("Only an overdue delivery without a receipt can expire");
     const returned = returnedRecipient({
       delivery: command.delivery,
       state: { ...state, recipient },
@@ -875,6 +889,7 @@ export class Delivery {
   #recipients(
     command: { readonly topology: TopologyName; readonly caller: MailboxCaller },
     reading: CallerReading,
+    now: Instant,
   ): Result<Exclude<CreatedState, { readonly status: "returned" }>, HandOverError> {
     const judged = judgeCaller({ caller: command.caller, topology: command.topology, reading });
     if (!judged.ok) return judged;
@@ -882,7 +897,8 @@ export class Delivery {
     if (state.status === "absent" || !isRecipient(command.caller, state.recipient)) {
       return err({ code: "delivery_unknown" });
     }
-    // Only a retired position's mail, and mail to a session a later binding
+    if (collectionExpired(state, now)) return err({ code: "delivery_collection_expired" });
+    // Apart from expiry, only a retired position's mail, and mail to a session a later binding
     // replaced, is returned, and the caller was judged first: a session of a
     // retired position and a replaced session are refused, a later session is
     // not the recipient of an earlier one's mail, and a person's mail is never
@@ -1107,6 +1123,17 @@ function returnedRecipient(
 ): DeliveryReturnedPayload["recipient"] {
   const { delivery, state, reason } = asked;
   const { recipient } = state;
+  if (reason === "collection_expired") {
+    if (recipient.kind === "session") return { ...recipient, reason, taken: false };
+    if (asked.groupGeneration === undefined) return { ...recipient, reason };
+    return {
+      kind: "group_position",
+      position: recipient.position,
+      generation: asked.groupGeneration,
+      reason,
+      taken: false,
+    };
+  }
   switch (recipient.kind) {
     case "position":
       if (asked.groupGeneration !== undefined) {

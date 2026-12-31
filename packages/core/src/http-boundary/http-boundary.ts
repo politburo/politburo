@@ -186,6 +186,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   mailbox_unknown: { status: 404 },
   mailbox_session_not_current: { status: 401, stop: true },
   receive_cursor_invalid: { status: 400 },
+  delivery_collection_expired: { status: 409 },
   delivery_unknown: { status: 404 },
   delivery_not_handed_over: { status: 409 },
   delivery_receipt_already_acked: { status: 409 },

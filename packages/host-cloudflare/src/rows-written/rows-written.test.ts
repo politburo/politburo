@@ -36,7 +36,12 @@ const AS_OWNER = `Owner ${setting(env.OWNER_TOKEN, "OWNER_TOKEN")}`;
 type Cursor = SqlStorageCursor<Record<string, SqlStorageValue>>;
 
 /** The rows the object's SQL has written, and read, since the count began. */
-type RowCount = { readonly written: () => number; readonly read: () => number };
+type RowCount = {
+  readonly statements: () => number;
+  readonly metadata: () => number;
+  readonly written: () => number;
+  readonly read: () => number;
+};
 
 /**
  * Puts a wrapper over the object's `sql.exec` that keeps every cursor it
@@ -47,6 +52,7 @@ type RowCount = { readonly written: () => number; readonly read: () => number };
  */
 async function countRows(workspace: string): Promise<RowCount> {
   const cursors: Cursor[] = [];
+  const metadata: Cursor[] = [];
   await runInDurableObject(env.WORKSPACE.getByName(workspace), async (_instance, state) => {
     const sql = state.storage.sql;
     const exec = sql.exec.bind(sql);
@@ -55,11 +61,14 @@ async function countRows(workspace: string): Promise<RowCount> {
       value: (statement: string, ...bindings: unknown[]): Cursor => {
         const cursor = exec(statement, ...bindings);
         cursors.push(cursor);
+        if (/FROM (sqlite_schema|schema_migrations)\b/.test(statement)) metadata.push(cursor);
         return cursor;
       },
     });
   });
   return {
+    statements: () => cursors.length,
+    metadata: () => metadata.reduce((sum, cursor) => sum + cursor.rowsRead, 0),
     written: () => cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0),
     read: () => cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0),
   };
@@ -155,7 +164,12 @@ describe("the rows a call writes", () => {
 
     await open();
     const first = count.written();
+    const rows = count.read();
+    const metadata = count.metadata();
+    const statements = count.statements();
     await open();
+    // A warm open reads one extra migration row at step 32, without a new statement.
+    expect([count.statements() - statements, count.read() - rows, count.metadata() - metadata]).toEqual([10, 43, 32]);
 
     // The first open shows the count sees the schema's writes, so the second's none is the open's own.
     expect(first).toBeGreaterThan(0);
@@ -170,10 +184,16 @@ describe("the rows a call writes", () => {
     await post(AS_OWNER, "apply_topology", { commandId: "too-far", topology: "build", baseVersion: 3, document: TEAM });
     const count = await countRows(workspace);
     const measured: Record<string, number> = {};
+    const reads: Record<string, readonly number[]> = {};
     const measure = async (name: string, call: () => Promise<Answer>): Promise<Answer> => {
       const before = count.written();
+      const rows = count.read();
+      const metadata = count.metadata();
+      const statements = count.statements();
       const answer = await call();
       measured[name] = count.written() - before;
+      const opening = count.metadata() - metadata;
+      reads[name] = [count.statements() - statements, opening, count.read() - rows - opening];
       return answer;
     };
 
@@ -284,6 +304,19 @@ describe("the rows a call writes", () => {
     // The calls take about a second, well inside that minute. Setting the
     // time kept ahead instead would let the forward-only rule, not the
     // granularity, keep them from writing.
+    // SQL statements, opening metadata reads and all other reads. At #297
+    // only metadata grows, one index and one migration per request. Wake
+    // storage appears in sqlite_schema after the send.
+    expect(reads).toMatchObject({
+      "report in": [40, 77, 41],
+      "an empty receive with no wait": [23, 77, 27],
+      "a send to one position": [44, 77, 41],
+      "a receive that hands over a notice": [31, 79, 40],
+      "a fetch": [19, 79, 27],
+      "a receive again from the cursor before the notice": [23, 79, 31],
+      "an ack of receipt": [25, 79, 33],
+      "an ack of processing": [23, 79, 29],
+    });
     expect(measured).toEqual({
       "apply a topology": 18,
       "issue an enrolment code": 4,
@@ -386,6 +419,7 @@ describe("the rows a call writes", () => {
       await state.storage.delete(WAKE_AT_KEY);
       await state.storage.deleteAlarm();
     });
+    const rows = await countRows(workspace);
     const count = await countWake(workspace);
     const measured: Record<string, { readonly due: number; readonly wake: number }> = {};
     const measure = async (name: string, call: () => Promise<unknown>): Promise<void> => {
@@ -397,16 +431,24 @@ describe("the rows a call writes", () => {
     await measure("a hand-over that returns one delivery", async () =>
       resultOf(await post(`Bearer ${worker.token}`, "hand_over", { commandId: "hand-over" })),
     );
+    expect([rows.statements(), rows.metadata(), rows.read() - rows.metadata(), rows.written()]).toEqual([
+      39, 79, 53, 21,
+    ]);
+    const prior = rows.read();
+    const opened = rows.metadata();
     await runInDurableObject(stub, (_instance, state) => state.storage.put(WAKE_AT_KEY, 1));
     await measure("the alarm it asked for, a minute on", () => runDurableObjectAlarm(stub));
+    expect([rows.read() - prior, rows.metadata() - opened]).toEqual([48, 33]);
     // The settle above deleted the alarm, so the platform's alarm is set again, with no time waiting, for the
     // handler to run at all.
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(Date.now()));
+    const beforeIdle = rows.read();
     let ran = false;
     await measure("an alarm with nothing waiting", async () => {
       ran = await runDurableObjectAlarm(stub);
     });
     expect(ran).toBe(true);
+    expect(rows.read()).toBe(beforeIdle);
 
     expect(measured).toEqual({
       // The ask before the command puts the time and sets the alarm; the ask after it finds that time waiting.
@@ -508,13 +550,14 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
       // #585 adds four at open for the new schema step and the rebuild
       // version shared by group_positions and position_names.
       // #641 adds one schema_migrations row and no new table or index.
-      before: { rows: 105, listed: 1 },
+      // #297 adds the collection index in sqlite_schema and migration 32, both at open.
+      before: { rows: 107, listed: 1 },
       // Four more, the seeks that find the receipts' generation and step past it, whatever the
       // run's length.
-      after: { rows: 109, listed: 1 },
+      after: { rows: 111, listed: 1 },
       // The first session's receipts are listed to the second as not acked by it: a row read for
       // each, at most a page of them for each earlier session that left receipts open.
-      second: { rows: 172, listed: RUN + 1 },
+      second: { rows: 174, listed: RUN + 1 },
     });
   });
 });

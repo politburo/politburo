@@ -1681,8 +1681,9 @@ export const listedUnackedAnswer: z.ZodType<ListedUnackedAnswer> = answerObject(
 const listUnackedRoute: Route<ReceiverRefusal | ReceiveError> = route({
   caller: SESSION_OR_LISTENER,
   input: listUnackedRequest,
-  run: async (host, { caller, input, readsMulticast }) => {
+  run: async (host, { caller, input, readsMulticast, context }) => {
     const page = await listUnacked(host, {
+      now: context.now,
       request: { ...input, caller: { kind: "position", position: caller.position, generation: caller.generation } },
     });
     if (!page.ok) return page;
@@ -2262,7 +2263,7 @@ export const topologyPlanAnswer: z.ZodType<TopologyPlanAnswer> = answerObject({
 const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
   caller: PERSON,
   input: planTopologyRequest,
-  run: async (host, { caller, input, readsCharter, readsLimits }) => {
+  run: async (host, { caller, input, readsCharter, readsLimits, context }) => {
     const request = {
       topology: input.topology,
       caller,
@@ -2270,7 +2271,7 @@ const planTopologyRoute: Route<CallerRefusal | TopologyPlanError> = route({
       ...(input.terminate === undefined ? {} : { terminate: input.terminate }),
       ...(input.drainLimit === undefined ? {} : { drainLimit: input.drainLimit }),
     };
-    const planned = await planTopology(host, { request });
+    const planned = await planTopology(host, { request, now: context.now });
     // A change of limits came after every released CLI, up to 0.19.0, which read
     // each change with a closed list and would refuse the whole plan: it goes
     // only to a client whose request says it reads it.
