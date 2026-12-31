@@ -432,7 +432,7 @@ VALUES ('gone', 'positions', '', ?, 'sender_per_hour', 300, 0)`,
         await tx.exec("INSERT INTO due (kind, stream_id, due_at) VALUES ('limit_tell', 'gone', ?)", [REFUSED]);
       }),
     );
-    const passed: { readonly kind: string; readonly position: string }[] = [];
+    const passed: { readonly kind: string; readonly position: string | undefined }[] = [];
 
     world.host.wake.fire(made(instant(toldAt(REFUSED))));
     await world.core(
@@ -571,7 +571,7 @@ VALUES (?, 'position', 'gone', ?, 'pair_per_hour', 120, 0), (?, 'position', 'gon
       ),
     );
     const at = toldAt(REFUSED);
-    const passed: { readonly kind: string; readonly position: string }[] = [];
+    const passed: { readonly kind: string; readonly position: string | undefined }[] = [];
 
     world.host.wake.fire(made(instant(at)));
     await world.core(

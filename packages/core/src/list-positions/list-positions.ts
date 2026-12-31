@@ -357,7 +357,7 @@ async function mailWatchOf(
   },
 ): Promise<MailWatch> {
   const { position, generation, lapse, heard, now } = seen;
-  const unread = await readUnread(tx, { position, generation });
+  const unread = await readUnread(tx, { position, now, generation });
   const listening = listeningOf({ generation, heard, now });
   // The list keeps only the current binding's lapse: a new binding or a retirement clears it.
   const lapsed = lapseStands({ lapse, lastAskedAt: listening.lastAskedAt });

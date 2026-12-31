@@ -220,7 +220,7 @@ describe("handing a delivery over", () => {
       const delivery = deliveryOf(...events);
       const again = handOver({ commandId: command("fetch-1"), route: "fetch" });
 
-      expect(delivery.handOverAddsFact(again, WORKER_READING)).toEqual({ ok: true, value: false });
+      expect(delivery.handOverAddsFact(again, WORKER_READING, CONTEXT.now)).toEqual({ ok: true, value: false });
       expect(delivery.handOver(again, WORKER_READING, CONTEXT)).toEqual({ ok: true, value: [] });
     },
   );
@@ -256,12 +256,16 @@ describe("handing a delivery over", () => {
     const earlier = handOver({ caller: { ...WORKER_NOW, generation: 1 } });
     const done = deliveryOf(createdEvent(TO_WORKER), handedOverIn(1), workerReceipt(1), workerProcessed(1));
 
-    expect(done.handOverAddsFact(earlier, WORKER_READING)).toEqual({
+    expect(done.handOverAddsFact(earlier, WORKER_READING, CONTEXT.now)).toEqual({
       ok: false,
       error: { code: "mailbox_session_not_current" },
     });
     expect(
-      deliveryOf(createdEvent({ kind: "position", position: LEAD })).handOverAddsFact(handOver(), WORKER_READING),
+      deliveryOf(createdEvent({ kind: "position", position: LEAD })).handOverAddsFact(
+        handOver(),
+        WORKER_READING,
+        CONTEXT.now,
+      ),
     ).toEqual({
       ok: false,
       error: { code: "delivery_unknown" },
@@ -1652,7 +1656,7 @@ describe("a return of a delivery a person sent", () => {
 });
 
 it.each([TO_WORKER, { kind: "session", position: WORKER, generation: 2 } as const])(
-  "keeps collectBy on a $kind without changing decisions after it",
+  "enforces collectBy on a $kind until the first receipt",
   (recipient) => {
     const created = createdEvent(recipient);
     const later = { ...CONTEXT, now: made(instant(CONTEXT.now + 1)) };
@@ -1662,12 +1666,14 @@ it.each([TO_WORKER, { kind: "session", position: WORKER, generation: 2 } as cons
     const handed = deliveryOf(limited, handedOverIn(2));
     const original = deliveryOf(created, handedOverIn(2));
     expect(handed.state).toMatchObject({ collectBy: CONTEXT.now });
-    expect(timed.handOver(handOver(), WORKER_READING, later)).toEqual(
-      plain.handOver(handOver(), WORKER_READING, later),
+    const expired = { ok: false, error: { code: "delivery_collection_expired" } };
+    expect(timed.handOver(handOver(), WORKER_READING, CONTEXT)).toEqual(
+      plain.handOver(handOver(), WORKER_READING, CONTEXT),
     );
-    expect(handed.ackReceipt(ackReceipt(), WORKER_READING, later)).toEqual(
-      original.ackReceipt(ackReceipt(), WORKER_READING, later),
-    );
+    expect(timed.handOver(handOver(), WORKER_READING, later)).toEqual(expired);
+    expect(handed.ackReceipt(ackReceipt(), WORKER_READING, later)).toEqual(expired);
+    expect(handed.receiveForReply(handOver({ route: "reply" }), WORKER_READING, later)).toEqual(expired);
+    expect(handed.ackProcessing(ackProcessing(), WORKER_READING, later)).toEqual(expired);
     const receipt = workerReceipt(2);
     const acked = deliveryOf(limited, handedOverIn(2), receipt);
     const unlimited = deliveryOf(created, handedOverIn(2), receipt);

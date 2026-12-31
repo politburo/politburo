@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Duration, duration, type Instant, storedInstant } from "../time/time.ts";
@@ -17,7 +18,7 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
 // an event, only the absence of a row.
 
 /**
- * The kinds of work that fall due, each about a position. `returns`: a
+ * The kinds of work that fall due, about a position or, for collection expiry, a delivery. `returns`: a
  * position has retired, by a drain's end or an apply, and its uncollected mail
  * is to go back to its senders, which the command's operation does at once and
  * the alarm finishes if that run was cut off. `drain`: a position drains with a limit, and its drain
@@ -52,6 +53,7 @@ import { addDuration, type Duration, duration, type Instant, storedInstant } fro
  * the answer takes it away.
  */
 export type DueKind =
+  | "collection"
   | "returns"
   | "drain"
   | "unasked"
@@ -62,7 +64,17 @@ export type DueKind =
   | "wake_answer";
 
 /** One piece of work, and the first instant it is due. */
-export type Due = { readonly kind: DueKind; readonly position: PositionId; readonly at: Instant };
+type PositionDue = {
+  readonly kind: Exclude<DueKind, "collection">;
+  readonly position: PositionId;
+  readonly at: Instant;
+};
+export type Due = PositionDue | { readonly kind: "collection"; readonly delivery: DeliveryId; readonly at: Instant };
+
+/** The first instant at which a receipt would be late. */
+export function collectionDueAt(collectBy: Instant): Instant {
+  return addDuration(collectBy, ONE_MILLISECOND);
+}
 
 /**
  * How long after the work's own time a row for returns falls due: one minute.
@@ -103,6 +115,7 @@ function constantDuration(milliseconds: number): Duration {
 
 // Every kind, so the compiler asks for a new one here and the reader takes it.
 const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = {
+  collection: "collection",
   returns: "returns",
   drain: "drain",
   unasked: "unasked",
@@ -116,15 +129,21 @@ const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = {
 const dueRow = z
   .strictObject({
     kind: z.enum(DUE_KINDS),
-    stream_id: z.string().transform((input, context) => {
-      const made = positionId(input);
-      if (made.ok) return made.value;
-      context.issues.push({ code: "custom", input, message: made.error.code });
-      return z.NEVER;
-    }),
+    stream_id: z.string(),
     due_at: storedInstant,
   })
-  .transform((row): Due => ({ kind: row.kind, position: row.stream_id, at: row.due_at }));
+  .transform(({ kind, stream_id: input, due_at: at }, context): Due => {
+    if (kind === "collection") {
+      const made = deliveryId(input);
+      if (made.ok) return { kind, delivery: made.value, at };
+      context.issues.push({ code: "custom", input, message: made.error.code });
+    } else {
+      const made = positionId(input);
+      if (made.ok) return { kind, position: made.value, at };
+      context.issues.push({ code: "custom", input, message: made.error.code });
+    }
+    return z.NEVER;
+  });
 
 // The earliest row of any kind, read for its kind first: a row of a kind this
 // server knows is then read whole by `dueRow`, so it throws as a bug if it does
@@ -134,7 +153,7 @@ const anyKindRow = z
   .transform((row) => ({ kind: row.kind, at: row.due_at }));
 
 function rowOf(due: Due): { readonly kind: DueKind; readonly stream_id: string; readonly due_at: number } {
-  return { kind: due.kind, stream_id: due.position, due_at: due.at };
+  return { kind: due.kind, stream_id: due.kind === "collection" ? due.delivery : due.position, due_at: due.at };
 }
 
 /**
@@ -205,7 +224,7 @@ export async function postponeDue(
   move: { readonly due: Due; readonly until: Instant },
 ): Promise<void> {
   const { due, until } = move;
-  await tx.exec("UPDATE due SET due_at = ? WHERE kind = ? AND stream_id = ?", [until, due.kind, due.position]);
+  await tx.exec("UPDATE due SET due_at = ? WHERE kind = ? AND stream_id = ?", [until, due.kind, rowOf(due).stream_id]);
 }
 
 // The kinds this server runs, bound into the alarm's reads, so a row
@@ -246,11 +265,15 @@ export async function readDue(
  * Every row of `kind`, due or not, earliest first: what a run that gathers
  * the work of several streams into one, as a telling does, reads.
  */
-export async function readDueOf(tx: StorageTransaction, kind: DueKind): Promise<readonly Due[]> {
+export async function readDueOf(tx: StorageTransaction, kind: PositionDue["kind"]): Promise<readonly PositionDue[]> {
   const rows = await tx.query("SELECT kind, stream_id, due_at FROM due WHERE kind = ? ORDER BY due_at, stream_id", [
     kind,
   ]);
-  return rows.map((row) => dueRow.parse(row));
+  return rows.map((row) => {
+    const mark = dueRow.parse(row);
+    if (mark.kind !== kind) throw new Error("Unexpected work kind");
+    return mark;
+  });
 }
 
 /**

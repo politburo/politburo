@@ -198,7 +198,7 @@ async function readMark(
     const generation = model.heldBy();
     if (generation === undefined) return { kind: "read", model };
     const heard = await lastHeardFrom(noting, position);
-    const unread = await readUnread(noting, { position, generation });
+    const unread = await readUnread(noting, { position, now, generation });
     const told = toldAs({ position, model, generation, heard, unread, now });
     return told === undefined ? { kind: "read", model } : { kind: "read", model, told };
   } catch (error) {

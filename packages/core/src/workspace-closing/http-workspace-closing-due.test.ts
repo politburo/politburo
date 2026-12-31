@@ -36,6 +36,7 @@ const OPENED_AT = MAIL_DUE + 3_600_000;
 
 /** Each kind by name, so a kind added to {@link DueKind} fails to compile here until the test holds it too. */
 const KINDS: { readonly [Kind in DueKind]: Kind } = {
+  collection: "collection",
   returns: "returns",
   drain: "drain",
   unasked: "unasked",
@@ -113,7 +114,9 @@ describe("due work while the workspace is closed", () => {
     await world.core((_core, host) =>
       host.storage.transaction(async (tx) => {
         for (const kind of EVERY_KIND) {
-          await markDue(tx, { kind, position: made(positionId(position)), at: made(instant(NOW)) });
+          if (kind === "collection")
+            await markDue(tx, { kind, delivery: made(deliveryId(position)), at: made(instant(NOW)) });
+          else await markDue(tx, { kind, position: made(positionId(position)), at: made(instant(NOW)) });
         }
       }),
     );

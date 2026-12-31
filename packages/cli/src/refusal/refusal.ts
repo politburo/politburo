@@ -199,6 +199,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A later session has reported in for this position, so this one must stop working as it.",
   receive_cursor_invalid:
     "The cursor is not one the server takes: run politburo inbox with --all to read from the start.",
+  delivery_collection_expired:
+    "The collection deadline passed. Do not act on this message. Ask the sender for a new delivery.",
   delivery_unknown:
     "No delivery with that id is in this session's mailbox: check the id, which politburo inbox prints first on each line. Read a delivery handed to this session with politburo read, and one returned to it, which politburo inbox marks returned, with politburo fetch-return.",
   delivery_not_handed_over:
@@ -400,6 +402,8 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   mailbox_session_not_current: SESSION_ONLY,
   receive_cursor_invalid:
     "The cursor is not one the server takes: run politburo inbox --as-person without --after to list from the start.",
+  delivery_collection_expired:
+    "The collection deadline passed. Do not act on this message. Ask the sender for a new delivery.",
   delivery_unknown:
     "No delivery with that id is in your mailbox: check the id, which politburo inbox --as-person prints first on each line. Read a delivery handed to you with politburo read --as-person, and one returned to you, which politburo inbox marks returned, with politburo fetch-return --as-person.",
   delivery_not_handed_over:

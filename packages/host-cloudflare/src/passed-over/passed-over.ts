@@ -24,5 +24,8 @@ export function logPassedOver(mark: PassedOver): void {
     );
     return;
   }
-  logFault(`the workspace object's alarm, work due of kind ${mark.kind} for ${mark.position}`, mark.error);
+  logFault(
+    `the workspace object's alarm, work due of kind ${mark.kind} for ${mark.kind === "collection" ? mark.delivery : mark.position}`,
+    mark.error,
+  );
 }

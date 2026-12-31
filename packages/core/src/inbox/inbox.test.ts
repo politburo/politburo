@@ -383,7 +383,10 @@ describe("a mailbox's open mail", () => {
       "the open mail",
       (core: Core, tx: StorageTransaction) => core.readOpenDeliveries(tx, { mailbox: WORKERS, after: 0, limit: 100 }),
     ],
-    ["the unread mail", (_core: Core, tx: StorageTransaction) => readUnread(tx, { position: WORKER, generation: 1 })],
+    [
+      "the unread mail",
+      (_core: Core, tx: StorageTransaction) => readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: 1 }),
+    ],
   ] as const)("reads %s through the partial index of deliveries not yet processed", async (_what, read) => {
     expect(await world.query("SELECT sql FROM sqlite_schema WHERE name LIKE 'inbox_o%'", [])).toEqual([
       { sql: "CREATE INDEX inbox_open ON inbox (mailbox, sequence) WHERE state <> 'done'" },
@@ -466,9 +469,15 @@ describe("a session's own mail (#360)", () => {
   it("counts as the unread mail of that session alone, and of no read without a session", async () => {
     await givenMail(["s1", FIRST], ["s2", SECOND], ["s2b", SECOND]);
 
-    expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: 1 }))).toMatchObject({ count: 1 });
-    expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: 2 }))).toMatchObject({ count: 2 });
-    expect(await inTx((tx) => readUnread(tx, { position: WORKER, generation: undefined }))).toEqual({ kind: "none" });
+    expect(await inTx((tx) => readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: 1 }))).toMatchObject({
+      count: 1,
+    });
+    expect(await inTx((tx) => readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: 2 }))).toMatchObject({
+      count: 2,
+    });
+    expect(await inTx((tx) => readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: undefined }))).toEqual({
+      kind: "none",
+    });
   });
 
   it("is listed among that session's unacked notices with its position's mail, and not among another session's", async () => {
@@ -476,7 +485,14 @@ describe("a session's own mail (#360)", () => {
 
     const read = (generation: number) =>
       inTx((tx) =>
-        readUnacked(tx, { position: WORKER, generation, after: 0, through: Number.MAX_SAFE_INTEGER, limit: 100 }),
+        readUnacked(tx, {
+          now: GIVEN_AT,
+          position: WORKER,
+          generation,
+          after: 0,
+          through: Number.MAX_SAFE_INTEGER,
+          limit: 100,
+        }),
       );
     expect(ids(await read(1))).toEqual(["p1", "s1", "p2"]);
     expect(ids(await read(2))).toEqual(["p1", "s2", "p2"]);
@@ -890,7 +906,9 @@ describe("a returned delivery", () => {
     expect(await world.inTransaction((_core, tx) => countGoingBack(tx, WORKER_ENDED))).toBe(1);
     const directives = await world.inTransaction((_core, tx) => readOpenDirectives(tx, WORKER));
     expect(directives.map((directive) => directive.delivery)).toEqual([kept]);
-    expect(await world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }))).toEqual({
+    expect(
+      await world.inTransaction((_core, tx) => readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: 1 })),
+    ).toEqual({
       kind: "waiting",
       count: 1,
       oldestAt: made(instant(6_000)),
@@ -960,7 +978,7 @@ describe("a position's unread mail", () => {
     await sent(send({ commandId: command("unread-2") }), "unread-2", 6_000);
     await sent(send({ commandId: command("unread-3") }), "unread-3", 7_000);
     const unread = (): Promise<Unread> =>
-      world.inTransaction((_core, tx) => readUnread(tx, { position: WORKER, generation: 1 }));
+      world.inTransaction((_core, tx) => readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: 1 }));
 
     expect(await unread()).toEqual({ kind: "waiting", count: 3, oldestAt: made(instant(5_000)) });
 
@@ -973,6 +991,7 @@ describe("a session's unacked notices (#523)", () => {
   const unacked = (read: Partial<UnackedRead> = {}): Promise<InboxPage> =>
     world.inTransaction((_core, tx) =>
       readUnacked(tx, {
+        now: GIVEN_AT,
         position: WORKER,
         generation: 1,
         after: 0,
@@ -1069,6 +1088,7 @@ describe("a page of a session's unacked notices (#523)", () => {
         },
       };
       const page = await readUnacked(watched, {
+        now: GIVEN_AT,
         position: WORKER,
         generation: 2,
         after: 0,
@@ -1122,7 +1142,14 @@ describe("a page of a session's unacked notices (#523)", () => {
     const last = "last";
 
     const page = await world.inTransaction((_core, tx) =>
-      readUnacked(tx, { position: WORKER, generation: 1, after: 0, through: Number.MAX_SAFE_INTEGER, limit: 1 }),
+      readUnacked(tx, {
+        now: GIVEN_AT,
+        position: WORKER,
+        generation: 1,
+        after: 0,
+        through: Number.MAX_SAFE_INTEGER,
+        limit: 1,
+      }),
     );
     expect(ids(page)).toEqual([last]);
   });
@@ -1560,7 +1587,8 @@ describe("the inbox's projector", () => {
         // The receipt's generation is in no inbox answer either, so the unread mail of each session is compared too.
         const unread: Unread[] = [];
         for (const position of [LEAD, WORKER]) {
-          for (const generation of [undefined, 1, 2]) unread.push(await readUnread(tx, { position, generation }));
+          for (const generation of [undefined, 1, 2])
+            unread.push(await readUnread(tx, { now: GIVEN_AT, position, generation }));
         }
         // Each session's unacked notices through its last cursor, in pages of two, are as many as its unread mail.
         const unacked: (readonly InboxEntry[])[] = [];
@@ -1570,12 +1598,12 @@ describe("the inbox's projector", () => {
             const listed: InboxEntry[] = [];
             let after = 0;
             for (;;) {
-              const page = await readUnacked(tx, { position, generation, after, through, limit: 2 });
+              const page = await readUnacked(tx, { now: GIVEN_AT, position, generation, after, through, limit: 2 });
               listed.push(...page.entries);
               if (page.entries.length < 2) break;
               after = page.next;
             }
-            const counted = await readUnread(tx, { position, generation });
+            const counted = await readUnread(tx, { now: GIVEN_AT, position, generation });
             expect(listed.length).toBe(counted.kind === "none" ? 0 : counted.count);
             unacked.push(listed);
           }
@@ -1737,8 +1765,8 @@ async function everyPositionsDirectives(): Promise<readonly (readonly OpenDirect
  */
 async function workersUnread(): Promise<readonly Unread[]> {
   return world.inTransaction(async (_core, tx) => [
-    await readUnread(tx, { position: WORKER, generation: 1 }),
-    await readUnread(tx, { position: WORKER, generation: 2 }),
+    await readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: 1 }),
+    await readUnread(tx, { now: GIVEN_AT, position: WORKER, generation: 2 }),
   ]);
 }
 
@@ -1801,7 +1829,7 @@ describe("rebuilding the inbox", () => {
     expect(rest).toEqual(before.slice(1));
     expect(
       await world.query("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 7, rebuilt_at: GIVEN_AT }]);
+    ).toEqual([{ projector: "inbox", version: 8, rebuilt_at: GIVEN_AT }]);
   });
 
   // A rebuild reads the log 500 events at a time.
@@ -1872,7 +1900,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 7, rebuilt_at: GIVEN_AT },
+      { projector: "inbox", version: 8, rebuilt_at: GIVEN_AT },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
   });
@@ -1882,7 +1910,7 @@ describe("a projector's version", () => {
     await exec("DELETE FROM inbox");
     await exec("DELETE FROM tally");
 
-    await world.openProjections((core) => [{ ...core.inboxProjector, version: 8 }, tally(core)], T2);
+    await world.openProjections((core) => [{ ...core.inboxProjector, version: 9 }, tally(core)], T2);
 
     expect(await rows("SELECT delivery_id FROM inbox ORDER BY sequence")).toEqual([
       { delivery_id: "a-2" },
@@ -1890,7 +1918,7 @@ describe("a projector's version", () => {
     ]);
     expect(await rows("SELECT COUNT(*) AS count FROM tally")).toEqual([{ count: 0 }]);
     expect(await rows("SELECT projector, version, rebuilt_at FROM projector_versions ORDER BY projector")).toEqual([
-      { projector: "inbox", version: 8, rebuilt_at: T2 },
+      { projector: "inbox", version: 9, rebuilt_at: T2 },
       { projector: "tally", version: 1, rebuilt_at: T1 },
     ]);
 
@@ -1900,7 +1928,7 @@ describe("a projector's version", () => {
     expect(await rows("SELECT COUNT(*) AS count FROM inbox")).toEqual([{ count: 2 }]);
     expect(
       await rows("SELECT projector, version, rebuilt_at FROM projector_versions WHERE projector = 'inbox'"),
-    ).toEqual([{ projector: "inbox", version: 7, rebuilt_at: T3 }]);
+    ).toEqual([{ projector: "inbox", version: 8, rebuilt_at: T3 }]);
   });
 
   it("forgets the version of a projector the code no longer holds, so it is rebuilt when it comes back", async () => {
@@ -2014,6 +2042,8 @@ describe("the directives a plan reads", () => {
     // generation, and the inbox at version 2.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX inbox_collection", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
         await tx.exec("DROP TABLE group_positions", []);
         await tx.exec("DROP TABLE position_names", []);
@@ -2062,7 +2092,7 @@ describe("the directives a plan reads", () => {
       { delivery_id: "a-2", state: "receipt_acked", receipt_generation: 1 },
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 7 },
+      { projector: "inbox", version: 8 },
     ]);
   });
 
@@ -2073,6 +2103,8 @@ describe("the directives a plan reads", () => {
     // index, and the inbox at version 4.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX inbox_collection", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
         await tx.exec("DROP TABLE group_positions", []);
         await tx.exec("DROP TABLE position_names", []);
@@ -2126,6 +2158,8 @@ describe("the directives a plan reads", () => {
     // steps after it, and the inbox at version 1.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX inbox_collection", []);
+        await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
         await tx.exec("DROP TABLE group_positions", []);
         await tx.exec("DROP TABLE position_names", []);
@@ -2176,7 +2210,7 @@ describe("the directives a plan reads", () => {
       ["a-2", "direct"],
     ]);
     expect(await world.query("SELECT projector, version FROM projector_versions WHERE projector = 'inbox'")).toEqual([
-      { projector: "inbox", version: 7 },
+      { projector: "inbox", version: 8 },
     ]);
   });
 });

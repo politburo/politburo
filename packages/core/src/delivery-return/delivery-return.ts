@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { Delivery, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
+import { collectionExpired, Delivery, type ReturnDelivery, type ReturnError } from "../delivery/delivery.ts";
 import { countDeliveries } from "../delivery/delivery-counts.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
-import { clearDue, DUE_RETRY, markDueUnlessMarked, postponeDue } from "../due/due.ts";
+import { clearDue, collectionDueAt, DUE_RETRY, markDueUnlessMarked, postponeDue } from "../due/due.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
@@ -12,6 +12,7 @@ import { type MessageSender, storedPositionId } from "../message-party/message-p
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { ok } from "../result/result.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -32,7 +33,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 const returnError: z.ZodType<ReturnError> = z.strictObject({ code: z.literal("delivery_already_returned") });
 
 /** A return as the operation asks for it: the reason is the handler's to read. */
-type ReturnUncollected = Omit<ReturnDelivery, "reason" | "groupGeneration">;
+type ReturnUncollected = Omit<ReturnDelivery, "reason" | "groupGeneration"> & { readonly limited: boolean };
 
 // The reason is read from the position in the command's own transaction, so a
 // return finished by an owner's end after a hand-over gives the hand-over's,
@@ -61,10 +62,67 @@ const returnHandler: Handler<ReturnUncollected, ReturnError> = {
     return delivery.returnToSender({ ...command, reason, ...group }, context);
   },
   // A return frees the place the delivery took among its pair's mail not taken.
-  async writeIndexes(tx, { events }) {
+  async writeIndexes(tx, { command, events }) {
+    if (command.limited) await clearDue(tx, { kind: "collection", stream: command.delivery });
     await countDeliveries(tx, events);
   },
 };
+
+// The discovery read supplies only the immutable recipient. A receipt or
+// another return may win before the command, so judge again under handle.
+const expireHandler: Handler<ReturnUncollected, ReturnError> = {
+  ...returnHandler,
+  name: "ExpireCollection",
+  async decide(models, command, context) {
+    const { model: delivery } = await models.load(Delivery, command.delivery);
+    const { state } = delivery;
+    if (state.status === "returned" || !collectionExpired(state, context.now)) return ok([]);
+    const { model: position } = await models.load(Position, command.position);
+    if (position.state.status === "absent") throw new Error("Expired delivery has no position");
+    const generation = position.state.origin.kind === "join" ? lastBound(position) : undefined;
+    return delivery.returnToSender(
+      {
+        ...command,
+        reason: "collection_expired",
+        ...(generation === undefined ? {} : { groupGeneration: generation }),
+      },
+      context,
+    );
+  },
+};
+
+/** Finish overdue mail even when the alarm is late. A stale mark cannot undo a receipt. */
+export async function expireCollection(
+  host: Pick<Host, "storage"> & Partial<Pick<Host, "notify">>,
+  { delivery, context }: { readonly delivery: DeliveryId; readonly context: CallContext },
+): Promise<void> {
+  const position = await host.storage.transaction(async (tx) => {
+    const { state } = (await load(tx, Delivery, delivery)).model;
+    const work = { kind: "collection", stream: delivery } as const;
+    if ((state.status !== "created" && state.status !== "handed_over") || state.collectBy === undefined) {
+      await clearDue(tx, work);
+      return undefined;
+    }
+    if (context.now <= state.collectBy) {
+      await postponeDue(tx, {
+        due: { kind: "collection", delivery, at: context.now },
+        until: collectionDueAt(state.collectBy),
+      });
+      return undefined;
+    }
+    if (state.recipient.kind === "person") throw new Error("Personal mail has a collection limit");
+    return state.recipient.position;
+  });
+  if (position === undefined) return;
+  const handled = await handle(host.storage, {
+    handler: expireHandler,
+    command: { commandId: newCommandId(context), delivery, position, limited: true },
+    context,
+  });
+  if (!handled.ok || handled.value.length === 0) return;
+  const sender = senderOf(handled.value);
+  if (sender.kind === "position") await host.notify?.mailWaiting(sender.position);
+}
 
 /** How the recipient of `delivery` ended, which a return of it gives as its reason. */
 function endedBy(read: {
@@ -146,14 +204,14 @@ export async function returnUncollected(
 // another run returned between the read and its command.
 async function returnEach(
   host: Pick<Host, "storage" | "notify">,
-  call: { readonly position: PositionId; readonly deliveries: readonly DeliveryId[]; readonly context: CallContext },
+  call: { readonly position: PositionId; readonly deliveries: readonly Returning[]; readonly context: CallContext },
 ): Promise<readonly DeliveryId[]> {
   const { position, deliveries, context } = call;
   const returned: DeliveryId[] = [];
-  for (const delivery of deliveries) {
+  for (const { delivery, limited } of deliveries) {
     const handled = await handle(host.storage, {
       handler: returnHandler,
-      command: { commandId: newCommandId(context), delivery, position },
+      command: { commandId: newCommandId(context), delivery, position, limited },
       context,
     });
     if (!handled.ok) continue;
@@ -201,17 +259,19 @@ export async function uncollectedAt(tx: StorageTransaction, position: PositionId
  * rule, those of every session it had among them (#360, part 4): none for a
  * position not retired.
  */
-async function readUncollected(tx: StorageTransaction, position: PositionId): Promise<readonly DeliveryId[]> {
+async function readUncollected(tx: StorageTransaction, position: PositionId): Promise<readonly Returning[]> {
   const from = await retirement(tx, position);
   return from === undefined ? [] : readAllGoingBack(tx, from);
 }
 
+type Returning = { readonly delivery: DeliveryId; readonly limited: boolean };
+
 // Every page of what goes back at the end `from` names, in one transaction.
-async function readAllGoingBack(tx: StorageTransaction, from: GoingBack): Promise<readonly DeliveryId[]> {
-  const found: DeliveryId[] = [];
+async function readAllGoingBack(tx: StorageTransaction, from: GoingBack): Promise<readonly Returning[]> {
+  const found: Returning[] = [];
   for (let after = 0; ; ) {
     const page = await readGoingBack(tx, { from, after, limit: INBOX_PAGE_MAX });
-    for (const entry of page.entries) found.push(entry.delivery);
+    for (const entry of page.entries) found.push({ delivery: entry.delivery, limited: entry.collectBy !== undefined });
     if (page.entries.length < INBOX_PAGE_MAX) break;
     after = page.next;
   }

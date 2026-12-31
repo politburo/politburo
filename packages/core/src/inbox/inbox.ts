@@ -86,6 +86,7 @@ export type InboxEntry = {
   readonly reference?: string;
   /** When the delivery was created: when its message was stored. */
   readonly createdAt: Instant;
+  readonly collectBy?: Instant;
   readonly state: InboxState;
 };
 
@@ -162,11 +163,11 @@ export type ReturnPage = { readonly entries: readonly ReturnEntry[]; readonly ne
  * session a delivery is for, or NULL for mail to a position or a person, so a
  * read of a position's mailbox gives a session's mail to that session alone
  * (#360); a workspace written before it rebuilds the table on the open that
- * runs that step.
+ * runs that step. Version 8 projects the optional collection limit added by step 32.
  */
 export const inboxProjector: Projector<EventBody<DeliveryEvent>> = {
   name: "inbox",
-  version: 7,
+  version: 8,
   source: Delivery,
   tables: ["inbox", "inbox_returns"],
   async project(tx, event) {
@@ -224,12 +225,48 @@ export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<Inbo
   return readPage(tx, { read, where: NOT_RETURNED });
 }
 
-// A returned delivery is the sender's to hear of, not the recipient's to
-// read: every read of a mailbox passes over it. Only a retired position's
-// mail, and mail to a session a later binding replaced, is returned, and
-// neither session is let read, so this changes no answer a caller can get;
-// an owner's count of unread mail names the states it counts, which leave it
-// out too.
+// Only mail without a receipt can expire. A later session may still read
+// mail its predecessor collected, even after the deadline.
+const AVAILABLE = " AND (collect_by IS NULL OR collect_by >= ? OR state IN ('receipt_acked', 'done'))";
+export const COLLECTION_BATCH = 16;
+
+/** Two bounded index scans in one read. Expiry ignores the cursor, including
+ * mail already offered. Filter the whole mailbox before limiting the page. */
+export async function readForReceive(
+  tx: StorageTransaction,
+  read: InboxRead & { readonly now: Instant; readonly openOnly?: boolean },
+): Promise<{
+  readonly entries: readonly InboxEntry[];
+  readonly next: number;
+  readonly expired: readonly DeliveryId[];
+}> {
+  checkPage(read);
+  const { mailbox, after, limit, now } = read;
+  const session = sessionCondition(mailbox);
+  const params = [mailboxKey(mailbox), ...session.params];
+  const open = read.openOnly ? " AND state <> 'done'" : "";
+  const select = `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ?${session.sql}`;
+  const rows = await tx.query(
+    `SELECT * FROM (${select} AND sequence > ?${open}${NOT_RETURNED}${AVAILABLE} ORDER BY sequence LIMIT ?)
+     UNION ALL SELECT * FROM (${select} AND collect_by IS NOT NULL AND ${UNRECEIPTED} AND collect_by < ? ORDER BY collect_by, sequence LIMIT ?)
+     ORDER BY sequence`,
+    [...params, after, now, limit, ...params, now, COLLECTION_BATCH],
+  );
+  const entries: InboxEntry[] = [];
+  const expired: DeliveryId[] = [];
+  for (const row of rows) {
+    const entry = parseRow(row);
+    if (
+      entry.collectBy !== undefined &&
+      entry.collectBy < now &&
+      (entry.state === "created" || entry.state === "handed_over")
+    )
+      expired.push(entry.delivery);
+    else entries.push(entry);
+  }
+  return { entries, expired, next: entries.at(-1)?.cursor ?? after };
+}
+
 const NOT_RETURNED = ` AND state <> '${"returned" satisfies StoredState}'`;
 
 /**
@@ -261,14 +298,15 @@ export function readOpenDeliveries(tx: StorageTransaction, read: InboxRead): Pro
 export async function readOpenDirectives(
   tx: StorageTransaction,
   position: PositionId,
+  now?: Instant,
 ): Promise<readonly OpenDirective[]> {
   // The state and the kind are constants of the code written into the text,
   // as readOpenDeliveries writes the state, so the partial index serves the read.
   // Every session's directives are read with the position's, whatever their
   // generation, since each relies on a grant as the position's own do (#360).
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED} AND kind = '${DIRECT}' ORDER BY sequence`,
-    [mailboxKey({ kind: "position", position })],
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED} AND kind = '${DIRECT}'${now === undefined ? "" : AVAILABLE} ORDER BY sequence`,
+    [mailboxKey({ kind: "position", position }), ...(now === undefined ? [] : [now])],
   );
   return rows.map((row) => {
     const { entry, relied } = parseStoredRow(row);
@@ -322,10 +360,10 @@ const countRow = z.strictObject({ open: z.int().min(0) });
  * current: what a plan tells an owner the position holds, which every count
  * of what goes back is within (#360, part 4).
  */
-export async function countOpenToPosition(tx: StorageTransaction, position: PositionId): Promise<number> {
+export async function countOpenToPosition(tx: StorageTransaction, position: PositionId, now: Instant): Promise<number> {
   const rows = await tx.query(
-    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}`,
-    [mailboxKey({ kind: "position", position })],
+    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ? AND state <> '${INBOX_STATES.done}'${NOT_RETURNED}${AVAILABLE}`,
+    [mailboxKey({ kind: "position", position }), now],
   );
   return countRow.parse(rows[0]).open;
 }
@@ -434,12 +472,16 @@ export async function readGoingBack(tx: StorageTransaction, read: GoingBackRead)
  * back: the read refuses it, and the return's mark stays for the server that
  * knows the state.
  */
-export async function countGoingBack(tx: StorageTransaction, from: GoingBack): Promise<number> {
+export async function countGoingBack(tx: StorageTransaction, from: GoingBack, now?: Instant): Promise<number> {
   const condition = goingBackCondition(from);
-  const rows = await tx.query(`SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${condition.sql}`, [
-    mailboxKey({ kind: "position", position: from.position }),
-    ...condition.params,
-  ]);
+  const rows = await tx.query(
+    `SELECT COUNT(*) AS open FROM inbox WHERE mailbox = ?${condition.sql}${now === undefined ? "" : AVAILABLE}`,
+    [
+      mailboxKey({ kind: "position", position: from.position }),
+      ...condition.params,
+      ...(now === undefined ? [] : [now]),
+    ],
+  );
   return countRow.parse(rows[0]).open;
 }
 
@@ -468,7 +510,7 @@ export type Unread =
  */
 export async function readUnread(
   tx: StorageTransaction,
-  read: { readonly position: PositionId; readonly generation: number | undefined },
+  read: { readonly position: PositionId; readonly generation: number | undefined; readonly now: Instant },
 ): Promise<Unread> {
   const mailbox: Mailbox = {
     kind: "position",
@@ -478,8 +520,8 @@ export async function readUnread(
   const session = sessionCondition(mailbox);
   const unread = unreadCondition(read.generation);
   const rows = await tx.query(
-    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ?${session.sql}${unread.sql}`,
-    [mailboxKey(mailbox), ...session.params, ...unread.params],
+    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ?${session.sql}${unread.sql}${AVAILABLE}`,
+    [mailboxKey(mailbox), ...session.params, ...unread.params, read.now],
   );
   return unreadRow.parse(rows[0]);
 }
@@ -513,6 +555,7 @@ function unreadCondition(generation: number | undefined): {
  * `through`] it covers, at most `limit` of them.
  */
 export type UnackedRead = {
+  readonly now: Instant;
   readonly position: PositionId;
   readonly generation: number;
   readonly after: number;
@@ -565,7 +608,9 @@ export async function readUnacked(tx: StorageTransaction, read: UnackedRead): Pr
       )
     ).map(parseRow);
   const others = (await receiptGenerations(tx, key)).filter((generation) => generation !== read.generation);
-  const parts = [await part("inbox_unreceipted", UNRECEIPTED, [])];
+  const parts = [
+    await part("inbox_unreceipted", `${UNRECEIPTED} AND (collect_by IS NULL OR collect_by >= ?)`, [read.now]),
+  ];
   for (const generation of others) {
     parts.push(await part("inbox_receipted", `${RECEIPTED} AND receipt_generation = ?`, [generation]));
   }
@@ -786,7 +831,12 @@ function parseSentRow(row: StorageRow): SentEntry {
 }
 
 /** One read of a mailbox: from the cursor `after`, at most `limit` deliveries. */
-export type InboxRead = { readonly mailbox: Mailbox; readonly after: number; readonly limit: number };
+export type InboxRead = {
+  readonly now?: Instant;
+  readonly mailbox: Mailbox;
+  readonly after: number;
+  readonly limit: number;
+};
 
 async function readPage(
   tx: StorageTransaction,
@@ -795,9 +845,10 @@ async function readPage(
   const { mailbox, after, limit } = page.read;
   checkPage(page.read);
   const session = sessionCondition(mailbox);
+  const { now } = page.read;
   const rows = await tx.query(
-    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ?${session.sql} AND sequence > ?${page.where} ORDER BY sequence LIMIT ?`,
-    [mailboxKey(mailbox), ...session.params, after, limit],
+    `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ?${session.sql} AND sequence > ?${page.where}${now === undefined ? "" : AVAILABLE} ORDER BY sequence LIMIT ?`,
+    [mailboxKey(mailbox), ...session.params, after, ...(now === undefined ? [] : [now]), limit],
   );
   const entries = rows.map(parseRow);
   return { entries, next: entries.at(-1)?.cursor ?? after };
@@ -821,6 +872,7 @@ const COLUMNS = [
   "body_bytes",
   "reference",
   "created_at",
+  "collect_by",
   "state",
   "relied",
   "receipt_generation",
@@ -923,6 +975,7 @@ async function insertEntry(tx: StorageTransaction, event: StoredEvent & EventBod
     body_bytes: payload.bodyBytes,
     reference: payload.reference ?? null,
     created_at: event.occurredAt,
+    collect_by: event.v === 4 ? (event.payload.collectBy ?? null) : null,
     state: "created",
     relied: JSON.stringify(reliedGrant(payload.stamp)),
     receipt_generation: null,
@@ -1050,6 +1103,7 @@ const inboxRow = z.object({
   body_bytes: z.int().min(0).max(MESSAGE_BODY_MAX_BYTES),
   reference: z.union([z.null(), storedMessageReference]),
   created_at: storedInstant,
+  collect_by: storedInstant.nullable(),
   state: storedState,
   relied: jsonText.pipe(storedReliedGrant),
   receipt_generation: storedReceiptGeneration,
@@ -1103,6 +1157,7 @@ function parseStoredRow(row: StorageRow): { readonly entry: InboxEntry; readonly
     bodyBytes: columns.body_bytes,
     ...(columns.reference === null ? {} : { reference: columns.reference }),
     createdAt: columns.created_at,
+    ...(columns.collect_by === null ? {} : { collectBy: columns.collect_by }),
     state,
   };
   return { entry, relied: columns.relied };

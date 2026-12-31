@@ -215,7 +215,8 @@ describe("the stored DeliveryCreated v4", () => {
           recipient_generation: variant === "limited" ? 1 : null,
         },
       ]);
-      expect(inbox[0]).not.toHaveProperty("collect_by");
+      expect(inbox[0]?.collect_by).toBe(variant === "limited" ? collectBy : null);
+      expect(await world.query("SELECT * FROM due", [])).toEqual([]);
     },
   );
 
@@ -258,6 +259,7 @@ describe("the stored DeliveryCreated v4", () => {
     expect(await world.log()).toEqual([]);
     expect(await world.query("SELECT * FROM inbox", [])).toEqual([]);
     expect(await world.outcomes()).toEqual([]);
+    expect(await world.query("SELECT * FROM due", [])).toEqual([]);
   });
 
   it("rejects a deadline before the event occurred", async () => {

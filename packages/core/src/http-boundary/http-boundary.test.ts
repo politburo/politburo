@@ -857,6 +857,7 @@ describe("refusals", () => {
       | "mailbox_unknown"
       | "mailbox_session_not_current"
       | "receive_cursor_invalid"
+      | "delivery_collection_expired"
       | "delivery_unknown"
       | "delivery_not_handed_over"
       | "delivery_receipt_already_acked"

@@ -590,4 +590,12 @@ END`,
     // step and commands without request binding have a null fingerprint (#641).
     statements: ["ALTER TABLE command_outcomes ADD COLUMN request_fingerprint TEXT"],
   },
+  {
+    step: 32,
+    name: "inbox_collection",
+    statements: [
+      "ALTER TABLE inbox ADD COLUMN collect_by INTEGER",
+      "CREATE INDEX inbox_collection ON inbox (mailbox, collect_by, sequence) WHERE collect_by IS NOT NULL AND state IN ('created', 'handed_over')",
+    ],
+  },
 ];

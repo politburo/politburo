@@ -2,6 +2,7 @@ import { earliestUnasked, markUnasked } from "../ask-lapse/ask-lapse.ts";
 import { grantKindFor } from "../authority/authority.ts";
 import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
+import { expireCollection } from "../delivery-return/delivery-return.ts";
 import type { StoredEvent } from "../event/event.ts";
 import { readLog } from "../event-store/event-store.ts";
 import { openGroupIds, openPositions } from "../group-positions/group-positions.ts";
@@ -295,6 +296,8 @@ export async function replyMessage(
   });
   if (!handled.ok) {
     await wakeRefused(host, { command, refusal: handled.error });
+    if (handled.error.code === "delivery_collection_expired")
+      await expireCollection(host, { delivery: command.source, context });
     const { sender: _sender, ...error } = handled.error;
     return err(error);
   }

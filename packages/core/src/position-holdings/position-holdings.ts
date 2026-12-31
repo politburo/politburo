@@ -47,17 +47,18 @@ export type PositionHolding = {
 export async function readHoldings(
   tx: StorageTransaction,
   positions: readonly { readonly key: PositionKey; readonly id: PositionId }[],
+  now: Instant,
 ): Promise<ReadonlyMap<PositionKey, PositionHolding>> {
   const holdings = new Map<PositionKey, PositionHolding>();
   // One after another: calls on one storage transaction are never made together.
   for (const { key, id } of positions) {
     const { model } = await load(tx, Position, id);
     const bound = boundOf(model, key);
-    const outstanding = await countOpenToPosition(tx, id);
+    const outstanding = await countOpenToPosition(tx, id, now);
     const uncollected =
       model.state.status === "bound" && model.state.origin.kind === "join"
         ? outstanding
-        : await countGoingBack(tx, { kind: "position_ended", position: id });
+        : await countGoingBack(tx, { kind: "position_ended", position: id }, now);
     const heard = model.state.status === "bound" ? await lastHeardFrom(tx, id) : undefined;
     const current = model.state.status === "bound" && heard?.generation === model.state.session.generation;
     holdings.set(key, {
