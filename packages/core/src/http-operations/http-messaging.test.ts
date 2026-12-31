@@ -11,7 +11,14 @@ import {
 import { made } from "../../test-support/topology/topology-world.ts";
 import { commandId } from "../event/event.ts";
 import { storedCommandId } from "../http-caller/http-caller.ts";
-import { NAMES_HEADER, NAMES_READS, SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
+import {
+  MULTICAST_HEADER,
+  MULTICAST_READS,
+  NAMES_HEADER,
+  NAMES_READS,
+  SESSIONS_HEADER,
+  SESSIONS_READS,
+} from "../http-route/http-route.ts";
 import type { JsonObject } from "../json/json.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Result } from "../result/result.ts";
@@ -50,7 +57,12 @@ const BODY = "Ship the release notes by noon.";
 const REPORTED_AT = 10_000;
 const HOUR = 3_600_000;
 
-type Session = { readonly position: string; readonly token: string; readonly mailboxToken: string };
+type Session = {
+  readonly retry: (options: PostOptions) => Promise<Answer>;
+  readonly position: string;
+  readonly token: string;
+  readonly mailboxToken: string;
+};
 
 /** Ada applies the team; the lead and the worker each report in once. */
 async function staffed(): Promise<{ readonly lead: Session; readonly worker: Session }> {
@@ -81,10 +93,10 @@ async function reportIn(position: string, name: string): Promise<Session> {
       await world.post("issue_enrolment_code", { commandId: `issue-${name}`, topology: "build", position }, ADA),
     ),
   );
-  const reported = reportedInAnswer.parse(
-    resultOf(await world.post("report_in", { commandId: `report-${name}`, code: issued.code }, { now: REPORTED_AT })),
-  );
-  return { position, token: reported.token, mailboxToken: reported.mailboxToken.text };
+  const retry = (options: PostOptions) =>
+    world.post("report_in", { commandId: `report-${name}`, code: issued.code }, { now: REPORTED_AT, ...options });
+  const reported = reportedInAnswer.parse(resultOf(await retry({})));
+  return { position, token: reported.token, mailboxToken: reported.mailboxToken.text, retry };
 }
 
 const as = (token: string): PostOptions => ({ authorization: `Bearer ${token}` });
@@ -130,6 +142,51 @@ function onlyDelivery(answer: Answer): string {
   if (delivery === undefined || rest.length > 0) throw new Error(`Expected one delivery, got ${deliveries.length}`);
   return delivery;
 }
+
+describe("other recipients on waiting and unacknowledged mail", () => {
+  it("gives only a positive count and only to requests that opt in", async () => {
+    const { worker } = await staffed();
+    const team = sentAnswer.parse(
+      resultOf(
+        await send(
+          { ...ADA, headers: { [SESSIONS_HEADER]: SESSIONS_READS } },
+          { kind: "team", team: "payments" },
+          { kind: "inform" },
+        ),
+      ),
+    );
+    expect(team.deliveries).toHaveLength(2);
+    const single = onlyDelivery(await send(ADA, toPosition(worker.position), { commandId: "single" }));
+    const current = { headers: { [MULTICAST_HEADER]: MULTICAST_READS } };
+    const ignored = { headers: { [MULTICAST_HEADER]: "ignores" } };
+    const {
+      notices: [shared, alone],
+      next,
+    } = receivedAnswer.parse(resultOf(await receive(as(worker.token))));
+    if (!shared || !alone) throw new Error("Expected both notices");
+    expect(shared.message).toBe(team.message);
+    expect(alone.delivery).toBe(single);
+    const first = { delivery: shared.delivery, message: shared.message, cursor: shared.cursor };
+    const second = { delivery: single, message: alone.message, cursor: alone.cursor };
+    const page = { notices: [first, second], next, more: false };
+    const counted = { ...page, notices: [{ ...first, otherRecipients: 1 }, second] };
+    const unacked = async (options: PostOptions) =>
+      resultOf(
+        await world.post(
+          "list_unacked",
+          { topology: "build", after: 0, through: next },
+          { ...as(worker.mailboxToken), ...options },
+        ),
+      );
+    for (const options of [{}, ignored]) {
+      expect(resultOf(await receive({ ...as(worker.token), ...options }))).toEqual({ notices: page.notices, next });
+      expect(resultOf(await worker.retry(options))).toHaveProperty("mail", page);
+      expect(await unacked(options)).toEqual(page);
+    }
+    expect(resultOf(await worker.retry(current))).toHaveProperty("mail", counted);
+    expect(await unacked(current)).toEqual(counted);
+  });
+});
 
 describe("a lead directs the worker, who receives, fetches and acks it", () => {
   it("answers each route with what its operation returns", async () => {

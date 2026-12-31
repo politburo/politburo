@@ -444,6 +444,20 @@ describe("send", () => {
     expect(callsTo("send")).toHaveLength(0);
   });
 
+  it("sends all 30 selected sessions once with their supplied generations", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const sessions = Array.from({ length: 30 }, (_, i) => ({ position: `selected-${i}`, generation: i + 2 }));
+    const options = sessions.flatMap(({ position, generation }) => ["--to-session", `${position}@${generation}`]);
+    // The positions need not exist to inspect the one request that reached the server.
+    await lead.as(["send", ...options, "--kind", "inform", "--body", "Update"]);
+    expect(
+      callsTo("send")
+        .map(bodyOf)
+        .map((request) => request.to),
+    ).toEqual([{ kind: "selection", sessions }]);
+  });
+
   it("never splits a refused multicast into single sends", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
