@@ -16,6 +16,7 @@ import {
 } from "../../test-support/message/message-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { countDeliveries } from "../delivery/delivery-counts.ts";
+import { DUE_PAGE } from "../due/due.ts";
 import { readForReceive, readUnacked, readUnread } from "../inbox/inbox.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { instant } from "../time/time.ts";
@@ -35,12 +36,16 @@ beforeEach(async () => {
 afterEach(() => world.dispose());
 
 // Exercise the live append and index path without opening the public send command.
-async function limited(id = "one", by = deadline, named = false, position = WORKER) {
+function creation(id: string, by: number, named: boolean, position = WORKER) {
   const recipient = named
     ? { kind: "session" as const, position, generation: 1 }
     : { kind: "position" as const, position };
   const created = deliveryCreated(id, recipient);
-  const event = { ...created, v: 4 as const, payload: { ...created.payload, collectBy: made(instant(by)) } };
+  return { ...created, v: 4 as const, payload: { ...created.payload, collectBy: made(instant(by)) } };
+}
+
+async function limited(id = "one", by = deadline, named = false, position = WORKER) {
+  const event = creation(id, by, named, position);
   const result = await world.unopened((core, host) =>
     core.handle(host.storage, {
       handler: {
@@ -52,7 +57,7 @@ async function limited(id = "one", by = deadline, named = false, position = WORK
           return core.ok([event]);
         },
         async writeIndexes(tx, { events }) {
-          await countDeliveries(tx, events);
+          await countDeliveries(tx, events, "append");
         },
       },
       command: { commandId: event.commandId },
@@ -307,4 +312,40 @@ it("finishes both queues in order while fresh mail arrives, without skipping vis
       Array.from({ length: n }, (_, j) => `${j % 2 === 0 ? "position" : "session"}-${Math.floor(j / 2)}`),
     );
   }
+});
+
+it("rebuilds counts and inbox without resetting retries or rearming completed returns", async () => {
+  await limited();
+  await world.exec("UPDATE due SET due_at = ? WHERE kind = 'collection'", [deadline + 100]);
+  const rebuild = async () => {
+    await world.inTransaction(async (_, tx) => {
+      await tx.exec("DELETE FROM index_versions WHERE name = 'send_counts'", []);
+      await tx.exec("DELETE FROM projector_versions WHERE projector = 'inbox'", []);
+    });
+    return marks();
+  };
+  expect(await rebuild()).toEqual([{ stream_id: "one", due_at: deadline + 100 }]);
+  await alarm(deadline + 100);
+  expect(await rebuild()).toEqual([]);
+  expect(await returns()).toHaveLength(1);
+});
+
+it("clears several full pages by alarm alone without counting any of the backlog as unread", async () => {
+  const count = 2 * DUE_PAGE + 1;
+  await world.given(...Array.from({ length: count }, (_, i) => creation(`due-${i}`, deadline, i % 2 === 1)));
+  const log = await world.log();
+  await world.inTransaction(async (_, tx) => {
+    await countDeliveries(tx, log, "append");
+    await tx.exec("DELETE FROM projector_versions WHERE projector = 'inbox'", []);
+  });
+  for (const [i, left] of [DUE_PAGE + 1, 1, 0].entries()) {
+    const now = made(instant(deadline + i + 1));
+    expect(await world.inTransaction((_, tx) => readUnread(tx, { position: WORKER, generation: 1, now }))).toEqual({
+      kind: "none",
+    });
+    await alarm(now);
+    expect(await marks()).toHaveLength(left);
+    expect(await returns()).toHaveLength(count - left);
+  }
+  expect(new Set((await returns()).map((event) => event.stream.id)).size).toBe(count);
 });

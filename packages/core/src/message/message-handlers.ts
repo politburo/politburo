@@ -76,7 +76,7 @@ const writes = {
   // One after another: calls on one storage transaction are never made together.
   async writeIndexes(tx, { context, events }) {
     for (const position of recipientPositions(events)) await markUnasked(tx, { position, now: context.now });
-    await countSending(tx, events);
+    await countSending(tx, events, "append");
   },
   // A refusal at a limit keeps its first moment of the day, for a person to be told (#381, step 2).
   async writeRefusalIndexes(tx, { context, error }) {

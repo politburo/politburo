@@ -13,7 +13,11 @@ import { Message } from "./message.ts";
  * send's handler calls it with the command's events, and a rebuild with the
  * log's. See `send-counts/send-counts.ts`.
  */
-export async function countSending(tx: StorageTransaction, events: readonly StoredEvent[]): Promise<void> {
+export async function countSending(
+  tx: StorageTransaction,
+  events: readonly StoredEvent[],
+  mode: "append" | "rebuild" = "rebuild",
+): Promise<void> {
   // One after another: calls on one storage transaction are never made together.
   for (const event of events) {
     if (event.stream.kind !== Message.streamKind) continue;
@@ -37,5 +41,5 @@ export async function countSending(tx: StorageTransaction, events: readonly Stor
       await countMessage(tx, { sender, to, at });
     }
   }
-  await countDeliveries(tx, events);
+  await countDeliveries(tx, events, mode);
 }

@@ -64,7 +64,7 @@ const returnHandler: Handler<ReturnUncollected, ReturnError> = {
   // A return frees the place the delivery took among its pair's mail not taken.
   async writeIndexes(tx, { command, events }) {
     if (command.limited) await clearDue(tx, { kind: "collection", stream: command.delivery });
-    await countDeliveries(tx, events);
+    await countDeliveries(tx, events, "append");
   },
 };
 

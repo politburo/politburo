@@ -8,4 +8,6 @@ A receive may finish at most 16 expired deliveries in one call, including those 
 
 The owners accept two extra metadata rows read on each normal workspace request, including every listener wake. The topology check reads one more row in `sqlite_schema` for the partial index and each open reads migration 32. An alarm that spends a wake adds only the migration read. An idle alarm skips opening. Unlimited operations add no other reads, writes, statements or host calls.
 
+The owners accept a cursor scan past expired mail so a fresh delivery remains visible on that same page. The local Durable Object read 116, 516 and 2,016 rows for 100, 500 and 2,000 expired deliveries in one queue. The scan can grow with the backlog. Return commands stay capped at 16 per receive. Revisit this choice if a backlog outlives the next alarm run in practice.
+
 Decided by the owners, 31 Dec 2026.

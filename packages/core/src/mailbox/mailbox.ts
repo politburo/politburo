@@ -391,7 +391,7 @@ const ackReceiptHandler: Handler<AckReceipt, ReceiptAckRefusal> = {
   },
   // A first receipt ack frees the place the delivery took among its pair's mail not taken.
   async writeIndexes(tx, { events }) {
-    await countDeliveries(tx, events);
+    await countDeliveries(tx, events, "append");
   },
   // A session's retry is judged by its token; a person's by whether they still hold a role in the topology.
   async judgeRetry(models, command) {
