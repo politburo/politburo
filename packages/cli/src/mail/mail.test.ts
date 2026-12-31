@@ -153,14 +153,14 @@ type Session = {
 };
 
 /** A workspace with the team applied by Ada, and a way to enrol a session for each of its positions. */
-async function workspace() {
+async function workspace(document = TEAM) {
   const world = server.world("acme");
   world.host.identity.signIn(ADA.person, "ada");
   const applied = appliedTopologyAnswer.parse(
     resultOf(
       await world.post(
         "apply_topology",
-        { commandId: nextId("apply"), topology: "build", baseVersion: 0, document: TEAM },
+        { commandId: nextId("apply"), topology: "build", baseVersion: 0, document },
         ADA,
       ),
     ),
@@ -365,6 +365,98 @@ describe("send", () => {
       ["--to-admins", "--session", "1"],
     ]) {
       expect((await worker.as(["send", ...options, "--body", "Help"])).exit).toBe(EXIT.usage);
+    }
+    expect(callsTo("send")).toHaveLength(2);
+  });
+
+  it("sends one message to a team or selection and shows only the count of other recipients", async () => {
+    const { enrol } = await workspace({
+      ...TEAM,
+      teams: { payments: { ...TEAM.teams.payments, ...{ another: { role: "worker" } } } },
+    });
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const another = await enrol("payments/another");
+    const team = await lead.as(["send", "--to-team", "payments", "--kind", "direct", "--body", "Claim first"]);
+    expect([team.exit, team.stderr]).toEqual([EXIT.ok, ""]);
+    expect(team.stdout.trim().split("\n")).toHaveLength(3);
+    const selection = await lead.as([
+      "send",
+      "--to-session",
+      `${worker.position}@1`,
+      "--to-session",
+      `${another.position}@1`,
+      "--kind",
+      "inform",
+      "--body",
+      "Update",
+      "--json",
+    ]);
+    expect([selection.exit, selection.stderr]).toEqual([EXIT.ok, ""]);
+    const sent = sentAnswer.parse(JSON.parse(selection.stdout));
+    expect(sent.deliveries).toHaveLength(2);
+    expect(callsTo("send").map(bodyOf)).toMatchObject([
+      { to: { kind: "team", team: "payments" } },
+      {
+        to: {
+          kind: "selection",
+          sessions: [
+            { position: worker.position, generation: 1 },
+            { position: another.position, generation: 1 },
+          ],
+        },
+      },
+    ]);
+    const inbox = await worker.as(["inbox"]);
+    expect(inbox.stdout.match(/also sent to 1 other\b/g)).toHaveLength(2);
+    expect(inbox.stdout).not.toContain(another.position);
+    const delivery = inbox.stdout.split(" ")[0] ?? "";
+    expect(team.stdout.split("\n")).toContain(delivery);
+    const read = await worker.as(["read", delivery]);
+    expect(read.stdout).toContain("also sent to 1 other");
+    expect(read.stdout).not.toContain(another.position);
+    expect((await worker.as(["inbox", "--all"])).stdout).toContain("also sent to 1 other");
+  });
+
+  it("requires one multicast address and explicit kind before reading stdin", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const team = ["--to-team", "payments"];
+    const selection = ["--to-session", "id@1"];
+    for (const options of [
+      team,
+      selection,
+      ...[
+        [...team, ...selection],
+        [...team, ...team],
+        [...team, "--to", "id"],
+        [...selection, "--to-owners"],
+        [...selection, "--session", "1"],
+        [...selection, ...selection],
+        ["--to-team", "/"],
+        ...["a/b@1", "id", "id@0", "id@1@2", "id@9007199254740992"].map((value) => ["--to-session", value]),
+        Array.from({ length: 31 }, (_, i) => ["--to-session", `id${i}@1`]).flat(),
+      ].map((args) => [...args, "--kind", "inform"]),
+    ]) {
+      expect(await lead.as(["send", ...options])).toMatchObject({ exit: EXIT.usage, stdinRead: false });
+    }
+    expect(callsTo("send")).toHaveLength(0);
+  });
+
+  it("never splits a refused multicast into single sends", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 400,
+      body: JSON.stringify({ error: { code: "request_invalid", path: ["to", "kind"] } }),
+    }));
+    for (const options of [
+      ["--to-team", "payments"],
+      ["--to-session", "a@1", "--to-session", "b@2"],
+    ]) {
+      const ran = await lead.as(["send", ...options, "--kind", "inform", "--body", "Update"]);
+      expect(ran.stderr).toContain("request_invalid");
     }
     expect(callsTo("send")).toHaveLength(2);
   });

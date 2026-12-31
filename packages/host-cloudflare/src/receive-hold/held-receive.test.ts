@@ -291,6 +291,42 @@ afterEach(() => {
 });
 
 describe("a waiting receive through the Worker", () => {
+  it("keeps the recipient count opt-in per held receive", async () => {
+    const workspace = "held-multicast";
+    const { worker, listen } = await world(workspace);
+    const legacy = listen({ wait: RECEIVE_WAIT_MAX });
+    const current = post(workspace, {
+      operation: "receive",
+      authorization: `Bearer ${worker.mailboxToken.text}`,
+      body: { topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX },
+      headers: { "politburo-multicast": "reads" },
+    });
+    await held(workspace, 2);
+    const sent = sentAnswer.parse(
+      resultOf(
+        await post(workspace, {
+          operation: "send",
+          authorization: `Owner ${ownerToken()}`,
+          headers: { "politburo-sessions": "reads", "politburo-returns": "reads" },
+          body: {
+            commandId: "broadcast",
+            topology: "build",
+            to: { kind: "team", team: "payments" },
+            kind: "inform",
+            body: "Update",
+          },
+        }),
+      ),
+    );
+    expect(sent.deliveries).toHaveLength(2);
+    const old = resultOf(await legacy);
+    const notice = receivedAnswer.parse(old).notices[0];
+    expect(notice?.message).toBe(sent.message);
+    expect(old).toMatchObject({ notices: [{ message: sent.message }] });
+    expect(JSON.stringify(old)).not.toContain("otherRecipients");
+    expect(resultOf(await current)).toMatchObject({ notices: [{ ...notice, otherRecipients: 1 }] });
+  });
+
   it("is held, and answered by a message sent from another connection", async () => {
     const workspace = "held-alpha";
     const { listen, send } = await world(workspace);
