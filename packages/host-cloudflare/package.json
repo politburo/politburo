@@ -20,11 +20,14 @@
     "suite": "node tools/suite/suite.ts"
   },
   "dependencies": {
-    "@politburo/core": "workspace:*"
+    "@politburo/core": "workspace:*",
+    "@politburo/web": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.11.3",
     "@cloudflare/workers-types": "5.20261207.1",
+    "@hotwired/stimulus": "3.2.2",
+    "@hotwired/turbo": "8.0.23",
     "@types/node": "22.20.7",
     "esbuild": "0.28.2",
     "npm": "11.21.3",

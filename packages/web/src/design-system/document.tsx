@@ -1,9 +1,22 @@
 import { visibleLine } from "@politburo/core";
 import type { Child } from "hono/jsx";
 import type { JSX } from "hono/jsx/jsx-runtime";
+import type { AssetPaths } from "../app/web-app.ts";
 
-/** A whole page: what every URL serves, whatever a frame updates later. */
-export function Document({ title, children }: { readonly title: string; readonly children: Child }): JSX.Element {
+/**
+ * A whole page: what every URL serves, whatever a frame updates later. It
+ * names the stylesheet and Turbo where the host serves them, as a module,
+ * which a browser runs after the page is parsed.
+ */
+export function Document({
+  title,
+  assets,
+  children,
+}: {
+  readonly title: string;
+  readonly assets: AssetPaths;
+  readonly children: Child;
+}): JSX.Element {
   return (
     <html lang="en">
       <head>
@@ -11,6 +24,8 @@ export function Document({ title, children }: { readonly title: string; readonly
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="color-scheme" content="light dark" />
         <title>{visibleLine(title)}</title>
+        <link rel="stylesheet" href={assets.stylesheet} />
+        <script type="module" src={assets.turbo} />
       </head>
       <body>
         <main>{children}</main>

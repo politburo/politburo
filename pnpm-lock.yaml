@@ -67,6 +67,9 @@ importers:
       '@politburo/core':
         specifier: workspace:*
         version: link:../core
+      '@politburo/web':
+        specifier: workspace:*
+        version: link:../web
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 1.11.3
@@ -74,6 +77,12 @@ importers:
       '@cloudflare/workers-types':
         specifier: 5.20261207.1
         version: 5.20261207.1
+      '@hotwired/stimulus':
+        specifier: 3.2.2
+        version: 3.2.2
+      '@hotwired/turbo':
+        specifier: 8.0.23
+        version: 8.0.23
       '@types/node':
         specifier: 22.20.7
         version: 22.20.7
@@ -544,6 +553,13 @@ packages:
 
   '@hexagon/base64@1.1.28':
     resolution: {integrity: sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw==}
+
+  '@hotwired/stimulus@3.2.2':
+    resolution: {integrity: sha512-eGeIqNOQpXoPAIP7tC1+1Yc1yl1xnwYqg+3mzqxyrbE5pg5YFBZcA6YoTiByJB6DKAEsiWtl6tjTJS4IYtbB7A==}
+
+  '@hotwired/turbo@8.0.23':
+    resolution: {integrity: sha512-GZ7cijxEZ6Ig71u7rD6LHaRv/wcE/hNsc+nEfiWOkLNqUgLOwo5MNGWOy5ZV9ZUDSiQx1no7YxjTNnT4O6//cQ==}
+    engines: {node: '>= 18'}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -2090,6 +2106,10 @@ snapshots:
     optional: true
 
   '@hexagon/base64@1.1.28': {}
+
+  '@hotwired/stimulus@3.2.2': {}
+
+  '@hotwired/turbo@8.0.23': {}
 
   '@img/colour@1.1.0': {}
 

@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
+import { BUNDLED_ASSET_NOTICES } from "../../src/web-view/bundled-assets.ts";
+import { checkWebView } from "../web-view-check/web-view-check.ts";
 import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
 import {
   BUILT_COMMAND,
@@ -130,6 +132,14 @@ describe("the host's package", () => {
     expect(licence).toMatch(/^MIT License\n\nCopyright/);
     expect(notices).toContain(`zod ${version}\n\n${licence}\n`);
     expect(notices).not.toContain("@politburo/");
+  });
+
+  it("carries the licences of the web view's scripts, which the Worker holds as text", () => {
+    const notices = readFileSync(join(out, BUILT_NOTICES), "utf8");
+    expect(notices).toContain(BUNDLED_ASSET_NOTICES);
+    expect(notices).toContain("@hotwired/turbo ");
+    expect(notices).toContain("@hotwired/stimulus ");
+    expect(notices).toMatch(/^hono \d/m);
   });
 
   it("has a manifest of its own: the version given, public, with the pinned Wrangler as its one dependency", () => {
@@ -394,6 +404,9 @@ describe("the built Worker", () => {
       await Promise.all([owner.arrayBuffer(), stranger.arrayBuffer()]);
       expect([owner.status, owner.headers.get("politburo-host-version")]).toEqual([404, VERSION]);
       expect([stranger.status, stranger.headers.get("politburo-host-version")]).toEqual([404, null]);
+
+      // The built Worker serves the web view's page and the assets bundled into it, with no asset binding (#642).
+      expect(await checkWebView({ fetch, baseUrl: origin })).toBeUndefined();
     } finally {
       await worker.dispose();
     }

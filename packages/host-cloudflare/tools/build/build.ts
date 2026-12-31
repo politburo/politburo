@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { experimental_readRawConfig } from "wrangler";
 import { isReleaseVersion } from "../../src/release-version/release-version.ts";
+import { BUNDLED_ASSET_NOTICES } from "../../src/web-view/bundled-assets.ts";
 
 // Builds the package that would be published as @politburo/host-cloudflare
 // (#375, step 2): the Worker as one module with the core and Zod bundled in,
@@ -90,9 +91,11 @@ export async function buildHostPackage(given: { readonly version: string; readon
     throw new Error(`The command imports what the package does not hold: ${beyondNode.join(", ")}`);
   // Code bundled from another package carries that package's licence with
   // it, as MIT asks of every copy, so the package holds each one's notice.
+  // The web view's scripts come in as text in a generated module, which
+  // esbuild cannot trace to their packages, so their notices come with it.
   writeFileSync(
     join(out, BUILT_NOTICES),
-    bundledNotices([...Object.keys(result.metafile.inputs), ...Object.keys(command.metafile.inputs)]),
+    `${bundledNotices([...Object.keys(result.metafile.inputs), ...Object.keys(command.metafile.inputs)])}\n${BUNDLED_ASSET_NOTICES}`,
   );
   writeFileSync(join(out, BUILT_SETTINGS), `${JSON.stringify(workerSettings(given.version), null, 2)}\n`);
 
