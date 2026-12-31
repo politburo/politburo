@@ -23,7 +23,11 @@ export type CommandOutcome<Error = JsonObject> =
   | { readonly kind: "error"; readonly error: Error };
 
 /** The outcome stored for a command id, and the name of the command that stored it. */
-export type RecordedOutcome = { readonly commandName: string; readonly outcome: CommandOutcome<JsonValue> };
+export type RecordedOutcome = {
+  readonly fingerprint?: string;
+  readonly commandName: string;
+  readonly outcome: CommandOutcome<JsonValue>;
+};
 
 const sequence = z.int().min(1);
 
@@ -42,6 +46,10 @@ const outcomeRow = z.object({
     .string()
     .min(1)
     .refine((name) => name.isWellFormed(), "not well-formed UTF-16"),
+  request_fingerprint: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
   outcome: plainJsonObjectText.pipe(outcome),
 });
 
@@ -51,12 +59,16 @@ const outcomeRow = z.object({
  * such a row is a bug or corruption.
  */
 export async function readOutcome(tx: StorageTransaction, id: CommandId): Promise<RecordedOutcome | undefined> {
-  const [row] = await tx.query("SELECT command_name, outcome FROM command_outcomes WHERE command_id = ?", [id]);
+  const [row] = await tx.query(
+    "SELECT command_name, outcome, request_fingerprint FROM command_outcomes WHERE command_id = ?",
+    [id],
+  );
   if (row === undefined) return undefined;
   const parsed = outcomeRow.safeParse(row);
   if (!parsed.success)
     throw new Error(`The outcome of command ${id} does not parse:\n${z.prettifyError(parsed.error)}`);
-  return { commandName: parsed.data.command_name, outcome: parsed.data.outcome };
+  const { command_name: commandName, outcome, request_fingerprint: fingerprint } = parsed.data;
+  return fingerprint === null ? { commandName, outcome } : { commandName, outcome, fingerprint };
 }
 
 /**
@@ -75,6 +87,7 @@ export async function recordOutcome(
     readonly commandId: CommandId;
     readonly commandName: string;
     readonly outcome: CommandOutcome;
+    readonly fingerprint?: string;
     readonly recordedAt: Instant;
   },
 ): Promise<void> {
@@ -84,17 +97,19 @@ export async function recordOutcome(
       `The outcome of command ${record.commandId} is not plain JSON: ${plain.error.reason} at ${plain.error.path}`,
     );
   }
-  const row = { command_name: record.commandName, outcome: JSON.stringify(plain.value) };
+  const row = {
+    request_fingerprint: record.fingerprint ?? null,
+    command_name: record.commandName,
+    outcome: JSON.stringify(plain.value),
+  };
   const readable = outcomeRow.safeParse(row);
   if (!readable.success) {
     throw new Error(
       `The outcome of command ${record.commandId} could not be read back:\n${z.prettifyError(readable.error)}`,
     );
   }
-  await tx.exec("INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at) VALUES (?, ?, ?, ?)", [
-    record.commandId,
-    row.command_name,
-    row.outcome,
-    record.recordedAt,
-  ]);
+  await tx.exec(
+    "INSERT INTO command_outcomes (command_id, command_name, outcome, recorded_at, request_fingerprint) VALUES (?, ?, ?, ?, ?)",
+    [record.commandId, row.command_name, row.outcome, record.recordedAt, row.request_fingerprint],
+  );
 }

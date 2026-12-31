@@ -296,6 +296,7 @@ export type MessageState = { readonly status: "absent" } | ({ readonly status: "
 
 export type SendError =
   | SendNotAuthorised
+  | { readonly code: "send_request_changed" }
   /** The sending position was never created, or is not a position of the topology the send names. */
   | { readonly code: "message_sender_unknown" }
   /** The generation the sender's session token proved is not the position's current binding: a later session holds it. */
@@ -380,6 +381,7 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
     grantKind: z.enum(GRANT_KINDS),
     sender: storedMessageSender,
   }),
+  z.strictObject({ code: z.literal("send_request_changed"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_sender_unknown"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_sender_not_current"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("session_position_retired"), sender: storedMessageSender }),

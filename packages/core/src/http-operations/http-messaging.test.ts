@@ -912,11 +912,38 @@ describe("command ids", () => {
     const first = await send(as(lead.token), toPosition(worker.position));
     const log = await world.log();
 
-    const retry = await send(as(lead.token), toPosition(worker.position), { body: "Something else." });
+    const changed = await send(as(lead.token), toPosition(worker.position), { body: "Something else." });
+    expect(refusal(changed)).toEqual({ status: 409, error: { code: "send_request_changed" } });
+    const retry = await send(as(lead.token), toPosition(worker.position));
 
     expect(retry.body).toEqual(first.body);
     expect(await world.log()).toEqual(log);
     expect(world.host.notify.sent).toEqual([worker.position, worker.position]);
+  });
+
+  it("commits one message and one delivery for two simultaneous sends on the same host", async () => {
+    const { lead, worker } = await staffed();
+    const before = await world.log();
+    const [one, two] = await world.core((loaded, host, context) => {
+      const command = {
+        commandId: made(commandId("twice")),
+        topology: made(topologyName("build")),
+        sender: { kind: "position", position: made(positionId(lead.position)), generation: 1 },
+        to: { kind: "position", position: made(positionId(worker.position)) },
+        kind: "direct",
+        body: BODY,
+      } as const;
+      return Promise.all([
+        loaded.sendMessage(host, { command, context }),
+        loaded.sendMessage(host, { command, context }),
+      ]);
+    });
+    expect(one.ok).toBe(true);
+    expect(two).toEqual(one);
+    expect((await world.log()).slice(before.length).map((event) => event.type)).toEqual([
+      "MessageStored",
+      "DeliveryCreated",
+    ]);
   });
 
   it("gives a later session of the same position, retrying a send, the first answer", async () => {

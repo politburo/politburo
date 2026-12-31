@@ -1202,7 +1202,7 @@ export type MessageSenderEarlierSession = { readonly code: "message_sender_earli
 const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> = route({
   caller: PERSON_OR_SESSION,
   input: sendRequest,
-  // A position without its generation, so a later session's retry returns the first answer.
+  // A position without its generation, so a later session’s identical retry returns the first answer.
   command: byOwner,
   run: async (host, call): Promise<Result<SentMessage, SendError | MessageSenderEarlierSession>> => {
     const { caller, input, context } = call;

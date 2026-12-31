@@ -313,12 +313,14 @@ describe("handle: the same command id twice", () => {
       {
         command_id: "open-front",
         command_name: "OpenDoor",
+        request_fingerprint: null,
         outcome: '{"kind":"events","first":2,"last":2}',
         recorded_at: 5_000,
       },
       {
         command_id: "again",
         command_name: "OpenDoor",
+        request_fingerprint: null,
         outcome: '{"kind":"error","error":{"code":"door_already_open"}}',
         recorded_at: 6_000,
       },
