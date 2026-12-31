@@ -26,6 +26,7 @@ export async function runProgram({
   args,
   env,
   input,
+  observe,
   signal,
   cwd,
 }: {
@@ -33,6 +34,7 @@ export async function runProgram({
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string>>;
   readonly input?: string;
+  readonly observe?: (text: string) => void;
   readonly signal?: AbortSignal;
   readonly cwd?: string;
 }): Promise<{ readonly code: number; readonly out: string; readonly stdout: string }> {
@@ -45,10 +47,12 @@ export async function runProgram({
   let stdout = "";
   child.stdout.on("data", (chunk: Buffer) => {
     out += chunk.toString();
+    observe?.(chunk.toString());
     stdout += chunk.toString();
   });
   child.stderr.on("data", (chunk: Buffer) => {
     out += chunk.toString();
+    observe?.(chunk.toString());
   });
   const code = await new Promise<number>((resolve, reject) => {
     // Waiting for `close`, never `error` alone, keeps what a child printed before an abort ended it, which

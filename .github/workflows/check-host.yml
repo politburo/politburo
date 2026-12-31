@@ -54,21 +54,29 @@ jobs:
       group: host-suite
       queue: max
       cancel-in-progress: false
-    timeout-minutes: 110
+    # Up to 30 minutes before the run, 16 for the first deploy and
+    # settling, 30 across an update, 40 for the parallel checks. Leave
+    # the rest for the platform calls, cleanup and runner overhead.
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           fetch-depth: 0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        timeout-minutes: 5
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        timeout-minutes: 5
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
+        timeout-minutes: 5
       # Build beside each checkout's own locked Wrangler. The two test
       # versions let the settle probe tell which upload is answering.
       - name: Build from the verified commits
+        timeout-minutes: 10
         env:
           TARGET: ${{ inputs.commit }}
           EARLIER: ${{ inputs.earlier }}
@@ -82,6 +90,7 @@ jobs:
             node tools/build/build.ts --version "$3" --out built
           )
           build "$TARGET" target 0.0.2
+          node "$RUNNER_TEMP/target/packages/cli/tools/build/build.ts" --version 0.0.2 --out "$RUNNER_TEMP/target/packages/cli/built"
           if [[ -n "$EARLIER" ]]; then
             build "$EARLIER" earlier 0.0.1
           fi

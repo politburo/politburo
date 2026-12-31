@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { parse } from "yaml";
 
+import { API_CALL_MS } from "../platform/cloudflare-api.ts";
+import { DEPLOY_LIMIT_MS, LIST_PAUSE_MS, LIST_TRIES, SETTLE_WAIT_MS } from "../platform/platform-run.ts";
+import { CHECK_MS, UPDATE_MS } from "./checks.ts";
+
 const text = readFileSync(join(import.meta.dirname, "../../../../.github/workflows/check-host.yml"), "utf8");
 const workflow: unknown = parse(text);
 function at(value: unknown, ...keys: readonly (string | number)[]): unknown {
@@ -94,4 +98,17 @@ test("the workflow's shell step rejects other refs, side commits, abbreviations,
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test("the job leaves time for deleting a server after setup, an update and the slowest check", () => {
+  const steps = at(deployed, "steps");
+  if (!Array.isArray(steps)) throw new Error("missing steps");
+  const setup = steps
+    .slice(0, -1)
+    .map((step) => Number(at(step, "timeout-minutes")))
+    .reduce((sum, n) => sum + n, 0);
+  // One list, at most two stale servers from a release, this run's server and both deletion checks.
+  const api = (4 + 2 * LIST_TRIES) * API_CALL_MS + 2 * (LIST_TRIES - 1) * LIST_PAUSE_MS;
+  const waits = DEPLOY_LIMIT_MS + SETTLE_WAIT_MS + UPDATE_MS + CHECK_MS;
+  expect((Number(at(deployed, "timeout-minutes")) - setup) * 60_000 - api - waits).toBeGreaterThan(5 * 60_000);
 });
