@@ -18,7 +18,9 @@ export function sendFingerprint(command: SendMessage | ReplyMessage): Promise<st
       JSON.stringify(["reply", topology, owner, [target], kind, reference ?? null, body, command.source]),
     );
   }
-  return sha256Hex(JSON.stringify(["send", topology, owner, [recipient(command.to)], kind, reference ?? null, body]));
+  // Preserve the exact tuple for all existing unlimited outcomes.
+  const tuple = ["send", topology, owner, [recipient(command.to)], kind, reference ?? null, body];
+  return sha256Hex(JSON.stringify(command.collectWithin === undefined ? tuple : [...tuple, command.collectWithin]));
 }
 
 function recipient(to: SendMessage["to"]): readonly (string | number)[] {

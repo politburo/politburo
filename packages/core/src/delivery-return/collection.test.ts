@@ -38,7 +38,7 @@ beforeEach(async () => {
 });
 afterEach(() => world.dispose());
 
-// Exercise the live append and index path without opening the public send command.
+// Exercise the live append and index path independently of the send command.
 function creation(id: string, by: number, named: boolean, position = WORKER) {
   const recipient = named
     ? { kind: "session" as const, position, generation: 1 }
@@ -158,7 +158,7 @@ it.each([16, 17])("finishes at most sixteen of %i expired behind the cursor and 
   const unread = await world.inTransaction((_, tx) =>
     readUnread(tx, { position: WORKER, generation: 1, now: made(instant(5001)) }),
   );
-  expect(unread).toMatchObject({ count: 1 });
+  expect(unread).toMatchObject({ count: 1, earliestCollectBy: deadline });
   expect(await receive(5001, before.value.next)).toMatchObject({
     ok: true,
     value: { notices: [{ delivery: "waiting" }] },
@@ -442,4 +442,13 @@ it("refuses the stored body when expiry commits after the fetch checks handover"
   });
   expect(fetched).toEqual(expired);
   expect(await returns()).toHaveLength(1);
+});
+
+it("rejects a creation whose deadline precedes it during live append", async () => {
+  const before = await world.log();
+  const event = creation("one", deadline, false);
+  await expect(limited("one", event.occurredAt - 1)).rejects.toThrow(/collectBy precedes creation/);
+  expect(await world.log()).toEqual(before);
+  expect(await world.query("SELECT * FROM inbox")).toEqual([]);
+  expect(await marks()).toEqual([]);
 });

@@ -20,7 +20,7 @@ import { messageId } from "../message-id/message-id.ts";
 import { MESSAGE_REFERENCE_MAX_LENGTH } from "../message-reference/message-reference.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { RoleBound } from "../role-bindings/role-bindings.ts";
-import { instant } from "../time/time.ts";
+import { duration, instant } from "../time/time.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import type { SendMessage } from "./message.ts";
 import { checkPeople } from "./people.ts";
@@ -907,6 +907,7 @@ describe("sending the same command twice", () => {
   it("refuses a different sender or request without changing the original outcome", async () => {
     const first = await world.send(send(), sendingAt(5000));
     const changes: Partial<SendMessage>[] = [
+      { collectWithin: made(duration(900_000)) },
       { body: `${BODY} ` },
       { kind: "inform" },
       { reference: "https://example.invalid" },
@@ -1181,4 +1182,57 @@ describe("ids the call context gave already in use", () => {
       /MessageStored cannot follow a message that is stored, in message\/id-1 at stream version 2/,
     );
   });
+});
+
+it("restores the alarm for an unbound position after a lost wake and never recreates a cleared mark", async () => {
+  const request = send({ collectWithin: made(duration(900_000)) });
+  const lost = world.unopened((core, host) =>
+    core.sendMessage(
+      {
+        ...host,
+        wake: {
+          callAt: async () => {
+            throw new Error("lost wake");
+          },
+        },
+      },
+      { command: request, context: sendingAt(5_000) },
+    ),
+  );
+  await expect(lost).rejects.toThrow("lost wake");
+  const retry = async (at: number) =>
+    world.unopened(async (core, host) => {
+      const before = host.wake.asked.length;
+      const sent = await core.sendMessage(host, { command: request, context: sendingAt(at, "retry") });
+      expect(sent).toMatchObject({ ok: true, value: { collectBy: 905_000 } });
+      return host.wake.asked.slice(before);
+    });
+  expect(await retry(6_000)).toEqual([905_001]);
+  await world.unopened((core, host) =>
+    core.runDue(host, {
+      context: sendingAt(905_001, "alarm"),
+      passedOver: ({ error }) => {
+        throw error;
+      },
+    }),
+  );
+  expect(await retry(905_002)).toEqual([]);
+  expect((await world.log()).slice(GIVEN).map((event) => event.type)).toEqual([
+    "MessageStored",
+    "DeliveryCreated",
+    "DeliveryReturned",
+  ]);
+  expect(await world.query("SELECT * FROM due WHERE kind = 'collection'")).toEqual([]);
+});
+
+it("rolls back the entire send if its collection mark cannot be stored", async () => {
+  await world.exec(
+    "CREATE TRIGGER interrupt_mark BEFORE INSERT ON due WHEN NEW.kind = 'collection' BEGIN SELECT RAISE(ABORT, 'interrupted mark'); END",
+  );
+  await expect(world.send(send({ collectWithin: made(duration(900_000)) }), sendingAt(5_000))).rejects.toThrow(
+    /interrupted mark/,
+  );
+  await expectNothingStored();
+  expect(await world.query("SELECT * FROM inbox")).toEqual([]);
+  expect(await world.outcomes()).toEqual([]);
 });

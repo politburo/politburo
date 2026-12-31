@@ -516,7 +516,12 @@ export async function countGoingBack(tx: StorageTransaction, from: GoingBack, no
  */
 export type Unread =
   | { readonly kind: "none" }
-  | { readonly kind: "waiting"; readonly count: number; readonly oldestAt: Instant };
+  | {
+      readonly kind: "waiting";
+      readonly count: number;
+      readonly earliestCollectBy?: Instant;
+      readonly oldestAt: Instant;
+    };
 
 /**
  * The unread mail in `position`'s mailbox for the session of `generation`,
@@ -539,7 +544,7 @@ export async function readUnread(
   const session = sessionCondition(mailbox);
   const unread = unreadCondition(read.generation);
   const rows = await tx.query(
-    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest FROM inbox WHERE mailbox = ?${session.sql}${unread.sql}${AVAILABLE}`,
+    `SELECT COUNT(*) AS unread, MIN(created_at) AS oldest, MIN(CASE WHEN ${UNRECEIPTED} THEN collect_by END) AS earliest FROM inbox WHERE mailbox = ?${session.sql}${unread.sql}${AVAILABLE}`,
     [mailboxKey(mailbox), ...session.params, ...unread.params, read.now],
   );
   return unreadRow.parse(rows[0]);
@@ -657,15 +662,23 @@ async function receiptGenerations(tx: StorageTransaction, key: string): Promise<
 
 const unreadRow = z
   .union([
-    z.strictObject({ unread: z.literal(0), oldest: z.null() }),
+    z.strictObject({ unread: z.literal(0), oldest: z.null(), earliest: z.null() }),
     z.strictObject({
       unread: z.int().min(1),
       oldest: storedInstant,
+      earliest: storedInstant.nullable(),
     }),
   ])
   .transform(
     (row): Unread =>
-      row.oldest === null ? { kind: "none" } : { kind: "waiting", count: row.unread, oldestAt: row.oldest },
+      row.oldest === null
+        ? { kind: "none" }
+        : {
+            kind: "waiting",
+            count: row.unread,
+            oldestAt: row.oldest,
+            ...(row.earliest === null ? {} : { earliestCollectBy: row.earliest }),
+          },
   );
 
 /**
@@ -751,6 +764,7 @@ export type SentFilter = "all" | "receipt_not_acked";
  * state was reached is kept here, only the state (the lead's ruling on #348).
  */
 export type SentEntry = {
+  readonly collectBy?: Instant;
   readonly cursor: number;
   readonly delivery: DeliveryId;
   readonly message: MessageId;
@@ -833,6 +847,9 @@ function parseSentRow(row: StorageRow): SentEntry {
   const columns = parseColumns(inboxColumns);
   const reason = returnReasonColumn.parse(reasonColumn ?? null);
   const sent = {
+    ...(columns.collect_by !== null && (columns.state === "created" || columns.state === "handed_over")
+      ? { collectBy: columns.collect_by }
+      : {}),
     cursor: columns.sequence,
     delivery: columns.delivery_id,
     message: columns.message_id,

@@ -12,6 +12,8 @@ import { made } from "../../test-support/topology/topology-world.ts";
 import { commandId } from "../event/event.ts";
 import { storedCommandId } from "../http-caller/http-caller.ts";
 import {
+  CHARTER_HEADER,
+  CHARTER_READS,
   MULTICAST_HEADER,
   MULTICAST_READS,
   NAMES_HEADER,
@@ -1588,5 +1590,91 @@ describe("a collection limit on a single send", () => {
       refusal(await send({ ...ADA, now }, toPosition(worker.position), { collectWithin: min })).error,
     ).toMatchObject({ code: "request_invalid", path: ["collectWithin"] });
     expect(await world.outcomeIds()).toEqual(before);
+    const sent = resultOf(await send(ADA, toPosition(worker.position), { collectWithin: min }));
+    expect(resultOf(await send({ ...ADA, now }, toPosition(worker.position), { collectWithin: min }))).toEqual(sent);
   });
+});
+
+it("shows only outstanding deadlines on compatible reads and keeps old clients' notices thin", async () => {
+  const { lead, worker } = await staffed();
+  const headers = { [CHARTER_HEADER]: CHARTER_READS };
+  const current = { ...as(worker.token), headers };
+  const collectBy = REPORTED_AT + 900_000;
+  const sent = await send(as(lead.token), toPosition(worker.position), { collectWithin: 900_000 });
+  const delivery = onlyDelivery(sent);
+  const legacy = receivedAnswer.parse(resultOf(await receive(as(worker.token))));
+  const next = legacy.next;
+  const thin = { delivery, message: sentAnswer.parse(resultOf(sent)).message, cursor: next };
+  expect(legacy.notices).toEqual([thin]);
+  const unacked = async (options: PostOptions) =>
+    resultOf(
+      await world.post(
+        "list_unacked",
+        { topology: "build", after: 0, through: next },
+        { ...as(worker.mailboxToken), ...options },
+      ),
+    );
+  const listed = async () =>
+    listedSentAnswer.parse(resultOf(await world.post("list_sent", { topology: "build" }, as(lead.token)))).sent[0];
+  const positions = async () =>
+    resultOf(await world.post("list_positions", { topology: "build", after: 0 }, { ...ADA, headers }));
+  expect(await unacked({})).toHaveProperty("notices", [thin]);
+  expect(resultOf(await worker.retry({}))).toHaveProperty("mail.notices", [thin]);
+  expect(RELEASED_FETCHED.parse(resultOf(await fetchMail(as(worker.token), delivery)))).not.toHaveProperty("collectBy");
+  const limited = { ...thin, collectBy };
+  expect(resultOf(await receive(current))).toHaveProperty("notices", [limited]);
+  expect(await unacked({ headers })).toHaveProperty("notices", [limited]);
+  expect(resultOf(await worker.retry({ headers }))).toHaveProperty("mail.notices", [limited]);
+  expect(resultOf(await fetchMail(current, delivery))).toHaveProperty("collectBy", collectBy);
+  expect(await listed()).toMatchObject({ delivery, collectBy });
+  await send(as(lead.token), toPosition(worker.position), { commandId: "later", collectWithin: 1_800_000 });
+  const mail = expect.objectContaining({ mail: expect.objectContaining({ unread: 2, earliestCollectBy: collectBy }) });
+  expect(await positions()).toMatchObject({ positions: expect.arrayContaining([mail]) });
+  expect((await ackReceipt(current, delivery)).status).toBe(200);
+  expect(resultOf(await fetchMail(current, delivery))).not.toHaveProperty("collectBy");
+  expect(receivedAnswer.parse(resultOf(await receive(current))).notices[0]).toEqual(thin);
+  expect(await positions()).toMatchObject({
+    positions: expect.arrayContaining([
+      expect.objectContaining({
+        mail: expect.objectContaining({ unread: 1, earliestCollectBy: REPORTED_AT + 1_800_000 }),
+      }),
+    ]),
+  });
+  expect(resultOf(await world.post("list_sent", { topology: "build", delivery }, as(lead.token)))).not.toHaveProperty(
+    "sent.0.collectBy",
+  );
+});
+
+it.each([0, 1])("judges named mail at the receipt deadline plus %i ms, even without an alarm", async (delta) => {
+  const { lead, worker } = await staffed();
+  const from = as(lead.token);
+  const sent = await send(
+    from,
+    { kind: "session", position: worker.position, generation: 1 },
+    { collectWithin: 900_000 },
+  );
+  const delivery = onlyDelivery(sent);
+  const collectBy = REPORTED_AT + 900_000;
+  const at = { ...as(worker.token), now: collectBy };
+  expect((await fetchMail(at, delivery)).status).toBe(200);
+  const ack = await ackReceipt({ ...at, now: collectBy + delta }, delivery);
+  if (delta === 0) expect(ack.status).toBe(200);
+  else expect(refusal(ack)).toMatchObject({ status: 409, error: { code: "delivery_collection_expired" } });
+  const after = { ...at, now: collectBy + 2 };
+  const fetched = await fetchMail(after, delivery);
+  if (delta === 0) expect(resultOf(fetched)).toMatchObject({ body: BODY });
+  else expect(refusal(fetched).error).toMatchObject({ code: "delivery_collection_expired" });
+  const returns = (await world.log()).filter((e) => e.type === "DeliveryReturned");
+  expect(returns).toHaveLength(delta);
+  if (delta === 1) {
+    expect(returns[0]).toMatchObject({ v: 4, payload: { recipient: { reason: "collection_expired", taken: false } } });
+    const returned = resultOf(
+      await world.post(
+        "fetch_return",
+        { topology: "build", delivery },
+        { ...from, now: after.now, headers: { [SESSIONS_HEADER]: SESSIONS_READS } },
+      ),
+    );
+    expect(returned).toMatchObject({ reason: "collection_expired", taken: false });
+  }
 });

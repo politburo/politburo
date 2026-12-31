@@ -301,6 +301,18 @@ function retries(): void {
     // A first call cut off after its commit and before it asked wake left its
     // mark with no alarm called for; the retry's refusal gives nothing of the
     // outcome, and still asks wake again for that mark.
+    it("still asks for collection expiry if the unread mark is gone", async () => {
+      const body = { ...(await SCENARIOS.send.body()), collectWithin: 900_000 };
+      const first = await world.post("send", body, BEA);
+      expect(resultOf(first)).toMatchObject({ collectBy: 910_000 });
+      await ownerBinding("unbind_role", "bea", "unbind-bea");
+      await world.core((_, host) =>
+        host.storage.transaction((tx) => tx.exec("DELETE FROM due WHERE kind = 'unasked'", [])),
+      );
+      const asked = world.host.wake.asked.length;
+      expect(codeOf(await world.post("send", body, BEA))).toEqual({ status: 403, code: "send_not_authorised" });
+      expect(world.host.wake.asked.slice(asked)).toEqual([910_001]);
+    });
     it("asks wake again for the mark its first call made", async () => {
       const body = await SCENARIOS.send.body();
       const first = await world.post("send", body, BEA);
