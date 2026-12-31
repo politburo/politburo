@@ -13,10 +13,10 @@ import {
   WORKER,
 } from "../../test-support/message/message-world.ts";
 import { command, firstOwnerBound, made } from "../../test-support/topology/topology-world.ts";
+import type { ChooseDelivery } from "../index.ts";
 import type { RoleUnbound } from "../role-bindings/role-bindings.ts";
 import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
-import { type ChooseDelivery, chooseDelivery } from "./choose-delivery.ts";
 
 const viewer = { kind: "person", person: "viewer" } as const;
 const choice: ChooseDelivery = {
@@ -65,7 +65,7 @@ function choose(overrides: Partial<ChooseDelivery> = {}) {
   return world.unopened(async (core, host) => {
     const context = sendingAt(7000);
     await core.openWorkspace(host.storage, { at: context.now });
-    return chooseDelivery(host, { command: { ...choice, ...overrides }, context });
+    return core.chooseDelivery(host, { command: { ...choice, ...overrides }, context });
   });
 }
 
@@ -187,12 +187,12 @@ it("another tab can mark the same copy received just before the choice commits",
         transactions++;
         if (transactions === 1) {
           const other: ChooseDelivery = { ...choice, commandId: command("other-tab"), route: "mark_received" };
-          expect(await chooseDelivery(host, { command: other, context: sendingAt(7000) })).toEqual(success);
+          expect(await core.chooseDelivery(host, { command: other, context: sendingAt(7000) })).toEqual(success);
         }
         return host.storage.transaction(work);
       },
     };
-    expect(await chooseDelivery({ storage }, { command: choice, context })).toEqual(success);
+    expect(await core.chooseDelivery({ storage }, { command: choice, context })).toEqual(success);
     expect(transactions).toBe(1);
   });
   expect(await choose()).toEqual(success);

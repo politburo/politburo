@@ -94,6 +94,7 @@ const VALUES = [
   "buildCharter",
   "checkEnrolmentCode",
   "checkMailboxToken",
+  "chooseDelivery",
   "closeTheWorkspace",
   "commandId",
   "deliveryId",
