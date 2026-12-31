@@ -456,6 +456,10 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
     const file = topologyFile();
     return under(() => asAda(["apply", file, "--base-version", "1"]));
   },
+  topology: async (under) => {
+    await enrolled();
+    return under(() => asAda(["topology", "export", "--topology", "build"]));
+  },
   plan: async (under) => {
     await enrolled();
     const file = topologyFile();
@@ -578,6 +582,7 @@ function rawIn(ran: Ran): readonly string[] {
  * to carry; their refusals are walked with the rest below.
  */
 const NO_TEXT_ANSWERED: { readonly [name: string]: string } = {
+  topology: "The document schema restricts every string to a name, path, grant or limit value.",
   ack: "An ack's answer is an empty result.",
   heartbeat: "A heartbeat's answer is an empty result; whether the charter changed comes in a header.",
   "hand-over": "A hand-over's answer is the version its position retired at, a number.",

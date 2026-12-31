@@ -418,7 +418,7 @@ const SESSION_SECTIONS: readonly Section[] = [
             a session that runs under these rules, and out of any file it
             can read.
             They never allow the commands that change the team, the
-            server's people or settings: apply, plan, issue-code,
+            server's people or settings: apply, plan, topology, issue-code,
             bind-role, unbind-role, end-drain, end-session, person,
             workspace and init.
             Rules an earlier init wrote stay where this one writes none, to
