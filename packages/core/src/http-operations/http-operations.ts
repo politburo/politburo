@@ -23,6 +23,7 @@ import type { EnrolmentCodeError, IssuedEnrolmentCode } from "../enrolment-code/
 import { issueEnrolmentCode } from "../enrolment-code/enrolment-code-handlers.ts";
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
+import { readOutcome } from "../handler/command-outcome.ts";
 import { handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import {
@@ -64,6 +65,7 @@ import {
   listReturns,
   listSent,
   listUnacked,
+  type MailNotice,
   type ReceivedMail,
   type ReceiveError,
   type ReturnedMessage,
@@ -231,10 +233,10 @@ export const DRAIN_LIMIT_MIN = 900_000;
  */
 export const DRAIN_LIMIT_MAX = 2_592_000_000;
 
-/** A drain limit is given in whole minutes, as the owners ruled on #297. */
+/** A drain or collection limit is given in whole minutes, as the owners ruled on #297. */
 const DRAIN_LIMIT_STEP = 60_000;
 
-const givenDrainLimit: z.ZodType<Duration> = z
+const givenMinuteLimit: z.ZodType<Duration> = z
   .int()
   .min(DRAIN_LIMIT_MIN)
   .max(DRAIN_LIMIT_MAX)
@@ -258,7 +260,7 @@ export const applyTopologyRequest: z.ZodType<ApplyTopologyRequest> = z.strictObj
   document: givenDocument,
   planHash: storedPlanHash.exactOptional(),
   terminate: givenTermination.exactOptional(),
-  drainLimit: givenDrainLimit.exactOptional(),
+  drainLimit: givenMinuteLimit.exactOptional(),
 });
 
 /** What an apply made: the version, and each position's key with the id it was given. */
@@ -937,7 +939,7 @@ export type ReportedInAnswer = {
 };
 
 /** A delivery or return by its cursor. Only deliveries can show an audience count. */
-type MailNoticeAnswer = MailEntryAnswer & { readonly otherRecipients?: number };
+type MailNoticeAnswer = MailEntryAnswer & { readonly collectBy?: number; readonly otherRecipients?: number };
 type MailEntryAnswer = {
   readonly delivery: string;
   readonly message: string;
@@ -950,7 +952,16 @@ const mailEntryAnswer = answerObject({
   cursor: z.int(),
 });
 
-const mailNoticeAnswer = mailEntryAnswer.extend({ otherRecipients: z.int().positive().exactOptional() });
+const mailNoticeAnswer = mailEntryAnswer.extend({
+  collectBy: z.int().exactOptional(),
+  otherRecipients: z.int().positive().exactOptional(),
+});
+
+// Before #205 clients rejected unknown keys. A request reading charter
+// changes can also read notices with an outstanding collection deadline.
+function compatibleNotices(notices: readonly MailNotice[], readsCharter: boolean): readonly MailNotice[] {
+  return readsCharter ? notices : notices.map(({ collectBy: _deadline, ...notice }) => notice);
+}
 
 const mailAnswerBase = {
   notices: z.array(mailNoticeAnswer),
@@ -983,7 +994,7 @@ const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
   input: reportInRequest,
   run: async (
     host,
-    { operation, input, context, readsReturns, readsMulticast, sessionLink },
+    { operation, input, context, readsReturns, readsMulticast, readsCharter, sessionLink },
   ): Promise<Result<ReportedIn, ReportInError | WorkspaceClosedRefusal>> => {
     // The text is an enrolment code, a role invite or a standing invite, told
     // by which kind it checks as. A text that checks as none stores nothing,
@@ -1026,7 +1037,10 @@ const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
     const { mail } = reported.value;
     return ok({
       ...reported.value,
-      mail: { ...mail, notices: await countedNotices(host, mail.notices, readsMulticast) },
+      mail: {
+        ...mail,
+        notices: compatibleNotices(await countedNotices(host, mail.notices, readsMulticast), readsCharter),
+      },
     });
   },
   answer: (reported: ReportedIn) => ({
@@ -1187,6 +1201,7 @@ function bindingFrom(outcome: readonly StoredEvent[]): RoleBindingAnswer {
  * given, an opaque URI.
  */
 export type SendRequest = {
+  readonly collectWithin?: Duration;
   readonly commandId: CommandId;
   readonly topology: TopologyName;
   readonly to: SendMessage["to"];
@@ -1206,28 +1221,33 @@ const messageFields = {
   reference: z.string().exactOptional(),
 };
 
-export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
-  ...messageFields,
-  to: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("team"), team: storedTeamPath }),
-    z.strictObject({ kind: z.literal("group"), group: storedGroupKey }),
-    z.strictObject({
-      kind: z.literal("selection"),
-      sessions: z
-        .array(z.strictObject({ position: idOf(positionId), generation: z.int().min(1) }))
-        .min(1)
-        .max(30),
-    }),
-    z.strictObject({ kind: z.literal("position"), position: idOf(positionId) }),
-    // One session of a position, which a server from before #360 part 5 refuses as `request_invalid`.
-    z.strictObject({ kind: z.literal("session"), position: idOf(positionId), generation: z.int().min(1) }),
-    z.strictObject({ kind: z.literal("person_role"), role: storedPersonRoleWithAdmin }),
-    z.strictObject({ kind: z.literal("people") }),
-  ]),
-});
+export const sendRequest: z.ZodType<SendRequest> = z
+  .strictObject({
+    ...messageFields,
+    collectWithin: givenMinuteLimit.exactOptional(),
+    to: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("team"), team: storedTeamPath }),
+      z.strictObject({ kind: z.literal("group"), group: storedGroupKey }),
+      z.strictObject({
+        kind: z.literal("selection"),
+        sessions: z
+          .array(z.strictObject({ position: idOf(positionId), generation: z.int().min(1) }))
+          .min(1)
+          .max(30),
+      }),
+      z.strictObject({ kind: z.literal("position"), position: idOf(positionId) }),
+      // One session of a position, which a server from before #360 part 5 refuses as `request_invalid`.
+      z.strictObject({ kind: z.literal("session"), position: idOf(positionId), generation: z.int().min(1) }),
+      z.strictObject({ kind: z.literal("person_role"), role: storedPersonRoleWithAdmin }),
+      z.strictObject({ kind: z.literal("people") }),
+    ]),
+  })
+  .refine(({ collectWithin, to }) => collectWithin === undefined || to.kind === "position" || to.kind === "session", {
+    path: ["collectWithin"],
+  });
 
 /** The target is the caller's claim about the source sender, checked before receipt. */
-export type ReplyRequest = Omit<SendRequest, "to"> & Pick<ReplyMessage, "source" | "to">;
+export type ReplyRequest = Omit<SendRequest, "to" | "collectWithin"> & Pick<ReplyMessage, "source" | "to">;
 export const replyRequest: z.ZodType<ReplyRequest> = z.strictObject({
   ...messageFields,
   source: idOf(deliveryId),
@@ -1235,9 +1255,14 @@ export const replyRequest: z.ZodType<ReplyRequest> = z.strictObject({
 });
 
 /** A message stored: its id, and the id of each of its deliveries. Who the recipients are is left out. */
-export type SentAnswer = { readonly message: string; readonly deliveries: readonly string[] };
+export type SentAnswer = {
+  readonly collectBy?: number;
+  readonly message: string;
+  readonly deliveries: readonly string[];
+};
 
 export const sentAnswer: z.ZodType<SentAnswer> = answerObject({
+  collectBy: z.int().exactOptional(),
   message: z.string(),
   deliveries: z.array(z.string()),
 });
@@ -1250,11 +1275,22 @@ export const sentAnswer: z.ZodType<SentAnswer> = answerObject({
  */
 export type MessageSenderEarlierSession = { readonly code: "message_sender_earlier_session" };
 
-const sendRoute = messageRoute<SendRequest, SendError>(sendRequest, sendMessage);
+type InvalidLimit = { readonly code: "request_invalid"; readonly path: readonly ["collectWithin"] };
+
+const sendRoute = messageRoute<SendRequest, SendError | InvalidLimit>(sendRequest, async (host, call) => {
+  const { command, context } = call;
+  // A retry needs only the stored deadline. Check for a prior outcome
+  // only if a new send could not represent the first late millisecond.
+  if (command.collectWithin !== undefined && !Number.isSafeInteger(context.now + command.collectWithin + 1)) {
+    const earlier = await host.storage.transaction((tx) => readOutcome(tx, command.commandId));
+    if (earlier === undefined) return err({ code: "request_invalid", path: ["collectWithin"] });
+  }
+  return sendMessage(host, call);
+});
 const replyRoute = messageRoute<ReplyRequest, ReplyError>(replyRequest, replyMessage);
 
 /** Send and reply have the same caller, command scope, session checks and answer. */
-function messageRoute<I extends SendRequest | ReplyRequest, E extends ReplyError>(
+function messageRoute<I extends SendRequest | ReplyRequest, E extends ReplyError | InvalidLimit>(
   input: z.ZodType<I>,
   operation: (
     host: Host,
@@ -1289,7 +1325,11 @@ function messageRoute<I extends SendRequest | ReplyRequest, E extends ReplyError
       // was given an earlier session's stored refusal: it must not be told to stop.
       return (await standingOf(host, caller)) === "current" ? err({ code: "message_sender_earlier_session" }) : sent;
     },
-    answer: (sent: SentMessage) => ({ message: sent.message, deliveries: sent.deliveries }),
+    answer: (sent: SentMessage) => ({
+      message: sent.message,
+      deliveries: sent.deliveries,
+      ...(sent.collectBy === undefined ? {} : { collectBy: sent.collectBy }),
+    }),
   });
 }
 
@@ -1367,7 +1407,10 @@ const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
     const wait =
       empty && !(told && readsCharter) ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
     return ok({
-      received: { ...received.value, notices: await countedNotices(host, received.value.notices, readsMulticast) },
+      received: {
+        ...received.value,
+        notices: compatibleNotices(await countedNotices(host, received.value.notices, readsMulticast), readsCharter),
+      },
       returns,
       told,
       ...(wait === undefined ? {} : { wait }),
@@ -1483,6 +1526,7 @@ export type StampAnswer =
  * to its sender if that session ends before it is done with it (#360).
  */
 export type FetchedAnswer = {
+  readonly collectBy?: number;
   readonly otherRecipients?: number;
   readonly kind: string;
   readonly sender:
@@ -1495,6 +1539,7 @@ export type FetchedAnswer = {
 };
 
 export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
+  collectBy: z.int().exactOptional(),
   otherRecipients: z.int().positive().exactOptional(),
   kind: z.string(),
   sender: z.discriminatedUnion("kind", [
@@ -1531,8 +1576,9 @@ export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
 const fetchRoute: Route<CallerRefusal | HandOverError> = route({
   caller: PERSON_OR_SESSION,
   input: fetchRequest,
-  run: (host, { caller, input, context, readsNames, readsSessions, readsMulticast }) =>
+  run: (host, { caller, input, context, readsNames, readsSessions, readsMulticast, readsCharter }) =>
     fetchMessage(host, {
+      readsDeadline: readsCharter,
       readsMulticast,
       request: { ...input, caller: mailboxCallerOf(caller) },
       context,
@@ -1689,13 +1735,16 @@ export const listedUnackedAnswer: z.ZodType<ListedUnackedAnswer> = answerObject(
 const listUnackedRoute: Route<ReceiverRefusal | ReceiveError> = route({
   caller: SESSION_OR_LISTENER,
   input: listUnackedRequest,
-  run: async (host, { caller, input, readsMulticast, context }) => {
+  run: async (host, { caller, input, readsMulticast, readsCharter, context }) => {
     const page = await listUnacked(host, {
       now: context.now,
       request: { ...input, caller: { kind: "position", position: caller.position, generation: caller.generation } },
     });
     if (!page.ok) return page;
-    return ok({ ...page.value, notices: await countedNotices(host, page.value.notices, readsMulticast) });
+    return ok({
+      ...page.value,
+      notices: compatibleNotices(await countedNotices(host, page.value.notices, readsMulticast), readsCharter),
+    });
   },
   answer: (page: UnackedPage): ListedUnackedAnswer => page,
 });
@@ -1759,6 +1808,7 @@ export type SentRecipientAnswer =
 
 /** One delivery as its sender's list gives it, with the reason it came back when it did. */
 export type SentDeliveryAnswer = {
+  readonly collectBy?: number;
   readonly delivery: string;
   readonly message: string;
   readonly cursor: number;
@@ -1818,6 +1868,7 @@ const sentRecipientAnswer = z.discriminatedUnion("kind", [
 export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
   sent: z.array(
     answerObject({
+      collectBy: z.int().exactOptional(),
       delivery: z.string(),
       message: z.string(),
       cursor: z.int(),
@@ -1854,6 +1905,7 @@ const listSentRoute: Route<CallerRefusal | ListSentError> = route({
   answer: (list: SentList): ListedSentAnswer => ({
     sent: list.sent.map((entry) => ({
       delivery: entry.delivery,
+      ...(entry.collectBy === undefined ? {} : { collectBy: entry.collectBy }),
       message: entry.message,
       cursor: entry.cursor,
       kind: entry.kind,
@@ -1883,6 +1935,7 @@ export type FetchedSentAnswer = {
   readonly deliveries: readonly ({
     readonly delivery: string;
     readonly recipient: SentRecipientAnswer;
+    readonly collectBy?: number;
   } & (
     | { readonly state: "created" | "handed_over" | "receipt_acked" | "done" }
     | { readonly state: "returned"; readonly reason: string; readonly taken: boolean }
@@ -1903,7 +1956,8 @@ export const fetchedSentAnswer: z.ZodType<FetchedSentAnswer> = answerObject({
   deliveries: z
     .array(
       z.discriminatedUnion("state", [
-        answerObject({ ...sentCopy, state: z.enum(["created", "handed_over", "receipt_acked", "done"]) }),
+        answerObject({ ...sentCopy, state: z.enum(["created", "handed_over"]), collectBy: z.int().exactOptional() }),
+        answerObject({ ...sentCopy, state: z.enum(["receipt_acked", "done"]) }),
         answerObject({ ...sentCopy, state: z.literal("returned"), reason: z.string(), taken: z.boolean() }),
       ]),
     )
@@ -1913,8 +1967,9 @@ export const fetchedSentAnswer: z.ZodType<FetchedSentAnswer> = answerObject({
 const fetchSentRoute: Route<CallerRefusal | ListSentError> = route({
   caller: PERSON_OR_SESSION,
   input: fetchSentRequest,
-  run: (host, { caller, input, readsNames }) =>
+  run: (host, { caller, input, readsNames, readsCharter }) =>
     fetchSent(host, {
+      readsDeadline: readsCharter,
       request: { ...input, caller: mailboxCallerOf(caller) },
       names: readsNames ? "given" : "passed_over",
     }),
@@ -1922,6 +1977,7 @@ const fetchSentRoute: Route<CallerRefusal | ListSentError> = route({
     ...message,
     deliveries: deliveries.map((entry) => ({
       delivery: entry.delivery,
+      ...(entry.collectBy === undefined ? {} : { collectBy: entry.collectBy }),
       recipient: sentRecipient(entry),
       ...(entry.state === "returned"
         ? { state: entry.state, reason: entry.reason, taken: entry.taken }
@@ -2147,7 +2203,7 @@ export const planTopologyRequest: z.ZodType<PlanTopologyRequest> = z.strictObjec
   topology: idOf(topologyName),
   document: givenDocument,
   terminate: givenTermination.exactOptional(),
-  drainLimit: givenDrainLimit.exactOptional(),
+  drainLimit: givenMinuteLimit.exactOptional(),
 });
 
 type GroupAnswer = { readonly key: string; readonly role: string; readonly ceiling: number };
@@ -2450,6 +2506,7 @@ export type MailWatchAnswer = {
   readonly unread: number;
   /** When the oldest of them was created; absent when none waits. */
   readonly oldestUnreadAt?: number;
+  readonly earliestCollectBy?: number;
   /**
    * The time kept of the current binding's listener's last ask for mail, moved only by five minutes or more, so the
    * listener may have asked up to five minutes later; absent when none.
@@ -2493,6 +2550,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       mail: answerObject({
         unread: z.int().min(0),
         oldestUnreadAt: z.int().exactOptional(),
+        earliestCollectBy: z.int().exactOptional(),
         lastAskedAt: z.int().exactOptional(),
         listening: z.boolean(),
         unattended: z.boolean(),
@@ -2788,7 +2846,7 @@ export type Operations = {
   readonly bind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly unbind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly reply: Route<CallerRefusal | ReplyError | MessageSenderEarlierSession>;
-  readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession>;
+  readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession | InvalidLimit>;
   readonly receive: Route<ReceiverRefusal | ReceiveError>;
   readonly fetch: Route<CallerRefusal | HandOverError>;
   readonly fetch_return: Route<CallerRefusal | HandOverError>;

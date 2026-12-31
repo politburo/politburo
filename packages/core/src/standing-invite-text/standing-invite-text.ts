@@ -24,6 +24,7 @@ const FIELDS = new Set([
   "before",
   "body",
   "code",
+  "collectWithin",
   "commandId",
   "covers",
   "delivery",

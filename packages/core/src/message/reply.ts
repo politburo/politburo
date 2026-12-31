@@ -8,7 +8,7 @@ import { err, ok, type Result } from "../result/result.ts";
 import { type SendError, type SendMessage, type SendMessageAs, sendRefusal } from "./message.ts";
 
 /** The reviewed target declares a read. Only the source decides the address. */
-export type ReplyMessage = Omit<SendMessage, "to"> & {
+export type ReplyMessage = Omit<SendMessage, "to" | "collectWithin"> & {
   readonly source: DeliveryId;
   readonly to: Extract<SendMessage["to"], { kind: "session" }> | { readonly kind: "person" };
 };

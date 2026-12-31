@@ -25,6 +25,7 @@ import type { Host } from "../host/host.ts";
 import {
   COLLECTION_BATCH,
   INBOX_PAGE_MAX,
+  type InboxEntry,
   lastCursor,
   lastReturnCursor,
   type Mailbox,
@@ -132,6 +133,7 @@ export async function countedNotices(
 
 /** One delivery a receive returns: thin, so the body comes only through a fetch. */
 export type MailNotice = {
+  readonly collectBy?: Instant;
   readonly otherRecipients?: number;
   readonly delivery: DeliveryId;
   readonly message: MessageId;
@@ -208,6 +210,7 @@ export type FetchMessage = {
 
 /** A message as its recipient fetches it: what its delivery records, and the body. */
 export type FetchedMessage = {
+  readonly collectBy?: Instant;
   readonly otherRecipients?: number;
   readonly kind: MessageKind;
   readonly sender: MessageSender;
@@ -595,6 +598,15 @@ type ReceivePage = {
   readonly passedTo: number;
 };
 
+function noticeOf({ delivery, message, cursor, state, collectBy }: InboxEntry): MailNotice {
+  return {
+    delivery,
+    message,
+    cursor,
+    ...(collectBy !== undefined && (state === "created" || state === "handed_over") ? { collectBy } : {}),
+  };
+}
+
 async function readReceivePage(
   tx: StorageTransaction,
   read: { readonly now: Instant; readonly mailbox: Mailbox; readonly after: number; readonly returns: ReturnsRead },
@@ -602,9 +614,7 @@ async function readReceivePage(
   const { mailbox, after } = read;
   const page = { mailbox, after, limit: INBOX_PAGE_MAX };
   const { entries, expired } = await readForReceive(tx, { ...page, now: read.now });
-  const deliveries = entries.map(
-    ({ delivery, message, cursor }): ReceiveItem => ({ kind: "delivery", delivery, message, cursor }),
-  );
+  const deliveries = entries.map((entry): ReceiveItem => ({ kind: "delivery", ...noticeOf(entry) }));
   switch (read.returns) {
     case "passed_over":
       // A full page may have deliveries after it, which come before a later
@@ -693,9 +703,10 @@ export async function handOverWaiting(
   const waiting = (mail: WaitingDeliveries): WaitingMail =>
     read.returned === undefined ? mail : { ...mail, ...read.returned };
   const notices: MailNotice[] = [];
-  for (const { delivery, message, cursor } of read.page.entries) {
+  for (const entry of read.page.entries) {
+    const { delivery } = entry;
     if (!read.adding.has(delivery)) {
-      notices.push({ delivery, message, cursor });
+      notices.push(noticeOf(entry));
       continue;
     }
     const handed = await handOver(host, { request, delivery, route: "report_in", context });
@@ -707,7 +718,7 @@ export async function handOverWaiting(
       }
       return waiting({ notices, next: notices.at(-1)?.cursor ?? 0, more: true });
     }
-    notices.push({ delivery, message, cursor });
+    notices.push(noticeOf(entry));
   }
   return waiting(read.more ? { notices, next: read.page.next, more: true } : { notices, next: read.last, more: false });
 }
@@ -749,6 +760,7 @@ export async function fetchMessage(
   call: {
     readonly request: FetchMessage;
     readonly readsMulticast?: boolean;
+    readonly readsDeadline?: boolean;
     readonly context: CallContext;
     readonly names?: Names;
     readonly sessions?: Sessions;
@@ -784,6 +796,11 @@ export async function fetchMessage(
       ...(reference === undefined ? {} : { reference }),
       body,
       ...(senderKey === undefined ? {} : { senderKey }),
+      ...(call.readsDeadline &&
+      state.collectBy !== undefined &&
+      (state.status === "created" || state.status === "handed_over")
+        ? { collectBy: state.collectBy }
+        : {}),
       ...(call.readsMulticast ? await recipientCount(tx, state.message) : {}),
       ...(forSession === undefined ? {} : { forSession }),
     };
@@ -969,6 +986,7 @@ export type ListUnacked = {
 
 /** A notice a session was given and has not acked receipt of, as its listener printed it. */
 export type UnackedNotice = {
+  readonly collectBy?: Instant;
   readonly delivery: DeliveryId;
   readonly message: MessageId;
   /** The cursor after this delivery: a receive from it returns what follows. */
@@ -1013,7 +1031,7 @@ export async function listUnacked(
     const page = await readUnacked(tx, { ...read, after, limit: INBOX_PAGE_MAX });
     const beyond = await readUnacked(tx, { ...read, after: page.next, limit: 1 });
     return ok({
-      notices: page.entries.map(({ delivery, message, cursor }) => ({ delivery, message, cursor })),
+      notices: page.entries.map(noticeOf),
       next: page.next,
       more: beyond.entries.length > 0,
     });

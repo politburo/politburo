@@ -1015,8 +1015,8 @@ describe("a held socket the platform reports to the object (#481)", () => {
   });
 });
 
-// Seed only the delivery streams and marks. Public sends do not set limits
-// yet. The ordinary delivery supplies the stamp and sits behind the cursor.
+// Seed overdue deliveries directly to avoid waiting for the minimum 15 minutes.
+// The ordinary delivery supplies the stamp and sits behind the cursor.
 async function overdue(workspace: string, count: number) {
   const team = await world(workspace);
   await team.send();

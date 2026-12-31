@@ -115,6 +115,7 @@ export type MailWatch = {
   readonly unread: number;
   /** When the oldest of them was created; absent when none waits. */
   readonly oldestUnreadAt?: Instant;
+  readonly earliestCollectBy?: Instant;
   /** The time kept of the current binding's last ask for mail; absent when it has asked for none. */
   readonly lastAskedAt?: Instant;
   /** Whether the binding asked for mail within `PRESENCE_WINDOW` and an `ASK_GRANULARITY` more (see `listeningOf`). */
@@ -363,7 +364,13 @@ async function mailWatchOf(
   const lapsed = lapseStands({ lapse, lastAskedAt: listening.lastAskedAt });
   const unattended = lapsed || attendanceOf({ unread, listening, now }).kind === "unattended";
   if (unread.kind === "none") return { unread: 0, ...listening, unattended };
-  return { unread: unread.count, oldestUnreadAt: unread.oldestAt, ...listening, unattended };
+  return {
+    unread: unread.count,
+    oldestUnreadAt: unread.oldestAt,
+    ...(unread.earliestCollectBy === undefined ? {} : { earliestCollectBy: unread.earliestCollectBy }),
+    ...listening,
+    unattended,
+  };
 }
 
 /** Whether a position is given to the caller, and with what addressing: `given` with none for an owner or admin. */

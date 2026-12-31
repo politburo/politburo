@@ -745,3 +745,23 @@ describe("the original sender's whole message", () => {
     }
   });
 });
+
+it("accepts a deadline for one position in a group", async () => {
+  await apply();
+  const member = await join("limited");
+  const sent = resultOf(
+    await world.post(
+      "send",
+      {
+        topology,
+        commandId: "limited-send",
+        to: { kind: "position", position: member.position },
+        kind: "direct",
+        body: "Check the build.",
+        collectWithin: 900_000,
+      },
+      { ...owner, headers },
+    ),
+  );
+  expect(sent).toMatchObject({ collectBy: 910_000, deliveries: [expect.any(String)] });
+});

@@ -3,6 +3,7 @@ import { grantKindFor } from "../authority/authority.ts";
 import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import { expireCollection } from "../delivery-return/delivery-return.ts";
+import { dueAt } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
 import { readLog } from "../event-store/event-store.ts";
 import { openGroupIds, openPositions } from "../group-positions/group-positions.ts";
@@ -66,7 +67,11 @@ export type SendHost = Pick<Host, "storage" | "notify" | "wake">;
  * role, and a sender is not told the workspace user ids of the people who
  * hold it.
  */
-export type SentMessage = { readonly message: MessageId; readonly deliveries: readonly DeliveryId[] };
+export type SentMessage = {
+  readonly collectBy?: Instant;
+  readonly message: MessageId;
+  readonly deliveries: readonly DeliveryId[];
+};
 
 type Outgoing = SendMessage | ReplyMessage;
 
@@ -315,7 +320,7 @@ async function wakeRefused(
   // send's outcome, but that send's marks are still due: a first call cut off
   // after its commit and before it asked wake has its alarm asked for here,
   // as a retry that is given the outcome asks below.
-  const due = await host.storage.transaction((tx) => earliestUnaskedStored(tx, command));
+  const due = await host.storage.transaction((tx) => earliestStoredMark(tx, command));
   if (due !== undefined) await host.wake.callAt(due);
   // A refusal at a limit kept its telling's mark with its outcome; a retry asks again, as a lost first ask needs.
   if (error.code === "send_limit_reached" && sender.kind === "position") {
@@ -339,27 +344,48 @@ async function notifySent(
     recipient.kind === "person" ? [] : [recipient.position],
   );
   const due =
-    positions.length === 0 ? undefined : await host.storage.transaction((tx) => earliestUnasked(tx, positions));
+    positions.length === 0 ? undefined : await host.storage.transaction((tx) => earliestForSend(tx, positions, sent));
   if (due !== undefined) await host.wake.callAt(due);
   // One after another, after the commit, so a listener that acts on a notice finds the mail.
   for (const { recipient } of sent.deliveries) {
     if (recipient.kind !== "person") await host.notify.mailWaiting(recipient.position);
   }
-  return ok({ message: sent.message, deliveries: sent.deliveries.map(({ delivery }) => delivery) });
+  return ok({
+    ...(sent.collectBy === undefined ? {} : { collectBy: sent.collectBy }),
+    message: sent.message,
+    deliveries: sent.deliveries.map(({ delivery }) => delivery),
+  });
 }
 
 /**
- * The earliest `unasked` mark among the positions the send stored under this
- * command id reached, if it stored one; none for a send never handled or one
+ * The earliest unasked or collection mark for the stored send under this
+ * command id, if it stored one; none for a send never handled or one
  * whose stored outcome is a refusal, which created no delivery. Read for every
  * refused send, since only a retry refused after a stored send finds one.
  */
-async function earliestUnaskedStored(tx: StorageTransaction, command: Outgoing): Promise<Instant | undefined> {
+async function earliestStoredMark(tx: StorageTransaction, command: Outgoing): Promise<Instant | undefined> {
   const earlier = await readOutcome(tx, command.commandId);
   if (earlier?.outcome.kind !== "events") return undefined;
   const { first, last } = earlier.outcome;
-  const positions = recipientPositions(await readLog(tx, { after: first - 1, limit: last - first + 1 }));
-  return positions.length === 0 ? undefined : earliestUnasked(tx, positions);
+  const events = await readLog(tx, { after: first - 1, limit: last - first + 1 });
+  const positions = recipientPositions(events);
+  if (positions.length === 0) return undefined;
+  if (events[0]?.payload.collectBy === undefined) return earliestUnasked(tx, positions);
+  return earliestForSend(tx, positions, outcome(events, "source" in command ? command.source : undefined));
+}
+
+// A retry may find the collection mark already cleared by receipt or return.
+async function earliestForSend(
+  tx: StorageTransaction,
+  positions: readonly PositionId[],
+  sent: ReturnType<typeof outcome>,
+): Promise<Instant | undefined> {
+  const unasked = await earliestUnasked(tx, positions);
+  if (sent.collectBy === undefined) return unasked;
+  const [one] = sent.deliveries;
+  if (one === undefined) throw new Error("Limited send without a delivery");
+  const collection = await dueAt(tx, { kind: "collection", stream: one.delivery });
+  return collection !== undefined && (unasked === undefined || collection < unasked) ? collection : unasked;
 }
 
 /**
@@ -386,6 +412,7 @@ function outcome(
   readonly message: MessageId;
   readonly sender: MessageSender;
   readonly deliveries: readonly DeliveryEntry[];
+  readonly collectBy?: Instant;
 } {
   const [first, ...rest] = stored;
   if (first?.stream.kind !== Message.streamKind)
@@ -414,5 +441,10 @@ function outcome(
   if (!matches) throw new Error(`SendMessage stored deliveries other than the ${deliveries.length} its message names`);
   const id = messageId(first.stream.id);
   if (!id.ok) throw new Error(`MessageStored is stored in a stream whose id does not parse: ${id.error.code}`);
-  return { message: id.value, sender: event.payload.sender, deliveries };
+  return {
+    message: id.value,
+    sender: event.payload.sender,
+    deliveries,
+    ...(event.payload.collectBy === undefined ? {} : { collectBy: event.payload.collectBy }),
+  };
 }

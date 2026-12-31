@@ -588,7 +588,7 @@ export type ReturnDelivery = Command & {
 export type ReturnError = { readonly code: "delivery_already_returned" };
 
 /** Create the delivery `delivery` of a message stored. Issued by the message's policy, never by a caller. */
-export type CreateDelivery = Command & { readonly delivery: DeliveryId } & Omit<DeliveryCreatedPayload, "collectBy">;
+export type CreateDelivery = Command & { readonly delivery: DeliveryId } & DeliveryCreatedPayload;
 
 type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError | ReturnError> = Result<
   readonly DeliveryEvent[],
@@ -657,6 +657,7 @@ export class Delivery {
       kind: command.kind,
       stamp: command.stamp,
       bodyBytes: command.bodyBytes,
+      ...(command.collectBy === undefined ? {} : { collectBy: command.collectBy }),
       ...(command.reference === undefined ? {} : { reference: command.reference }),
     };
     // Read back as a load will read it, so an event the model could not load

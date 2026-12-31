@@ -53,7 +53,7 @@ import {
   type SendLimitReached,
   type SendLimits,
 } from "../send-limit/send-limit.ts";
-import { type Instant, storedInstant } from "../time/time.ts";
+import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
 import type { Topology, TopologyAppliedV7Payload } from "../topology/topology.ts";
 import { storedGroupKey, storedTeamPath } from "../topology-document/topology-document.ts";
 import type { GroupKey, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
@@ -418,6 +418,8 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
  * The command id is the dedupe key.
  */
 export type SendMessage = Command & {
+  /** Validated whole minutes on a single position or session, in milliseconds. */
+  readonly collectWithin?: Duration;
   readonly readsSessions?: boolean;
   /** Only the verified identity of a person supplies this. */
   readonly sentWith?: PersonSentWith;
@@ -572,8 +574,9 @@ export class Message {
     const limited = judgedLimits(command, { reading, addressed: addressed.value, from: from.value, now: context.now });
     if (!limited.ok) return refuse(limited.error);
 
-    const payload: MessageStoredPayload = {
+    const payload = {
       ...addressed.value.record(context),
+      ...(command.collectWithin === undefined ? {} : { collectBy: addDuration(context.now, command.collectWithin) }),
       sender,
       ...(sender.kind === "person" && command.sentWith !== undefined ? { sentWith: command.sentWith } : {}),
       kind: command.kind,
