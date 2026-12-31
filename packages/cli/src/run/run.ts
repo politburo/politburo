@@ -1044,7 +1044,7 @@ function commandNamed(name: string): Command | undefined {
   return Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
 }
 
-/** The options a command parses; none for `version` and `help`, which read none. */
+/** Options for shared usage text. Topic selection for `help` is handled separately. */
 function optionsOf(command: string): Options {
   return commandNamed(command)?.options ?? {};
 }
