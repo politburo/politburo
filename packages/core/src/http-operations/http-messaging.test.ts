@@ -1667,12 +1667,31 @@ it.each([0, 1])("judges named mail at the receipt deadline plus %i ms, even with
   );
   const delivery = onlyDelivery(sent);
   const collectBy = REPORTED_AT + 900_000;
+  const message = sentAnswer.parse(resultOf(sent)).message;
+  const view = async (reads: boolean, now: number) =>
+    resultOf(
+      await world.post(
+        "fetch_sent",
+        { topology: "build", message },
+        { ...from, now, ...(reads ? { headers: { [CHARTER_HEADER]: CHARTER_READS } } : {}) },
+      ),
+    );
+  const copy = { delivery, recipient: { kind: "position", position: worker.position, generation: 1 } };
+  const created = { ...copy, state: "created" };
+  expect(await view(false, REPORTED_AT)).toHaveProperty("deliveries", [created]);
+  expect(await view(true, REPORTED_AT)).toHaveProperty("deliveries", [{ ...created, collectBy }]);
   const at = { ...as(worker.token), now: collectBy };
   expect((await fetchMail(at, delivery)).status).toBe(200);
+  expect(await view(true, collectBy)).toHaveProperty("deliveries", [{ ...copy, state: "handed_over", collectBy }]);
+  expect(await view(false, collectBy)).toHaveProperty("deliveries", [{ ...copy, state: "handed_over" }]);
   const ack = await ackReceipt({ ...at, now: collectBy + delta }, delivery);
   if (delta === 0) expect(ack.status).toBe(200);
   else expect(refusal(ack)).toMatchObject({ status: 409, error: { code: "delivery_collection_expired" } });
   const after = { ...at, now: collectBy + 2 };
+  const ended =
+    delta === 0 ? { state: "receipt_acked" } : { state: "returned", reason: "collection_expired", taken: false };
+  for (const reads of [false, true])
+    expect(await view(reads, after.now)).toHaveProperty("deliveries", [{ ...copy, ...ended }]);
   const fetched = await fetchMail(after, delivery);
   if (delta === 0) expect(resultOf(fetched)).toMatchObject({ body: BODY });
   else expect(refusal(fetched).error).toMatchObject({ code: "delivery_collection_expired" });
@@ -1715,4 +1734,17 @@ it("counts a predecessor's unfinished mail without reviving its collection deadl
       expect.objectContaining({ mail: expect.objectContaining({ unread: 2, earliestCollectBy: REPORTED_AT + later }) }),
     ]),
   });
+});
+
+it("keeps unlimited whole-message answers identical for a person reading deadlines", async () => {
+  const { worker } = await staffed();
+  const to = toPosition(worker.position);
+  const { message, deliveries } = sentAnswer.parse(resultOf(await send(ADA, to)));
+  for (const headers of [{}, { [CHARTER_HEADER]: CHARTER_READS }])
+    expect(resultOf(await world.post("fetch_sent", { topology: "build", message }, { ...ADA, headers }))).toEqual({
+      message,
+      to,
+      kind: "direct",
+      deliveries: [{ recipient: to, delivery: deliveries[0], state: "created" }],
+    });
 });

@@ -9,6 +9,7 @@ import { type DeliveryRecipient, sameSender } from "../message-party/message-par
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { err, ok, type Result } from "../result/result.ts";
+import type { Instant } from "../time/time.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import type { ListSentError, MailboxHost, Names } from "./mailbox.ts";
 
@@ -22,6 +23,7 @@ type DeliveryView = {
   readonly delivery: DeliveryId;
   readonly recipient: DeliveryRecipient;
   readonly recipientKey?: PositionKey;
+  readonly collectBy?: Instant;
 } & (
   | { readonly state: InboxState }
   | { readonly state: "returned"; readonly reason: GivenReturnReason; readonly taken: boolean }
@@ -39,7 +41,7 @@ export type FetchedSent = Pick<MessageStoredPayload, "to" | "kind" | "reference"
  */
 export async function fetchSent(
   host: MailboxHost,
-  call: { readonly request: FetchSent; readonly names?: Names },
+  call: { readonly request: FetchSent; readonly names?: Names; readonly readsDeadline?: boolean },
 ): Promise<Result<FetchedSent, ListSentError>> {
   const { caller, topology, message } = call.request;
   return host.storage.transaction(async (tx) => {
@@ -76,7 +78,9 @@ export async function fetchSent(
         if (position.status === "absent") throw new Error("Missing position of a stored delivery");
         recipientKey = position.key;
       }
+      const waiting = current.status === "created" || current.status === "handed_over";
       deliveries.push({
+        ...(call.readsDeadline && waiting && current.collectBy !== undefined ? { collectBy: current.collectBy } : {}),
         delivery,
         recipient: target,
         ...(recipientKey === undefined ? {} : { recipientKey }),

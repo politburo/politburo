@@ -1935,6 +1935,7 @@ export type FetchedSentAnswer = {
   readonly deliveries: readonly ({
     readonly delivery: string;
     readonly recipient: SentRecipientAnswer;
+    readonly collectBy?: number;
   } & (
     | { readonly state: "created" | "handed_over" | "receipt_acked" | "done" }
     | { readonly state: "returned"; readonly reason: string; readonly taken: boolean }
@@ -1955,7 +1956,8 @@ export const fetchedSentAnswer: z.ZodType<FetchedSentAnswer> = answerObject({
   deliveries: z
     .array(
       z.discriminatedUnion("state", [
-        answerObject({ ...sentCopy, state: z.enum(["created", "handed_over", "receipt_acked", "done"]) }),
+        answerObject({ ...sentCopy, state: z.enum(["created", "handed_over"]), collectBy: z.int().exactOptional() }),
+        answerObject({ ...sentCopy, state: z.enum(["receipt_acked", "done"]) }),
         answerObject({ ...sentCopy, state: z.literal("returned"), reason: z.string(), taken: z.boolean() }),
       ]),
     )
@@ -1965,8 +1967,9 @@ export const fetchedSentAnswer: z.ZodType<FetchedSentAnswer> = answerObject({
 const fetchSentRoute: Route<CallerRefusal | ListSentError> = route({
   caller: PERSON_OR_SESSION,
   input: fetchSentRequest,
-  run: (host, { caller, input, readsNames }) =>
+  run: (host, { caller, input, readsNames, readsCharter }) =>
     fetchSent(host, {
+      readsDeadline: readsCharter,
       request: { ...input, caller: mailboxCallerOf(caller) },
       names: readsNames ? "given" : "passed_over",
     }),
@@ -1974,6 +1977,7 @@ const fetchSentRoute: Route<CallerRefusal | ListSentError> = route({
     ...message,
     deliveries: deliveries.map((entry) => ({
       delivery: entry.delivery,
+      ...(entry.collectBy === undefined ? {} : { collectBy: entry.collectBy }),
       recipient: sentRecipient(entry),
       ...(entry.state === "returned"
         ? { state: entry.state, reason: entry.reason, taken: entry.taken }
