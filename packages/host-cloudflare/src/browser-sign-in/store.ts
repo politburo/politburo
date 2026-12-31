@@ -7,12 +7,8 @@ const READS = /^\s*(select|with|pragma)\b|\breturning\b/i;
 /**
  * Kysely's SQLite database over a Durable Object's own SQLite. The object's
  * storage is synchronous, as Kysely's SQLite driver expects, and refuses
- * BEGIN and COMMIT, so Better Auth is told to use no transaction. What that
- * loses is that a call's statements stand or fall together: when a later
- * statement throws, the earlier ones stay. The object does not run one
- * request at a time, since another may start wherever one awaits, but each
- * statement is whole, so a one-use link is used once even when it is opened
- * many times at once.
+ * BEGIN and COMMIT. The directory wraps the whole operation in a platform
+ * storage transaction, so the adapter never starts a nested one.
  */
 export function objectDatabase(sql: SqlStorage): SqliteDatabase {
   return {

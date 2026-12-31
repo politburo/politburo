@@ -57,7 +57,9 @@ export async function buildHostPackage(given: { readonly version: string; readon
     platform: "neutral",
     format: "esm",
     target: "es2024",
-    conditions: ["workerd", "worker", "browser"],
+    // The workerd export of @better-auth/utils selects node:crypto.
+    // Use its portable import as Wrangler does without Node compatibility.
+    conditions: ["worker", "browser"],
     mainFields: ["module", "main"],
     external: ["cloudflare:*"],
     logLevel: "silent",

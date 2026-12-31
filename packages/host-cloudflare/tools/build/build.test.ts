@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
 import { BUNDLED_ASSET_NOTICES } from "../../src/web-view/bundled-assets.ts";
@@ -289,13 +290,49 @@ describe("the host's package", () => {
   });
 });
 
-describe("the built Worker", () => {
-  it("is one module that imports only the platform's own, and no TypeScript", () => {
-    const worker = readFileSync(join(out, BUILT_WORKER), "utf8");
-    const imported = [...worker.matchAll(/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)["']([^"']+)["']/g)].map(
-      (match) => match[1],
-    );
+// Parse the finished JS. Kysely's examples and SQL strings contain both
+// "import" and "from". Keep every path external so even a relative import
+// shows up here instead of getting bundled into the test.
+async function workerImports(worker: string): Promise<string[]> {
+  const paths: string[] = [];
+  const result = await build({
+    stdin: { contents: worker, loader: "js" },
+    bundle: true,
+    treeShaking: false,
+    platform: "neutral",
+    format: "esm",
+    write: false,
+    plugins: [
+      {
+        name: "record-imports",
+        setup(builder) {
+          builder.onResolve({ filter: /.*/ }, ({ path }) => {
+            paths.push(path);
+            return { path, external: true };
+          });
+        },
+      },
+    ],
+  });
+  expect(result.warnings).toEqual([]);
+  return paths;
+}
 
+describe("the built Worker", () => {
+  it("counts static and dynamic imports and re-exports, ignoring SQL and comments", async () => {
+    const imports = await workerImports(`
+      // import "comment"
+      console.log('select * from "person"');
+      import "node:crypto";
+      export { value } from "./other.js";
+      await import("package");
+    `);
+    expect(imports.sort()).toEqual(["./other.js", "node:crypto", "package"]);
+  });
+
+  it("is one module that imports only the platform's own, and no TypeScript", async () => {
+    const worker = readFileSync(join(out, BUILT_WORKER), "utf8");
+    const imported = await workerImports(worker);
     expect(new Set(imported)).toEqual(new Set(["cloudflare:workers"]));
     expect(worker).not.toMatch(/\brequire\s*\(/);
   });

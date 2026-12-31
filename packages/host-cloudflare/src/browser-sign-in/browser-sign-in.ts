@@ -53,6 +53,7 @@ function auth(store: BrowserStore, binding?: Binding, receive?: (token: Secret<s
     emailAndPassword: { enabled: false },
     advanced: { useSecureCookies: true },
     user: { modelName: "browser_user" },
+    account: { modelName: "browser_account" },
     verification: { modelName: "browser_link", additionalFields },
     session: {
       modelName: "browser_session",
