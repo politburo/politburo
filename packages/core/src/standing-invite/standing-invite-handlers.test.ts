@@ -10,11 +10,13 @@ import {
 } from "../../test-support/standing-invite/standing-invite-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { CredentialKey } from "../credential/credential.ts";
+import { dueAt, returnsDueAt } from "../due/due.ts";
 import type { NewEvent } from "../event/event.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import { PRESENCE_WINDOW, presenceEnds } from "../last-heard/last-heard.ts";
 import { Position } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
+import { animals, firstWords } from "../position-name/words.ts";
 import { ok } from "../result/result.ts";
 import { runDue } from "../run-due/run-due.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
@@ -935,6 +937,91 @@ describe("standing group seats", () => {
       counting(1000, "builders"),
     );
     expect(result.ok && result.value.id).toBe(invite);
+  });
+
+  async function oneSeat() {
+    const result = await world.issue(
+      { ...issueCommand("one"), covers: { kind: "group", group, seats: 1 } },
+      counting(1100, "single"),
+    );
+    if (!result.ok) throw new Error(result.error.code);
+    const invite = result.value.id;
+    return (id: string, time: number) => world.join({ commandId: command(id), invite }, counting(time, id));
+  }
+
+  it("counts another credential against the ceiling even with a chain seat free", async () => {
+    const other = await oneSeat();
+    expect((await other("elsewhere", 2000)).ok).toBe(true);
+    expect((await join("first", 3000)).ok).toBe(true);
+    expect(await join("extra", 4000)).toMatchObject({ ok: false, error: { code: "standing_invite_no_position" } });
+  });
+
+  it("holds a one-seat chain to its limit below the ceiling", async () => {
+    const single = await oneSeat();
+    expect((await single("first", 2000)).ok).toBe(true);
+    expect(await single("extra", 3000)).toMatchObject({ ok: false, error: { code: "standing_invite_no_position" } });
+  });
+
+  async function recreate() {
+    expect((await world.apply(TEAM, 2)).ok).toBe(true);
+    expect((await world.apply(document(2), 3)).ok).toBe(true);
+  }
+
+  it("refuses a join after the same group key and role return", async () => {
+    await recreate();
+    expect(await join("later", 4000)).toEqual({ ok: false, error: { code: "standing_invite_outdated" } });
+  });
+
+  it("refuses renewal after the same group key and role return", async () => {
+    await recreate();
+    const renewal = await world.issue(
+      { ...issueCommand("renew"), covers: { kind: "group", group, seats: 2 }, replaces: invite },
+      counting(4000, "next"),
+    );
+    expect(renewal).toEqual({ ok: false, error: { code: "standing_invite_replacement_elsewhere" } });
+  });
+
+  it.each([{ seats: 0 }, { seats: 2, direct: "allowed" }] as const)(
+    "refuses invalid group seats %j at issuance",
+    async (options) => {
+      const result = await world.issue(
+        { ...issueCommand("invalid"), covers: { kind: "group", group, ...options } },
+        counting(2000, "invalid"),
+      );
+      expect(result).toEqual({ ok: false, error: { code: "standing_invite_seats_out_of_range" } });
+    },
+  );
+
+  it("allows a silent harness back but refuses a fresh seat when names run out", async () => {
+    expect((await join("first", 2000, true)).ok).toBe(true);
+    await world.within((host) =>
+      host.storage.transaction((tx) =>
+        tx.exec(
+          "INSERT OR IGNORE INTO position_names (name) SELECT a.value || '-' || b.value FROM json_each(?) a CROSS JOIN json_each(?) b",
+          [JSON.stringify(firstWords), JSON.stringify(animals)],
+        ),
+      ),
+    );
+    const later = presenceEnds(made(instant(2000)));
+    expect(await join("again", later, true)).toMatchObject({ ok: true, value: { position: "first-1", generation: 2 } });
+    expect(await join("fresh", later + 1)).toEqual({ ok: false, error: { code: "position_names_exhausted" } });
+  });
+
+  it("leaves returns due when notifying the retired seat fails after commit", async () => {
+    const single = await oneSeat();
+    expect((await single("first", 2000)).ok).toBe(true);
+    const later = presenceEnds(made(instant(2000)));
+    await world.within(async (host) => host.notify.failNext());
+    await expect(single("replacement", later)).rejects.toThrow("fail its notice for first-1");
+    expect((await world.log()).slice(-3)).toMatchObject([
+      { type: "PositionRetired", stream: { id: "first-1" } },
+      { type: "PositionCreated" },
+      { type: "SessionBound" },
+    ]);
+    const at = await world.within((host) =>
+      host.storage.transaction((tx) => dueAt(tx, { kind: "returns", stream: "first-1" })),
+    );
+    expect(at).toBe(returnsDueAt(later));
   });
 
   it("returns to a silent seat before opening another, then replaces the longest silent seat even above a lowered ceiling", async () => {
