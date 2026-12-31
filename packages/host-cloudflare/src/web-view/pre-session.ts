@@ -1,21 +1,22 @@
 import { Secret } from "@politburo/core";
 
-// The browser holds one short-lived random key. Bind each form to its
-// particular link without keeping any server-side state for a preview.
-const NAME = "__Host-politburo-pre";
+// Simultaneous first visits cannot see each other's Set-Cookie. Give
+// each new key an independent name, then reuse the first one we see.
+const PREFIX = "__Host-politburo-pre-";
+const FLAGS = "Path=/; Secure; HttpOnly; SameSite=Lax";
 const encoder = new TextEncoder();
 
-function keys(request: Request): string[] {
-  const prefix = `${NAME}=`;
-  return (request.headers.get("cookie") ?? "")
-    .split(";")
-    .map((pair) => pair.trim())
-    .filter((pair) => pair.startsWith(prefix))
-    .map((pair) => pair.slice(prefix.length));
-}
-
-function valid(key: string | undefined | null): key is string {
-  return typeof key === "string" && /^[a-f0-9]{64}$/.test(key);
+function keys(request: Request) {
+  const entries = new Map<string, Secret<string> | undefined>();
+  for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
+    const field = pair.trim();
+    if (!field.startsWith(PREFIX)) continue;
+    const id = field.slice(PREFIX.length, PREFIX.length + 32);
+    if (!/^[a-f0-9]{32}$/.test(id) || field[PREFIX.length + 32] !== "=") continue;
+    const value = field.slice(PREFIX.length + 33);
+    entries.set(id, !entries.has(id) && /^[a-f0-9]{64}$/.test(value) ? new Secret(value) : undefined);
+  }
+  return entries;
 }
 
 function hex(bytes: Uint8Array): string {
@@ -38,13 +39,20 @@ async function proof(key: Secret<string>, token: Secret<string>): Promise<Secret
 export async function preSession(
   request: Request,
   token: Secret<string>,
-): Promise<{ readonly cookie: Secret<string>; readonly csrf: Secret<string> }> {
-  const [held, ...others] = keys(request);
-  const key = new Secret(valid(held) && others.length === 0 ? held : hex(crypto.getRandomValues(new Uint8Array(32))));
-  return {
-    cookie: new Secret(`${NAME}=${key.reveal()}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax`),
-    csrf: await proof(key, token),
-  };
+): Promise<{ readonly cookies: readonly Secret<string>[]; readonly csrf: Secret<string> }> {
+  const entries = keys(request);
+  const existing = Array.from(entries).find(([, key]) => key !== undefined);
+  const id = existing?.[0] ?? hex(crypto.getRandomValues(new Uint8Array(16)));
+  const key = existing?.[1] ?? new Secret(hex(crypto.getRandomValues(new Uint8Array(32))));
+  const cookies = [new Secret(`${PREFIX}${id}=${key.reveal()}; Max-Age=300; ${FLAGS}`)];
+  // Only a burst of simultaneous first visits creates extra keys. Keep
+  // four tabs' keys after such a burst and let unrefreshed keys expire.
+  for (const extra of Array.from(entries.keys())
+    .filter((name) => name !== id)
+    .slice(3, 11)) {
+    cookies.push(new Secret(`${PREFIX}${extra}=; Max-Age=0; ${FLAGS}`));
+  }
+  return { cookies, csrf: new Secret(id + (await proof(key, token)).reveal()) };
 }
 
 /** A pre-session grants no authority. Verify it before asking the directory to consume a link. */
@@ -52,8 +60,9 @@ export async function matchesForm(
   request: Request,
   form: { readonly token: Secret<string>; readonly csrf: string | null },
 ): Promise<boolean> {
-  const [held, ...others] = keys(request);
-  if (!valid(held) || others.length !== 0 || !valid(form.csrf)) return false;
-  const expected = await proof(new Secret(held), form.token);
-  return crypto.subtle.timingSafeEqual(encoder.encode(expected.reveal()), encoder.encode(form.csrf));
+  if (!form.csrf || !/^[a-f0-9]{96}$/.test(form.csrf)) return false;
+  const key = keys(request).get(form.csrf.slice(0, 32));
+  if (!key) return false;
+  const expected = await proof(key, form.token);
+  return crypto.subtle.timingSafeEqual(encoder.encode(expected.reveal()), encoder.encode(form.csrf.slice(32)));
 }

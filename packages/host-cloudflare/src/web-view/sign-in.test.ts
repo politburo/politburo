@@ -26,13 +26,13 @@ async function preview(path: string, existing = "") {
   const html = await landing.text();
   const cookies = landing.headers.getSetCookie();
   const set = cookies[0];
-  if (cookies.length !== 1 || !set?.startsWith("__Host-politburo-pre="))
+  if (cookies.length !== 1 || !set?.startsWith("__Host-politburo-pre-"))
     throw new Error("Expected only the pre-session cookie");
   for (const flag of ["Secure", "HttpOnly", "Path=/", "Max-Age=300", "SameSite=Lax"])
     expect(set.includes(flag)).toBe(true);
   expect(set.includes("Domain=")).toBe(false);
   const cookie = set.split(";")[0];
-  const proof = /name="csrf" value="([a-f0-9]{64})"/.exec(html)?.[1];
+  const proof = /name="csrf" value="([a-f0-9]{96})"/.exec(html)?.[1];
   if (!cookie || !proof) throw new Error("Missing form proof");
   const params = new URL(path, origin).searchParams;
   params.set("csrf", proof);
@@ -210,7 +210,7 @@ it("binds each form to this browser and link while keeping both tabs usable", as
     { ...first, cookie: `${first.cookie}; ${first.cookie}` },
     { ...first, body: tokenOnly },
     { ...first, body: `${first.body}&csrf=duplicate` },
-    { ...first, body: `${tokenOnly}&csrf=${"0".repeat(64)}` },
+    { ...first, body: `${tokenOnly}&csrf=${first.body.slice(-96, -64)}${"0".repeat(64)}` },
     { ...first, body: `${tokenOnly}&csrf=${new URLSearchParams(second.body).get("csrf")}` },
   ]) {
     expect((await submit(bad, { origin })).status).toBe(403);
@@ -223,4 +223,15 @@ it("binds each form to this browser and link while keeping both tabs usable", as
   expect((await send("/workspaces", { headers: { cookie: session } })).status).toBe(200);
   expect((await submit(second, { origin, cookie: session })).status).toBe(303);
   expect((await send("/workspaces", { headers: { cookie: session } })).status).toBe(401);
+});
+
+it("reuses one key after concurrent previews and trims surplus keys", async () => {
+  const path = await issue();
+  const forms = await Promise.all(Array.from({ length: 6 }, () => preview(path)));
+  const cookie = forms.map((form) => form.cookie).join("; ");
+  const refreshed = await send(path, { headers: { cookie } });
+  const changes = refreshed.headers.getSetCookie();
+  expect(changes.length).toBe(3);
+  expect(changes[0]?.split(";")[0] === forms[0]?.cookie).toBe(true);
+  expect(changes.slice(1).every((value) => value.includes("Max-Age=0"))).toBe(true);
 });

@@ -33,9 +33,9 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   if (pathname === "/sign-in" && request.method === "GET") {
     const token = tokenFrom(url.searchParams);
     if (!token) return again();
-    const { cookie, csrf } = await preSession(request, token);
+    const { cookies, csrf } = await preSession(request, token);
     const page = signInPage({ kind: "continue", token, csrf }, assets);
-    page.headers.set("Set-Cookie", cookie.reveal());
+    for (const cookie of cookies) page.headers.append("Set-Cookie", cookie.reveal());
     return page;
   }
   if (!env.DIRECTORY) return failure(503);
