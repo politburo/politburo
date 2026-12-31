@@ -428,6 +428,7 @@ const OWNER_ASKS: Readonly<Record<OperationName, "asks_and_notes" | "asks" | "as
   fetch: "asks_nothing",
   fetch_return: "asks_nothing",
   list_returns: "asks_nothing",
+  fetch_sent: "asks_nothing",
   list_sent: "asks_nothing",
   list_unacked: "asks_nothing",
   ack_receipt: "asks_nothing",

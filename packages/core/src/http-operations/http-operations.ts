@@ -52,6 +52,7 @@ import {
   type PositionList,
   type PositionListError,
 } from "../list-positions/list-positions.ts";
+import { type FetchedSent, fetchSent } from "../mailbox/fetch-sent.ts";
 import {
   ackProcessing,
   ackReceipt,
@@ -78,8 +79,9 @@ import { type MailboxToken, mailboxTokenFor } from "../mailbox-token/mailbox-tok
 import type { SendError, SendMessage } from "../message/message.ts";
 import { replyMessage, type SentMessage, sendMessage } from "../message/message-handlers.ts";
 import type { ReplyError, ReplyMessage } from "../message/reply.ts";
+import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
-import { type MessageSender, storedSessionRecipient } from "../message-party/message-party.ts";
+import { type MessageSender, storedAddressee, storedSessionRecipient } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
 import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
@@ -1785,7 +1787,7 @@ export type ListedSentAnswer = {
  * released, and a CLI from #205 passes over a key it does not know where it
  * would refuse a kind (26 Dec 2026, #360 part 5).
  */
-function sentRecipient(entry: SentListed): SentRecipientAnswer {
+function sentRecipient(entry: Pick<SentListed, "recipient" | "recipientKey">): SentRecipientAnswer {
   const { recipient } = entry;
   switch (recipient.kind) {
     case "position":
@@ -1803,6 +1805,16 @@ function sentRecipient(entry: SentListed): SentRecipientAnswer {
   }
 }
 
+const sentRecipientAnswer = z.discriminatedUnion("kind", [
+  answerObject({
+    kind: z.literal("position"),
+    position: z.string(),
+    key: z.string().exactOptional(),
+    generation: z.int().min(1).exactOptional(),
+  }),
+  answerObject({ kind: z.literal("person"), role: z.string() }),
+]);
+
 export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
   sent: z.array(
     answerObject({
@@ -1810,15 +1822,7 @@ export const listedSentAnswer: z.ZodType<ListedSentAnswer> = answerObject({
       message: z.string(),
       cursor: z.int(),
       kind: z.string(),
-      recipient: z.discriminatedUnion("kind", [
-        answerObject({
-          kind: z.literal("position"),
-          position: z.string(),
-          key: z.string().exactOptional(),
-          generation: z.int().min(1).exactOptional(),
-        }),
-        answerObject({ kind: z.literal("person"), role: z.string() }),
-      ]),
+      recipient: sentRecipientAnswer,
       reference: z.string().exactOptional(),
       state: z.string(),
       reason: z.string().exactOptional(),
@@ -1860,6 +1864,69 @@ const listSentRoute: Route<CallerRefusal | ListSentError> = route({
     })),
     ...(list.next === undefined ? {} : { next: list.next }),
     more: list.more,
+  }),
+});
+
+// --- fetch_sent -----------------------------------------------------------
+
+export type FetchSentRequest = { readonly topology: TopologyName; readonly message: MessageId };
+export const fetchSentRequest: z.ZodType<FetchSentRequest> = z.strictObject({
+  topology: idOf(topologyName),
+  message: idOf(messageId),
+});
+
+export type FetchedSentAnswer = {
+  readonly message: string;
+  readonly to: FetchedSent["to"];
+  readonly kind: string;
+  readonly reference?: string;
+  readonly deliveries: readonly ({
+    readonly delivery: string;
+    readonly recipient: SentRecipientAnswer;
+  } & (
+    | { readonly state: "created" | "handed_over" | "receipt_acked" | "done" }
+    | { readonly state: "returned"; readonly reason: string; readonly taken: boolean }
+  ))[];
+};
+
+const sentCopy = { delivery: z.string(), recipient: sentRecipientAnswer };
+export const fetchedSentAnswer: z.ZodType<FetchedSentAnswer> = answerObject({
+  message: z.string(),
+  kind: z.string(),
+  reference: z.string().exactOptional(),
+  to: z.union([
+    storedAddressee,
+    answerObject({ kind: z.literal("team"), team: storedTeamPath }),
+    answerObject({ kind: z.literal("group"), group: storedGroupKey }),
+    answerObject({ kind: z.literal("selection") }),
+  ]),
+  deliveries: z
+    .array(
+      z.discriminatedUnion("state", [
+        answerObject({ ...sentCopy, state: z.enum(["created", "handed_over", "receipt_acked", "done"]) }),
+        answerObject({ ...sentCopy, state: z.literal("returned"), reason: z.string(), taken: z.boolean() }),
+      ]),
+    )
+    .min(1),
+});
+
+const fetchSentRoute: Route<CallerRefusal | ListSentError> = route({
+  caller: PERSON_OR_SESSION,
+  input: fetchSentRequest,
+  run: (host, { caller, input, readsNames }) =>
+    fetchSent(host, {
+      request: { ...input, caller: mailboxCallerOf(caller) },
+      names: readsNames ? "given" : "passed_over",
+    }),
+  answer: ({ deliveries, ...message }: FetchedSent): FetchedSentAnswer => ({
+    ...message,
+    deliveries: deliveries.map((entry) => ({
+      delivery: entry.delivery,
+      recipient: sentRecipient(entry),
+      ...(entry.state === "returned"
+        ? { state: entry.state, reason: entry.reason, taken: entry.taken }
+        : { state: entry.state }),
+    })),
   }),
 });
 
@@ -2727,6 +2794,7 @@ export type Operations = {
   readonly fetch_return: Route<CallerRefusal | HandOverError>;
   readonly list_returns: Route<CallerRefusal | ReceiveError>;
   readonly list_unacked: Route<ReceiverRefusal | ReceiveError>;
+  readonly fetch_sent: Route<CallerRefusal | ListSentError>;
   readonly list_sent: Route<CallerRefusal | ListSentError>;
   readonly ack_receipt: Route<CallerRefusal | ReceiptAckError>;
   readonly ack_processing: Route<CallerRefusal | ProcessingAckError>;
@@ -2762,6 +2830,7 @@ export const OPERATIONS: Operations = {
   fetch_return: fetchReturnRoute,
   list_returns: listReturnsRoute,
   list_unacked: listUnackedRoute,
+  fetch_sent: fetchSentRoute,
   list_sent: listSentRoute,
   ack_receipt: ackReceiptRoute,
   ack_processing: ackProcessingRoute,
@@ -2811,6 +2880,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   fetch_return: "allowed",
   list_returns: "allowed",
   list_unacked: "allowed",
+  fetch_sent: "allowed",
   list_sent: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",

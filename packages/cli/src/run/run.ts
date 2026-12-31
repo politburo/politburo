@@ -203,6 +203,12 @@ const SESSION_SECTIONS: readonly Section[] = [
               --not-acked         Only those whose receipt no session
                                   acked and which did not come back.
               --before <cursor>   List those before it.
+              --message <id>      Show the recorded address and all deliveries
+                                  of one message, including session generations
+                                  and whether returned mail had receipt acked.
+                                  Only the original sender has access.
+              --as-person         With --message, act as the sending person.
+              --topology <name>   With --as-person, default POLITBURO_TOPOLOGY.
             Mail sent to one session, with send --session, can still come
             back once its receipt is acked, until that session acks it as
             done, so --not-acked is no sign it is in hand.

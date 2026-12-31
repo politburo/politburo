@@ -1,9 +1,12 @@
 import {
   type DeliveryReturnedPayload,
   deliveryId,
+  type FetchedSentAnswer,
+  fetchedSentAnswer,
   type InboxState,
   type ListedSentAnswer,
   listedSentAnswer,
+  messageId,
   ok,
   type Result,
   unreachable,
@@ -17,8 +20,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
-import { failMailCall, type Mailbox } from "./mailbox.ts";
-import { openSession, SESSION_OPTIONS } from "./session.ts";
+import { failMailCall, MAIL_OPTIONS, type Mailbox, openMailbox } from "./mailbox.ts";
 
 // `politburo sent [<delivery>]`: the mail this session sent and where each
 // delivery stands, newest first, one page of at most 20 (#348, the owners'
@@ -30,7 +32,8 @@ import { openSession, SESSION_OPTIONS } from "./session.ts";
 // reads, stores nothing and acks nothing.
 
 const OPTIONS = {
-  ...SESSION_OPTIONS,
+  ...MAIL_OPTIONS,
+  message: { type: "string", multiple: true },
   "not-acked": { type: "boolean" },
   before: { type: "string" },
 } as const;
@@ -50,7 +53,7 @@ export const SENT_ROUTE_UNKNOWN =
 const DELIVERY_UNKNOWN =
   "This session sent no delivery with that id: check the id, which sent lists first on each line and send --json gives under deliveries; plain send prints the message's id, not a delivery's. Mail an earlier session of this position sent is not this session's to list.";
 
-type Sent = ListedSentAnswer["sent"][number];
+type Sent = Omit<ListedSentAnswer["sent"][number], "cursor" | "kind"> & { readonly taken?: boolean };
 
 type Page = { readonly before?: number; readonly filter: "all" | "receipt_not_acked" };
 
@@ -59,13 +62,22 @@ export async function sent(io: PrintingIo, args: readonly string[]): Promise<Exi
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument } = options.value;
+  if (values.message !== undefined) {
+    if (argument !== undefined || values.before !== undefined || values["not-acked"] || values.message.length !== 1)
+      return failUsage(io, { json, message: "Give --message alone, without a delivery id, --before or --not-acked." });
+    const id = messageId(values.message[0] ?? "");
+    if (!id.ok) return failUsage(io, { json, message: "Give the message id printed by send." });
+    const mailbox = await openMailbox(io, values);
+    if (!mailbox.ok) return failUsage(io, { json, message: mailbox.error.message });
+    return showMessage(io, mailbox.value, id.value, json);
+  }
+  if (values["as-person"]) return failUsage(io, { json, message: "--as-person requires --message with sent." });
   const asked = selection({ argument, notAcked: values["not-acked"] === true, before: values.before });
   if (!asked.ok) return failUsage(io, { json, message: asked.error.message });
-  const session = await openSession(io, values);
-  if (!session.ok) return failUsage(io, { json, message: session.error.message });
-  const { server, credential, state } = session.value;
-  const mailbox: Mailbox = { caller: "session", server, credential, topology: state.topology, session: session.value };
-
+  const opened = await openMailbox(io, values);
+  if (!opened.ok) return failUsage(io, { json, message: opened.error.message });
+  const mailbox = opened.value;
+  const { server, credential, topology } = mailbox;
   const select = asked.value;
   const result = await callRetrying(
     {
@@ -73,9 +85,9 @@ export async function sent(io: PrintingIo, args: readonly string[]): Promise<Exi
       operation: "list_sent",
       body:
         select.kind === "delivery"
-          ? { topology: state.topology, delivery: select.delivery }
+          ? { topology, delivery: select.delivery }
           : {
-              topology: state.topology,
+              topology,
               ...(select.page.before === undefined ? {} : { before: select.page.before }),
               filter: select.page.filter,
             },
@@ -100,6 +112,58 @@ export async function sent(io: PrintingIo, args: readonly string[]): Promise<Exi
     if (hint !== undefined) io.stderr(`${hint}\n`);
   }
   return printed;
+}
+
+async function showMessage(io: PrintingIo, mailbox: Mailbox, message: string, json: boolean): Promise<ExitCode> {
+  const result = await callRetrying(
+    {
+      server: mailbox.server,
+      credential: mailbox.credential,
+      operation: "fetch_sent",
+      body: { topology: mailbox.topology, message },
+      answer: fetchedSentAnswer,
+    },
+    io.sleep,
+  );
+  if (result.kind !== "ok")
+    return failMailCall(io, mailbox, {
+      json,
+      failure: result,
+      sentences: {
+        route_unknown: "Check the server address. An older server may not support sent --message.",
+        delivery_unknown:
+          "No such message from this sender. Use the original sending session or person and the message id printed by send.",
+      },
+    });
+  const view = result.value;
+  if (json) return printAnswer(io, { text: `${visibleJson(view)}\n`, json });
+  const lines = [visibleLine(`message ${view.message} to ${address(view.to)}`)];
+  for (const entry of view.deliveries)
+    lines.push(
+      line({ ...entry, message: view.message, ...(view.reference === undefined ? {} : { reference: view.reference }) }),
+    );
+  return printAnswer(io, { text: `${lines.join("\n")}\n`, json });
+}
+
+function address(to: FetchedSentAnswer["to"]): string {
+  switch (to.kind) {
+    case "team":
+      return `team ${to.team}`;
+    case "group":
+      return `group ${to.group}`;
+    case "selection":
+      return "selected sessions";
+    case "position":
+      return `position ${to.position}`;
+    case "session":
+      return `position ${to.position}, generation ${to.generation}`;
+    case "person_role":
+      return `the topology ${to.role}s`;
+    case "people":
+      return `the topology ${to.roles.map((role) => `${role}s`).join(" and ")}`;
+    default:
+      return unreachable(to);
+  }
 }
 
 type Selection =
@@ -144,9 +208,10 @@ function selection(given: {
 // no words for cannot run into it. Every value the server's, so the line is
 // made visible.
 function line(delivery: Sent): string {
+  const taken = delivery.taken === undefined ? "" : delivery.taken ? " · receipt acked" : " · receipt not acked";
   const reference = delivery.reference === undefined ? "" : ` · ${delivery.reference}`;
   return visibleLine(
-    `${delivery.delivery} ${delivery.message} to ${recipient(delivery)} · ${state(delivery)}${reference}`,
+    `${delivery.delivery} ${delivery.message} to ${recipient(delivery)} · ${state(delivery)}${taken}${reference}`,
   );
 }
 

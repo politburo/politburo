@@ -260,7 +260,13 @@ describe("leaving a group", () => {
         reason,
         taken: delivery !== waiting,
       });
-      expect(listed.sent.find((row) => row.delivery === delivery)).toMatchObject({
+      const row = listed.sent.find((entry) => entry.delivery === delivery);
+      const detail = await cli(lead.home, ["sent", "--message", row?.message ?? ""]);
+      const single = await cli(lead.home, ["sent", delivery]);
+      expect(detail.exit).toBe(EXIT.ok);
+      expect(single.stdout).toContain("returned from generation 1 · returned:");
+      expect(detail.stdout).toContain(`${single.stdout.trim()} · receipt ${delivery === waiting ? "not " : ""}acked`);
+      expect(row).toMatchObject({
         state: "returned",
         reason,
         recipient: { generation: 1 },
@@ -735,6 +741,7 @@ describe("sent", () => {
     [["sent", "not a delivery id!"], "That is not a delivery id"],
     [["sent", "one", "two"], "at most one argument"],
     [["sent", "--as-person"], "--as-person requires --message"],
+    [["sent", "--message", "one", "--message", "two"], "Give --message alone"],
     [["sent", "--message", "invalid id!"], "message id"],
     [["sent", "delivery", "--message", "message"], "Give --message alone"],
     [["sent", "--message", "message", "--not-acked"], "Give --message alone"],

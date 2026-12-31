@@ -597,6 +597,10 @@ describe("the original sender's whole message", () => {
     );
     const role = { topology, person: "viewer", role: "admin" };
     resultOf(await world.post("bind_role", { ...role, commandId: "add" }, owner));
+    const single = sentAnswer.parse(
+      resultOf(await send("single", { kind: "position", position: member.position }, other, "inform")),
+    );
+    expect((await open(single.message, other, "parallel")).body).toEqual({ error: { code: "delivery_unknown" } });
     const sent = sentAnswer.parse(resultOf(await send("by-person", pool, other, "inform")));
     expect(resultOf(await open(sent.message, other))).toEqual({
       message: sent.message,
@@ -619,6 +623,19 @@ describe("the original sender's whole message", () => {
     }
     resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
     expect((await open(sent.message, other)).body).toEqual({ error: { code: "mailbox_unknown" } });
+  });
+
+  it("shows a person by role alone", async () => {
+    const id = await apply();
+    const lead = await report(id("lead"), "lead");
+    const to = { kind: "person_role", role: "owner" };
+    const sent = sentAnswer.parse(resultOf(await send("owners", to, as(lead.token), "inform")));
+    expect(resultOf(await open(sent.message, as(lead.token)))).toEqual({
+      message: sent.message,
+      kind: "inform",
+      to,
+      deliveries: [{ delivery: sent.deliveries[0], state: "created", recipient: { kind: "person", role: "owner" } }],
+    });
   });
 
   it("keeps the original selection and generation through receipt, done and both kinds of return", async () => {
@@ -646,6 +663,16 @@ describe("the original sender's whole message", () => {
       ),
     );
     await report(id("worker"), "next");
+    expect(await view(taken.message)).toMatchObject({ deliveries: [{ state: "receipt_acked" }] });
+    expect(await view(waiting.message)).toMatchObject({ deliveries: [{ state: "created" }] });
+    await world.core((core, host, context) =>
+      core.runDue(host, {
+        context,
+        passedOver: (passed) => {
+          throw passed.error;
+        },
+      }),
+    );
     for (const item of [done, taken, waiting]) {
       expect(await view(item.message)).toEqual({
         message: item.message,

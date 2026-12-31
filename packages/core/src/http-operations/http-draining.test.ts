@@ -59,6 +59,7 @@ const EXPECTED: { readonly [Name in OperationName]: DrainingSessionCall } = {
   fetch_return: "allowed",
   list_returns: "allowed",
   list_unacked: "allowed",
+  fetch_sent: "allowed",
   list_sent: "allowed",
   ack_receipt: "allowed",
   ack_processing: "allowed",
@@ -184,6 +185,21 @@ describe("a draining session told to hand over (#257)", () => {
         ),
       ),
     );
+    const own = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            commandId: "own",
+            topology: "build",
+            to: { kind: "position", position: lead.position },
+            kind: "inform",
+            body: "Update",
+          },
+          { authorization: `Bearer ${worker.token}` },
+        ),
+      ),
+    );
     // A body each route serves, in an order that serves each, the acks after the receive: a refusal tells nothing.
     const calls: readonly (readonly [OperationName, object, string])[] = [
       ["heartbeat", {}, worker.token],
@@ -195,6 +211,7 @@ describe("a draining session told to hand over (#257)", () => {
       ["fetch_return", { topology: "build", delivery }, worker.token],
       ["list_returns", { topology: "build", after: 0 }, worker.token],
       ["list_unacked", { topology: "build", after: 0, through: 0 }, worker.token],
+      ["fetch_sent", { topology: "build", message: own.message }, worker.token],
       ["list_sent", { topology: "build" }, worker.token],
       ["ack_receipt", { commandId: "receipt", topology: "build", delivery }, worker.token],
       ["ack_processing", { commandId: "processing", topology: "build", delivery, outcome: "finished" }, worker.token],

@@ -196,14 +196,18 @@ export {
   type FetchedAnswer,
   type FetchedCharterAnswer,
   type FetchedReturnAnswer,
+  type FetchedSentAnswer,
   type FetchRequest,
   type FetchReturnRequest,
+  type FetchSentRequest,
   fetchCharterRequest,
   fetchedAnswer,
   fetchedCharterAnswer,
   fetchedReturnAnswer,
+  fetchedSentAnswer,
   fetchRequest,
   fetchReturnRequest,
+  fetchSentRequest,
   type HandedOverAnswer,
   type HandOverRequest,
   type HeartbeatAnswer,
@@ -371,6 +375,7 @@ export {
   type PositionList,
   type PositionListError,
 } from "./list-positions/list-positions.ts";
+export { type FetchedSent, type FetchSent, fetchSent } from "./mailbox/fetch-sent.ts";
 export {
   ackProcessing,
   ackReceipt,

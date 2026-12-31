@@ -54,6 +54,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   fetch_return: "fetchReturn",
   list_returns: "listReturns",
   list_unacked: "listUnacked",
+  fetch_sent: "fetchSent",
   list_sent: "listSent",
   ack_receipt: "ackReceipt",
   ack_processing: "ackProcessing",
