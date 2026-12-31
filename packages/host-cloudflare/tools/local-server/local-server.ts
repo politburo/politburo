@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
 import { END_MS, READY_MS } from "./restart.ts";
 
@@ -147,4 +148,36 @@ export function serveInstalled(settings: ServeSettings): LocalServer {
     end: () => end(child),
     kill: () => signalGroup(child, "SIGKILL"),
   };
+}
+
+/**
+ * Start before any client has the address. A port can be taken after freePort
+ * closes its socket (#673). Only Wrangler's bind error for this exact address
+ * permits another try. The caller owns the last process even on failure, and
+ * tracks each from spawn so an interrupt can kill it while awaiting readiness.
+ */
+export async function startLocal(
+  settings: Omit<ServeSettings, "port">,
+  track: (current: LocalServer | undefined) => void,
+  choosePort: () => Promise<number> = freePort,
+): Promise<{ readonly port: number; readonly ready: boolean; readonly printed: () => string }> {
+  for (let attempt = 1; ; attempt++) {
+    const port = await choosePort();
+    const current = serveInstalled({ ...settings, port });
+    track(current);
+    const ready = await current.ready;
+    if (ready || attempt >= 3 || !portTaken(current.printed(), port)) return { port, ready, printed: current.printed };
+    await current.end();
+    track(undefined);
+  }
+}
+
+/** Only the pinned Wrangler's own error line for the chosen socket counts.
+ * A Worker can quote the same words in an unrelated startup exception. */
+export function portTaken(printed: string, port: number): boolean {
+  const collision = `✘ [ERROR] Address already in use (127.0.0.1:${port}). Please check that you are not already running a server on this address or specify a different port with --port.`;
+  const firstError = stripVTControlCharacters(printed)
+    .split("\n")
+    .find((line) => line.trimStart().startsWith("✘ [ERROR]"));
+  return firstError?.trim() === collision;
 }

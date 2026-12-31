@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
-import { freePort, type LocalServer, serveInstalled } from "../local-server/local-server.ts";
+import { type LocalServer, startLocal } from "../local-server/local-server.ts";
 import { LOCAL_PAUSE_MS, runSmoke } from "../smoke/smoke-run.ts";
 import { CHECKS, type Clis, runSuite } from "../suite/suite-run.ts";
 import { checkWebView } from "../web-view-check/web-view-check.ts";
@@ -182,21 +182,22 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
     // The Worker and settings the command uploads, served by the Wrangler it installed, as its own dependency.
     const ownerToken = `packed-${randomBytes(24).toString("hex")}`;
     const deploymentSecret = `packed-${randomBytes(24).toString("hex")}`;
-    const port = await freePort();
-    server = serveInstalled({
-      installed,
-      folder,
-      name: "politburo-packed",
-      port,
-      state: join(folder, "state"),
-      environment,
-      ownerToken,
-      ownerPersonId: "packed-owner",
-      deploymentSecret,
-    });
-    const { printed } = server;
-    if (!(await server.ready))
-      return fail(`the local runtime did not serve the installed Worker. Wrangler printed:\n${printed()}`);
+    const { port, ready, printed } = await startLocal(
+      {
+        installed,
+        folder,
+        name: "politburo-packed",
+        state: join(folder, "state"),
+        environment,
+        ownerToken,
+        ownerPersonId: "packed-owner",
+        deploymentSecret,
+      },
+      (current) => {
+        server = current;
+      },
+    );
+    if (!ready) return fail(`the local runtime did not serve the installed Worker. Wrangler printed:\n${printed()}`);
     print(`Its Worker is served on the local runtime by the Wrangler it installed.`);
     const webView = await checkWebView({ fetch, baseUrl: `http://127.0.0.1:${port}/` });
     if (webView !== undefined) return fail(`its Worker did not serve the web view: ${webView}.`);

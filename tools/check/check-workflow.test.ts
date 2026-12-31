@@ -76,7 +76,9 @@ describe("the check workflow's parts", () => {
     expect(at(time, "env", "ATTEMPT")).toBe(`$\{{ github.run_attempt }}`);
     expect(at(time, "env", "STARTED_IN")).toBe(`$\{{ needs.static.outputs.started_in }}`);
     expect(at(WORKFLOW, "jobs", "static", "outputs", "started_in")).toBe(`$\{{ github.run_attempt }}`);
-    expect(at(time, "if")).toBe("always() && needs.static.outputs.started != ''");
+    expect(at(time, "if")).toBe(
+      "always() && needs.static.outputs.started != '' && hashFiles('tools/check/took.ts') != ''",
+    );
   });
 
   it("run the static steps when the list of test files failed, and not when the run is cancelled", () => {
