@@ -653,9 +653,10 @@ const PERSON_SECTIONS: readonly Section[] = [
   },
   {
     commands: ["end-session"],
-    text: `  end-session <group-position-key>
+    text: `  end-session <group-position-key-or-id>
             An owner or admin can end an active group session at once.
-            Use its key from the owner’s list. The position retires,
+            Use its key or id. If the key is beyond the first ten pages
+            of positions, give its id. The position retires,
             disappears from the list and returns all unfinished mail,
             including mail the session took. A spare invite use can fill
             the place again.

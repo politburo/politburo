@@ -32,12 +32,14 @@ export const END_DRAIN_OPTIONS: Options = OPTIONS;
 export const END_SESSION_OPTIONS: Options = SESSION;
 
 export async function endSession(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
-  const options = parseOptionsAndOne({ args, options: SESSION, what: "a group position key" });
+  const options = parseOptionsAndOne({ args, options: SESSION, what: "a group position key or id" });
   const json = options.ok ? options.value.values.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
   const { values, argument } = options.value;
-  if (argument.length > POSITION_KEY_MAX_LENGTH || !argument.includes(".") || !parsePositionKey(argument).ok)
-    return failUsage(io, { json, message: "Give a group position key from positions --as-person." });
+  const valid = isPositionKey(argument)
+    ? argument.length <= POSITION_KEY_MAX_LENGTH && argument.includes(".") && parsePositionKey(argument).ok
+    : positionId(argument).ok;
+  if (!valid) return failUsage(io, { json, message: "Give the key or id of an active group position." });
   return end(io, { ...values, position: argument }, json, "end_session");
 }
 

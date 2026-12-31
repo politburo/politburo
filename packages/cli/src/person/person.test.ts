@@ -2817,7 +2817,48 @@ describe("end-session", () => {
     expect(callsTo("end_drain")).toHaveLength(0);
   });
 
-  it.each([[], ["position-1"], ["payments/lead"], ["payments/builders.name", "extra"]])(
+  it("uses the suggested id for a group member beyond ten pages of retired positions", async () => {
+    const { key, position } = await groupSession();
+    interceptions.push((seen) => {
+      if (!seen.path.endsWith("/list_positions")) return undefined;
+      const after = Number(bodyOf(seen).after);
+      const member = { id: position, key, team: "payments", role: "worker", present: false };
+      const positions =
+        after === 1000
+          ? [member]
+          : Array.from({ length: 100 }, (_, index) => ({
+              ...member,
+              id: `old-${after + index}`,
+              key: `payments/old-${after + index + 1}`,
+              retiredIn: 2,
+            }));
+      return {
+        kind: "answer",
+        status: 200,
+        body: JSON.stringify({ result: { positions, more: after < 1000, next: after + positions.length } }),
+      };
+    });
+    const end = (target: string) => cli(["end-session", target, "--topology", "build"]);
+    const capped = await end(key);
+    expect(capped.exit).toBe(EXIT.refused);
+    expect(capped.stderr).toContain("give the position's id instead");
+    expect(callsTo("end_session")).toHaveLength(0);
+    expect((await end(position)).exit).toBe(EXIT.ok);
+    expect(callsTo("list_positions")).toHaveLength(10);
+    expect(bodyOf(callsTo("list_positions")[9])).toMatchObject({ after: 900 });
+    expect(bodyOf(callsTo("end_session")[0])).toMatchObject({ topology: "build", position });
+  });
+
+  it("refuses a numbered position by id", async () => {
+    const positions = await applied();
+    const position = positions["payments/worker"] ?? "";
+    const result = await cli(["end-session", position, "--topology", "build", "--json"]);
+    expect(result.exit).toBe(EXIT.refused);
+    expect(JSON.parse(result.stderr)).toMatchObject({ error: { code: "position_not_in_group" } });
+    expect(bodyOf(callsTo("end_session")[0])).toMatchObject({ position });
+  });
+
+  it.each([[], ["bad.id"], ["payments/lead"], ["payments/builders.name", "extra"]])(
     "requires a single group key %j",
     async (...args) => {
       const result = await cli(["end-session", ...args, "--topology", "build"]);

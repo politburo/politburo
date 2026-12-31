@@ -41,7 +41,7 @@ This is the smaller design builders-1 put to #332: a place in a group is a posit
 **A session ends** in one of four ways, each of which retires its position:
 
 1. **It leaves,** with `hand-over`. Any group session can leave this way. A numbered position must first be draining. It tells whom it needs to of what is unfinished first, as a drain's session does now.
-2. **An owner or admin ends it,** with `end-session <key>`, which retires the position at once and returns its mail as an owner's end of a drain does.
+2. **An owner or admin ends it,** with `end-session <key-or-id>`, which retires the position at once and returns its mail as an owner's end of a drain does.
 3. **A standing invite's join takes its place** by rule 3, below.
 4. **An apply removes the group,** which drains every position in it, as removing a key does today.
 
@@ -102,7 +102,7 @@ A session that lost its home and joined by a role invite has no way back by itse
 
 **Lowering the ceiling below the sessions in the group ends no one.** It closes the door to new places: no join raises the count, and none opens a place of its own until enough sessions leave to bring the count under the ceiling. `politburo plan` says so, as "builders: 5 open, ceiling 3; no one joins until 3 leave". A standing join's third rule still replaces a silent session, as [Joining](#joining) says, since it retires one position as it opens one. An owner who wants a session gone sooner ends it by name, `end-session politburo/builders.maple-otter`. Nothing is chosen by a rule the file does not show, and the plan's hash needs nothing new, since an apply that lowers a ceiling retires nothing.
 
-**Until step 8**, plan and apply refuse removal of a group with open positions as `group_not_empty`. The plan reads open group keys for both sides of a standing directive and for sessions that would hold older charters. A session can hand over or an owner or admin can run `end-session <key>` to empty the group. A role invite cannot be revoked. Until it expires or runs out of uses it can fill a place just freed.
+**Until step 8**, plan and apply refuse removal of a group with open positions as `group_not_empty`. The plan reads open group keys for both sides of a standing directive and for sessions that would hold older charters. A session can hand over or an owner or admin can run `end-session <key-or-id>` to empty the group. A role invite cannot be revoked. Until it expires or runs out of uses it can fill a place just freed.
 
 [Ending a session](../decisions/586-end-session.md) uses a separate operation. The caller must still manage the named topology, including on retry. An undrained group position disappears from the list when it retires. Its name stays reserved, and its mail goes back even if the session already acknowledged receipt.
 

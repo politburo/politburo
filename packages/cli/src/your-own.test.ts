@@ -72,7 +72,13 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
  * against the pinned tag's source, as `git diff cli-v0.26.0..HEAD --
  * packages/cli/src` shows it.
  */
-const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [];
+const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [
+  {
+    source: /person, end-drain, end-session, standing-invites,/,
+    pinned: "person, end-drain, standing-invites,",
+    why: "CLI 0.26.0 predates end-session in the list of commands init never allows (#586).",
+  },
+];
 
 type Block = { readonly lang: string; readonly text: string; readonly line: number };
 

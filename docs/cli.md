@@ -44,7 +44,7 @@ politburo bind-role --person <person id> --role admin
 politburo unbind-role --person <person id> --role admin
 politburo positions --as-person              # groups with ceilings and every position: key, team, role, id, generation or unbound, draining or retired, present or not, last heard, unread mail, last ask for mail, listening, a mark on mail no listener reads
 politburo positions --as-person --waiting    # only the positions whose mail waited with nobody listening, and, once listed for about 15 minutes, until a listener asks, a new session takes the position or it retires, read or not, each saying what to do; ends 1 on a server that does not report it
-politburo end-session <group-position-key>  # an owner or admin ends a group session immediately
+politburo end-session <group-position-key-or-id>  # an owner or admin ends a group session immediately
 politburo end-drain --position <position id> # retires a draining position whose session is not there to hand over
 ```
 
@@ -54,7 +54,7 @@ Choose `admin` for someone who runs an existing team. They can change the topolo
 
 **Joining and leaving a group.** For a team entry `pool: { role: worker, up_to: 2 }`, an owner or admin can run `politburo issue-code --group payments/pool --uses 3`. Each join opens a new position with a unique key. Up to two can be open at once. Use the key from `positions` to send to a member. To address just one generation, use the position id with `--session`.
 
-A member can report unfinished work and run `politburo hand-over` without waiting for a drain. An owner or admin can instead run `politburo end-session <group-position-key>` using the key from `positions --as-person`. It calls [a separate operation](decisions/586-end-session.md). An older server may refuse it. Update the server before retrying. The position disappears from the list and its tokens stop working. An unfinished delivery goes back even if its receipt was acked. The sender can use `fetch-return` to check the generation and `taken`. Older versions of `sent` may call an owner's end a drain ending or lack wording for `replaced`.
+A member can report unfinished work and run `politburo hand-over` without waiting for a drain. An owner or admin can instead run `politburo end-session <group-position-key-or-id>` using the key or id from `positions --as-person`. Both the list and key lookup stop after ten pages. For a member beyond them, use the position id from the join. The command calls [a separate operation](decisions/586-end-session.md). An older server may refuse it. Update the server before retrying. The position disappears from the list and its tokens stop working. An unfinished delivery goes back even if its receipt was acked. The sender can use `fetch-return` to check the generation and `taken`. Older versions of `sent` may call an owner's end a drain ending or lack wording for `replaced`.
 
 Before removing a group, empty it. A role invite cannot be revoked. An unused redemption can fill a place again until the invite expires.
 
