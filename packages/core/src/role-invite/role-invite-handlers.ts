@@ -2,19 +2,27 @@ import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { CredentialKey } from "../credential/credential.ts";
 import { markReplacedSessionMail } from "../delivery-return/delivery-return.ts";
 import type { StoredEvent } from "../event/event.ts";
+import { groupCount, indexGroupPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
-import { Position } from "../position/position.ts";
-import type { PositionId } from "../position-id/position-id.ts";
+import { type CreatePosition, Position } from "../position/position.ts";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { drawName } from "../position-name/position-name.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import type { Secret } from "../secret/secret.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
-import type { RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import {
+  type GroupKey,
+  groupPositionKey,
+  type RoleName,
+  type TeamPath,
+  type TopologyName,
+} from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type IssueRoleInvite,
@@ -28,7 +36,7 @@ import {
   type RoleInviteIssueError,
   redeemRoleInviteRefusal,
 } from "./role-invite.ts";
-import { bindInvitedSession } from "./role-invite-policies.ts";
+import { bindInvitedSession, createInvitedPosition } from "./role-invite-policies.ts";
 
 // Issuing and redeeming are commands through `handle`. Issuing then computes
 // the invite's text from what the command stored, under the host's
@@ -46,6 +54,7 @@ export type RoleInviteRedeemHost = Pick<Host, "storage">;
 export type IssuedRoleInvite = {
   readonly id: RoleInviteId;
   readonly topology: TopologyName;
+  readonly group?: GroupKey;
   readonly team: TeamPath;
   readonly role: RoleName;
   readonly uses: number;
@@ -147,7 +156,16 @@ export async function issueRoleInvite(
   if (!id.ok) throw new Error(`RoleInviteIssued is stored in a stream whose id does not parse: ${id.error.code}`);
   const { topology, team, role, uses, expiresAt } = event.payload;
   const text = await key.sign("role_invite", id.value);
-  return ok({ id: id.value, topology, team, role, uses, expiresAt, text });
+  return ok({
+    id: id.value,
+    topology,
+    team,
+    role,
+    uses,
+    expiresAt,
+    text,
+    ...(event.payload.target.kind === "group" ? { group: event.payload.target.group } : {}),
+  });
 }
 
 /** A retry under a command id whose stored outcome was judged for another issuer. */
@@ -163,31 +181,70 @@ function issuedForAnother(command: IssueRoleInvite, stored: string): Error {
  * session. Every position the invite recorded is declared, since which one is
  * free is known only once they are loaded.
  */
-const redeemRoleInviteHandler: Handler<RedeemRoleInvite, RedeemRoleInviteRefusal> = {
-  name: "RedeemRoleInvite",
-  error: redeemRoleInviteRefusal,
-  streams: (command) => {
-    const positions = command.positions.map((position) => Position.stream(position));
-    return {
-      reads: [RoleInvite.stream(command.invite), ...positions],
-      writes: [RoleInvite.stream(command.invite), ...positions],
-    };
-  },
-  async decide(models, command, context) {
-    const { model: invite } = await models.load(RoleInvite, command.invite);
-    const positions: Position[] = [];
-    // One after another: calls on one storage transaction are never made together.
-    for (const position of command.positions) positions.push((await models.load(Position, position)).model);
-    return invite.redeem(command, positions, context);
-  },
-  policies: [bindInvitedSession],
-  // The mail the binding holds is marked in its own transaction, not only at the contact after it.
-  writeIndexes: async (tx, { context, events }) => {
-    await markBoundMail(tx, { events, now: context.now });
-    // Finds nothing today: an invite binds only a position no session has held.
-    await markReplacedSessionMail(tx, { events, now: context.now });
-  },
-};
+function redeemRoleInviteHandler(): Handler<
+  RedeemRoleInvite & { readonly opening?: { readonly position: PositionId; readonly topology: TopologyName } },
+  RedeemRoleInviteRefusal
+> {
+  // A name must be available before redemption can succeed. Keep the resulting
+  // command local to this call so its policy uses that exact draw.
+  let creation: CreatePosition | undefined;
+  return {
+    name: "RedeemRoleInvite",
+    error: redeemRoleInviteRefusal,
+    streams: (command) => {
+      const positions = command.positions.map((position) => Position.stream(position));
+      return {
+        reads: [
+          RoleInvite.stream(command.invite),
+          ...positions,
+          ...(command.opening ? [Topology.stream(command.opening.topology)] : []),
+        ],
+        writes: [RoleInvite.stream(command.invite)],
+      };
+    },
+    async decide(models, command, context) {
+      const { model: invite } = await models.load(RoleInvite, command.invite);
+      // Only the issue's immutable address was read outside this transaction.
+      // Judge membership here. The creation policy runs before the binding policy.
+      if (command.opening) {
+        const { position } = command.opening;
+        const state = invite.state;
+        if (state.status !== "issued" || state.target.kind !== "group" || state.topology !== command.opening.topology)
+          throw new Error("A group redemption names another invite");
+        const { group } = state.target;
+        const { model: topology } = await models.load(Topology, state.topology);
+        const count = await models.readIndex((tx) => groupCount(tx, state.topology, group));
+        const name = await models.readIndex((tx) => drawName(tx, context));
+        const redeemed = invite.redeem(command, [], context, { topology, count, position, name });
+        if (!redeemed.ok) return redeemed;
+        if (name === undefined) throw new Error("A join took a position without a name");
+        creation = {
+          commandId: command.commandId,
+          position,
+          topology: state.topology,
+          topologyVersion: topology.version,
+          key: groupPositionKey(group, name),
+          team: state.team,
+          role: state.role,
+          origin: { kind: "join", group, name, credential: { kind: "role_invite", id: command.invite } },
+        };
+        return redeemed;
+      }
+      const positions: Position[] = [];
+      // One after another: calls on one storage transaction are never made together.
+      for (const position of command.positions) positions.push((await models.load(Position, position)).model);
+      return invite.redeem(command, positions, context);
+    },
+    policies: [createInvitedPosition(() => creation), bindInvitedSession],
+    // The mail the binding holds is marked in its own transaction, not only at the contact after it.
+    writeIndexes: async (tx, { context, events }) => {
+      await indexGroupPositions(tx, events);
+      await markBoundMail(tx, { events, now: context.now });
+      // Finds nothing today: an invite binds only a position no session has held.
+      await markReplacedSessionMail(tx, { events, now: context.now });
+    },
+  };
+}
 
 /**
  * What a redemption gives: the position it took, the generation of the
@@ -218,12 +275,32 @@ export async function redeemRoleInvite(
   host: RoleInviteRedeemHost,
   call: { readonly command: Command & { readonly invite: RoleInviteId }; readonly context: CallContext },
 ): Promise<Result<RedeemedRoleInvite, RedeemRoleInviteError>> {
+  return redeemAtGate(host, call, "closed");
+}
+
+/** The production entry above stays closed until #586. No request field controls the gate. */
+export async function redeemAtGate(
+  host: RoleInviteRedeemHost,
+  call: { readonly command: Command & { readonly invite: RoleInviteId }; readonly context: CallContext },
+  gate: "closed" | "open",
+): Promise<Result<RedeemedRoleInvite, RedeemRoleInviteError>> {
   const { command, context } = call;
   const { model } = await host.storage.transaction((tx) => load(tx, RoleInvite, command.invite));
   const positions = invitedPositions(model);
+  let opening: { readonly position: PositionId; readonly topology: TopologyName } | undefined;
+  if (gate === "open" && model.state.status === "issued" && model.state.target.kind === "group") {
+    const position = positionId(context.newId());
+    if (!position.ok) throw new Error("Invalid new group position id");
+    opening = { position: position.value, topology: model.state.topology };
+  }
   const handled = await handle(host.storage, {
-    handler: redeemRoleInviteHandler,
-    command: { commandId: command.commandId, invite: command.invite, positions },
+    handler: redeemRoleInviteHandler(),
+    command: {
+      commandId: command.commandId,
+      invite: command.invite,
+      positions,
+      ...(opening === undefined ? {} : { opening }),
+    },
     context,
   });
   if (!handled.ok) {
@@ -255,14 +332,15 @@ function redeemedForAnother(command: Command & { readonly invite: RoleInviteId }
   );
 }
 
-/** What a redemption's stored outcome records: the invite's redemption, then the binding its policy made. Anything else is a bug. */
-function redemption(stored: readonly StoredEvent[]): {
+/** A redemption, the creation for a group join, then the binding its policy made. */
+export function redemption(stored: readonly StoredEvent[]): {
   readonly invite: string;
   readonly position: PositionId;
   readonly generation: number;
   readonly charterVersion: number;
 } {
-  const [redeemedEvent, boundEvent, ...rest] = stored;
+  // A rollback to the closed gate must replay a group join already committed.
+  const [redeemedEvent, boundEvent, ...rest] = stored.length === 3 ? [stored[0], stored[2]] : stored;
   if (redeemedEvent === undefined || boundEvent === undefined || rest.length > 0) {
     throw new Error(`RedeemRoleInvite stored ${stored.length} events where a redemption and a binding belong`);
   }
@@ -273,6 +351,23 @@ function redemption(stored: readonly StoredEvent[]): {
   const bound = parseEvent(Position, boundEvent);
   if (bound.type !== "SessionBound" || bound.stream.id !== redeemed.payload.position) {
     throw new Error("RedeemRoleInvite stored a binding of another position than the one its redemption took");
+  }
+  if (stored.length === 3) {
+    const middle = stored[1];
+    if (middle === undefined) throw new Error("Missing group creation");
+    const created = parseEvent(Position, middle);
+    if (
+      created.type !== "PositionCreated" ||
+      created.stream.id !== bound.stream.id ||
+      created.payload.origin.kind !== "join" ||
+      created.payload.origin.credential.kind !== "role_invite" ||
+      created.payload.origin.credential.id !== redeemed.stream.id ||
+      bound.payload.generation !== 1 ||
+      bound.payload.boundBy.kind !== "role_invite" ||
+      bound.payload.boundBy.id !== redeemed.stream.id ||
+      bound.payload.charterVersion !== created.payload.topologyVersion
+    )
+      throw new Error("RedeemRoleInvite stored a creation that disagrees with its redemption or binding");
   }
   // Every binding since charters were given records its version, and invites came after them.
   const { generation, charterVersion } = bound.payload;

@@ -47,7 +47,6 @@ import { attendanceOf, lapseStands, TELL_AFTER, UNREAD_GAP } from "../unattended
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type EarlierRetirement,
-  type PositionCreatedV1,
   type PositionCreatedV1Payload,
   type PositionRetiredV1,
   type PositionRetiredV1Payload,
@@ -92,9 +91,8 @@ export type PositionCreatedPayload = PositionCreatedV1Payload & {
 
 /**
  * Asserted by the control plane: creating a position is its own decision about
- * its own records. Version 2 is read, and version 1 upcast to it, while the
- * code still writes version 1 (#578): the reader ships before the writer, so a
- * server rolled back from the release that writes it can load every position.
+ * its own records. The reader shipped first (#578). Step 7a writes version 2
+ * for both origins and still upcasts version 1 as a numbered position.
  */
 export type PositionCreated = NewEvent<"PositionCreated", 2, PositionCreatedPayload>;
 
@@ -876,7 +874,10 @@ export type PositionError =
   | { readonly code: "wake_answer_waiting" };
 
 /** Create the position `position` for the apply that names it. Issued by the topology's policy, never by a caller. */
-export type CreatePosition = Command & { readonly position: PositionId } & PositionCreatedV1Payload;
+export type CreatePosition = Command & {
+  readonly position: PositionId;
+  readonly origin?: PositionOrigin;
+} & PositionCreatedV1Payload;
 
 /**
  * Bind a session to `position` for the redemption `boundBy` names. Issued by
@@ -1001,8 +1002,7 @@ export type AnswerWake = Command & {
 /** Record that `request` had no answer after {@link WAKE_ANSWER_WAIT}. Only the alarm asks it. */
 export type ExpireWake = Command & { readonly position: PositionId; readonly request: WakeRequestId };
 
-/** What the decisions write: every event at the version read, but PositionCreated, still written at version 1 (#578). */
-export type PositionWrittenEvent = Exclude<DecidedEvent, PositionCreated> | PositionCreatedV1;
+export type PositionWrittenEvent = DecidedEvent;
 
 type Decision = Result<readonly PositionWrittenEvent[], PositionError>;
 
@@ -1055,7 +1055,8 @@ export class Position {
     }
     // Copied field by field: the event's schema is strict, and a key the
     // command happened to carry would make the stream unloadable.
-    const payload: PositionCreatedV1Payload = {
+    const payload: PositionCreatedPayload = {
+      origin: command.origin ?? { kind: "apply" },
       topology: command.topology,
       topologyVersion: command.topologyVersion,
       key: command.key,
@@ -1064,14 +1065,14 @@ export class Position {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Position.events.safeParse({ type: "PositionCreated", v: 1, payload });
+    const readBack = Position.events.safeParse({ type: "PositionCreated", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`CreatePosition decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "PositionCreated",
-        v: 1,
+        v: 2,
         stream: Position.stream(command.position),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,

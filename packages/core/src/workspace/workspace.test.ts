@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, type Harness } from "../../test-support/harness.ts";
 import { DOCUMENT, type HttpWorld, httpWorld } from "../../test-support/http/http-world.ts";
+import { GIVEN_AT } from "../../test-support/topology/topology-world.ts";
+import { SCHEMA_STEPS } from "../event-store/schema.ts";
+import { migrate } from "../storage/migrations.ts";
 
 // Given a workspace's storage, when the core is asked whether a topology was
 // applied there, then its answer, and what the storage holds after.
@@ -15,6 +18,21 @@ afterEach(() => {
   world?.dispose();
   harness = undefined;
   world = undefined;
+});
+
+it("upgrades a workspace with no groups from step 29 and prevents rollback even there", async () => {
+  harness = createHarness();
+  await harness.call(workspace, async (loaded, { storage }) => {
+    const earlier = { steps: SCHEMA_STEPS.slice(0, 29), at: GIVEN_AT };
+    await migrate(storage, earlier);
+    const tables = () =>
+      storage.transaction((tx) => tx.query("SELECT name FROM sqlite_schema WHERE name = 'group_positions'", []));
+    expect(await tables()).toEqual([]);
+    await loaded.openWorkspace(storage, { at: GIVEN_AT });
+    expect(await tables()).toEqual([{ name: "group_positions" }]);
+    await expect(migrate(storage, earlier)).rejects.toThrow(/code holds 29/);
+    await loaded.openWorkspace(storage, { at: GIVEN_AT });
+  });
 });
 
 describe("whether a topology was applied", () => {

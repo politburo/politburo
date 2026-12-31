@@ -576,6 +576,29 @@ function scenarioFor(name: string): (under: Under) => Promise<Seen> {
 }
 
 describe("text a server gave", () => {
+  it("shows the server's role in a group invite without terminal controls", async () => {
+    const document = { topology: "build", teams: { payments: { builders: { role: "worker", up_to: 2 } } } };
+    resultOf(
+      await server
+        .world("acme")
+        .post(
+          "apply_topology",
+          { commandId: "apply", topology: "build", baseVersion: 0, document },
+          { person: ADA_TOKEN, now: NOW },
+        ),
+    );
+    const { ran } = await hostileWhile(
+      () => asAda(["issue-code", "--group", "payments/builders"]),
+      "topology",
+      "group",
+      "code",
+    );
+    expect(ran.exit).toBe(EXIT.ok);
+    expect(ran.stdout).toContain("in the role of worker");
+    expect(rawIn(ran)).toEqual([]);
+    expect(ran.stdout).toContain(SHOWN);
+  });
+
   it.each(serverCommandNames())("is printed by %s with no character the rule escapes", async (name) => {
     const seen = await scenarioFor(name)(hostileWhile);
     const answered = `${name} was answered: ${JSON.stringify(seen.ran)}`;

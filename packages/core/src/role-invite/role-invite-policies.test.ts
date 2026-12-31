@@ -6,7 +6,7 @@ import { positionId } from "../position-id/position-id.ts";
 import { instant } from "../time/time.ts";
 import { parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
 import type { RoleInviteIssued } from "./role-invite.ts";
-import { bindInvitedSession } from "./role-invite-policies.ts";
+import { bindInvitedSession, createInvitedPosition } from "./role-invite-policies.ts";
 
 // The policy on its own, for what a redemption through `handle` cannot reach:
 // an event of the invite's that leads to nothing. Only the redeeming handler
@@ -42,7 +42,15 @@ const ISSUED: StoredEvent<RoleInviteIssued> = {
   },
 };
 
-describe("the BindInvitedSession policy on an issued invite", () => {
+describe("the policies on an issued invite", () => {
+  it("does not ask for a creation on issue", async () => {
+    const policy = createInvitedPosition(() => {
+      throw new Error("An issue cannot open a position");
+    });
+    expect(policy.streams(ISSUED)).toEqual({ reads: [], writes: [] });
+    expect(await policy.decide(NO_LOADS, ISSUED, at(900))).toEqual({ ok: true, value: [] });
+  });
+
   it("declares no streams and decides no events, loading nothing", async () => {
     expect(bindInvitedSession.streams(ISSUED)).toEqual({ reads: [], writes: [] });
     expect(await bindInvitedSession.decide(NO_LOADS, ISSUED, at(900))).toEqual({ ok: true, value: [] });

@@ -1,6 +1,7 @@
 import { returnUncollected, uncollectedAt } from "../delivery-return/delivery-return.ts";
 import { type Due, drainDueAt, markDue, returnsDueAt } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
+import { openPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
@@ -16,7 +17,7 @@ import { addDuration, type Instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
 import { type ApplyRefusal, answerOf, keptOf, type StoredApplyRefusal, storedApplyRefusal } from "./apply-refusal.ts";
 import { heldKeys, type PlanHash, planHash } from "./plan-hash.ts";
-import { type ApplyTopology, Topology, type TopologyError } from "./topology.ts";
+import { type ApplyTopology, Topology } from "./topology.ts";
 import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions } from "./topology-policies.ts";
 
 // Thin: declare the topology's stream, its role bindings and the position of
@@ -52,7 +53,12 @@ const applyTopologyHandler: Handler<ApplyTopology, StoredApplyRefusal> = {
     const addingBack = new Map<PositionId, Position>();
     for (const id of command.addingBack) addingBack.set(id, (await models.load(Position, id)).model);
     const currentHash = await currentPlanHash(topology, command, removing);
+    const joined =
+      topology.at(topology.version)?.document.groups === undefined
+        ? []
+        : await models.readIndex((tx) => openPositions(tx, command.topology));
     const decided = topology.apply(command, {
+      joined,
       bindings,
       context,
       removing,

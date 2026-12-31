@@ -22,7 +22,7 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 async function writtenByThisVersion(): Promise<StoredEvent> {
-  const applied = await world.apply();
+  const applied = await world.apply(undefined, "issuer");
   if (!applied.ok) throw new Error(`The topology did not apply: ${applied.error.code}`);
   const issued = await world.issue(
     {
@@ -32,7 +32,7 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
       role: made(roleName("worker")),
       uses: 2,
       lifetime: made(duration(24 * 3_600_000)),
-      issuedBy: { kind: "person", id: "ada" },
+      issuedBy: { kind: "person", id: "issuer" },
     },
     { now: made(instant(ISSUED_AT)), newId: () => "invite-1" },
   );
@@ -42,13 +42,11 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   return event;
 }
 
-describe("the stored RoleInviteIssued v1", () => {
-  // While v1 is the version the code writes. When the writer switches to v2, this test moves
-  // to the v2 fixture, and this one is only reopened.
+describe("the stored RoleInviteIssued versions", () => {
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
-    expect(written.v).toBe(1);
+    expect(written.v).toBe(2);
     expect(eventFixture(written)).toEqual(written);
   });
 
@@ -112,7 +110,7 @@ it("refuses live group redemption on the reader without taking a use", async () 
       { commandId: command("try"), invite: made(roleInviteId(event.stream.id)) },
       { now: event.recordedAt, newId: () => "unused" },
     ),
-  ).toEqual({ ok: false, error: { code: "role_invite_outdated" } });
+  ).toEqual({ ok: false, error: { code: "group_joins_closed" } });
   expect(await world.log()).toEqual(before);
 });
 

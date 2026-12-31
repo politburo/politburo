@@ -31,6 +31,7 @@ import {
   type BindSession,
   type CharterHandedOver,
   type CreatePosition,
+  type PositionWrittenEvent as CurrentPositionEvent,
   type DrainPosition,
   type HandOverCharter,
   Position,
@@ -43,7 +44,6 @@ import {
   type PositionRetired,
   type PositionRetiredPayload,
   type PositionVersionApplied,
-  type PositionWrittenEvent,
   type RemovePosition,
   type RetirePosition,
   type SessionBound,
@@ -110,6 +110,8 @@ function id(value: string): PositionId {
   return made(positionId(value));
 }
 
+type PositionWrittenEvent = CurrentPositionEvent | PositionCreatedV1;
+
 /** A PositionCreated as an earlier apply would have recorded it, at version 1, with its payload open to change. */
 function created(
   position: string,
@@ -151,7 +153,7 @@ describe("applying a topology creates its positions", () => {
     expect(result.ok && result.value.slice(1, -1)).toEqual(
       POSITIONS.map(({ id: position, key, team, role }, index) => ({
         type: "PositionCreated",
-        v: 1,
+        v: 2,
         stream: { kind: "position", id: position },
         streamVersion: 1,
         sequence: index + 2,
@@ -159,7 +161,7 @@ describe("applying a topology creates its positions", () => {
         occurredAt: 5_000,
         recordedAt: 5_000,
         commandId: "apply",
-        payload: { topology: "build", topologyVersion: 1, key, team, role },
+        payload: { topology: "build", topologyVersion: 1, key, team, role, origin: { kind: "apply" } },
       })),
     );
   });
@@ -241,7 +243,14 @@ describe("deciding a creation", () => {
     const decided = Position.fromEvents([]).create(command, at(5_000));
 
     expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
-      { topology: "build", topologyVersion: 1, key: "payments/lead", team: "payments", role: "lead" },
+      {
+        topology: "build",
+        topologyVersion: 1,
+        key: "payments/lead",
+        team: "payments",
+        role: "lead",
+        origin: { kind: "apply" },
+      },
     ]);
   });
 
@@ -2858,11 +2867,11 @@ describe("reading PositionRetired v2 before writing it (#577)", () => {
   });
 });
 
-describe("reading PositionCreated v2 before writing it (#578)", () => {
+describe("reading and writing PositionCreated v2 (#578, #585)", () => {
   const GROUP = made(parseGroupKey("payments/builders"));
   const NAME = made(positionName("maple-otter"));
 
-  /** The PositionCreated a join to the builders group would record, at version 2, which nothing writes yet. */
+  /** The PositionCreated a join to the builders group would record, at version 2. */
   function joined(position: string, payload: Partial<PositionCreatedPayload> = {}): PositionCreated {
     return {
       ...created(position),
@@ -2969,12 +2978,12 @@ describe("reading PositionCreated v2 before writing it (#578)", () => {
     expect(byDrainEnd.state).toMatchObject({ status: "retired", retiredBy: "drain_end", origin });
   });
 
-  it("still writes version 1 for a position an apply creates", () => {
+  it("writes version 2 for a position an apply creates", () => {
     const decided = Position.fromEvents([]).create(
       { commandId: command("create"), position: id("position-1"), ...created("position-1").payload },
       at(5_000),
     );
 
-    expect(decided.ok && decided.value.map((event) => [event.type, event.v])).toEqual([["PositionCreated", 1]]);
+    expect(decided.ok && decided.value.map((event) => [event.type, event.v])).toEqual([["PositionCreated", 2]]);
   });
 });

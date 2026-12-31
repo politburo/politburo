@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { command } from "../../test-support/topology/topology-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
 import { CHARTER_HEADER, CHARTER_READS, LIMITS_HEADER, LIMITS_READS } from "../http-route/http-route.ts";
-import { Topology } from "../topology/topology.ts";
+import { redeemAtGate } from "../role-invite/role-invite-handlers.ts";
+import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import {
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   listedPositionsAnswer,
   reportedInAnswer,
   topologyPlanAnswer,
@@ -172,43 +174,30 @@ it("plans a role held only by a group as a membership change", async () => {
   expect(plan.changes).toContainEqual({ change: "memberships", mark: "taken" });
 });
 
-it("plans removal but refuses a different role over a recorded group position", async () => {
+it("refuses removal and a different role over a recorded group position", async () => {
   const document = (role: string) => ({ topology: "build", teams: { payments: { pool: { role, up_to: 2 } } } });
   const request = { topology: "build", commandId: "first", baseVersion: 0, document: document("worker") };
   resultOf(await world.post("apply_topology", request, ADA));
   const reader = { ...ADA, headers: { [CHARTER_HEADER]: CHARTER_READS } };
   const plan = (file: object) => world.post("plan_topology", { topology: "build", document: file }, reader);
   expect(resultOf(await plan(document("lead")))).toMatchObject({ groups: [{ change: "changed", role: "lead" }] });
-  // No join yet. Give the next apply a recorded carry and no numbered positions.
-  const first = (await world.log()).find((event) => event.type === "TopologyApplied");
-  if (!first) throw new Error("Missing first apply");
-  const { payload } = Topology.events.parse({ type: first.type, v: first.v, payload: first.payload });
-  await world.core((core, host) =>
-    host.storage.transaction(async (tx) => {
-      const appended = await core.appendEvents(tx, {
-        stream: first.stream,
-        expectedVersion: 1,
-        recordedAt: first.recordedAt,
-        events: [
-          {
-            type: "TopologyApplied",
-            v: 7,
-            stream: first.stream,
-            assertedBy: first.assertedBy,
-            occurredAt: first.occurredAt,
-            commandId: command("second"),
-            payload: { ...payload, version: 2, kept: [{ key: "payments/pool.maple-otter", id: "joined" }] },
-          },
-        ],
-      });
-      expect(appended.ok).toBe(true);
-    }),
+  const issued = issuedRoleInviteAnswer.parse(
+    resultOf(
+      await world.post("issue_role_invite", { commandId: "group", topology: "build", group: "payments/pool" }, ADA),
+    ),
+  );
+  const invite = made(roleInviteId(issued.id));
+  made(
+    await world.core((_core, host, context) =>
+      redeemAtGate(host, { command: { commandId: command("join"), invite }, context }, "open"),
+    ),
   );
   expect(await plan(document("lead"))).toMatchObject({
     status: 409,
     body: { error: { code: "group_role_changed", key: "payments/pool" } },
   });
-  expect(resultOf(await plan({ topology: "build", teams: { payments: {} } }))).toMatchObject({
-    groups: [{ change: "removed" }],
+  expect(await plan({ topology: "build", teams: { payments: {} } })).toMatchObject({
+    status: 409,
+    body: { error: { code: "group_not_empty", key: "payments/pool" } },
   });
 });

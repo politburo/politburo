@@ -30,6 +30,7 @@ const FIELDS = new Set([
   "document",
   "drainLimit",
   "filter",
+  "group",
   "harness",
   "invite",
   "kind",

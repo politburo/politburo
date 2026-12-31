@@ -91,6 +91,15 @@ export async function appendEvents(
   return ok(stored);
 }
 
+/** The last event alone, for streams whose latest event holds a complete document. */
+export async function lastEvent(tx: StorageTransaction, stream: StreamRef): Promise<StoredEvent | undefined> {
+  const [row] = await tx.query(
+    `SELECT ${EVENT_COLUMNS} FROM events WHERE stream_kind = ? AND stream_id = ? ORDER BY stream_version DESC LIMIT 1`,
+    [stream.kind, stream.id],
+  );
+  return row === undefined ? undefined : parseEventRow(row);
+}
+
 /** The events of one stream, in stream order. Empty for a stream that does not exist. */
 export async function readStream(tx: StorageTransaction, stream: StreamRef): Promise<readonly StoredEvent[]> {
   const rows = await tx.query(

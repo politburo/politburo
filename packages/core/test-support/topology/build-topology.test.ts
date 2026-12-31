@@ -154,6 +154,10 @@ describe("this project's topology, topology/build.yaml", () => {
       const asVersion1 = written.map((event) => {
         // The first owner had the same payload in version 1, before admin bindings.
         if (event.type === "RoleBound") return { ...event, v: 1 };
+        if (event.type === "PositionCreated") {
+          const { origin: _origin, ...payload } = event.payload ?? {};
+          return { ...event, v: 1, payload };
+        }
         if (event.type !== "TopologyApplied") return event;
         const payload = Object.entries(event.payload ?? {}).filter(
           ([key]) => !["added", "kept", "retired", "terminated", "groups", "groupsRetired"].includes(key),
@@ -183,10 +187,10 @@ describe("this project's topology, topology/build.yaml", () => {
     const appended = (await world.log()).slice(before.length);
     expect(appended.map((event) => [event.type, event.v, event.stream.id])).toEqual([
       ["TopologyApplied", 7, "build"],
-      ["PositionCreated", 1, "added-1"],
-      ["PositionCreated", 1, "added-2"],
-      ["PositionCreated", 1, "added-3"],
-      ["PositionCreated", 1, "added-4"],
+      ["PositionCreated", 2, "added-1"],
+      ["PositionCreated", 2, "added-2"],
+      ["PositionCreated", 2, "added-3"],
+      ["PositionCreated", 2, "added-4"],
       ...FOUR_IDS.map((entry) => ["PositionVersionApplied", 1, entry.id]),
     ]);
     const { state } = (await world.load(made(topologyName("build")))).model;

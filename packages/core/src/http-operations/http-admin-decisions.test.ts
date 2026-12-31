@@ -22,6 +22,25 @@ async function admin(world: HttpWorld, action: "bind" | "unbind") {
   );
 }
 
+it("allows an admin to issue a group invite and checks the same authority again on retry", async () => {
+  const world = people();
+  try {
+    const document = { topology, teams: { payments: { builders: { role: "worker", up_to: 1 } } } };
+    resultOf(await world.post("apply_topology", { commandId: "initial", topology, baseVersion: 0, document }, ADA));
+    await admin(world, "bind");
+    const issue = () =>
+      world.post("issue_role_invite", { commandId: "invite", topology, group: "payments/builders" }, BEA);
+    expect(issuedRoleInviteAnswer.parse(resultOf(await issue()))).toMatchObject({
+      group: "payments/builders",
+      uses: 1,
+    });
+    await admin(world, "unbind");
+    expect(await issue()).toMatchObject({ status: 403, body: { error: { code: "role_invite_not_owner" } } });
+  } finally {
+    world.dispose();
+  }
+});
+
 async function owner(world: HttpWorld, action: "bind" | "unbind") {
   resultOf(
     await world.post(`${action}_role`, { topology, commandId: `${action}-owner`, person: "bea", role: "owner" }, ADA),

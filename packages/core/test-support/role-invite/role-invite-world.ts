@@ -47,7 +47,7 @@ export const TEAM = {
 
 export interface RoleInviteWorld {
   /** Applies `document` as `ada`, who becomes its first owner; positions get the ids `position-1` on, in key order. */
-  apply(document?: object): Promise<Result<readonly StoredEvent[], ApplyRefusal>>;
+  apply(document?: object, owner?: string): Promise<Result<readonly StoredEvent[], ApplyRefusal>>;
   /** Appends events to their streams, recorded at `GIVEN_AT`, as if earlier commands had decided them. */
   given(...events: readonly NewEvent[]): Promise<void>;
   /** Appends events to their streams, recorded at the time given. */
@@ -110,7 +110,7 @@ export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<st
   }
 
   return {
-    apply: (document = TEAM) =>
+    apply: (document = TEAM, owner = "ada") =>
       call(({ core }, { storage, notify, wake }) =>
         core
           .applyTopology(
@@ -121,7 +121,7 @@ export function roleInviteWorld(...given: readonly [] | readonly [ReadonlyMap<st
                 topology: made(core.topologyName("build")),
                 baseVersion: 0,
                 document,
-                appliedBy: { kind: "person", id: "ada" },
+                appliedBy: { kind: "person", id: owner },
               },
               context: positionsAt(500),
             },
