@@ -26,6 +26,8 @@ export async function runProgram({
   args,
   env,
   input,
+  observe,
+  graceMs,
   signal,
   cwd,
 }: {
@@ -33,6 +35,9 @@ export async function runProgram({
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string>>;
   readonly input?: string;
+  /** Give an aborted CLI this long to save its cursor before forcing it down. */
+  readonly graceMs?: number;
+  readonly observe?: (text: string) => void;
   readonly signal?: AbortSignal;
   readonly cwd?: string;
 }): Promise<{ readonly code: number; readonly out: string; readonly stdout: string }> {
@@ -45,10 +50,12 @@ export async function runProgram({
   let stdout = "";
   child.stdout.on("data", (chunk: Buffer) => {
     out += chunk.toString();
+    observe?.(chunk.toString());
     stdout += chunk.toString();
   });
   child.stderr.on("data", (chunk: Buffer) => {
     out += chunk.toString();
+    observe?.(chunk.toString());
   });
   const code = await new Promise<number>((resolve, reject) => {
     // Waiting for `close`, never `error` alone, keeps what a child printed before an abort ended it, which
@@ -57,7 +64,25 @@ export async function runProgram({
     child.on("error", (error) => {
       if (error.name !== "AbortError") reject(error);
     });
-    child.on("close", (exit: number | null) => resolve(exit ?? -1));
+    let timer: NodeJS.Timeout | undefined;
+    const stopping = (): void => {
+      if (graceMs === undefined) return;
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        // A pipe inherited by another process can outlive the CLI.
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        reject(new Error("CLI shutdown exceeded its grace period"));
+      }, graceMs);
+    };
+    if (signal?.aborted) stopping();
+    else signal?.addEventListener("abort", stopping, { once: true });
+    child.on("close", (exit: number | null) => {
+      signal?.removeEventListener("abort", stopping);
+      clearTimeout(timer);
+      resolve(exit ?? -1);
+    });
     // A CLI that ends before reading its input, as a version failing at start does, closes the pipe under
     // the write: its exit and output say what happened, and the write's EPIPE is no news. Without a
     // listener the stream's error would end the suite, and every other check's record with it.

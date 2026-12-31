@@ -1,0 +1,104 @@
+name: Check a commit on the platform
+run-name: Check ${{ inputs.commit }} on the platform
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit hash on main
+        type: string
+        required: true
+      earlier:
+        description: Full hash to update from (a strict ancestor of the commit)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The dispatch's main commit fixes both the tools and the history we trust.
+      - name: Require full commits on main in order
+        env:
+          TARGET: ${{ inputs.commit }}
+          EARLIER: ${{ inputs.earlier }}
+        run: |
+          set -eu
+          test "$GITHUB_REF" = refs/heads/main
+          require_commit() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]]
+            test "$(git cat-file -t "$1")" = commit
+          }
+          require_commit "$TARGET"
+          git merge-base --is-ancestor "$TARGET" "$GITHUB_SHA"
+          if [[ -n "$EARLIER" ]]; then
+            require_commit "$EARLIER"
+            test "$EARLIER" != "$TARGET"
+            git merge-base --is-ancestor "$EARLIER" "$TARGET"
+          fi
+
+  deployed:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: host-suite
+    permissions:
+      contents: read
+    concurrency:
+      group: host-suite
+      queue: max
+      cancel-in-progress: false
+    # Up to 30 minutes before the run, 16 for the first deploy and
+    # settling, 30 across an update, 40 for the parallel checks. Leave
+    # the rest for the platform calls, cleanup and runner overhead.
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        timeout-minutes: 5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        timeout-minutes: 5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 5
+      # Build beside each checkout's own locked Wrangler. The two test
+      # versions let the settle probe tell which upload is answering.
+      - name: Build from the verified commits
+        timeout-minutes: 10
+        env:
+          TARGET: ${{ inputs.commit }}
+          EARLIER: ${{ inputs.earlier }}
+        run: |
+          set -eu
+          build() (
+            git worktree add --detach "$RUNNER_TEMP/$2" "$1"
+            cd "$RUNNER_TEMP/$2"
+            pnpm install --frozen-lockfile
+            cd packages/host-cloudflare
+            node tools/build/build.ts --version "$3" --out built
+          )
+          build "$TARGET" target 0.0.2
+          node "$RUNNER_TEMP/target/packages/cli/tools/build/build.ts" --version 0.0.2 --out "$RUNNER_TEMP/target/packages/cli/built"
+          if [[ -n "$EARLIER" ]]; then
+            build "$EARLIER" earlier 0.0.1
+          fi
+      - name: Check the server
+        env:
+          EARLIER: ${{ inputs.earlier }}
+          POLITBURO_SUITE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        run: node packages/host-cloudflare/tools/deployed/main.ts

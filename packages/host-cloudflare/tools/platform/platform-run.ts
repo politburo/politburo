@@ -301,7 +301,7 @@ export function failsOnPurpose(version: string): boolean {
 const WORKERS_DEV = /[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev/g;
 
 /** What a deploy kept of the server it set up: the address it answers at and the owner token. */
-function kept(config: string, name: string): { readonly baseUrl: string; readonly ownerToken: string } {
+export function kept(config: string, name: string): { readonly baseUrl: string; readonly ownerToken: string } {
   const folder = join(config, "politburo", name);
   const file: unknown = JSON.parse(readFileSync(join(folder, "deployment.json"), "utf8"));
   const address = Reflect.get(Object(file), "address");
@@ -479,37 +479,13 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
             `the deploy of ${versionOf(installed)} exited ${deployed.code}, and printed:\n${withoutAccount(deployed.out)}`,
           );
       };
-      // The suite starts only once the address answers steadily as the version deployed, which a new address may not
-      // at once; no check asks again after, so a settled server that then answers wrongly fails the run (#545).
-      const serving = async ({
-        server,
-        version: deployed,
-      }: {
-        readonly server: { readonly baseUrl: string; readonly ownerToken: string };
-        readonly version: string;
-      }): Promise<void> => {
-        let inARow = 0;
-        for (let round = 1; ; round += 1) {
-          const answers = await Promise.all(
-            Array.from({ length: SETTLE_AT_ONCE }, () => settings.told({ ...server, limitMs: SETTLE_ASK_MS })),
-          );
-          inARow = answers.every((answer) => answer === deployed) ? inARow + 1 : 0;
-          if (inARow === SETTLE_ROUNDS) return;
-          if (round === SETTLE_ROUNDS_MAX)
-            throw new Error(
-              `the server did not settle: it did not tell its owner it runs ${deployed}, with a workspace's object answering, in ${SETTLE_ROUNDS} rounds in a row of ${SETTLE_AT_ONCE} asks at once within ${SETTLE_WAIT_MS / 1_000} s of its deploy`,
-            );
-          await settings.pause(SETTLE_PAUSE_MS);
-        }
-      };
-
       // The two run side by side, each into a record of its own, printed once both have ended.
       const fresh = async (lines: string[]): Promise<SuiteOutcome> => {
         const config = join(folder, "config-new");
         await setUp({ installed: installedAfter, name: names.fresh, config });
         const server = kept(config, names.fresh);
         secret.push(server.baseUrl, server.ownerToken);
-        await serving({ server, version });
+        await serving({ told: settings.told, pause: settings.pause, server, version });
         lines.push(
           `Set up a new server from ${version} with its own deploy command, which tells its owner ${version} steadily.`,
         );
@@ -533,7 +509,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
         await setUp({ installed: installedBefore, name: names.updated, config });
         const server = kept(config, names.updated);
         secret.push(server.baseUrl, server.ownerToken);
-        await serving({ server, version: previous });
+        await serving({ told: settings.told, pause: settings.pause, server, version: previous });
         lines.push(`Set up a server from ${previous}, to be updated to ${version} by its deploy command.`);
         return settings.suite({
           baseUrl: server.baseUrl,
@@ -546,7 +522,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
             // The same address: a deploy over a Worker keeps it, which the check's requests rely on.
             if (kept(config, names.updated).baseUrl !== server.baseUrl)
               throw new Error("the update's deploy kept another address");
-            await serving({ server, version });
+            await serving({ told: settings.told, pause: settings.pause, server, version });
             // The Worker tells the new version at once; the workspace's object may run the old one until this has passed.
             await settings.pause(CODE_UPDATE_WAIT_MS);
             lines.push(
@@ -596,7 +572,7 @@ export async function runOnPlatform(settings: PlatformSettings): Promise<Platfor
  * it says in the record. False when one is still there: a later run deletes
  * it, but this one fails, so the account's state is seen.
  */
-async function removeServers({
+export async function removeServers({
   platform,
   names,
   pause,
@@ -647,4 +623,32 @@ function releasesBelow({
 /** Versions named in a sentence: `a`, `a and b`, `a, b and c`. */
 function inWords(versions: readonly string[]): string {
   return versions.length < 2 ? versions.join("") : `${versions.slice(0, -1).join(", ")} and ${versions.at(-1)}`;
+}
+
+// The suite starts only once the address answers steadily as the version deployed, which a new address may not
+// at once; no check asks again after, so a settled server that then answers wrongly fails the run (#545).
+export async function serving({
+  told,
+  pause,
+  server,
+  version: deployed,
+}: {
+  readonly told: Told;
+  readonly pause: (ms: number) => Promise<void>;
+  readonly server: { readonly baseUrl: string; readonly ownerToken: string };
+  readonly version: string;
+}): Promise<void> {
+  let inARow = 0;
+  for (let round = 1; ; round += 1) {
+    const answers = await Promise.all(
+      Array.from({ length: SETTLE_AT_ONCE }, () => told({ ...server, limitMs: SETTLE_ASK_MS })),
+    );
+    inARow = answers.every((answer) => answer === deployed) ? inARow + 1 : 0;
+    if (inARow === SETTLE_ROUNDS) return;
+    if (round === SETTLE_ROUNDS_MAX)
+      throw new Error(
+        `the server did not settle: it did not tell its owner it runs ${deployed}, with a workspace's object answering, in ${SETTLE_ROUNDS} rounds in a row of ${SETTLE_AT_ONCE} asks at once within ${SETTLE_WAIT_MS / 1_000} s of its deploy`,
+      );
+    await pause(SETTLE_PAUSE_MS);
+  }
 }

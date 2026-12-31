@@ -94,7 +94,7 @@ jobs:
   # tarball and a server of the version before updated to it, each on a
   # Cloudflare account kept for this alone, then both deleted. The only job
   # that holds the account's token, as two secrets of the host-suite
-  # environment, which only host-v* tags may use. It holds no OIDC token and
+  # environment, shared with manual checks on main. It holds no OIDC token and
   # publishes nothing, and publish runs only once it passes. The checkout's
   # dependencies are installed in a step that sees no secret, and the run
   # installs the two packages it deploys with no install scripts.
@@ -109,17 +109,11 @@ jobs:
     timeout-minutes: 50
     permissions:
       contents: read
-    # One run on the account at a time, whatever the tag: a run deletes every
-    # suite server it finds before it starts, which would take another run's
-    # from under it. GitHub keeps one waiting run per group and cancels it
-    # when another queues, so a tag pushed while two others wait has the
-    # middle tag's suite cancelled; that tag is then not published, and a
-    # re-run of its workflow runs it. Another tag never cancels a run in
-    # progress. Each deploy stops after ten minutes, so a hung one leaves the
-    # run time to delete its servers; a run the job's limit still kills
-    # leaves them for the next run to delete.
+    # A suite deletes earlier servers, so it shares one queue with the
+    # manual checks on main. A new run cannot evict a waiting release.
     concurrency:
       group: host-suite
+      queue: max
       cancel-in-progress: false
     steps:
       # v7.0.1.

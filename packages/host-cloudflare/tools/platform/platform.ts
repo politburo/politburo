@@ -20,13 +20,12 @@
 // when a setting is missing. As the suite's own script, Node's `fetch`
 // ignores HTTPS_PROXY: run it where the platform is reached directly.
 import { statSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
-import { BUILT_COMMAND } from "../build/build.ts";
+import { resolve } from "node:path";
 import { npmDeprecated, npmInstall, npmVersions } from "../npm-install/npm-install.ts";
 import { npmClis } from "../suite/clis.ts";
 import { cloudflareWorkers } from "./cloudflare-api.ts";
-import { runGroup } from "./deploy-process.ts";
-import { DEPLOY_LIMIT_MS, type Deploy, processInterrupts, runOnPlatform } from "./platform-run.ts";
+import { deployment } from "./deployment.ts";
+import { processInterrupts, runOnPlatform } from "./platform-run.ts";
 import { platformSuite } from "./platform-suite.ts";
 import { told } from "./settle-probe.ts";
 
@@ -38,36 +37,6 @@ const NAMES = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "POLITBURO_SUITE
 const [account, token, run] = NAMES.map((name) => process.env[name] ?? "");
 const missing = NAMES.filter((name) => (process.env[name] ?? "") === "");
 const [tarball, digest, ...rest] = process.argv.slice(2);
-
-/**
- * Runs an installed package's deploy command with its own Wrangler, as the
- * guide's `npx` would, and keeps what it printed. Its Wrangler is a child of
- * the command, so the whole process group ends at the limit, at an interrupt
- * and once the command exits, and no upload outlives the run's deletion.
- */
-const deploy: Deploy = async ({ installed, name, config, signal }) => {
-  const ran = await runGroup({
-    command: process.execPath,
-    args: [join(installed, BUILT_COMMAND), "deploy", "--name", name],
-    cwd: dirname(config),
-    env: {
-      // The Node this run is on first, as in the packed run.
-      PATH: [dirname(process.execPath), process.env.PATH ?? ""].join(delimiter),
-      HOME: dirname(config),
-      XDG_CONFIG_HOME: config,
-      CI: "true",
-      WRANGLER_SEND_METRICS: "false",
-      CLOUDFLARE_ACCOUNT_ID: account ?? "",
-      CLOUDFLARE_API_TOKEN: token ?? "",
-    },
-    limitMs: DEPLOY_LIMIT_MS,
-    signal,
-  });
-  return {
-    code: ran.code,
-    out: `${ran.out}${ran.stopped ? `\nStopped after ${DEPLOY_LIMIT_MS / 60_000} minutes.` : ""}`,
-  };
-};
 
 if (
   missing.length > 0 ||
@@ -96,7 +65,7 @@ if (
     published: (home) => npmVersions({ name: "@politburo/host-cloudflare", home }),
     deprecated: (version, home) => npmDeprecated({ name: "@politburo/host-cloudflare", version, home }),
     platform: cloudflareWorkers({ fetch, account: account ?? "", token: token ?? "" }),
-    deploy,
+    deploy: deployment(account ?? "", token ?? ""),
     suite,
     told,
     interrupts: processInterrupts,
