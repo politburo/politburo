@@ -13,7 +13,7 @@ import { callRetrying, type DrainDeadline } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { alsoSent, drainDeadlineText } from "../notice/notice.ts";
+import { alsoSent, drainDeadlineText, receiptGuidance } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import type { RefusalCode } from "../refusal/refusal.ts";
 import { escapedBodyNote } from "../visible/visible.ts";
@@ -147,6 +147,7 @@ function describe(message: FetchedAnswer): { readonly text: string; readonly esc
     `from: ${senderOf(message.sender)}`,
     ...(message.to === undefined ? [] : [`to: ${addresseeOf(message.to)}`]),
     ...(message.otherRecipients === undefined ? [] : [alsoSent(message.otherRecipients)]),
+    ...(message.collectBy === undefined ? [] : [receiptGuidance(message.collectBy)]),
     ...(message.reference === undefined ? [] : [`reference: ${message.reference}`]),
   ];
   const lines = header.map(visibleLine).join("\n");

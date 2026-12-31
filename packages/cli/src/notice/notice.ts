@@ -16,10 +16,16 @@ export function alsoSent(count: number): string {
   return `also sent to ${count} ${count === 1 ? "other" : "others"}`;
 }
 
+/** A notice is no receipt. The server decides whether an ack is in time. */
+export function receiptGuidance(collectBy: number): string {
+  return `Ack receipt by ${when(collectBy)} before acting. If collection expires, do not act.`;
+}
+
 /** A notice as one line, `<delivery> <message> <cursor>`, every control in it shown, with no newline. */
 export function noticeLine(notice: Notice): string {
   const others = notice.otherRecipients === undefined ? "" : ` ${alsoSent(notice.otherRecipients)}`;
-  return visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}${others}`);
+  const by = notice.collectBy === undefined ? "" : ` ${receiptGuidance(notice.collectBy)}`;
+  return visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}${others}${by}`);
 }
 
 /**

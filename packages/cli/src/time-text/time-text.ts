@@ -1,3 +1,17 @@
+import { DRAIN_LIMIT_MAX, DRAIN_LIMIT_MIN } from "@politburo/core";
+
+export const DRAIN_UNITS: Readonly<Record<"d" | "h" | "m", number>> = { d: 86_400_000, h: 3_600_000, m: 60_000 };
+
+/** Both limits in #297 take whole days, hours and minutes in that order. */
+export function minuteLimit(given: string): number | undefined {
+  const parts = /^(?:(\d{1,5})d)?(?:(\d{1,5})h)?(?:(\d{1,7})m)?$/.exec(given);
+  if (parts === null || given === "") return undefined;
+  const [, days, hours, minutes] = parts;
+  const limit =
+    Number(days ?? 0) * DRAIN_UNITS.d + Number(hours ?? 0) * DRAIN_UNITS.h + Number(minutes ?? 0) * DRAIN_UNITS.m;
+  return limit < DRAIN_LIMIT_MIN || limit > DRAIN_LIMIT_MAX ? undefined : limit;
+}
+
 /** An instant as ISO 8601, or as milliseconds for one past what a date can hold. */
 export function when(milliseconds: number): string {
   const at = new Date(milliseconds);

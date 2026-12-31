@@ -205,6 +205,7 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
   const listening = mail.listening ? "listening" : "not listening";
   return [
     unread,
+    ...(mail.earliestCollectBy === undefined ? [] : [`earliest receipt due by ${when(mail.earliestCollectBy)}`]),
     asked,
     listening,
     ...(mail.unattended ? [`${unattendedMark(mail)}: ${unattendedText(position)}`] : []),

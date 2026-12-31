@@ -14,7 +14,15 @@ import { type Server, type UsageError, usage } from "../configuration/configurat
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { type CallFailure, failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { alsoSent, cursorOf, type Mail, mailInOrder, type Notice, type Returned } from "../notice/notice.ts";
+import {
+  alsoSent,
+  cursorOf,
+  type Mail,
+  mailInOrder,
+  type Notice,
+  type Returned,
+  receiptGuidance,
+} from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
 import { keepCursor } from "../state/state.ts";
@@ -245,7 +253,9 @@ function inboxLine(mail: Mail, unacked?: ReadonlySet<string>): string {
       ? ` ${alsoSent(mail.notice.otherRecipients)}`
       : "";
   // The delivery and message are the server's text, so a control in them is escaped as listen escapes it.
-  return `${visibleLine(`${delivery} ${message} ${cursorOf(mail)}${mark}${others}`)}\n`;
+  const by =
+    mail.kind === "notice" && mail.notice.collectBy !== undefined ? ` ${receiptGuidance(mail.notice.collectBy)}` : "";
+  return `${visibleLine(`${delivery} ${message} ${cursorOf(mail)}${mark}${others}${by}`)}\n`;
 }
 
 /** A failure that may pass, a fault or the network's, which costs `--all` only its marks; any other ends it. */

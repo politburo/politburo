@@ -134,6 +134,18 @@ politburo status                             # which position's session is kept 
 politburo hand-over                          # leave a group or finish a drain after handing over the work
 ```
 
+#### Set a receipt deadline
+
+A session or a person (`--as-person`) can limit how long a message waits for a receipt. For example, `politburo send --to app/lead --collect-within 1h30m --body "Review the release notes."` gives the recipient 90 minutes. Use `--to` with a position key or id, including a group member. To reach only one session, use its position id with `--session <generation>`. Messages to people, teams, groups and selections (`--to-session`) cannot have this limit.
+
+Give whole days, hours and minutes in that order, from `15m` through `30d`. Omit the option for no deadline. If an older server refuses the option, check `sent` as a session or ask the recipient as a person before trying again. A new send creates another message.
+
+The second line of a limited send’s output gives the last instant for receipt in UTC. That instant still counts. The same deadline appears on waiting deliveries in `sent` and `sent --message <id>`, and in `listen`, `inbox`, mail handed over by `join` and `read`. Owners and admins see the earliest outstanding deadline beside the unread count in `positions --as-person`. JSON gives `collectBy` or `earliestCollectBy` in milliseconds since the Unix epoch.
+
+Reading alone leaves the clock running. Acknowledge receipt before acting with `read <delivery> --ack` or `ack <delivery>`. Check that the ack succeeded, especially during a drain when `read --ack` skips it. Receipt ends the deadline. Processing may take longer. If collection expires, do not act on the message. The sender can use `fetch-return` to see why it came back. A return of `collection_expired` means no receipt was acknowledged in time. Someone may have read the body.
+
+#### Check sent mail
+
 Give `politburo sent --message <id>` the message id printed first by `send`. Only the original session or person with current access can see the recorded address and all deliveries together. Each line shows the generation where recorded and the latest state. A return gives the reason and whether receipt was acknowledged. Use `--json` for the full answer, including `taken` on returns.
 
 `politburo sent` lists up to 20 deliveries with the message, recipient, state, reason for a return and reference. Use `sent <delivery>` for one, `sent --before <cursor>` for older mail or `sent --not-acked` for deliveries with neither a receipt nor a return. Standard error tells you how to continue. `--json` includes the cursor, kind and recipient id. Mail addressed to one session can still come back after receipt until that session acknowledges it as done.
