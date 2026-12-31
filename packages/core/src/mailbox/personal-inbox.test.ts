@@ -57,7 +57,7 @@ async function team(topology = "build") {
         ),
       ),
     );
-  return { lead, spare, send, report };
+  return { lead, spare, send, report, session: { authorization: `Bearer ${first.token}` } };
 }
 async function bind(commandId = "add", topology = "build") {
   resultOf(await world.post("bind_role", { ...role, topology, commandId }, owner));
@@ -178,6 +178,8 @@ describe("a person's inbox without handover", () => {
           state: "returned",
           message: sent.message,
           body: "sent",
+          sentAt: 10000,
+          returnedAt: 10000,
           reason: "no_session",
           taken: false,
           recipient: spare,
@@ -185,7 +187,58 @@ describe("a person's inbox without handover", () => {
         { state: "created" },
       ],
     });
+    const newest = await page({ ...scope, limit: 1 });
+    expect(newest).toMatchObject({ more: true, entries: [{ state: "returned" }] });
+    const before = newest.entries[0]?.cursor;
+    if (!before) throw new Error("Missing return cursor");
+    expect(await page({ ...scope, before })).toMatchObject({ more: false, entries: [{ body: "incoming" }] });
     expect((await page({ ...scope, caller: { kind: "person", id: "owner" } })).entries).toEqual([]);
+  });
+  it("reports the generation and receipt on mail returned from a replaced session", async () => {
+    const { lead, report, session } = await team();
+    await bind();
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            topology: "build",
+            commandId: "session",
+            to: { kind: "session", position: lead, generation: 1 },
+            kind: "direct",
+            reference: "urn:original",
+            body: "work",
+          },
+          { person: "test-viewer" },
+        ),
+      ),
+    );
+    const mail = { topology: "build", delivery: sent.deliveries[0] };
+    resultOf(await world.post("fetch", mail, session));
+    resultOf(await world.post("ack_receipt", { ...mail, commandId: "taken" }, session));
+    await report("second");
+    await world.core((core, host, context) =>
+      core.runDue(host, {
+        context,
+        passedOver: (passed) => {
+          throw passed.error;
+        },
+      }),
+    );
+    expect(await page()).toMatchObject({
+      unread: 0,
+      entries: [
+        {
+          state: "returned",
+          reason: "session_replaced",
+          message: sent.message,
+          recipient: lead,
+          generation: 1,
+          taken: true,
+          reference: "urn:original",
+        },
+      ],
+    });
   });
   it("scopes Older to the viewer, workspace and filter, preserving equal times and late arrivals", async () => {
     const first = await team();

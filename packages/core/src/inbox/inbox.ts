@@ -29,6 +29,8 @@ import type { Projector } from "../projection/projection.ts";
 import type { Result } from "../result/result.ts";
 import type { SqlValue, StorageRow, StorageTransaction } from "../storage/storage.ts";
 import { type Instant, storedInstant } from "../time/time.ts";
+import { storedTopologyName } from "../topology-document/topology-document.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // The inbox: every mailbox's deliveries, in the order they were created. A
@@ -1214,4 +1216,80 @@ function parseReturnRow(row: StorageRow): ReturnEntry {
     reason: columns.reason,
     returnedAt: columns.returned_at,
   };
+}
+
+/** A person's incoming mail and notices of their own sends coming back, newest first. */
+export type PersonalRow = {
+  readonly topology: TopologyName;
+  readonly at: Instant;
+  readonly sequence: number;
+  readonly item:
+    | { readonly kind: "incoming"; readonly entry: InboxEntry }
+    | { readonly kind: "return"; readonly sentAt: Instant; readonly entry: ReturnEntry };
+};
+
+const personalTopology = "json_extract(e.payload, '$.stamp.topology')";
+const creation = "JOIN events e ON e.sequence = i.sequence";
+
+/**
+ * The creation stamp has carried topology since DeliveryCreated v1. A return
+ * takes the topology of that same creation but its own time and sequence.
+ * Apply the filter before limiting either source. The count covers the full
+ * filter even on an older page. A returned copy cannot be acknowledged.
+ */
+export async function personalRows(
+  tx: StorageTransaction,
+  read: {
+    readonly person: string;
+    readonly topology?: TopologyName;
+    readonly before?: { readonly at: Instant; readonly sequence: number };
+    readonly limit: number;
+  },
+): Promise<{ readonly rows: readonly PersonalRow[]; readonly unread: number }> {
+  const mailbox = mailboxKey({ kind: "person", person: read.person });
+  const filter = read.topology === undefined ? "" : ` AND ${personalTopology} = ?`;
+  const scope = [mailbox, ...(read.topology === undefined ? [] : [read.topology])];
+  const [count] = await tx.query(
+    `SELECT COUNT(*) AS unread FROM inbox i ${filter ? creation : ""} WHERE i.mailbox = ? AND i.${UNRECEIPTED}${filter}`,
+    scope,
+  );
+  const unread = z.object({ unread: z.int().nonnegative() }).parse(count).unread;
+  const params = [...scope, ...(read.before === undefined ? [] : [read.before.at, read.before.sequence]), read.limit];
+  const entries = await tx.query(
+    `SELECT i.*, ${personalTopology} AS topology FROM inbox i ${creation}
+ WHERE i.mailbox = ? AND i.state != 'returned'${filter}${read.before === undefined ? "" : " AND (i.created_at, i.sequence) < (?, ?)"}
+ ORDER BY i.created_at DESC, i.sequence DESC LIMIT ?`,
+    params,
+  );
+  const returns = await tx.query(
+    `SELECT r.*, i.created_at AS sent_at, ${personalTopology} AS topology FROM inbox_returns r JOIN inbox i ON i.delivery_id = r.delivery_id ${creation}
+ WHERE r.mailbox = ?${filter}${read.before === undefined ? "" : " AND (r.returned_at, r.sequence) < (?, ?)"}
+ ORDER BY r.returned_at DESC, r.sequence DESC LIMIT ?`,
+    params,
+  );
+  const rows: PersonalRow[] = [];
+  for (const row of entries) {
+    const entry = parseRow(row);
+    if (entry.recipient.kind !== "person" || entry.recipient.person !== read.person)
+      throw new Error("Unexpected personal inbox recipient");
+    rows.push({
+      topology: storedTopologyName.parse(row.topology),
+      at: entry.createdAt,
+      sequence: entry.cursor,
+      item: { kind: "incoming", entry },
+    });
+  }
+  for (const row of returns) {
+    const entry = parseReturnRow(row);
+    if (entry.sender.kind !== "person" || entry.sender.person !== read.person)
+      throw new Error("Unexpected personal return sender");
+    rows.push({
+      topology: storedTopologyName.parse(row.topology),
+      at: entry.returnedAt,
+      sequence: entry.cursor,
+      item: { kind: "return", sentAt: storedInstant.parse(row.sent_at), entry },
+    });
+  }
+  rows.sort((a, b) => b.at - a.at || b.sequence - a.sequence);
+  return { rows: rows.slice(0, read.limit), unread };
 }
