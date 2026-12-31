@@ -138,3 +138,35 @@ it("keeps query values, credentials and failures out of logs and error pages", a
   expect(Array.from(failed.headers.values()).some((value) => value.includes(token))).toBe(false);
   expect(error.mock.calls.length + warn.mock.calls.length + log.mock.calls.length).toBe(0);
 });
+
+it("previews a link without even accessing the directory binding", async () => {
+  let reads = 0;
+  const unavailable = {
+    ...env,
+    get DIRECTORY(): never {
+      reads++;
+      throw new Error("Directory unavailable");
+    },
+  };
+  const landing = await serveSignIn(new Request(`${origin}/sign-in?token=${"a".repeat(32)}`), unavailable);
+  expect(reads).toBe(0);
+  expect(landing.status).toBe(200);
+});
+
+it("rejects queries on issuance and malformed forms without consuming a valid link", async () => {
+  const issued = await send("/sign-in/link?x=1", { method: "POST", headers: { authorization: owner } });
+  expect(issued.status).toBe(400);
+  const path = await issue();
+  const body = new URL(path, origin).searchParams.toString();
+  const type = "application/x-www-form-urlencoded";
+  for (const [url, content, value, status] of [
+    ["/sign-in", "text/plain", body, 400],
+    ["/sign-in?x=1", type, body, 400],
+    ["/sign-in", type, `${body}&${body}`, 401],
+    ["/sign-in", type, body.padEnd(257, "&"), 400],
+    ["/sign-in", type, body.padEnd(256, "&"), 303],
+  ] as const) {
+    const result = await send(url, { method: "POST", headers: { origin, "content-type": content }, body: value });
+    expect(result.status).toBe(status);
+  }
+});

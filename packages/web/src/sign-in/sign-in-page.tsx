@@ -17,10 +17,19 @@ export function SignInPage({ state, assets }: { readonly state: SignIn; readonly
         {state.kind === "continue" && <ContinueForm token={state.token} />}
         {state.kind === "signed-in" && (
           <>
-            <Paragraph text="This list is incomplete. Only workspaces that confirmed your access appear here." />
+            <Paragraph text="This list is incomplete." />
             {state.workspaces.map((name) => (
               <Paragraph key={name} text={name} />
             ))}
+            {state.unconfirmed.length > 0 && (
+              <>
+                <Heading level={2} text="Unconfirmed" />
+                <Paragraph text="These workspaces confirmed access earlier. Retry to check again." />
+                {state.unconfirmed.map((name) => (
+                  <Paragraph key={name} text={name} />
+                ))}
+              </>
+            )}
             {state.retry && <RetryLink />}
           </>
         )}

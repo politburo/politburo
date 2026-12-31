@@ -8,6 +8,6 @@ A GET of `/sign-in?token=…` reads no directory state. Even without script the 
 
 The packaged command adds `redact_query_string: true` when missing and reports the addition. It preserves other observability settings. An existing deployment without observability keeps logging off. An explicit `false` stops the upgrade before Wrangler runs. In the saved `deployment.json`, set the option to `true` or remove it so the command can supply it.
 
-The source bundle measured 687.58 KiB gzip and 482.01 KiB minified gzip in local Wrangler dry runs, below the [trial](631-host-bundle.md). No new runtime dependencies.
+The source bundle measured 688.08 KiB gzip and 482.49 KiB minified gzip in local Wrangler dry runs, below the [trial](631-host-bundle.md). No new runtime dependencies.
 
 Decided for #631 part 2, 31 Dec 2026.

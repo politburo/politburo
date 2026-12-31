@@ -1045,5 +1045,14 @@ it("checks actual roles for browser admission and leaves an unused name unopened
   await openedBy(name);
   expect(await workspace.admitsViewer(person.id)).toBe(false);
   expect((await answer(`/w/${name}/v1/bind_role`, OWNER, roleFor(person.id))).status).toBe(200);
-  expect(await workspace.admitsViewer(person.id)).toBe(true);
+  await runInDurableObject(workspace, async (instance: WorkspaceObject, state) => {
+    const sql = state.storage.sql;
+    const versions = () => sql.exec("SELECT * FROM projector_versions WHERE projector = 'message_others'").toArray();
+    const before = versions();
+    expect(before).toHaveLength(1);
+    sql.exec("DELETE FROM projector_versions WHERE projector = 'message_others'");
+    expect(versions()).toHaveLength(0);
+    expect(await instance.admitsViewer(person.id)).toBe(true);
+    expect(versions()).toHaveLength(1);
+  });
 });

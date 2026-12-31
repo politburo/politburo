@@ -7,6 +7,7 @@ export type SignIn =
       readonly kind: "signed-in";
       readonly person: string;
       readonly workspaces: readonly string[];
+      readonly unconfirmed: readonly string[];
       readonly retry: boolean;
     };
 
