@@ -48,13 +48,12 @@ const INVITE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
  * number held at once, its seats.
  */
 export type StandingPlace =
+  | { readonly kind: "group"; readonly group: string; readonly seats: number }
   | { readonly kind: "position"; readonly key: string; readonly position: string; readonly named: string }
   | { readonly kind: "role"; readonly team: string; readonly role: string; readonly seats: number | undefined };
 
 /** The issued invite, its text wrapped as it is read, so nothing but the one line meant for it can print it. */
 type Issued = Omit<IssuedStandingInviteAnswer, "code"> & { readonly code: Secret<string> };
-
-type NumberedCover = Exclude<StandingInviteCoversAnswer, { kind: "group" }>;
 
 const issued: z.ZodType<Issued, unknown> = issuedStandingInviteAnswer.transform(
   ({ code, ...rest }): Issued => ({ ...rest, code: new Secret(code) }),
@@ -69,8 +68,10 @@ export type StandingGiven = {
 };
 
 /** The usage error for what was given, or undefined when it may be issued; nothing given is repeated. */
-export function standingUsage(given: StandingGiven & { readonly forRole: boolean }): string | undefined {
-  if (given.seats !== undefined && !given.forRole) return "--seats goes with --team and --role.";
+export function standingUsage(
+  given: StandingGiven & { readonly forGroup?: boolean; readonly forRole: boolean },
+): string | undefined {
+  if (given.seats !== undefined && !given.forRole && !given.forGroup) return "--seats goes with --team and --role.";
   if (given.seats === undefined && given.forRole) {
     return "A standing invite to a role takes --seats, how many of its positions its sessions may hold at once.";
   }
@@ -81,7 +82,7 @@ export function standingUsage(given: StandingGiven & { readonly forRole: boolean
   if (given.replaces !== undefined && !INVITE_ID.test(given.replaces)) {
     return "--replaces takes a standing invite's id, as standing-invites lists it.";
   }
-  if (given.allowDirect && given.forRole && Number(given.seats) !== 1) {
+  if (given.allowDirect && (given.forRole || given.forGroup) && Number(given.seats ?? 1) !== 1) {
     return "--allow-direct holds one seat: an invite to a role that may direct takes --seats 1.";
   }
   return undefined;
@@ -93,8 +94,13 @@ function seatsOf(seats: number): string {
 }
 
 /** Whether the server's answer covers the places asked, with the owner's word as given: a command id reused for others gives back the first one's invite. */
-function coversAsked(covers: NumberedCover, asked: StandingPlace & { readonly allowDirect: boolean }): boolean {
+function coversAsked(
+  covers: StandingInviteCoversAnswer,
+  asked: StandingPlace & { readonly allowDirect: boolean },
+): boolean {
   if (covers.direct !== (asked.allowDirect ? "allowed" : "not_allowed")) return false;
+  if (asked.kind === "group")
+    return covers.kind === "group" && covers.group === asked.group && covers.seats === asked.seats;
   if (asked.kind === "position") return covers.kind === "position" && covers.position === asked.position;
   return (
     covers.kind === "role" &&
@@ -133,12 +139,14 @@ export async function issueStanding(
         covers: {
           ...(place.kind === "position"
             ? { kind: "position", position: place.key }
-            : {
-                kind: "role",
-                team: place.team,
-                role: place.role,
-                ...(place.seats === undefined ? {} : { seats: place.seats }),
-              }),
+            : place.kind === "group"
+              ? { kind: "group", group: place.group, seats: place.seats }
+              : {
+                  kind: "role",
+                  team: place.team,
+                  role: place.role,
+                  ...(place.seats === undefined ? {} : { seats: place.seats }),
+                }),
           ...(given.allowDirect ? { direct: "allowed" } : {}),
         },
         ...(given.days === undefined ? {} : { lifetime: Number(given.days) * DAY_MS }),
@@ -153,11 +161,7 @@ export async function issueStanding(
     return failCall(io, { json, failure: result, caller: "person", sentences: ISSUE_SENTENCES });
   const invite = result.value;
   const { covers } = invite;
-  if (
-    invite.topology !== topology ||
-    covers.kind === "group" ||
-    !coversAsked(covers, { ...place, allowDirect: given.allowDirect })
-  ) {
+  if (invite.topology !== topology || !coversAsked(covers, { ...place, allowDirect: given.allowDirect })) {
     return failUsage(io, {
       json,
       message: `That --command-id issued a standing invite for ${covers.kind === "group" ? "a group" : "other positions"}. Give a new id, or none.`,
@@ -205,7 +209,7 @@ export async function issueStanding(
 function settingsText(given: {
   readonly server: Server;
   readonly topology: TopologyName;
-  readonly invite: Issued & { readonly covers: NumberedCover };
+  readonly invite: Issued;
   readonly place: StandingPlace;
   readonly version: string;
 }): string {
@@ -214,7 +218,9 @@ function settingsText(given: {
   const places =
     covers.kind === "position"
       ? `position ${place.kind === "position" ? place.named : visibleLine(covers.position)}`
-      : `the role of ${visibleLine(covers.role)} in team ${visibleLine(covers.team)}, ${seatsOf(covers.seats)} among its ${covers.positions.length === 1 ? "one position" : `${covers.positions.length} positions`}`;
+      : covers.kind === "group"
+        ? `group ${visibleLine(covers.group)}, ${seatsOf(covers.seats)}`
+        : `the role of ${visibleLine(covers.role)} in team ${visibleLine(covers.team)}, ${seatsOf(covers.seats)} among its ${covers.positions.length === 1 ? "one position" : `${covers.positions.length} positions`}`;
   return [
     `Standing invite ${visibleLine(invite.id)} admits sessions to ${places}, of topology ${topology}. Give the environment these four settings, ${STANDING_INVITE} as a secret allowed for this server's host alone; the other three are not secret:`,
     "",

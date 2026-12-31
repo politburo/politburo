@@ -2901,12 +2901,25 @@ describe("issue-code for a role", () => {
     expect(REFUSAL_SENTENCES.group_joins_closed).toContain("may need a new invite");
   });
 
-  it("refuses a standing group invite before giving advice about seats", async () => {
-    for (const options of [[], ["--seats", "2"]]) {
-      const ran = await cli(["issue-code", "--group", "payments/builders", "--standing", ...options]);
-      expect(ran.exit).toBe(EXIT.usage);
-      expect(ran.stderr).toContain("Leave out --standing");
-    }
+  it("issues standing group invites with one seat by default and rejects a reused id for another count", async () => {
+    const applied = await cli(["apply", file("group.yaml", YAML_BUILDERS.replace("count: 2", "up_to: 2"))]);
+    expect(applied.exit).toBe(EXIT.ok);
+    const args = [
+      "issue-code",
+      "--group",
+      "payments/builders",
+      "--standing",
+      "--topology",
+      "build",
+      "--command-id",
+      "group-standing",
+    ];
+    const first = await cli(args);
+    expect(first.exit).toBe(EXIT.ok);
+    expect(first.stdout.includes("group payments/builders, one seat")).toBe(true);
+    const other = await cli([...args, "--seats", "2"]);
+    expect(other.exit).toBe(EXIT.usage);
+    expect(other.stdout).toBe("");
   });
 
   it("issues a group invite with more uses than its ceiling and rejects mismatched retries", async () => {
