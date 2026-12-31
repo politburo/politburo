@@ -1,8 +1,9 @@
 import type { GrantSet } from "../grant-set/grant-set.ts";
 import { ID_MAX_LENGTH } from "../id/id.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import type { GroupDocument } from "../topology-document/topology-document.ts";
-import type { PositionKey } from "../topology-document/topology-names.ts";
+import type { GroupKey, PositionKey } from "../topology-document/topology-names.ts";
 import type { PositionIdEntry, TopologyAppliedV7Payload } from "./topology.ts";
 
 // One refusal across hosts. Leave room for the other columns and for checking
@@ -38,24 +39,26 @@ export function checkedContents(given: {
   const held = new Map(previous.map(({ key, id }) => [key, id]));
   const keys = new Set(document.positions.map(({ key }) => key));
   const groups = (document.groups ?? []).map(({ key, up_to }) => ({ key, ceiling: up_to }));
-  const active = new Set<string>(groups.map(({ key }) => key));
+  const active = new Set(groups.map(({ key }) => key));
   const ending = new Set(terminated);
+  type Removal = { key: GroupKey; drained: PositionId[]; terminated: PositionId[] };
   const groupsRetired = given.previousGroups
     .filter(({ key }) => !active.has(key))
-    .map(({ key }) => {
-      const members = (given.joined ?? []).filter((entry) => entry.key.startsWith(`${key}.`));
-      return {
-        key,
-        drained: members
-          .filter((entry) => !ending.has(entry.key))
-          .map(({ id }) => id)
-          .sort(),
-        terminated: members
-          .filter((entry) => ending.has(entry.key))
-          .map(({ id }) => id)
-          .sort(),
-      };
-    });
+    .map<Removal>(({ key }) => ({ key, drained: [], terminated: [] }));
+  const removed = new Map<string, Removal>(groupsRetired.map((group) => [group.key, group]));
+  // Partition once. Only a recorded removal takes a position out of the
+  // carry list, where the size check reserves a full id for every entry.
+  const carried: PositionIdEntry[] = [];
+  for (const entry of given.joined ?? []) {
+    const group = removed.get(entry.key.slice(0, entry.key.lastIndexOf(".")));
+    if (group === undefined) carried.push(entry);
+    else if (ending.has(entry.key)) group.terminated.push(entry.id);
+    else group.drained.push(entry.id);
+  }
+  for (const group of groupsRetired) {
+    group.drained.sort();
+    group.terminated.sort();
+  }
   const contents: Contents = {
     groups,
     groupsRetired,
@@ -63,10 +66,7 @@ export function checkedContents(given: {
     document,
     grants,
     added: [...keys].filter((key) => !held.has(key)),
-    kept: [
-      ...[...keys].filter((key) => held.has(key)),
-      ...(given.joined ?? []).filter(({ key }) => active.has(key.slice(0, key.lastIndexOf(".")))),
-    ],
+    kept: [...[...keys].filter((key) => held.has(key)), ...carried],
     retired: previous.filter(({ key }) => !keys.has(key)),
     terminated: terminated.filter((key) => held.has(key)),
     appliedBy: { kind: "person", id: person },
