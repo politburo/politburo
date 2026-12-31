@@ -14,6 +14,7 @@ import {
   teamApplied,
   WORKER,
 } from "../../test-support/message/message-world.ts";
+import { olderMigrations } from "../../test-support/older-migrations.ts";
 import { command, firstOwnerBound, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
 import type { DeliveryEvent } from "../delivery/delivery.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
@@ -2083,7 +2084,7 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
         await tx.exec("DROP TABLE standing_invites", []);
         await tx.exec("DROP TABLE message_others", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step >= 11", []);
+        await olderMigrations(tx, 11);
         await tx.exec("UPDATE projector_versions SET version = 2 WHERE projector = 'inbox'", []);
       }),
     );
@@ -2137,7 +2138,7 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
         await tx.exec("DROP TABLE standing_invites", []);
         await tx.exec("DROP TABLE message_others", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step >= 15", []);
+        await olderMigrations(tx, 15);
         await tx.exec("UPDATE projector_versions SET version = 4 WHERE projector = 'inbox'", []);
       }),
     );
@@ -2201,7 +2202,7 @@ describe("the directives a plan reads", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
         await tx.exec("DROP TABLE standing_invites", []);
         await tx.exec("DROP TABLE message_others", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step >= 9", []);
+        await olderMigrations(tx, 9);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'inbox'", []);
       }),
     );

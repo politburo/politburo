@@ -34,8 +34,8 @@ export async function openWorkspace(storage: Storage, options: { readonly at: In
  */
 export function topologyApplied(storage: Storage): Promise<boolean> {
   return storage.transaction(async (tx) => {
-    const tables = await tx.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'events'", []);
-    if (tables.length === 0) return false;
+    const columns = await tx.query("SELECT 1 FROM pragma_table_info('events') LIMIT 1", []);
+    if (columns.length === 0) return false;
     const events = await tx.query("SELECT 1 FROM events WHERE stream_kind = ? LIMIT 1", [Topology.streamKind]);
     return events.length > 0;
   });

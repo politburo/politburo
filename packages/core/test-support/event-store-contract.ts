@@ -7,6 +7,7 @@ import type { Result } from "../src/result/result.ts";
 import { type MigrationStep, migrate } from "../src/storage/migrations.ts";
 import type { SqlValue, Storage, StorageRow } from "../src/storage/storage.ts";
 import { type Instant, instant } from "../src/time/time.ts";
+import { olderMigrations } from "./older-migrations.ts";
 
 // Throwing here is a test's shortcut to a valid value; domain code checks `ok`.
 function made<T>(result: Result<T, { readonly code: string }>): T {
@@ -187,15 +188,89 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       await expect(migrate(storage, { steps: renamed, at: LATER })).rejects.toThrow(/step 1 \(renamed\) differs/);
     });
 
-    it("throws when a recorded step's number differs from the code's", async () => {
-      const storage = open();
-      const same = ["CREATE TABLE IF NOT EXISTS note (id TEXT PRIMARY KEY)"];
-      const first: MigrationStep = { step: 1, name: "note", statements: same };
-      await migrate(storage, { steps: [first, { ...first, step: 2 }], at: OPENED_AT });
-      // Nothing guards this table, so storage that lost a row can be made here.
-      await storage.transaction((tx) => tx.exec("DELETE FROM schema_migrations WHERE step = ?", [1]));
+    it("upgrades a legacy ledger and repairs a missing or mismatched summary without changing history", async () => {
+      const storage = await opened(open);
+      const summary = "SELECT format, steps, digest FROM migration_summary";
+      const original = await rows(storage, summary);
+      expect(original).toEqual([
+        { format: 1, steps: SCHEMA_STEPS.length, digest: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      ]);
+      const ledger = await rows(storage, RECORDED_SQL);
+      for (const change of [
+        "DROP TABLE migration_summary",
+        "DELETE FROM migration_summary",
+        "UPDATE migration_summary SET format = 2",
+        "UPDATE migration_summary SET steps = 0",
+        "UPDATE migration_summary SET digest = 'wrong'",
+      ]) {
+        await storage.transaction((tx) => tx.exec(change, []));
+        await openEventStore(storage, { at: LATER });
+        expect(await rows(storage, summary)).toEqual(original);
+        // A release that reads only the ledger sees exactly the same steps.
+        expect(await rows(storage, RECORDED_SQL)).toEqual(ledger);
+      }
+    });
 
-      await expect(migrate(storage, { steps: [first], at: LATER })).rejects.toThrow(/step 1 \(note\) differs/);
+    it("still compares the ledger on a summary miss and rolls the failed refresh back", async () => {
+      const storage = await opened(open);
+      await storage.transaction(async (tx) => {
+        await tx.exec("UPDATE migration_summary SET steps = ?", [NEXT_STEP]);
+        await tx.exec("UPDATE schema_migrations SET name = ? WHERE step = ?", ["changed", 1]);
+      });
+      await expect(openEventStore(storage, { at: LATER })).rejects.toThrow(/step 1 \(events\) differs/);
+      expect(await rows(storage, "SELECT steps FROM migration_summary")).toEqual([{ steps: NEXT_STEP }]);
+    });
+
+    it("bootstraps a pre-summary prefix with its original times and runs only the suffix", async () => {
+      const storage = open();
+      const prefix = SCHEMA_STEPS.slice(0, 1);
+      await migrate(storage, { steps: prefix, at: OPENED_AT });
+      await storage.transaction((tx) => olderMigrations(tx, 2));
+      await openEventStore(storage, { at: LATER });
+      expect(await rows(storage, RECORDED_SQL)).toEqual(
+        SCHEMA_STEPS.map((step) => ({
+          step: step.step,
+          name: step.name,
+          statements: JSON.stringify(step.statements),
+          applied_at: step.step === 1 ? OPENED_AT : LATER,
+        })),
+      );
+      await expect(migrate(storage, { steps: prefix, at: LATER })).rejects.toThrow(/code holds 1/);
+    });
+
+    it("rejects an interior gap in a legacy ledger before running a missing step", async () => {
+      const storage = await opened(open);
+      await storage.transaction(async (tx) => {
+        await olderMigrations(tx, NEXT_STEP);
+        await tx.exec("UPDATE schema_migrations SET step = ? WHERE step = ?", [NEXT_STEP, NEXT_STEP - 1]);
+      });
+      await expect(openEventStore(storage, { at: LATER })).rejects.toThrow(`Migration step ${NEXT_STEP - 1} (`);
+    });
+
+    it("rolls back a suffix and the summary together when publishing the new summary fails", async () => {
+      const storage = await opened(open);
+      const summary = "SELECT * FROM migration_summary";
+      const original = await rows(storage, summary);
+      const ledger = await rows(storage, RECORDED_SQL);
+      const broken: Storage = {
+        transaction: (work) =>
+          storage.transaction((tx) =>
+            work({
+              query: (sql, args) => tx.query(sql, args),
+              exec: async (sql, args) => {
+                await tx.exec(sql, args);
+                if (sql.startsWith("INSERT INTO migration_summary")) throw new Error("Interrupted refresh");
+              },
+            }),
+          ),
+      };
+      const options = { steps: [...SCHEMA_STEPS, NOTE_STEP], at: LATER };
+      await expect(migrate(broken, options)).rejects.toThrow("Interrupted refresh");
+      expect(await rows(storage, summary)).toEqual(original);
+      expect(await rows(storage, RECORDED_SQL)).toEqual(ledger);
+      expect(await rows(storage, "SELECT name FROM sqlite_schema WHERE name = 'note'")).toEqual([]);
+      await migrate(storage, options);
+      expect(await rows(storage, summary)).toMatchObject([{ steps: NEXT_STEP }]);
     });
 
     it("throws when storage records a step the code does not hold", async () => {

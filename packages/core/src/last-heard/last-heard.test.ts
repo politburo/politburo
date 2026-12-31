@@ -7,6 +7,7 @@ import {
   type PostOptions,
   resultOf,
 } from "../../test-support/http/http-world.ts";
+import { olderMigrations } from "../../test-support/older-migrations.ts";
 import { made } from "../../test-support/topology/topology-world.ts";
 import {
   appliedTopologyAnswer,
@@ -633,7 +634,7 @@ describe("a workspace written before the ask was kept", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
         await tx.exec("DROP TABLE standing_invites", []);
         await tx.exec("DROP TABLE message_others", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step >= 10", []);
+        await olderMigrations(tx, 10);
       }),
     );
 

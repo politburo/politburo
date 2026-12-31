@@ -6,10 +6,13 @@ import {
   CONTACT_GRANULARITY,
   instant,
   issuedEnrolmentCodeAnswer,
+  migrate,
   openWorkspace,
   receivedAnswer,
   reportedInAnswer,
+  SCHEMA_STEPS,
   sentAnswer,
+  topologyApplied,
 } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { WAKE_AT_KEY } from "../object-wake/object-wake.ts";
@@ -61,7 +64,8 @@ async function countRows(workspace: string): Promise<RowCount> {
       value: (statement: string, ...bindings: unknown[]): Cursor => {
         const cursor = exec(statement, ...bindings);
         cursors.push(cursor);
-        if (/FROM (sqlite_schema|schema_migrations)\b/.test(statement)) metadata.push(cursor);
+        if (/FROM (sqlite_schema|schema_migrations|migration_summary|pragma_table_info)\b/.test(statement))
+          metadata.push(cursor);
         return cursor;
       },
     });
@@ -168,8 +172,8 @@ describe("the rows a call writes", () => {
     const metadata = count.metadata();
     const statements = count.statements();
     await open();
-    // A warm open reads one extra migration row at step 32, without a new statement.
-    expect([count.statements() - statements, count.read() - rows, count.metadata() - metadata]).toEqual([10, 43, 32]);
+    // The migration summary costs one read, regardless of the number of steps.
+    expect([count.statements() - statements, count.read() - rows, count.metadata() - metadata]).toEqual([10, 12, 1]);
 
     // The first open shows the count sees the schema's writes, so the second's none is the open's own.
     expect(first).toBeGreaterThan(0);
@@ -304,18 +308,17 @@ describe("the rows a call writes", () => {
     // The calls take about a second, well inside that minute. Setting the
     // time kept ahead instead would let the forward-only rule, not the
     // granularity, keep them from writing.
-    // SQL statements, opening metadata reads and all other reads. At #297
-    // only metadata grows, one index and one migration per request. Wake
-    // storage appears in sqlite_schema after the send.
+    // SQL statements, opening metadata reads and all other reads. The named probe reads
+    // zero rows and the summary one, even after wake storage appears.
     expect(reads).toMatchObject({
-      "report in": [40, 77, 41],
-      "an empty receive with no wait": [23, 77, 27],
-      "a send to one position": [44, 77, 41],
-      "a receive that hands over a notice": [31, 79, 40],
-      "a fetch": [19, 79, 27],
-      "a receive again from the cursor before the notice": [23, 79, 31],
-      "an ack of receipt": [25, 79, 33],
-      "an ack of processing": [23, 79, 29],
+      "report in": [40, 1, 41],
+      "an empty receive with no wait": [23, 1, 27],
+      "a send to one position": [44, 1, 41],
+      "a receive that hands over a notice": [31, 1, 40],
+      "a fetch": [19, 1, 27],
+      "a receive again from the cursor before the notice": [23, 1, 31],
+      "an ack of receipt": [25, 1, 33],
+      "an ack of processing": [23, 1, 29],
     });
     expect(measured).toEqual({
       "apply a topology": 18,
@@ -432,13 +435,13 @@ describe("the rows a call writes", () => {
       resultOf(await post(`Bearer ${worker.token}`, "hand_over", { commandId: "hand-over" })),
     );
     expect([rows.statements(), rows.metadata(), rows.read() - rows.metadata(), rows.written()]).toEqual([
-      39, 79, 53, 21,
+      39, 1, 53, 21,
     ]);
     const prior = rows.read();
     const opened = rows.metadata();
     await runInDurableObject(stub, (_instance, state) => state.storage.put(WAKE_AT_KEY, 1));
     await measure("the alarm it asked for, a minute on", () => runDurableObjectAlarm(stub));
-    expect([rows.read() - prior, rows.metadata() - opened]).toEqual([48, 33]);
+    expect([rows.read() - prior, rows.metadata() - opened]).toEqual([17, 2]);
     // The settle above deleted the alarm, so the platform's alarm is set again, with no time waiting, for the
     // handler to run at all.
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(Date.now()));
@@ -544,20 +547,14 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
     const second = await readBy(`Bearer ${(await reportIn("second")).token}`);
 
     expect({ before, after, second }).toEqual({
-      // Most of a call's reads are its caller's: the session, its binding and the topology. Four of
-      // them are #592's, at the open: its schema step and its projector's version, read and sought.
-      // #584 adds two more at open, one in sqlite_schema and one in schema_migrations.
-      // #585 adds four at open for the new schema step and the rebuild
-      // version shared by group_positions and position_names.
-      // #641 adds one schema_migrations row and no new table or index.
-      // #297 adds the collection index in sqlite_schema and migration 32, both at open.
-      before: { rows: 107, listed: 1 },
+      // Includes the fixed opening cost after #670.
+      before: { rows: 29, listed: 1 },
       // Four more, the seeks that find the receipts' generation and step past it, whatever the
       // run's length.
-      after: { rows: 111, listed: 1 },
+      after: { rows: 33, listed: 1 },
       // The first session's receipts are listed to the second as not acked by it: a row read for
       // each, at most a page of them for each earlier session that left receipts open.
-      second: { rows: 174, listed: RUN + 1 },
+      second: { rows: 96, listed: RUN + 1 },
     });
   });
 });
@@ -607,4 +604,46 @@ it("keeps the named events probe and migration summary lookup independent of oth
       [1, 1, 0],
     ],
   });
+});
+
+it("charges the same for a warm migration and probe after another step, table or index", async () => {
+  const workspace = "open-growth";
+  const stub = env.WORKSPACE.getByName(workspace);
+  const counts = await countRows(workspace);
+  const at = instant(1000);
+  if (!at.ok) throw new Error(at.error.code);
+  const steps = [...SCHEMA_STEPS];
+  const open = () =>
+    runInDurableObject(stub, async ({ storage }) => {
+      await migrate(storage, { steps, at: at.value });
+    });
+  const probe = () => runInDurableObject(stub, ({ storage }) => topologyApplied(storage));
+  const cost = async (work: () => Promise<unknown>) => {
+    const reads = counts.read();
+    const writes = counts.written();
+    await work();
+    return [counts.read() - reads, counts.written() - writes];
+  };
+  expect(await probe()).toBe(false);
+  await open();
+  const warm = await cost(open);
+  const unapplied = await cost(probe);
+  expect(warm).toEqual([1, 0]);
+  expect(unapplied).toEqual([0, 0]);
+  const complete = () => runInDurableObject(stub, ({ storage }) => openWorkspace(storage, { at: at.value }));
+  await complete();
+  const current = await cost(complete);
+  expect(current).toEqual([12, 0]);
+  for (const statement of ["CREATE TABLE extra (v INTEGER)", "CREATE INDEX extra_key ON extra (v)"]) {
+    await runInDurableObject(stub, ({ storage }) => storage.transaction((tx) => tx.exec(statement, [])));
+    expect(await cost(complete)).toEqual(current);
+    expect(await cost(open)).toEqual(warm);
+    expect(await cost(probe)).toEqual(unapplied);
+  }
+  // The test step goes beyond the release that openWorkspace knows.
+  // Measure its migration component and the topology probe independently.
+  steps.push({ step: steps.length + 1, name: "extra", statements: [] });
+  await open();
+  expect(await cost(open)).toEqual(warm);
+  expect(await cost(probe)).toEqual(unapplied);
 });

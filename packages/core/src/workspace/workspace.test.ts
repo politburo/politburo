@@ -82,3 +82,21 @@ describe("whether a topology was applied", () => {
     expect(await world.core((loaded, host) => loaded.topologyApplied(host.storage))).toBe(true);
   });
 });
+
+it("propagates storage errors from the named table probe", async () => {
+  const loaded = await workspace();
+  const failure = new Error("Read failed");
+  await expect(
+    loaded.topologyApplied({
+      transaction: async (work) =>
+        work({
+          query: async () => {
+            throw failure;
+          },
+          exec: async () => {
+            throw new Error("Probe wrote storage");
+          },
+        }),
+    }),
+  ).rejects.toBe(failure);
+});
