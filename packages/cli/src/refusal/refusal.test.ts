@@ -166,3 +166,12 @@ describe("the sentences for a closed workspace (#455)", () => {
     expect(REPORT_IN_SENTENCES.workspace_closed).not.toContain("join --again");
   });
 });
+
+it.each([
+  ["message_selection_invalid", "Choose one to 30 distinct positions and leave out your own session."],
+  ["message_selection_stale", "Refresh the list of sessions and confirm your selection again."],
+  ["message_too_many_recipients", "Choose fewer recipients. Waiting alone cannot make this send fit."],
+] as const)("gives the same advice for %s to sessions and people", (code, advice) => {
+  expect(REFUSAL_SENTENCES[code]).toBe(advice);
+  expect(PERSON_SENTENCES[code]).toBe(advice);
+});

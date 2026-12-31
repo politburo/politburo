@@ -1,0 +1,67 @@
+{
+  "type": "MessageStored",
+  "v": 4,
+  "stream": {
+    "kind": "message",
+    "id": "fixture-1"
+  },
+  "streamVersion": 1,
+  "sequence": 9,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 5000,
+  "recordedAt": 5000,
+  "commandId": "fixture",
+  "payload": {
+    "sender": {
+      "kind": "position",
+      "position": "lead",
+      "generation": 1
+    },
+    "kind": "direct",
+    "bodyBytes": 5,
+    "to": {
+      "kind": "team",
+      "team": "payments"
+    },
+    "deliveries": [
+      {
+        "delivery": "fixture-2",
+        "recipient": {
+          "kind": "session",
+          "position": "worker-1",
+          "generation": 1
+        },
+        "stamp": {
+          "actedAs": "position",
+          "topology": "build",
+          "topologyVersion": 1,
+          "membership": {
+            "role": "lead",
+            "team": "payments"
+          },
+          "grantKind": "direct"
+        }
+      },
+      {
+        "delivery": "fixture-3",
+        "recipient": {
+          "kind": "session",
+          "position": "worker-2",
+          "generation": 1
+        },
+        "stamp": {
+          "actedAs": "position",
+          "topology": "build",
+          "topologyVersion": 1,
+          "membership": {
+            "role": "lead",
+            "team": "payments"
+          },
+          "grantKind": "direct"
+        }
+      }
+    ]
+  }
+}
