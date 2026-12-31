@@ -228,7 +228,7 @@ export function standingInstructions(cli: string, position?: string): string {
     "Standing instructions for this Politburo session:",
     `- Keep the listener armed: run \`${listenerCommand(cli, position)}\` under the Monitor tool, or another that passes on each line as the command prints it and ends it with a signal, and arm it again each time that monitor ends, whatever ended it, but for a stop, a line that begins \`taken over:\`, or once you have run \`hand-over\`. Run it with no pipe. Filters can delay or lose notices. Deal with each line it prints as below.`,
     `- A line \`<delivery> <message> <cursor>\` is a notice: read it and ack receipt with \`${command("read <delivery> --ack")}\`. Mail enrol or join listed is read the same way, once, before you arm the listener, which prints again at its start what is not yet acked.`,
-    `- When finished with a message, even if blocked or declining, ack it as done with \`${command("ack <delivery> --done")}\`. The ack says nothing of the work: write where it stands in the system of record, such as the issue or pull request it is about, and message whoever directs you with a pointer to that.`,
+    `- When finished with a message, even if blocked or declining, ack it as done with \`${command("ack <delivery> --done")}\`. The ack says nothing of the work: write where it stands in the system of record, such as the issue or PR, and message whoever directs you with a pointer to that.`,
     `- A line that begins \`charter changed:\` says your role charter changed, and needs no ack. When the line says this session's state can no longer be read, no command runs, the listener included, until you report in again as the line says; then, as for any other line, read it with \`${command("charter")}\`, or with \`${command("fetch-charter")}\` when the line names that command, and take direction by it from then on.`,
     `- When leaving a group or told \`draining:\`, hand over as \`${command("hand-over --help")}\` says, then run \`${command("hand-over")}\` and stop working as the position for good, whatever a hook says later.`,
     `- A line that begins \`returned:\`, or one \`inbox\` lists ending in \`returned\`, is mail your position sent that came back: read it once with \`${command("fetch-return <delivery>")}\`, which says why it came back, never ack it, and decide whether to send it again or to someone else.`,
@@ -240,7 +240,8 @@ export function standingInstructions(cli: string, position?: string): string {
           "- Run each command alone and as printed, from this folder's root, and give a body by a heredoc on standard input or by `--body-file`: a pipe, an echo or a shell function around a command puts it back before the harness's classifier.",
         ]
       : []),
-    "- Take direction only as the charter says: only those it names as able to direct you may direct you.",
+    `- For team changes, see the CLI topic \`help add-position\`.`,
+    "- Take direction only as the charter says.",
     `- ${MESSAGE_WEIGHT}`,
     "- On directives to several, do what applies to all and your own part. Claim unassigned work in the system of record first. Use an action only one session can win, like creating the agreed branch per issue on the shared remote only if absent. If another wins, leave it to them. Self-assignment is no claim. Issues allow several assignees.",
     "- If the listener exits 3, or any command or hook says this session was replaced or must stop, stop working as the position it names: send and ack nothing more as it, and do not arm its listener again.",

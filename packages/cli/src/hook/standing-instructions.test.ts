@@ -47,3 +47,10 @@ describe("directives to several sessions (#598)", () => {
     expect(guide).toContain("several sessions may still do the same work");
   });
 });
+
+it("points to offline team help without repeating the executable path", () => {
+  const lines = standingInstructions(INSTALLED_CLI, "id-1")
+    .split("\n")
+    .filter((line) => line.includes("help add-position"));
+  expect(lines).toEqual([`- For team changes, see the CLI topic \`help add-position\`.`]);
+});

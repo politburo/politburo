@@ -1,4 +1,4 @@
-import type { Options } from "../arguments/arguments.ts";
+import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
 import { CHARTER_OPTIONS, charter } from "../charter/charter.ts";
 import { ENROL_OPTIONS, enrol } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -17,6 +17,7 @@ import { LISTEN_OPTIONS, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, 
 import { READ_OPTIONS, read } from "../mail/read.ts";
 import { SEND_OPTIONS, send } from "../mail/send.ts";
 import { SENT_OPTIONS, sent } from "../mail/sent.ts";
+import { SESSION_OPTIONS } from "../mail/session.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, END_SESSION_OPTIONS, endDrain, endSession } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
@@ -33,6 +34,7 @@ import { WEB_OPTIONS, web } from "../person/web.ts";
 import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
+import { addPosition } from "./add-position.ts";
 
 // The command line's dispatch: the first argument names the command, and the
 // rest are its options. The entry point gives the process's own streams and
@@ -792,6 +794,8 @@ const OTHER_SECTIONS: readonly Section[] = [
     commands: ["help"],
     text: `  help      Print this text. <command> --help, or -h, prints the part
             about that command.
+  help add-position  How to add a worker to a running team, offline.
+            Session options such as --position select local context.
 `,
   },
 ];
@@ -1040,7 +1044,7 @@ function commandNamed(name: string): Command | undefined {
   return Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
 }
 
-/** The options a command parses; none for `version` and `help`, which read none. */
+/** Options for shared usage text. Topic selection for `help` is handled separately. */
 function optionsOf(command: string): Options {
   return commandNamed(command)?.options ?? {};
 }
@@ -1059,7 +1063,17 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
     case "--version":
       io.stdout(`politburo ${version}\n`);
       return EXIT.ok;
-    case "help":
+    case "help": {
+      const topic = parseOptionsAndMaybeOne({ args, options: SESSION_OPTIONS, what: "a help topic" });
+      if (!topic.ok || (topic.value.argument !== undefined && topic.value.argument !== "add-position")) {
+        return failUsage(io, {
+          json: false,
+          message: "Unknown help topic or options. Available topics: add-position.",
+        });
+      }
+      io.stdout(topic.value.argument === undefined ? USAGE : await addPosition(io, version, topic.value.values));
+      return EXIT.ok;
+    }
     case "--help":
     case "-h":
       io.stdout(USAGE);
