@@ -32,10 +32,13 @@ export async function linkKey(token: Secret<string>): Promise<string> {
   return `magic-link:${await digest(token)}`;
 }
 
-function auth(store: BrowserStore, binding?: Binding, receive?: (token: Secret<string>) => void) {
+function auth(
+  store: BrowserStore,
+  write?: { readonly binding: Binding; readonly receive?: (token: Secret<string>) => void },
+) {
   function required(): Binding {
-    if (!binding) throw new Error("A browser record needs its token binding");
-    return binding;
+    if (!write) throw new Error("A browser record needs its token binding");
+    return write.binding;
   }
   const additionalFields = {
     subject: { type: "string", input: false, returned: false, defaultValue: () => required().subject },
@@ -70,8 +73,8 @@ function auth(store: BrowserStore, binding?: Binding, receive?: (token: Secret<s
         disableSignUp: true,
         storeToken: { type: "custom-hasher", hash: (token) => digest(new Secret(token)) },
         sendMagicLink: async ({ token }) => {
-          if (!receive) throw new Error("Only a link request can issue a link");
-          receive(new Secret(token));
+          if (!write?.receive) throw new Error("Only a link request can issue a link");
+          write.receive(new Secret(token));
         },
       }),
     ],
@@ -84,8 +87,11 @@ export async function issueLink(
   given: Binding & { readonly email: string },
 ): Promise<Secret<string>> {
   let issued: Secret<string> | undefined;
-  const instance = auth(store, given, (token) => {
-    issued = token;
+  const instance = auth(store, {
+    binding: given,
+    receive: (token) => {
+      issued = token;
+    },
   });
   await instance.api.signInMagicLink({ body: { email: given.email }, headers: new Headers() });
   if (!issued) throw new Error("Better Auth did not issue a link");
@@ -97,7 +103,7 @@ export async function redeemLink(
   store: BrowserStore,
   given: Binding & { readonly token: Secret<string> },
 ): Promise<Secret<string> | undefined> {
-  const response = await auth(store, given).api.magicLinkVerify({
+  const response = await auth(store, { binding: given }).api.magicLinkVerify({
     query: { token: given.token.reveal() },
     headers: new Headers(),
     asResponse: true,
