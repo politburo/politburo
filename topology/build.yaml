@@ -8,5 +8,6 @@ teams:
   politburo:
     lead: { role: lead }
     builders: { role: worker, count: 5 }
+    builders-pool: { role: worker, up_to: 5 }
     reviewer: { role: worker }
     designer: { role: worker }
