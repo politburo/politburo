@@ -146,10 +146,7 @@ const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
   name: "HandOver",
   error: handOverRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
-  async writeIndexes(tx, { command, context, events }) {
-    await indexGroupPositions(tx, events);
-    await markReturnsDue(tx, { position: command.position, context });
-  },
+  writeIndexes: indexRetirement,
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.declareHandOver(command, context);
@@ -183,10 +180,7 @@ function endHandler(name: "EndDrain" | "EndSession"): Handler<EndDrainAs, Stored
       reads: [RoleBindings.stream(command.topology), Position.stream(command.position)],
       writes: [Position.stream(command.position)],
     }),
-    async writeIndexes(tx, { command, context, events }) {
-      await indexGroupPositions(tx, events);
-      await markReturnsDue(tx, { position: command.position, context });
-    },
+    writeIndexes: indexRetirement,
     async judgeRetry(models, command) {
       const { model: bindings } = await models.load(RoleBindings, command.topology);
       if (bindings.mayManage(command.endedBy.id)) return ok(undefined);
@@ -340,10 +334,7 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
   name: "ExpireDrain",
   error: expireDrainRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
-  async writeIndexes(tx, { command, context, events }) {
-    await indexGroupPositions(tx, events);
-    await markReturnsDue(tx, { position: command.position, context });
-  },
+  writeIndexes: indexRetirement,
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.expireDrain(command, context);
@@ -465,9 +456,18 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // the second ask; either alone leaves a time waiting. Such a mark waits for
 // `endDrain`, or for the next time wake is asked for in the
 // workspace, whose alarm finds it due.
-function markReturnsDue(
+async function indexRetirement(
   tx: StorageTransaction,
-  marked: { readonly position: PositionId; readonly context: CallContext },
+  {
+    command,
+    context,
+    events,
+  }: {
+    readonly command: { readonly position: PositionId };
+    readonly context: CallContext;
+    readonly events: readonly StoredEvent[];
+  },
 ): Promise<void> {
-  return markDue(tx, { kind: "returns", position: marked.position, at: returnsDueAt(marked.context.now) });
+  await indexGroupPositions(tx, events);
+  await markDue(tx, { kind: "returns", position: command.position, at: returnsDueAt(context.now) });
 }

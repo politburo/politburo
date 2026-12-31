@@ -2893,6 +2893,16 @@ describe("reading and writing PositionCreated v2 (#578, #585)", () => {
     };
   }
 
+  it("refuses to end an active numbered session outside a drain", () => {
+    const position = id("position-1");
+    const model = Position.fromEvents(stored([created(position), bound(position, 1)]));
+    const endedBy = { kind: "person", id: "person-1" } as const;
+    expect(model.endSession({ position, endedBy, commandId: command("end") }, at(1000))).toEqual({
+      ok: false,
+      error: { code: "position_not_in_group" },
+    });
+  });
+
   it("ends only the current group session, at its own version and generation", () => {
     const position = id("position-1");
     const model = Position.fromEvents(stored([joined(position), bound(position, 1), bound(position, 2)]));
