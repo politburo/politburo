@@ -109,3 +109,12 @@ it("rejects positional secrets and non-origin URLs before calling", async () => 
   }
   expect(call).not.toHaveBeenCalled();
 });
+
+it("bounds the response and rejects extra fields and malformed JSON", async () => {
+  for (const body of [JSON.stringify({ path, extra: true }), "hostile", JSON.stringify({ path }).padEnd(513)]) {
+    vi.stubGlobal("fetch", async () => new Response(body));
+    expect(await command([])).toEqual({ exit: 4, opened: 0 });
+  }
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ path }).padEnd(512)));
+  expect(await command([])).toEqual({ exit: 0, opened: 1 });
+});

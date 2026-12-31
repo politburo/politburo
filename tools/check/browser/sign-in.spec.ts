@@ -1,22 +1,35 @@
 import { expect, test } from "@playwright/test";
+import { webCommand } from "./web-command.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 const origin = "http://127.0.0.1:4174";
 const authorization = "Owner browser-test-only-synthetic-owner-12345";
 
-async function issue() {
-  const response = await fetch(`${origin}/sign-in/link`, { method: "POST", headers: { authorization } });
+async function setup(path: string, body: unknown): Promise<unknown> {
+  const response = await fetch(origin + path, {
+    method: "POST",
+    redirect: "error",
+    headers: { authorization, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
   expect(response.status).toBe(200);
-  const issued: unknown = await response.json();
+  return response.json();
+}
+
+async function guest() {
+  const answer = await setup("/d/v1/add_person", { name: "Guest", commandId: "browser-guest" });
+  if (!answer || typeof answer !== "object" || !("result" in answer)) throw new Error("Missing person");
+  const result = answer.result;
   if (
-    !issued ||
-    typeof issued !== "object" ||
-    !("path" in issued) ||
-    typeof issued.path !== "string" ||
-    !issued.path.startsWith("/sign-in?token=")
+    !result ||
+    typeof result !== "object" ||
+    !("person" in result) ||
+    typeof result.person !== "string" ||
+    !("token" in result) ||
+    typeof result.token !== "string"
   )
-    throw new Error("Missing test link");
-  return issued.path;
+    throw new Error("Missing person token");
+  return { person: result.person, token: result.token };
 }
 
 for (const enabled of [true, false]) {
@@ -29,7 +42,7 @@ for (const enabled of [true, false]) {
       // A slow test runner cannot turn this into two sequential previews.
       await Promise.all(
         tabs.map(async (tab) => {
-          const path = await issue();
+          const path = await webCommand(origin, authorization.slice(6));
           const response = await fetch(origin + path).catch(() => {
             throw new Error("Preview failed");
           });
@@ -55,8 +68,25 @@ for (const enabled of [true, false]) {
     });
 
     test("Continue submits only to this origin and leaves a clean address", async ({ page }) => {
+      await setup("/w/browser-scope/v1/apply_topology", {
+        commandId: "browser-topology",
+        topology: "build",
+        baseVersion: 0,
+        document: { topology: "build", teams: { payments: { lead: { role: "lead" } } } },
+      });
+      const viewer = await guest();
+      const credentials = [authorization.slice(6), viewer.token];
+      const exposure: Promise<boolean>[] = [];
+      page.on("request", (request) => {
+        exposure.push(
+          request.allHeaders().then((headers) => {
+            const fields = [request.url(), request.postData() ?? "", ...Object.values(headers)];
+            return fields.some((field) => credentials.some((secret) => field.includes(secret)));
+          }),
+        );
+      });
       // Keep the generated URL out of Playwright's navigation steps and errors.
-      const path = await issue();
+      let path = await webCommand(origin, authorization.slice(6));
       await page.route(`${origin}/open-test-link`, (route) =>
         route.fulfill({ status: 302, headers: { location: path } }),
       );
@@ -76,12 +106,22 @@ for (const enabled of [true, false]) {
       expect(submitted.url() === `${origin}/sign-in`).toBe(true);
       expect(submitted.headers().origin === origin).toBe(true);
       expect(submitted.headers().referer === `${origin}/`).toBe(true);
-      await page.waitForURL(`${origin}/workspaces`);
+      await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
+      await expect(page.getByText("browser-scope", { exact: true })).toBeVisible();
+      await expect(page.getByText("This list is incomplete.")).toBeVisible();
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       await open();
       await page.getByRole("button", { name: "Continue" }).click();
       await expect(page.getByRole("heading", { name: "Open a new link" })).toBeVisible();
+      path = await webCommand(origin, viewer.token);
+      await open();
+      expect((await page.content()).includes(viewer.token)).toBe(false);
+      await page.getByRole("button", { name: "Continue" }).click();
+      await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
+      await expect(page.getByText(`Signed in as ${viewer.person}`)).toBeVisible();
+      expect((await page.content()).includes("browser-scope")).toBe(false);
+      expect((await Promise.all(exposure)).some(Boolean)).toBe(false);
     });
   });
 }
