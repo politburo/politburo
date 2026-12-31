@@ -141,7 +141,7 @@ Wherever the design says "unacked mail", it means mail with no processing ack: t
 | --- | --- | --- |
 | `DeliveryReturned` version 4 | [Read since #582](../decisions/582-return-reader.md). A numbered position, a group's position or a named session may give `collection_expired`, the last two only with `taken: false` | [Groups (#559)](https://github.com/politburo/politburo/issues/559) alone |
 | `MessageStored` version 4 | The optional instant `collectBy` | [Team and group sends (#571)](https://github.com/politburo/politburo/issues/571), and how a person sent ([#614](../decisions/614-how-a-person-sent.md)) |
-| `DeliveryCreated` version 4 | [Read since #616](../decisions/616-delivery-created-reader.md). The optional instant `collectBy` stays in delivery state. No decision uses it yet | #297 alone |
+| `DeliveryCreated` version 4 | [Read since #616](../decisions/616-delivery-created-reader.md). Handover and acknowledgement enforce the optional `collectBy` deadline. Public sends do not set it yet | #297 alone |
 
 The version 4 reader accepts a deadline for a position, including one in a group, or a named session. A group address itself cannot carry a deadline. The delivery and the inbox, on append and rebuild, reject an instant earlier than the creation’s `occurredAt` and accept equality. The writer checks this before append. The duration bounds belong to the send. Workspace step 32 adds nullable `inbox.collect_by` and a partial index for uncollected limited mail. Inbox projector version 8 rebuilds the column without recreating due work. Every new `DeliveryCreated` and `DeliveryReturned` uses version 4, including ordinary mail. No public send sets a deadline. A caller entitled to an expired delivery gets `delivery_collection_expired` (409).
 
