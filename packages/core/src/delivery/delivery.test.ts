@@ -171,6 +171,13 @@ describe("handing a delivery over", () => {
     expect(Delivery.events.safeParse({ type: "DeliveryHandedOver", v: 1, payload: { route } }).success).toBe(false);
   });
 
+  it.each([{ route: "unknown" }, { route: "receive", generation: 0 }])(
+    "rejects an invalid version 2 handover payload %j",
+    (payload) => {
+      expect(Delivery.events.safeParse({ type: "DeliveryHandedOver", v: 2, payload }).success).toBe(false);
+    },
+  );
+
   it("records DeliveryHandedOver with the route and the session's generation, asserted by the control plane", () => {
     const decided = deliveryOf(createdEvent(TO_WORKER)).handOver(handOver(), WORKER_READING, CONTEXT);
 

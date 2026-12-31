@@ -124,6 +124,9 @@ it.each(["reply", "choose", "mark_received"])(
       core.rebuildProjector(tx, { projector: core.inboxProjector, at: recordedAt }),
     );
 
+    const stored = (await world.log()).at(-1);
+    if (!stored) throw new Error("Expected a stored handover");
+    expect(parseEvent(Delivery, stored).payload).toStrictEqual({ route });
     const { state } = (await world.loadDelivery(made(deliveryId(event.stream.id)))).model;
     expect(state).toMatchObject({ status: "handed_over", handedOverTo: {} });
     expect((await world.inbox(mailbox)).entries.map((entry) => entry.state)).toEqual(["handed_over"]);
