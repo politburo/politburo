@@ -94,6 +94,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "parsePlainJson",
   "parsePlainJsonObject",
   "parsePositionKey",
+  "parseTeamPath",
   "positionId",
   "providerCode",
   "providerSessionId",

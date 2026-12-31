@@ -11,9 +11,15 @@ import { age, when } from "../time-text/time-text.ts";
 /** A notice of a delivery: a receive's and a report-in's are the same shape. */
 export type Notice = ReceivedAnswer["notices"][number];
 
+/** The original audience size, without naming any other recipient. */
+export function alsoSent(count: number): string {
+  return `also sent to ${count} ${count === 1 ? "other" : "others"}`;
+}
+
 /** A notice as one line, `<delivery> <message> <cursor>`, every control in it shown, with no newline. */
 export function noticeLine(notice: Notice): string {
-  return visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}`);
+  const others = notice.otherRecipients === undefined ? "" : ` ${alsoSent(notice.otherRecipients)}`;
+  return visibleLine(`${notice.delivery} ${notice.message} ${notice.cursor}${others}`);
 }
 
 /**

@@ -122,6 +122,10 @@ export const RETURNS_HEADER = "politburo-returns";
 /** The value of {@link RETURNS_HEADER} on a request whose client reads returns. */
 export const RETURNS_READS = "reads";
 
+/** A client that reads the original count of other recipients asks for it with this header. */
+export const MULTICAST_HEADER = "politburo-multicast";
+export const MULTICAST_READS = "reads";
+
 /**
  * The request header that says the client reads the names of the parties to
  * the mail it reads, with the value {@link NAMES_READS}. A fetch gives a
@@ -211,6 +215,7 @@ export type RouteCall<C, I> = {
   readonly readsHandover: boolean;
   /** Whether the request says, by {@link RETURNS_HEADER}, that its client reads returns. */
   readonly readsReturns: boolean;
+  readonly readsMulticast: boolean;
   /** Whether the request says, by {@link NAMES_HEADER}, that its client reads the names of the parties to its mail. */
   readonly readsNames: boolean;
   /** Whether the request says, by {@link SESSIONS_HEADER}, that its client reads mail sent to one session. */
@@ -290,6 +295,7 @@ export function route<C, R extends DomainError, I, O, E extends DomainError>(def
         readsCharter,
         readsHandover: request.headers.get(HANDOVER_HEADER) === HANDOVER_READS,
         readsReturns,
+        readsMulticast: request.headers.get(MULTICAST_HEADER) === MULTICAST_READS,
         readsNames,
         readsSessions,
         readsLimits,

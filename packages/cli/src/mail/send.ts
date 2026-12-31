@@ -1,5 +1,15 @@
 import { readFile } from "node:fs/promises";
-import { ok, positionId, type Result, type SendRequest, sentAnswer, visibleJson, visibleLine } from "@politburo/core";
+import {
+  ok,
+  type PositionId,
+  parseTeamPath,
+  positionId,
+  type Result,
+  type SendRequest,
+  sentAnswer,
+  visibleJson,
+  visibleLine,
+} from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { type UsageError, usage } from "../configuration/configuration.ts";
@@ -25,6 +35,8 @@ import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./ma
 const OPTIONS = {
   ...MAIL_OPTIONS,
   to: { type: "string" },
+  "to-team": { type: "string", multiple: true },
+  "to-session": { type: "string", multiple: true },
   "to-people": { type: "boolean" },
   "to-admins": { type: "boolean" },
   "to-owners": { type: "boolean" },
@@ -55,6 +67,9 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
 
   const to = addressee(values);
   if (!to.ok) return failUsage(io, { json, message: to.error.message });
+  const multicast = to.value.kind === "team" || to.value.kind === "selection";
+  if (multicast && values.kind === undefined)
+    return failUsage(io, { json, message: "Give --kind inform or --kind direct with --to-team or --to-session." });
   // No grant lets anyone direct a person, so a message to people is an inform unless the caller says otherwise.
   const kind = values.kind ?? (to.value.kind === "person_role" || to.value.kind === "people" ? "inform" : "direct");
   if (kind !== "direct" && kind !== "inform") return failUsage(io, { json, message: "--kind is direct or inform." });
@@ -134,6 +149,14 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
             },
           }
         : {}),
+      ...(multicast
+        ? {
+            sentences: {
+              request_invalid:
+                "Check the address and options. An older server may refuse multicast. Check sent before trying again.",
+            },
+          }
+        : {}),
       failure: result,
       rerun: "may_repeat",
       ...(recipient.kind === "session" ? { sentences: { request_invalid: SEND_SESSION_REQUEST_INVALID } } : {}),
@@ -142,8 +165,9 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
   // Each run is a new command id, so a run again is a second message: the line says not to.
   // The id is the server's text, so it is shown with its control characters escaped (#293).
   const message = result.value.message;
+  const ids = multicast ? [message, ...result.value.deliveries] : [message];
   return printAnswer(io, {
-    text: json ? `${visibleJson(result.value)}\n` : `${visibleLine(message)}\n`,
+    text: json ? `${visibleJson(result.value)}\n` : `${ids.map(visibleLine).join("\n")}\n`,
     json,
     taken: {
       said: `the message ${visibleLine(message)} was sent. Do not send it again: running send again sends a second message.`,
@@ -156,6 +180,8 @@ type Addressee = SendRequest["to"] | { readonly kind: "key"; readonly key: strin
 
 function addressee(values: {
   readonly to?: string | undefined;
+  readonly "to-team"?: readonly string[] | undefined;
+  readonly "to-session"?: readonly string[] | undefined;
   readonly "to-people"?: boolean | undefined;
   readonly "to-admins"?: boolean | undefined;
   readonly "to-owners"?: boolean | undefined;
@@ -165,13 +191,27 @@ function addressee(values: {
   const owners = values["to-owners"] === true;
   const admins = values["to-admins"] === true;
   const people = values["to-people"] === true;
-  if ([values.to !== undefined, owners, admins, people].filter(Boolean).length !== 1) {
-    return usage("Name the recipient once: --to <position>, --to-people, --to-owners or --to-admins.");
+  const teams = values["to-team"];
+  const selected = values["to-session"];
+  if (
+    [values.to !== undefined, owners, admins, people, teams !== undefined, selected !== undefined].filter(Boolean)
+      .length !== 1
+  ) {
+    return usage(
+      "Name the recipient once: --to <position>, --to-team, repeated --to-session, --to-people, --to-owners or --to-admins.",
+    );
   }
   // A session is one session of a position, so it goes with --to alone.
   if (values.to === undefined && values.session !== undefined) {
     return usage("--session names a session of the position --to names.");
   }
+  if (teams !== undefined) {
+    const team = parseTeamPath(teams[0] ?? "");
+    return teams.length === 1 && team.ok
+      ? ok({ kind: "team", team: team.value })
+      : usage("Give --to-team once with a team path.");
+  }
+  if (selected !== undefined) return selection(selected);
   if (people) return ok({ kind: "people" });
   if (admins) return ok({ kind: "person_role", role: "admin" });
   if (owners) return ok({ kind: "person_role", role: "owner" });
@@ -200,6 +240,22 @@ function addressee(values: {
       ? { kind: "position", position: position.value }
       : { kind: "session", position: position.value, generation: generation.value },
   );
+}
+
+function selection(selected: readonly string[]): Result<Addressee, UsageError> {
+  if (selected.length > 30) return usage("Give at most 30 sessions with --to-session.");
+  const sessions: { readonly position: PositionId; readonly generation: number }[] = [];
+  for (const entry of selected) {
+    const [id, number, ...extra] = entry.split("@");
+    const position = positionId(id ?? "");
+    const generation = generationOf(number);
+    if (!position.ok || !generation.ok || generation.value === undefined || extra.length > 0)
+      return usage("--to-session takes ID@GENERATION from one line of positions.");
+    if (sessions.some((session) => session.position === position.value))
+      return usage("Name each position only once with --to-session.");
+    sessions.push({ position: position.value, generation: generation.value });
+  }
+  return ok({ kind: "selection", sessions });
 }
 
 /**

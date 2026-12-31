@@ -502,6 +502,29 @@ describe("docs/your-own.md", () => {
     shows(only(await runs(team)).stdout);
     shows(only(await runs(team)).stdout);
 
+    // Both workers receive both examples. Finish their copies before the waiting-mail example.
+    for (const [count, phrase] of [
+      [3, "also sent to 2 others"],
+      [2, "also sent to 1 other"],
+    ] as const) {
+      const before = workersListens.printed().length;
+      const ids = only(await runs(team))
+        .stdout.trim()
+        .split("\n");
+      expect(ids).toHaveLength(count + 1);
+      const line = await noticeOf(workersListens, before);
+      expect(line).toContain(phrase);
+      for (const recipient of count === 3 ? [lead, workers1, workers2] : [workers1, workers2]) {
+        const inbox = await asSession(recipient, ["inbox", "--all"]);
+        const copy = inbox.stdout.split("\n").find((row) => row.split(" ")[1] === ids[0]);
+        expect(copy).toContain(phrase);
+        const delivery = copy?.split(" ")[0] ?? "";
+        expect(ids.slice(1)).toContain(delivery);
+        expect((await asSession(recipient, ["read", delivery, "--ack"])).stdout).toContain(phrase);
+        await asSession(recipient, ["ack", delivery, "--done"]);
+      }
+    }
+
     // 8. A session that has no hooks prints its session again. Run while its join's binding claim waits, which no hook
     // took, since the page's session has none, join --again binds nothing and prints the page's second block of the step
     // before the lines of the first but the claim's. It is resumed later than the claim lasts, five minutes, for the

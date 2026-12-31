@@ -4,6 +4,7 @@ import {
   ASK_GRANULARITY,
   appliedTopologyAnswer,
   CONTACT_GRANULARITY,
+  fetchedAnswer,
   issuedEnrolmentCodeAnswer,
   type LastHeard,
   lastHeardFrom,
@@ -291,6 +292,60 @@ afterEach(() => {
 });
 
 describe("a waiting receive through the Worker", () => {
+  it("keeps the recipient count opt-in per held receive", async () => {
+    const workspace = "held-multicast";
+    const { worker, listen } = await world(workspace);
+    const legacy = listen({ wait: RECEIVE_WAIT_MAX });
+    const current = post(workspace, {
+      operation: "receive",
+      authorization: `Bearer ${worker.mailboxToken.text}`,
+      body: { topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX },
+      headers: { "politburo-multicast": "reads" },
+    });
+    await held(workspace, 2);
+    const sent = sentAnswer.parse(
+      resultOf(
+        await post(workspace, {
+          operation: "send",
+          authorization: `Owner ${ownerToken()}`,
+          headers: { "politburo-sessions": "reads", "politburo-returns": "reads" },
+          body: {
+            commandId: "broadcast",
+            topology: "build",
+            to: { kind: "team", team: "payments" },
+            kind: "inform",
+            body: "Update",
+          },
+        }),
+      ),
+    );
+    expect(sent.deliveries).toHaveLength(2);
+    const old = resultOf(await legacy);
+    const {
+      notices: [notice],
+      next,
+    } = receivedAnswer.parse(old);
+    if (!notice) throw new Error("Missing held delivery");
+    const entry = { message: sent.message, delivery: notice.delivery, cursor: notice.cursor };
+    expect(old).toEqual({ notices: [entry], next });
+    expect(resultOf(await current)).toEqual({ notices: [{ ...entry, otherRecipients: 1 }], next });
+    const fetchCopy = async (headers: Readonly<Record<string, string>>) =>
+      resultOf(
+        await post(workspace, {
+          operation: "fetch",
+          authorization: `Bearer ${worker.token}`,
+          body: { topology: "build", delivery: notice.delivery },
+          headers,
+        }),
+      );
+    const original = await fetchCopy({});
+    expect(original).not.toHaveProperty("otherRecipients");
+    expect(await fetchCopy({ "politburo-multicast": "reads" })).toEqual({
+      ...fetchedAnswer.parse(original),
+      otherRecipients: 1,
+    });
+  });
+
   it("is held, and answered by a message sent from another connection", async () => {
     const workspace = "held-alpha";
     const { listen, send } = await world(workspace);
