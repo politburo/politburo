@@ -17,9 +17,7 @@ for (const enabled of [true, false]) {
       // links opt out of Turbo, so even the second visit loads a page.
       for (const theme of ["light", "dark"]) {
         const path = `/gallery/${theme}`;
-        const loaded = page.waitForResponse(
-          (response) => response.request().isNavigationRequest() && new URL(response.url()).pathname === path,
-        );
+        const loaded = page.waitForResponse((response) => new URL(response.url()).pathname === path);
         if (theme === "light") await page.goto(path);
         else await page.getByRole("link", { name: "Dark" }).click();
         const response = await loaded;
@@ -29,6 +27,7 @@ for (const enabled of [true, false]) {
         expect(policy).toEqual(expect.arrayContaining(["default-src 'none'", "script-src 'self'", "style-src 'self'"]));
 
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        expect(response.request().isNavigationRequest()).toBe(true);
         await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
         await expect(page.locator('nav [aria-current="page"]')).toHaveAttribute("href", path);
         await expect(page.getByRole("heading", { level: 1 })).toHaveText("Component gallery");
