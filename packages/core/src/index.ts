@@ -19,6 +19,7 @@ export {
   fetchCharter,
   type HandedOverCharter,
 } from "./charter-handover/charter-handover.ts";
+export { type ChooseDelivery, type ChooseDeliveryError, chooseDelivery } from "./choose-delivery/choose-delivery.ts";
 export { CREDENTIAL_KEY_MIN_BYTES, CREDENTIAL_KEY_NAME } from "./credential/credential.ts";
 export {
   type AckProcessing,

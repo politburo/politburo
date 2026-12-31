@@ -103,6 +103,8 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "sessionLink",
   "topologyName",
   "wakeMethod",
+  // The web host calls this for a deliberate receipt. It has no public API route (#633).
+  "chooseDelivery",
   // The deployment's own operations, which a host serves apart from a workspace's routes.
   "isDeploymentOperation",
   // The takeover a removal runs in each workspace, and the closing it may run instead, which no
