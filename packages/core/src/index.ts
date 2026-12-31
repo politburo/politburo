@@ -405,6 +405,13 @@ export {
   type UnackedPage,
   type WaitingMail,
 } from "./mailbox/mailbox.ts";
+export {
+  type PersonalCursor,
+  type PersonalInbox,
+  type PersonalInboxRead,
+  type PersonalMail,
+  readPersonalInbox,
+} from "./mailbox/personal-inbox.ts";
 export type {
   CallerError,
   MailboxCaller,

@@ -195,6 +195,7 @@ const VALUES = [
   "readLog",
   "readMessageBody",
   "readOpenDeliveries",
+  "readPersonalInbox",
   "readPositionList",
   "readStream",
   "reassignRole",
