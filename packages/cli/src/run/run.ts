@@ -1,4 +1,4 @@
-import type { Options } from "../arguments/arguments.ts";
+import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
 import { CHARTER_OPTIONS, charter } from "../charter/charter.ts";
 import { ENROL_OPTIONS, enrol } from "../enrol/enrol.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -17,6 +17,7 @@ import { LISTEN_OPTIONS, LISTEN_WAIT_DEFAULT, LISTEN_WAIT_MAX, LISTEN_WAIT_MIN, 
 import { READ_OPTIONS, read } from "../mail/read.ts";
 import { SEND_OPTIONS, send } from "../mail/send.ts";
 import { SENT_OPTIONS, sent } from "../mail/sent.ts";
+import { SESSION_OPTIONS } from "../mail/session.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, END_SESSION_OPTIONS, endDrain, endSession } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
@@ -794,6 +795,7 @@ const OTHER_SECTIONS: readonly Section[] = [
     text: `  help      Print this text. <command> --help, or -h, prints the part
             about that command.
   help add-position  How to add a worker to a running team, offline.
+            Session options such as --position select local context.
 `,
   },
 ];
@@ -1061,13 +1063,17 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
     case "--version":
       io.stdout(`politburo ${version}\n`);
       return EXIT.ok;
-    case "help":
-      if (args.length === 1 && args[0] === "add-position") {
-        io.stdout(await addPosition(io, version));
-        return EXIT.ok;
+    case "help": {
+      const topic = parseOptionsAndMaybeOne({ args, options: SESSION_OPTIONS, what: "a help topic" });
+      if (!topic.ok || (topic.value.argument !== undefined && topic.value.argument !== "add-position")) {
+        return failUsage(io, {
+          json: false,
+          message: "Unknown help topic or options. Available topics: add-position.",
+        });
       }
-      io.stdout(USAGE);
+      io.stdout(topic.value.argument === undefined ? USAGE : await addPosition(io, version, topic.value.values));
       return EXIT.ok;
+    }
     case "--help":
     case "-h":
       io.stdout(USAGE);

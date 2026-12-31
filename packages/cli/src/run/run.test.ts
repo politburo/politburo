@@ -500,9 +500,31 @@ it("shows only the kept session's location and pins this CLI without calling out
     await save("two", "other-team");
     expect(await topic()).not.toContain(location.server);
     expect(await topic({ POLITBURO_POSITION: "two" })).toContain("other-team");
+    for (const flags of [
+      ["--position", "two"],
+      ["--position=two", "--workspace", "sample", "--url", location.server, "--json"],
+    ]) {
+      const selected = await cli(["help", "add-position", ...flags], { ...env, POLITBURO_POSITION: "one" });
+      expect(selected.exit).toBe(0);
+      expect(selected.stdout).toContain("other-team");
+      expect(selected.stdout).not.toContain("private-");
+      expect(selected.stdout).toContain("--plan-hash");
+    }
+    const missing = await cli(["help", "--position", "unmatched", "add-position"], env);
+    expect(missing.stdout).toContain("unbound");
+    expect(missing.stdout).not.toContain(location.server);
+    expect(missing.stdout).not.toContain("unmatched");
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+it("lists the available topics on an unknown topic without echoing it", async () => {
+  const result = await cli(["help", "private-value", "--position", "unknown-id"]);
+  expect(result.exit).toBe(EXIT.usage);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("Available topics: add-position");
+  expect(result.stderr).not.toMatch(/private-value|unknown-id/);
 });

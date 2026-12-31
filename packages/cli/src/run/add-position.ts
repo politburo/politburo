@@ -1,15 +1,16 @@
 import { visibleLine } from "@politburo/core";
+import type { Values } from "../arguments/arguments.ts";
 import type { Io } from "../io/io.ts";
-import { sessionServer } from "../mail/session.ts";
+import { type SESSION_OPTIONS, sessionServer } from "../mail/session.ts";
 import { exactVersion, SOURCE_VERSION } from "../person/issue-code.ts";
 import { findState, namedPosition } from "../state/state.ts";
 
 // Use the same local selection as status. A previous join on its own
 // does not prove there is still a session for this server and workspace.
-async function location(io: Io): Promise<string> {
+async function location(io: Io, options: Values<typeof SESSION_OPTIONS>): Promise<string> {
   const generic = "Check POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY.";
-  const opened = await sessionServer(io, {});
-  const named = namedPosition({ env: io.env, flag: undefined });
+  const opened = await sessionServer(io, options);
+  const named = namedPosition({ env: io.env, flag: options.position });
   if (!opened.ok || !named.ok) return generic;
   const { home, server } = opened.value;
   const state = await findState({ home, workspace: server.workspace, position: named.value });
@@ -19,7 +20,7 @@ async function location(io: Io): Promise<string> {
   );
 }
 
-export async function addPosition(io: Io, version: string): Promise<string> {
+export async function addPosition(io: Io, version: string, options: Values<typeof SESSION_OPTIONS>): Promise<string> {
   const pin = version !== SOURCE_VERSION && exactVersion(version) ? version : "<version>";
   return `Add a position to a running team
 
@@ -33,11 +34,15 @@ are examples. Replace each <...> before running a command.
 
 1. In your own shell, politburo stands for
    npx -y @politburo/cli@${pin}
-   ${pin === "<version>" ? "This build has no published version. Choose an exact published one.\n   " : ""}${await location(io)}
+   ${pin === "<version>" ? "This build has no published version. Choose an exact published one.\n   " : ""}${await location(io, options)}
    Check these settings against your own records before using them.
    POLITBURO_OWNER_TOKEN holds your owner or person token. Keep it in
    your own shell only, never in a session's. Check the current team:
    politburo positions --as-person
+
+   If the team already has an active, unbound position of the right role that
+   nobody has joined, go straight to step 5 with that key. A quiet
+   session still holds its position.
 
 2. For a group with room under its up_to ceiling, skip the file change,
    plan and apply. Use this instead of the position invite in step 5:

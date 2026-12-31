@@ -411,6 +411,8 @@ Check the server, workspace and topology from step 2. Keep `POLITBURO_OWNER_TOKE
 
 ### Add a third worker
 
+Check `politburo positions --as-person` first. If an active worker position is unbound and nobody has joined it, skip the change and invite someone to that key. An active position with a generation still has a session even if it is quiet.
+
 Find the last file you applied. Make a copy for editing and call it `next.yaml`. Every key you leave out removes a position. Keep all other settings too. In the [original example](#3-apply-a-first-topology), change just the count from 2 to 3.
 
 ```yaml
