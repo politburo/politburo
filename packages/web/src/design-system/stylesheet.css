@@ -119,6 +119,11 @@ a {
   color: var(--on-accent);
 }
 
+/* The host beside an external link needs the same contrast as the message. */
+.own-message small {
+  color: inherit;
+}
+
 .own-message a {
   color: var(--link-on-accent);
   text-decoration: underline;

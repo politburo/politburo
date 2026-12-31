@@ -76,6 +76,9 @@ describe("the web view the Worker serves", () => {
       [BUNDLED_ASSETS.turbo.path, "POST"],
       ["/assets/turbo.js", "GET"],
       ["/no-such-page", "GET"],
+      ["/gallery/light", "GET"],
+      ["/gallery/dark", "GET"],
+      ["/gallery.css", "GET"],
       ["/", "POST"],
     ] as const) {
       const response = await fetchFromWorker(path, { method });

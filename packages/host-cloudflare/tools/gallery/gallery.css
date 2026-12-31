@@ -1,0 +1,77 @@
+/* Only the local server appends this layout to the component stylesheet. */
+.gallery {
+  box-sizing: border-box;
+  max-width: 390px;
+  margin: auto;
+  padding: 24px 16px;
+  overflow-wrap: anywhere;
+}
+
+.gallery header {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+
+.gallery header small {
+  grid-column: 1;
+  font-weight: 600;
+}
+
+.gallery header h1 {
+  margin: 0;
+}
+
+.gallery nav {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  border-radius: var(--pill-radius);
+  background: var(--well);
+}
+
+.gallery nav a {
+  padding: 10px;
+  border-radius: inherit;
+  font-size: var(--text-small);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.gallery [aria-current] {
+  font-weight: 600;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.gallery section {
+  border-top: 1px solid var(--rule);
+  margin-top: 20px;
+  padding-top: 16px;
+}
+
+.gallery h2 {
+  margin: 0 0 12px;
+}
+
+.gallery p {
+  margin: 4px 0 12px;
+}
+
+.gallery code {
+  padding: 4px 8px;
+  background: var(--well);
+  border-radius: var(--control-radius);
+}
+
+.gallery section > span {
+  display: block;
+  margin-top: 12px;
+}
+
+.gallery .own-message {
+  width: fit-content;
+  margin-left: auto;
+  padding: 10px 16px;
+  border-radius: var(--bubble-radius) var(--bubble-radius) var(--bubble-corner) var(--bubble-radius);
+}
