@@ -117,9 +117,11 @@ for (const enabled of [true, false]) {
       path = await webCommand(origin, viewer.token);
       await open();
       expect((await page.content()).includes(viewer.token)).toBe(false);
+      await page.evaluate(() => sessionStorage.setItem("draft", "before-switch"));
       await page.getByRole("button", { name: "Continue" }).click();
       await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
       await expect(page.getByText(`Signed in as ${viewer.person}`)).toBeVisible();
+      expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       expect((await page.content()).includes("browser-scope")).toBe(false);
       expect((await Promise.all(exposure)).some(Boolean)).toBe(false);
     });

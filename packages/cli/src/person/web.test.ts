@@ -1,5 +1,6 @@
 import type { Secret } from "@politburo/core";
 import { afterEach, expect, it, vi } from "vitest";
+import { CALL_TIMEOUT_DEFAULT } from "../client/client.ts";
 import { thisMachine } from "../machine/machine.ts";
 import { run } from "../run/run.ts";
 
@@ -7,6 +8,7 @@ const origin = "https://example.invalid";
 const path = `/sign-in?token=${"a".repeat(32)}`;
 const owner = "synthetic-owner".repeat(3);
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -53,9 +55,12 @@ it.each([
   [owner, `Owner ${owner}`],
   ["", "Person pbp1.synthetic"],
 ] as const)("opens a one-use link without a workspace or a session", async (token, auth) => {
+  const deadline = new AbortController().signal;
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline);
   const call = vi.fn(async (url: string, init: RequestInit) => {
     expect(url).toBe(`${origin}/sign-in/link`);
     expect(init).toMatchObject({ method: "POST", redirect: "error" });
+    expect(init.signal === deadline).toBe(true);
     expect(init.body).toBeUndefined();
     expect(new Headers(init.headers).get("authorization") === auth).toBe(true);
     return Response.json({ path });
@@ -63,6 +68,7 @@ it.each([
   vi.stubGlobal("fetch", call);
   expect(await command([], token)).toEqual({ exit: 0, opened: 1 });
   expect(call).toHaveBeenCalledTimes(1);
+  expect(timeout).toHaveBeenCalledWith(CALL_TIMEOUT_DEFAULT);
 });
 
 it("never follows a server-supplied destination or opens an echoed token", async () => {
@@ -82,13 +88,16 @@ it("never follows a server-supplied destination or opens an echoed token", async
 });
 
 it("keeps failures private and distinguishes refusal from a failed launch", async () => {
-  vi.stubGlobal("fetch", async () => new Response("hostile", { status: 401 }));
-  expect(await command([])).toEqual({ exit: 1, opened: 0 });
+  for (const status of [401, 403]) {
+    vi.stubGlobal("fetch", async () => new Response("hostile", { status }));
+    expect(await command([])).toEqual({ exit: 1, opened: 0 });
+  }
   vi.stubGlobal("fetch", async () => {
     throw new Error(owner);
   });
   expect(await command([])).toEqual({ exit: 4, opened: 0 });
   vi.stubGlobal("fetch", async () => Response.json({ path }));
+  expect(await command([], owner, async () => false)).toEqual({ exit: 4, opened: 1 });
   expect(
     await command([], owner, async () => {
       throw new Error(path);
