@@ -1,6 +1,7 @@
 import type { DeclaredStreams, Policy } from "../handler/handler.ts";
 import type { EventBody } from "../model/model.ts";
-import { Position } from "../position/position.ts";
+import { type CreatePosition, Position } from "../position/position.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import { ok } from "../result/result.ts";
 import { standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
@@ -123,3 +124,30 @@ export const revokeReplacedInvite: Policy<EventBody<StandingInviteEvent>> = {
     }
   },
 };
+
+/** Retire the old seat before creating its successor. Binding follows this policy. */
+export function openStandingSeat(
+  read: () => { readonly creation: CreatePosition; readonly retire?: PositionId } | undefined,
+): Policy<EventBody<StandingInviteEvent>> {
+  return {
+    name: "OpenStandingSeat",
+    source: StandingInvite,
+    streams() {
+      const opening = read();
+      const streams = opening
+        ? [Position.stream(opening.creation.position), ...(opening.retire ? [Position.stream(opening.retire)] : [])]
+        : [];
+      return { reads: streams, writes: streams };
+    },
+    async decide(models, event, context) {
+      const opening = read();
+      if (!opening || event.type !== "StandingInviteRedeemed") return ok([]);
+      const { creation, retire } = opening;
+      const { model } = await models.load(Position, creation.position);
+      const created = model.create(creation, context);
+      if (!created.ok || !retire) return created;
+      const { model: old } = await models.load(Position, retire);
+      return ok([old.replaceSession({ commandId: event.commandId, position: retire }, context), ...created.value]);
+    },
+  };
+}
