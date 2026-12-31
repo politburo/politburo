@@ -12,6 +12,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./gallery": "./src/gallery/gallery-route.tsx",
     "./stylesheet.css": "./src/design-system/stylesheet.css"
   },
   "scripts": {
