@@ -139,6 +139,8 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "readLog",
   "readStream",
   "topologyApplied",
+  // The host checks a signed-in viewer inside a workspace transaction.
+  "holdsARoleHere",
   "rebuildProjector",
   "refuseTransactionControl",
   "serveHttp",

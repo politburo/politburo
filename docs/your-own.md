@@ -47,7 +47,7 @@ Keep the owner token out of every session's environment and out of any file a se
 
 ## 1. Deploy the server
 
-**Before enabling browser sign-in**, serve Politburo on a dedicated HTTPS origin. Deploy [directory step 7](decisions/631-directory-schema.md) separately first. A [sign-in link](decisions/631-sign-in-http.md) has a one-use secret in its query. Exclude the sign-in paths or redact the query, request and response bodies, cookies and authorization headers at every layer, including proxy and platform access logs, traces and error reports. Check with a dummy value before rollout. If you cannot keep it out of those records, hold the rollout.
+**Before enabling [browser sign-in](decisions/631-sign-in-http.md)**, use a dedicated HTTPS origin. Deploy [directory step 7](decisions/631-directory-schema.md) separately first. The query on `/sign-in` contains a one-use token. Require `"redact_query_string": true` directly under Wrangler's `observability` even with invocation logs off. Check with a dummy value that proxies, logs, exports, traces and error reports omit the query, request and response bodies, cookies and authorization headers. Hold the rollout until every layer is safe.
 
 **Upgrading from 0.2.0.** An update goes forward only. Once the server has run 0.3.0, do not deploy 0.2.0 again. [The older version cannot read what the newer one writes](design/runtime-and-deployment.md#deploying-the-cloudflare-host). If something goes wrong, deploy a newer version with the fix.
 

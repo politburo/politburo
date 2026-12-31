@@ -137,6 +137,8 @@ function helpText(): string {
   ].join("\n");
 }
 
+const REDACTION_NOTICE = "Added redact_query_string: true to protect one-use browser sign-in links.";
+
 /** Invocation logs off, as the example deployment's file explains: the platform's record of each call would keep its URL and headers. */
 const OBSERVABILITY = { enabled: true, logs: { enabled: true, invocation_logs: false } } as const;
 
@@ -200,6 +202,13 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     io.err(before);
     return 1;
   }
+  const redaction = before?.observability.redact_query_string;
+  if (redaction !== undefined && redaction !== true) {
+    io.err(
+      `Browser sign-in has a one-use query value. Set observability.redact_query_string to true in ${keptPath} or remove the setting.`,
+    );
+    return 1;
+  }
   const ownerTokenFile = parsed.ownerTokenFile === undefined ? before?.ownerTokenFile : resolve(parsed.ownerTokenFile);
   const tokenPath = ownerTokenFile ?? join(folder, "owner-token");
   // The owner token itself, pasted where the path goes, would be the name of a file made to hold a new token,
@@ -225,14 +234,14 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     ownerPersonId: parsed.ownerPersonId ?? before?.ownerPersonId ?? "owner",
     ...(holdLimitMs === undefined ? {} : { holdLimitMs }),
     ...(domain === undefined ? {} : { domain }),
-    observability: before?.observability ?? OBSERVABILITY,
+    observability: { ...(before?.observability ?? OBSERVABILITY), redact_query_string: true },
     ...(address === undefined ? {} : { address }),
     ...(before?.version === undefined ? {} : { version: before.version }),
     // Kept, as the address is, only once the deploy has worked: a later run reads the token there and sends it.
     ...(before?.ownerTokenFile === undefined ? {} : { ownerTokenFile: before.ownerTokenFile }),
   };
 
-  if (parsed.dryRun) return dryRun({ io, kept, shown });
+  if (parsed.dryRun) return dryRun({ io, kept, shown, redactionAdded: redaction === undefined });
 
   // The token's file is read or written only once the Worker is deployed, so a file that cannot be is
   // refused here, before anything is, and not as a fault after the deploy. The deployment's own folder
@@ -363,6 +372,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
       writeKept({ folder, path: keptPath, kept: keeping });
       progress = { ...progress, file: true };
       const config = writeConfig({ io, folder, kept: keeping });
+      if (redaction === undefined) io.out(REDACTION_NOTICE);
       const inFolder = { cwd: empty, show: shown };
       const deployed = await io.wrangler(["deploy", "--config", config], inFolder);
       if (deployed.code !== 0) return fail("Wrangler did not deploy the Worker:", deployed.out);
@@ -500,6 +510,7 @@ function takeLock({ folder, name }: { readonly folder: string; readonly name: st
 }
 
 async function dryRun({
+  redactionAdded,
   io,
   kept,
   shown,
@@ -507,6 +518,7 @@ async function dryRun({
   readonly io: DeployIo;
   readonly kept: Kept;
   readonly shown: boolean;
+  readonly redactionAdded: boolean;
 }): Promise<number> {
   // Nothing is kept: the settings go to a folder of their own, removed after.
   const scratch = mkdtempSync(join(tmpdir(), "politburo-deploy-"));
@@ -514,6 +526,7 @@ async function dryRun({
     const config = writeConfig({ io, folder: scratch, kept });
     // Said before Wrangler starts, which takes seconds, as a deploy says its first line (#442).
     io.out(`Building @politburo/host-cloudflare ${io.version} as ${kept.name} with Wrangler, without deploying it.`);
+    if (redactionAdded) io.out(REDACTION_NOTICE);
     const built = await io.wrangler(["deploy", "--dry-run", "--config", config], { cwd: scratch, show: shown });
     if (built.code !== 0) {
       io.err("Wrangler did not build the Worker:");
@@ -701,7 +714,15 @@ function readKept(path: string, name: string): Kept | undefined | string {
   const refused = `${path} is not a deployment's file: put it right, or move it away to deploy afresh.`;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return refused;
   const record: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(parsed));
-  const { ownerPersonId, holdLimitMs, domain, observability, address, version, ownerTokenFile } = record;
+  const {
+    ownerPersonId,
+    holdLimitMs,
+    domain,
+    observability = { enabled: false },
+    address,
+    version,
+    ownerTokenFile,
+  } = record;
   const absent = (value: unknown, test: (value: string) => boolean) =>
     value === undefined || (typeof value === "string" && test(value));
   if (

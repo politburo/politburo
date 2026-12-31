@@ -63,7 +63,11 @@ describe("the deployment's configuration", () => {
 
     // Invocation logs would keep each call's URL and headers, which the host's
     // own lines leave out on purpose.
-    expect(example.observability).toEqual({ enabled: true, logs: { enabled: true, invocation_logs: false } });
+    expect(example.observability).toEqual({
+      enabled: true,
+      redact_query_string: true,
+      logs: { enabled: true, invocation_logs: false },
+    });
   });
 
   it("deploys from a file outside the checkout, in a dry run that needs no account", async () => {

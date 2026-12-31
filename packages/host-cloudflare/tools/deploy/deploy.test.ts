@@ -151,6 +151,7 @@ describe("the deploy command's first run", () => {
       "Deploying @politburo/host-cloudflare 1.2.0 as my-team: Wrangler is asked for the Worker's secrets first.";
     expect(result.calls[0]?.printed).toEqual([first]);
     expect(result.out[0]).toBe(first);
+    expect(result.out.join(" ")).toContain("Added redact_query_string: true");
     const refused = await run({
       args: ["deploy", "--name", "my-team", "--owner-token-file", join(scratch, "none", "t")],
     });
@@ -176,7 +177,7 @@ describe("the deploy command's first run", () => {
     expect(result.kept).toEqual({
       name: "my-team",
       ownerPersonId: "owner",
-      observability: { enabled: true, logs: { enabled: true, invocation_logs: false } },
+      observability: { enabled: true, redact_query_string: true, logs: { enabled: true, invocation_logs: false } },
       address: "https://my-team.example-account.workers.dev",
       version: "1.2.0",
     });
@@ -218,7 +219,7 @@ describe("the deploy command's first run", () => {
       no_bundle: true,
       find_additional_modules: false,
       vars: { HOST_VERSION: "1.2.0", OWNER_PERSON_ID: "alex", RECEIVE_HOLD_LIMIT_MS: "25000" },
-      observability: { enabled: true, logs: { enabled: true, invocation_logs: false } },
+      observability: { enabled: true, redact_query_string: true, logs: { enabled: true, invocation_logs: false } },
       workers_dev: true,
     });
   });
@@ -1181,6 +1182,43 @@ describe("a later run", () => {
     expect(said).not.toContain("The Worker is deployed.");
   });
 
+  it("adds missing query redaction on upgrade without changing other settings or turning on logging", async () => {
+    for (const observability of [
+      undefined,
+      { enabled: false },
+      { enabled: true, head_sampling_rate: 0.25, logs: { enabled: false }, traces: { enabled: true } },
+      { enabled: false, redact_query_string: true },
+    ]) {
+      const at = folders();
+      const args = ["deploy", "--name", "my-team"];
+      const first = await run({ args, at });
+      const path = join(at.home, "my-team", "deployment.json");
+      writeFileSync(path, JSON.stringify({ ...first.kept, observability }));
+      const next = await run({ args, at, answer });
+      expect(next.code, next.err.join("\n")).toBe(0);
+      const expected = { ...(observability ?? { enabled: false }), redact_query_string: true };
+      expect(next.config().observability).toEqual(expected);
+      expect(next.kept.observability).toEqual(expected);
+      expect(next.out.join(" ").includes("Added redact_query_string")).toBe(
+        observability?.redact_query_string !== true,
+      );
+    }
+  });
+
+  it("refuses an explicit false before calling Wrangler or changing saved settings", async () => {
+    const at = folders();
+    const args = ["deploy", "--name", "my-team"];
+    const first = await run({ args, at });
+    const path = join(at.home, "my-team", "deployment.json");
+    const saved = JSON.stringify({ ...first.kept, observability: { enabled: false, redact_query_string: false } });
+    writeFileSync(path, saved);
+    const next = await run({ args, at, answer });
+    expect(next.code).toBe(1);
+    expect(next.calls).toEqual([]);
+    expect(next.err.join(" ")).toMatch(/one-use query value.*redact_query_string.*true.*remove/);
+    expect(readFileSync(path, "utf8")).toBe(saved);
+  });
+
   it("deploys a newer package and sets no secret already set", async () => {
     const at = folders();
     expect((await run({ args: ["deploy", "--name", "my-team"], at, version: "1.0.0" })).code).toBe(0);
@@ -1203,6 +1241,7 @@ describe("a dry run", () => {
     // Its first line comes before Wrangler starts, and its last once Wrangler has built the Worker.
     expect(result.calls[0]?.printed).toEqual([
       "Building @politburo/host-cloudflare 1.2.0 as my-team with Wrangler, without deploying it.",
+      "Added redact_query_string: true to protect one-use browser sign-in links.",
     ]);
     expect(result.out.at(-1)).toBe("Built @politburo/host-cloudflare 1.2.0 as my-team, without deploying it.");
     expect(existsSync(result.at.home)).toBe(false);

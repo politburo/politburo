@@ -41,7 +41,13 @@
   // keep its URL and headers, the workspace's name, a session's web address
   // and the caller's address among them, which the host's own lines never
   // write. They are on by default, so this must say false.
-  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "observability": {
+    "enabled": true,
+    // Even with invocation logs off, other records can carry the sign-in URL.
+    // Its query contains a one-use token. Redact the whole query.
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  },
 
   // Kept equal to wrangler.jsonc.
   "compatibility_date": "2026-12-01",

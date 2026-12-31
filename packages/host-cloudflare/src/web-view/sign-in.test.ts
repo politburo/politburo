@@ -75,7 +75,13 @@ it("allows previews, checks the exact origin and consumes only on Continue", asy
   if (!cookie) throw new Error("Expected a session");
   const replay = await submit(path, { origin, cookie });
   expect(replay.status).toBe(401);
-  expect(await replay.text()).toContain("Open a new link");
+  const refusal = await replay.text();
+  expect(refusal.includes(token)).toBe(false);
+  expect(refusal.includes("Open a new link")).toBe(true);
+  expect(replay.headers.get("referrer-policy")).toBe("strict-origin");
+  expect(replay.headers.get("cache-control")).toContain("no-store");
+  expect(Array.from(accepted.headers.values()).some((value) => value.includes(token))).toBe(false);
+  expect(await accepted.text()).toBe("");
   const page = await send("/workspaces", { headers: { cookie } });
   expect(page.status).toBe(200);
   expect(await page.text()).toContain(env.OWNER_PERSON_ID);
@@ -89,7 +95,11 @@ it("leaves an expired link unusable", async () => {
   vi.setSystemTime(Date.now() + 300001);
   const result = await submit(path, { origin });
   expect(result.status).toBe(401);
-  expect(await result.text()).toContain("Open a new link");
+  const token = new URL(path, origin).searchParams.get("token");
+  if (!token) throw new Error("Expected a test link");
+  const refusal = await result.text();
+  expect(refusal.includes(token)).toBe(false);
+  expect(refusal.includes("Open a new link")).toBe(true);
 });
 
 it("keeps query values, credentials and failures out of logs and error pages", async () => {
@@ -114,6 +124,17 @@ it("keeps query values, credentials and failures out of logs and error pages", a
     broken,
   );
   expect(response.status).toBe(503);
-  expect(await response.text()).toBe("");
+  expect((await response.text()).length).toBe(0);
+  const failed = await serveSignIn(
+    new Request(`${origin}/sign-in`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+      body: `token=${token}`,
+    }),
+    broken,
+  );
+  expect(failed.status).toBe(503);
+  expect((await failed.text()).length).toBe(0);
+  expect(Array.from(failed.headers.values()).some((value) => value.includes(token))).toBe(false);
   expect(error.mock.calls.length + warn.mock.calls.length + log.mock.calls.length).toBe(0);
 });

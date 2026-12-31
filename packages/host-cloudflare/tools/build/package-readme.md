@@ -84,6 +84,10 @@ One run at a time: a run holds `deploy.lock` in the deployment's folder from its
 
 ## Upgrading
 
+Before a new or existing deployment serves `/sign-in`, set `"redact_query_string": true` directly under Wrangler's `observability`. Verify this in the effective configuration even if invocation logs are off. The query contains a one-use token. Confirm with a dummy value that proxies, log exports, traces and error reports also redact it or exclude the path. Hold the upgrade until you have verified every layer.
+
+The packaged command adds `redact_query_string: true` when missing and reports the addition. It preserves other observability settings. An existing deployment without observability keeps logging off. An explicit `false` stops the upgrade before Wrangler runs. In the saved `deployment.json`, set the option to `true` or remove it so the command can supply it.
+
 Run the command with a later version: `npx @politburo/host-cloudflare@<version> deploy --name my-team`. The settings kept from the last run are used again, and the secrets are left as they are.
 
 A deployment goes forward only. Once a release that adds a schema step, a new version of an event or a Durable Object migration has run, an earlier release cannot open what it wrote, or, for a migration, cannot be deployed without sending every migration again. So the command refuses a version older than the one it last deployed from this machine. When the settings kept hold the Worker's address and the owner token is to hand, it also asks the Worker which version it runs, sending the token only to that address, and refuses a version older than that. A Worker taken over with `--take-over` is not asked on its first run, since no deploy from this machine has recorded its address. Fix a fault after a deploy by deploying a fix. `--older` is there for a release you know adds none of the three.
