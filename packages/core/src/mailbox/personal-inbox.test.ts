@@ -1,0 +1,237 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { made } from "../../test-support/topology/topology-world.ts";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "../http-operations/http-operations.ts";
+import type { Storage } from "../storage/storage.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
+import type { PersonalInboxRead } from "./personal-inbox.ts";
+
+let world: HttpWorld;
+const owner = { person: "test-owner" };
+const viewer = { kind: "person", id: "viewer" } as const;
+const scope = { workspace: "one", caller: viewer };
+const role = { topology: "build", person: viewer.id, role: "admin" };
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn(owner.person, "owner");
+  world.host.identity.signIn("test-viewer", viewer.id);
+});
+afterEach(() => world.dispose());
+
+async function team(topology = "build") {
+  const document = { topology, teams: { app: { lead: { role: "lead" }, spare: { role: "worker" } } } };
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post("apply_topology", { topology, commandId: `apply-${topology}`, baseVersion: 0, document }, owner),
+    ),
+  );
+  const lead = applied.positions.find((p) => p.key === "app/lead")?.id;
+  const spare = applied.positions.find((p) => p.key === "app/spare")?.id;
+  if (!lead || !spare) throw new Error("Missing positions");
+  const report = async (id: string) => {
+    const { code } = issuedEnrolmentCodeAnswer.parse(
+      resultOf(await world.post("issue_enrolment_code", { topology, position: lead, commandId: `issue-${id}` }, owner)),
+    );
+    return reportedInAnswer.parse(resultOf(await world.post("report_in", { code, commandId: `join-${id}` })));
+  };
+  const first = await report(topology);
+  const send = async (id: string, now = 10000, recipient = "admin") =>
+    sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            topology,
+            commandId: id,
+            to: { kind: "person_role", role: recipient },
+            kind: "inform",
+            reference: "urn:sample",
+            body: id,
+          },
+          { authorization: `Bearer ${first.token}`, now },
+        ),
+      ),
+    );
+  return { lead, spare, send, report };
+}
+async function bind(commandId = "add", topology = "build") {
+  resultOf(await world.post("bind_role", { ...role, topology, commandId }, owner));
+}
+function read(request: PersonalInboxRead = scope, queries: string[] = []) {
+  return world.core((core, host) => {
+    const storage: Storage = {
+      transaction: (work) =>
+        host.storage.transaction((tx) =>
+          work({
+            exec: async () => {
+              throw new Error("Inbox read wrote storage");
+            },
+            query: (sql, params) => {
+              queries.push(sql);
+              return tx.query(sql, params);
+            },
+          }),
+        ),
+    };
+    return core.readPersonalInbox({ storage }, request);
+  });
+}
+async function page(request: PersonalInboxRead = scope) {
+  const result = await read(request);
+  if (!result.ok) throw new Error(result.error.code);
+  return result.value;
+}
+describe("a person's inbox without handover", () => {
+  it("refuses missing, forbidden, removed and closed access before mail or counts", async () => {
+    const queries: string[] = [];
+    const refused = { ok: false, error: { code: "mailbox_unknown" } };
+    expect(await read(scope, queries)).toEqual(refused);
+    const { send } = await team();
+    expect(await read(scope, queries)).toEqual(refused);
+    await bind();
+    await send("private");
+    resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+    expect(await read(scope, queries)).toEqual(refused);
+    await bind("again");
+    expect((await page()).unread).toBe(1);
+    world.host.identity.ownDeployment(owner.person);
+    resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+    expect(await read(scope, queries)).toEqual(refused);
+    expect(queries.join(" ")).not.toMatch(/inbox|message_bodies/i);
+  });
+  it("reads New, handed over, received and done with the original sender after replacement", async () => {
+    const { lead, send, report } = await team();
+    await bind();
+    await send("other", 10000, "owner");
+    const sent = await send("mine");
+    await report("later");
+    const before = await world.log();
+    const first = await page();
+    expect(first).toMatchObject({
+      unread: 1,
+      more: false,
+      entries: [
+        {
+          state: "created",
+          sender: { kind: "position", position: lead, generation: 1 },
+          key: "app/lead",
+          body: "mine",
+          reference: "urn:sample",
+          message: sent.message,
+          delivery: sent.deliveries[0],
+          topology: "build",
+        },
+      ],
+    });
+    expect(await page()).toEqual(first);
+    expect(await world.log()).toEqual(before);
+    const from = { person: "test-viewer" };
+    const mail = { topology: "build", delivery: sent.deliveries[0] };
+    resultOf(await world.post("fetch", mail, from));
+    expect(await page()).toMatchObject({ unread: 1, entries: [{ state: "handed_over" }] });
+    resultOf(await world.post("ack_receipt", { ...mail, commandId: "receipt" }, from));
+    expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "receipt_acked" }] });
+    resultOf(await world.post("ack_processing", { ...mail, commandId: "done", outcome: "finished" }, from));
+    expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "done" }] });
+  });
+  it("merges a person's own returns without counting them as New", async () => {
+    const { send, spare } = await team();
+    await bind();
+    await send("incoming");
+    const from = { person: "test-viewer" };
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            topology: "build",
+            commandId: "out",
+            to: { kind: "position", position: spare },
+            kind: "direct",
+            body: "sent",
+          },
+          from,
+        ),
+      ),
+    );
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          topology: "build",
+          commandId: "remove",
+          baseVersion: 1,
+          document: { topology: "build", teams: { app: { lead: { role: "lead" } } } },
+        },
+        owner,
+      ),
+    );
+    expect(await page()).toMatchObject({
+      unread: 1,
+      entries: [
+        {
+          state: "returned",
+          message: sent.message,
+          body: "sent",
+          reason: "no_session",
+          taken: false,
+          recipient: spare,
+        },
+        { state: "created" },
+      ],
+    });
+    expect((await page({ ...scope, caller: { kind: "person", id: "owner" } })).entries).toEqual([]);
+  });
+  it("scopes Older to the viewer, workspace and filter, preserving equal times and late arrivals", async () => {
+    const first = await team();
+    await bind();
+    const other = await team("other");
+    await bind("other", "other");
+    await first.send("old");
+    await other.send("middle");
+    await first.send("latest");
+    const top = await page({ ...scope, limit: 1 });
+    expect(top).toMatchObject({ more: true, unread: 3, entries: [{ body: "latest" }] });
+    const before = top.entries[0]?.cursor;
+    if (!before) throw new Error("Missing cursor");
+    await first.send("arrival", 11000);
+    const build = made(topologyName("build"));
+    expect(await page({ ...scope, before })).toMatchObject({
+      more: false,
+      unread: 4,
+      entries: [{ body: "middle" }, { body: "old" }],
+    });
+    expect(await page({ ...scope, topology: build })).toMatchObject({
+      unread: 3,
+      entries: [{ body: "arrival" }, { body: "latest" }, { body: "old" }],
+    });
+    for (const changed of [
+      { workspace: "two" },
+      { topology: build },
+      { caller: { kind: "person", id: "owner" } as const },
+    ]) {
+      expect(await read({ ...scope, ...changed, before })).toEqual({ ok: false, error: { code: "mailbox_unknown" } });
+    }
+    resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+    expect((await page()).unread).toBe(4);
+  });
+  it("caps each page at fifty and only loads displayed bodies", async () => {
+    const { send } = await team();
+    await bind();
+    for (let i = 0; i < 51; i++) await send(`mail-${i}`, 10000 + i * 61000);
+    const queries: string[] = [];
+    const result = await read({ ...scope, limit: 100 }, queries);
+    if (!result.ok) throw new Error(result.error.code);
+    expect(result.value.entries).toHaveLength(50);
+    expect(result.value.unread).toBe(51);
+    expect(queries.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(50);
+    const before = result.value.entries.at(-1)?.cursor;
+    if (!before) throw new Error("Missing cursor");
+    expect(await page({ ...scope, before })).toMatchObject({ more: false, entries: [{ body: "mail-0" }] });
+  }, 120000);
+});
