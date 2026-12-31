@@ -13,6 +13,7 @@ import { command, firstOwnerBound, made } from "../../test-support/topology/topo
 import { grantSet } from "../grant-set/grant-set.ts";
 import { messageId } from "../message-id/message-id.ts";
 import { positionId } from "../position-id/position-id.ts";
+import type { Storage } from "../storage/storage.ts";
 import { normaliseTopology, storedTeamPath } from "../topology-document/topology-document.ts";
 import type { SendMessage } from "./message.ts";
 
@@ -129,4 +130,53 @@ it.each(["team", "selection"])("reopens a v4 %s writer fixture with its original
   } finally {
     fresh.dispose();
   }
+});
+
+it("reads team positions only on a fresh send by an admitted sender", async () => {
+  await staffed(2);
+  async function attempt(person: string) {
+    const reads: string[] = [];
+    const result = await world.unopened((core, host) => {
+      const storage: Storage = {
+        transaction: (work) =>
+          host.storage.transaction((tx) =>
+            work({
+              exec: (sql, params) => tx.exec(sql, params),
+              query(sql, params) {
+                if (
+                  sql.includes("FROM events WHERE stream_kind") &&
+                  params[0] === "position" &&
+                  typeof params[1] === "string"
+                )
+                  reads.push(params[1]);
+                return tx.query(sql, params);
+              },
+            }),
+          ),
+      };
+      return core.sendMessage(
+        { ...host, storage },
+        {
+          command: {
+            commandId: command(person),
+            topology: BUILD,
+            sender: { kind: "person", person },
+            to: team,
+            kind: "inform",
+            body: "Ready",
+            readsSessions: true,
+          },
+          context: sendingAt(5000, "team"),
+        },
+      );
+    });
+    return { result, reads };
+  }
+  const denied = await attempt("outsider");
+  expect(denied.result).toMatchObject({ ok: false, error: { code: "send_not_authorised" } });
+  expect(denied.reads).toEqual([]);
+  const fresh = await attempt(owner.person);
+  expect(made(fresh.result).deliveries).toHaveLength(3);
+  expect([...new Set(fresh.reads)].sort()).toEqual([lead, worker(1), worker(2)]);
+  expect(await attempt(owner.person)).toEqual({ result: fresh.result, reads: [] });
 });

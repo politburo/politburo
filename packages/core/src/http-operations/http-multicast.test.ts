@@ -111,6 +111,9 @@ it("fixes team membership in one send and replays it after a join and a replacem
   await report(worker.position, "replacement");
   const before = await world.log();
   expect(resultOf(await send("send", team, from))).toEqual(sent);
+  expect((await send("send", { ...team, team: "payments/child" }, from)).body).toEqual({
+    error: { code: "send_request_changed" },
+  });
   expect((await send("send", list(session(worker.position)), from)).body).toMatchObject({
     error: { code: "send_request_changed" },
   });
@@ -133,19 +136,31 @@ it("reports every stale request entry without a successor, and an owner can sele
   const exact = list(session(child), session(worker, 2));
   expect((await send("stale", exact)).body).toMatchObject({ error: { code: "send_request_changed" } });
   expect(sentAnswer.parse(resultOf(await send("current", exact))).deliveries).toHaveLength(2);
-  expect((await world.log()).filter((e) => e.type === "MessageStored")).toHaveLength(1);
+  const before = await world.log();
+  expect(before.filter((e) => e.type === "MessageStored")).toHaveLength(1);
+  // Vary one part of the reviewed list at a time, keeping the successful command id.
+  for (const changed of [
+    list(session(worker, 2), session(child)),
+    list(session(id("spare")), session(worker, 2)),
+    list(session(child), session(worker, 3)),
+  ]) {
+    expect((await send("current", changed)).body).toEqual({ error: { code: "send_request_changed" } });
+  }
+  expect(await world.log()).toEqual(before);
 });
 
 it("reveals no bindings or recipients when one grant fails, even beside a stale selection", async () => {
-  const id = await apply({ ...base, peer: { role: "peer" } });
+  const id = await apply({ ...base, early: base.worker, peer: { role: "peer" } });
   const lead = await report(id("lead"), "lead");
-  await report(id("worker"), "worker");
+  await report(id("early"), "worker");
   await report(id("peer"), "peer");
+  // Check the allowed stale entry before the forbidden one in position id order.
+  expect(id("early") < id("peer")).toBe(true);
   const before = await world.log();
-  for (const [i, to] of [team, list(session(id("worker"), 3), session(id("peer")))].entries()) {
+  for (const [i, to] of [team, list(session(id("early"), 3), session(id("peer")))].entries()) {
     const answer = await send(`refuse-${i}`, to, as(lead.token));
     expect(answer.status).toBe(403);
-    expect(answer.body).toHaveProperty("error", { code: "send_not_authorised", grantKind: "direct" });
+    expect(answer.body).toEqual({ error: { code: "send_not_authorised", grantKind: "direct" } });
   }
   expect(await world.log()).toEqual(before);
 });
