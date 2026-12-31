@@ -28,8 +28,8 @@ describe("directives to several sessions (#598)", () => {
   it("distinguishes work for everyone from work only one session can claim", () => {
     const guide = readFileSync(new URL("../../../../docs/your-own.md", import.meta.url), "utf8");
     for (const text of [standingInstructions(INSTALLED_CLI), standingInstructions("node cli.ts", "worker"), guide]) {
-      expect(text).toContain("everyone");
-      expect(text).toContain("only if");
+      expect(text).toMatch(/each session.*everyone|everyone.*each session/);
+      expect(text).toMatch(/shared repository.*only if (absent|it does not exist)/);
       expect(text).toContain("claim it in the system of record before starting");
       expect(text).toContain("only one session can win");
       expect(text).toContain("If another session wins, leave the work to it");
