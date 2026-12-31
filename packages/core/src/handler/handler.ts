@@ -53,9 +53,20 @@ export interface Handler<C extends Command, E extends DomainError & JsonObject> 
     fingerprint(command: C): Promise<string>;
     changed(command: C): E;
   };
-  /** Declared before anything is loaded. Loading or appending to any other stream throws. */
+  /** Initial reads and all writes, declared before anything is loaded. */
   streams(command: C): DeclaredStreams;
-  decide(models: ModelLoader, command: C, context: CallContext): Promise<Result<readonly NewEvent[], E>>;
+  /**
+   * Once on a fresh command only, derive a second set of reads from the
+   * initial reads and write-side indexes. A team send needs the positions
+   * open in this transaction. No extra stream is readable during discovery.
+   */
+  expandReads?(models: ModelLoader, command: C): Promise<readonly StreamRef[]>;
+  decide(
+    models: ModelLoader,
+    command: C,
+    context: CallContext,
+    expanded: readonly StreamRef[],
+  ): Promise<Result<readonly NewEvent[], E>>;
   /** Run on the events this handler's decision appends, in the same transaction. None when absent. */
   readonly policies?: readonly Policy[];
   /**
@@ -210,8 +221,15 @@ export async function handle<C extends Command, E extends DomainError & JsonObje
       return replay(tx, { handler, command, earlier });
     }
 
-    const streams = new StreamAccess(tx, handler.name, handler.streams(command));
-    const decided = await handler.decide(streams, command, context);
+    const declared = handler.streams(command);
+    const expanded = handler.expandReads
+      ? await handler.expandReads(new StreamAccess(tx, handler.name, declared), command)
+      : [];
+    const streams = new StreamAccess(tx, handler.name, {
+      reads: [...declared.reads, ...expanded],
+      writes: declared.writes,
+    });
+    const decided = await handler.decide(streams, command, context, expanded);
     // The error is parsed as a retry will parse it, so what is stored and
     // returned now is what a retry returns, and an error a retry could not
     // read is never stored.

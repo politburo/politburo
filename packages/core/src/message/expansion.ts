@@ -1,4 +1,5 @@
 import type { MessageSender } from "../message-party/message-party.ts";
+import type { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import type { PositionIdEntry } from "../topology/topology.ts";
 import type { TeamPath } from "../topology-document/topology-names.ts";
@@ -31,4 +32,20 @@ export function teamPositions(
 /** Preserve the requested generations, including stale ones, until after the grant checks. */
 export function orderedSelection(sessions: readonly SelectedSession[]): readonly SelectedSession[] {
   return [...sessions].sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+}
+
+/** Vacancies on the team have no session. A list, by contrast, is never shortened. */
+export function selectedSessions(
+  to: MulticastAddress,
+  sender: MessageSender,
+  positions: ReadonlyMap<PositionId, Position>,
+): readonly SelectedSession[] {
+  if (to.kind === "selection") return orderedSelection(to.sessions);
+  const sessions: SelectedSession[] = [];
+  for (const [position, { state }] of positions) {
+    if (sender.kind === "position" && sender.position === position) continue;
+    if (state.status === "bound" && state.team === to.team)
+      sessions.push({ position, generation: state.session.generation });
+  }
+  return orderedSelection(sessions);
 }
