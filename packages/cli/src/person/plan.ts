@@ -251,12 +251,17 @@ function terminationLines(positions: readonly ListedPosition[], terminate: Termi
 // gives no ending, and then nothing is said. A kept position is not ended.
 // When its session was last heard from reads as the owner's list of
 // positions reads it.
-function endingOf({ fate, bound, outstanding, uncollected, ending, lastHeardAt }: ListedPosition, now: number): string {
+function endingOf(
+  { key, fate, bound, outstanding, uncollected, ending, lastHeardAt }: ListedPosition,
+  now: number,
+): string {
   if (fate !== "removed" || ending === undefined) return "";
   const counted = uncollected !== undefined && uncollected <= outstanding ? uncollected : undefined;
   const heard =
     lastHeardAt === undefined ? "" : `, its session last heard ${age(now - lastHeardAt)} ago at ${when(lastHeardAt)}`;
   if (!bound) return `, retired at once${goingBack(outstanding, counted)}`;
+  if (ending === "drain" && key.includes("."))
+    return `, left to drain, all unfinished mail going back at the end, including mail already taken${heard}`;
   return ending === "drain"
     ? `, left to drain, its session handing its mail over${leftOver(outstanding, counted)}${heard}`
     : `, terminated at once, its session cut off${goingBack(outstanding, counted)}${heard}`;
@@ -313,10 +318,14 @@ function describe(
       ...(change.settings ?? []).map((setting) => `    ${settingLine(setting)}`),
     ]),
     ...(groups.length > 0 ? ["Groups:"] : []),
-    ...groups.map(
-      ({ key, role, ceiling, change }) =>
-        `  Group ${visibleLine(key)} · role ${visibleLine(role)} · up to ${ceiling} · ${change}`,
-    ),
+    ...groups.map(({ key, role, ceiling, change, open }) => {
+      const line = `  Group ${visibleLine(key)} · role ${visibleLine(role)} · up to ${ceiling} · ${change}`;
+      if (open === undefined) return line;
+      const count = `${line} · ${open} open`;
+      if (change === "removed" || open < ceiling) return count;
+      const leaving = open - ceiling + 1;
+      return `${count}. No one joins until ${leaving === 1 ? "one leaves" : `${leaving} leave`}.`;
+    }),
     ...(changed ? verdict(planned) : []),
     "Positions of that version:",
     ...positions.map(

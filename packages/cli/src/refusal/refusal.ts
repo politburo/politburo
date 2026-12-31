@@ -226,6 +226,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   position_names_exhausted: "No unused position names remain. Tell a workspace owner.",
   position_in_group: "This position belongs to a group. Issue an invite with politburo issue-code --group instead.",
   client_too_old_for_group: "Upgrade the CLI to 0.18.0 or later before sending to a group position.",
+  group_draining:
+    "A position of this removed group is still draining. Wait for its hand-over or end the drain with end-drain. Once all drains end, plan again and apply with --fresh.",
   group_not_empty:
     "The group shown as key still has open positions. Once the group is empty, run politburo plan again and apply with --fresh to retry a refused apply.",
   group_role_changed:

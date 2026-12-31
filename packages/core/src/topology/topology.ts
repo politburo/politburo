@@ -490,6 +490,7 @@ export type TopologyError =
    */
   | { readonly code: "topology_drain_limit_unused" }
   | { readonly code: "group_not_empty"; readonly key: GroupKey }
+  | { readonly code: "group_draining"; readonly key: GroupKey }
   | { readonly code: "group_role_changed"; readonly key: GroupKey }
   /**
    * The base is current, but the re-apply refuses a change to
@@ -654,6 +655,7 @@ export const topologyError: z.ZodType<TopologyError> = z.union([
   z.strictObject({ code: z.literal("topology_terminate_not_removed"), key: storedPositionKey }),
   z.strictObject({ code: z.literal("topology_drain_limit_unused") }),
   z.strictObject({ code: z.literal("group_not_empty"), key: storedGroupKey }),
+  z.strictObject({ code: z.literal("group_draining"), key: storedGroupKey }),
   z.strictObject({ code: z.literal("group_role_changed"), key: storedGroupKey }),
   z.strictObject({ code: z.literal("topology_too_large"), bytes: z.int().positive(), budget: z.int().positive() }),
 ]);
@@ -866,9 +868,10 @@ export class Topology {
    */
   terminating(
     command: Pick<ApplyTopology, "document" | "terminate">,
+    joined: readonly PositionIdEntry[] = [],
   ): Result<readonly PositionKey[], Extract<TopologyError, { code: "topology_terminate_not_removed" }>> {
     return resolveTermination(
-      this.removedBy(command).map(({ key }) => key),
+      this.removedBy(command, joined).map(({ key }) => key),
       command.terminate,
     );
   }
@@ -925,11 +928,29 @@ export class Topology {
    */
   removedBy(
     command: Pick<ApplyTopology, "document">,
+    joined: readonly PositionIdEntry[] = [],
   ): readonly { readonly key: PositionKey; readonly id: PositionId }[] {
     const document = normaliseTopology(command.document);
     const before = this.at(this.version);
     if (!document.ok || before === undefined) return [];
-    return removedFrom(before, document.value);
+    return removedFrom(before, document.value, joined);
+  }
+
+  /** Only the latest removal of each group can still have drains. A later
+   * apply need not mention the removed group at all. */
+  groupDrainsFor(document: GroupDocument): readonly { key: GroupKey; id: PositionId }[] {
+    if (document.groups === undefined || this.state.status !== "applied") return [];
+    const added = new Set(document.groups.map(({ key }) => key));
+    for (const { key } of this.state.groups) added.delete(key);
+    const drains: { key: GroupKey; id: PositionId }[] = [];
+    if (added.size === 0) return [];
+    for (const version of [this.state, ...[...this.state.earlier].reverse()]) {
+      if (added.size === 0) break;
+      for (const { key, drained } of version.groupsRetired) {
+        if (added.delete(key)) for (const id of drained) drains.push({ key, id });
+      }
+    }
+    return drains;
   }
 
   /**
@@ -987,6 +1008,7 @@ export class Topology {
       readonly bindings: RoleBindings;
       readonly currentHash?: PlanHash;
       readonly joined?: readonly PositionIdEntry[];
+      readonly addingBack: ReadonlyMap<PositionId, Position>;
     },
     holdsOf: (addedBack: readonly { readonly key: PositionKey; readonly id: PositionId }[]) => AddedBackHolds,
   ): Result<Judged, TopologyError> {
@@ -1017,15 +1039,15 @@ export class Topology {
       return err({ code: "topology_version_moved" });
     }
     const before = this.at(current);
-    const removed = before === undefined ? [] : removedFrom(before, document.value);
+    const removed = before === undefined ? [] : removedFrom(before, document.value, judgement.joined ?? []);
     const terminating = resolveTermination(
       removed.map(({ key }) => key),
       command.terminate,
     );
     if (!terminating.ok) return terminating;
     // The operation named the ids from its own read of the topology, before
-    // the command's transaction. They differ only when another apply came
-    // between, so the version it read is not the one loaded now, though the
+    // the command's transaction. They can differ after a join or departure, or if another apply came
+    // between, so the set it read is not the one loaded now, though the
     // base names it: the command was looked at against another version, and
     // is refused as such. Not as a conflict, whose current would be the very
     // base the command sent.
@@ -1036,8 +1058,10 @@ export class Topology {
     // The same read named the earlier positions of the keys added back, so
     // ids that differ from the loaded topology's mean the same.
     const addedBack = this.#addedBackFrom(document.value);
+    const groupDrains = this.groupDrainsFor(document.value);
+    const earlier = [...addedBack, ...groupDrains];
     const namedBack = command.addingBack;
-    if (addedBack.length !== namedBack.length || addedBack.some(({ id }, index) => namedBack[index] !== id)) {
+    if (earlier.length !== namedBack.length || earlier.some(({ id }, index) => namedBack[index] !== id)) {
       return err({ code: "topology_version_moved" });
     }
     // After the ids: the hash covers whether a session holds each key
@@ -1051,6 +1075,11 @@ export class Topology {
     if (before !== undefined) {
       const changed = changedGroupRole(before, document.value, judgement.joined);
       if (changed !== undefined) return err(changed);
+      for (const { key, id } of groupDrains) {
+        const status = judgement.addingBack.get(id)?.state.status;
+        if (status === "draining") return err({ code: "group_draining", key });
+        if (status !== "retired") throw new Error(`Expected a draining or retired position ${id} of ${key}`);
+      }
       const holds = holdsOf(addedBack);
       for (const change of topologyDiff(before.document, document.value)) {
         const detail = reapplyRefusal(change, holds);
@@ -1329,10 +1358,15 @@ type Judged = {
 /** Each key of `before` that `document` does not hold, with its id, in `before`'s order of keys. */
 function removedFrom(
   before: TopologyAppliedV7Payload,
-  document: NormalisedTopology,
-): readonly { readonly key: PositionKey; readonly id: PositionId }[] {
+  document: GroupDocument,
+  joined: readonly PositionIdEntry[],
+): readonly PositionIdEntry[] {
   const kept = new Set(document.positions.map(({ key }) => key));
-  return before.positions.filter(({ key }) => !kept.has(key)).map(({ key, id }) => ({ key, id }));
+  const groups = new Set<string>(document.groups?.map(({ key }) => key));
+  return [
+    ...before.positions.filter(({ key }) => !kept.has(key)),
+    ...joined.filter(({ key }) => !groups.has(key.slice(0, key.lastIndexOf(".")))),
+  ];
 }
 
 /**
@@ -1415,18 +1449,17 @@ function drainHolds(
   );
 }
 
-/** An open position needs its group and role until it retires. */
+/** Open positions keep their role as long as their group remains. */
 export function changedGroupRole(
   before: TopologyAppliedV7Payload,
   after: GroupDocument,
   joined?: readonly PositionIdEntry[],
-): Extract<TopologyError, { code: "group_role_changed" | "group_not_empty" }> | undefined {
+): Extract<TopologyError, { code: "group_role_changed" }> | undefined {
   const open = new Set(
     (joined ?? before.kept).flatMap((entry) => (typeof entry === "string" ? [] : [entry.key.split(".")[0]])),
   );
   const roles = new Map(after.groups?.map(({ key, role }) => [key, role]));
   for (const { key, role } of before.document.groups ?? []) {
-    if (open.has(key) && !roles.has(key)) return { code: "group_not_empty", key };
     if (open.has(key) && roles.has(key) && roles.get(key) !== role) return { code: "group_role_changed", key };
   }
   return undefined;

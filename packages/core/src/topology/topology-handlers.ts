@@ -1,7 +1,7 @@
 import { returnUncollected, uncollectedAt } from "../delivery-return/delivery-return.ts";
 import { type Due, drainDueAt, markDue, returnsDueAt } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
-import { openPositions } from "../group-positions/group-positions.ts";
+import { indexGroupPositions, openPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
@@ -17,7 +17,7 @@ import { addDuration, type Instant } from "../time/time.ts";
 import { normaliseTopology } from "../topology-document/topology-document.ts";
 import { type ApplyRefusal, answerOf, keptOf, type StoredApplyRefusal, storedApplyRefusal } from "./apply-refusal.ts";
 import { heldKeys, type PlanHash, planHash } from "./plan-hash.ts";
-import { type ApplyTopology, Topology } from "./topology.ts";
+import { type ApplyTopology, type PositionIdEntry, Topology } from "./topology.ts";
 import { applyPositionVersions, bindFirstOwner, createPositions, retirePositions } from "./topology-policies.ts";
 
 // Thin: declare the topology's stream, its role bindings and the position of
@@ -52,11 +52,11 @@ const applyTopologyHandler: Handler<ApplyTopology, StoredApplyRefusal> = {
     for (const id of command.removing) removing.set(id, (await models.load(Position, id)).model);
     const addingBack = new Map<PositionId, Position>();
     for (const id of command.addingBack) addingBack.set(id, (await models.load(Position, id)).model);
-    const currentHash = await currentPlanHash(topology, command, removing);
     const joined =
       topology.at(topology.version)?.document.groups === undefined
         ? []
         : await models.readIndex((tx) => openPositions(tx, command.topology));
+    const currentHash = await currentPlanHash(topology, command, removing, joined);
     const decided = topology.apply(command, {
       joined,
       bindings,
@@ -84,6 +84,7 @@ const applyTopologyHandler: Handler<ApplyTopology, StoredApplyRefusal> = {
   // after the apply, so the alarm finishes a run of them cut off (#330).
   writeIndexes: async (tx, { events, context }) => {
     // One after another: calls on one storage transaction are never made together.
+    await indexGroupPositions(tx, events);
     for (const due of drainsDue(events)) await markDue(tx, due);
     for (const position of retiredBy(events)) {
       await markDue(tx, { kind: "returns", position, at: returnsDueAt(context.now) });
@@ -125,6 +126,8 @@ export type AppliedTopology = {
    * same apply sent again, or a call to `endDrain`, runs once more.
    */
   readonly unreturned: number;
+  /** Group retirements store ids only. Recover their immutable keys for the apply answer, including on replay. */
+  readonly terminatedGroupKeys: readonly string[];
 };
 
 /**
@@ -203,7 +206,21 @@ export async function applyTopology(
     await returnUncollected(host, { position, context: call.context });
     unreturned += await storage.transaction(async (tx) => uncollectedAt(tx, position));
   }
-  return ok({ events: handled.value, unreturned });
+  const terminatedGroupKeys: string[] = [];
+  const first = handled.value[0];
+  if (first !== undefined) {
+    const { groupsRetired } = parseEvent(Topology, first).payload;
+    const ids = groupsRetired.flatMap((group) => group.terminated);
+    if (ids.length)
+      await storage.transaction(async (tx) => {
+        for (const id of ids) {
+          const { state } = (await load(tx, Position, id)).model;
+          if (state.status !== "retired") throw new Error("An apply terminated a group position that has not retired");
+          terminatedGroupKeys.push(state.key);
+        }
+      });
+  }
+  return ok({ events: handled.value, unreturned, terminatedGroupKeys: terminatedGroupKeys.sort() });
 }
 
 /**
@@ -244,9 +261,12 @@ async function look(
     const refused = limitRaiseRefusal(document.value, command.appliedBy.standing?.raisesLimits);
     if (refused !== undefined) return err(refused);
   }
+  const joined =
+    topology.at(topology.version)?.document.groups === undefined ? [] : await openPositions(tx, command.topology);
+  const drains = document.ok ? topology.groupDrainsFor(document.value) : [];
   return ok({
-    removing: topology.removedBy(command).map(({ id }) => id),
-    addingBack: topology.addedBackBy(command).map(({ id }) => id),
+    removing: topology.removedBy(command, joined).map(({ id }) => id),
+    addingBack: [...topology.addedBackBy(command), ...drains].map(({ id }) => id),
   });
 }
 
@@ -287,13 +307,14 @@ async function currentPlanHash(
   topology: Topology,
   command: ApplyTopology,
   removing: ReadonlyMap<PositionId, Position>,
+  joined: readonly PositionIdEntry[],
 ): Promise<PlanHash | undefined> {
   if (command.planHash === undefined) return undefined;
   const document = normaliseTopology(command.document);
   if (!document.ok) return undefined;
-  const terminated = topology.terminating(command);
+  const terminated = topology.terminating(command, joined);
   if (!terminated.ok) return undefined;
-  const held = heldKeys(topology.removedBy(command), terminated.value, (id) => removing.get(id));
+  const held = heldKeys(topology.removedBy(command, joined), terminated.value, (id) => removing.get(id));
   if (held === undefined) return undefined;
   const applied = topology.at(topology.version)?.document;
   return planHash({

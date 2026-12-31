@@ -174,7 +174,7 @@ it("plans a role held only by a group as a membership change", async () => {
   expect(plan.changes).toContainEqual({ change: "memberships", mark: "taken" });
 });
 
-it("refuses removal and a different role over a recorded group position", async () => {
+it("plans removal but refuses a different role over a recorded group position", async () => {
   const document = (role: string) => ({ topology: "build", teams: { payments: { pool: { role, up_to: 2 } } } });
   const request = { topology: "build", commandId: "first", baseVersion: 0, document: document("worker") };
   resultOf(await world.post("apply_topology", request, ADA));
@@ -196,8 +196,100 @@ it("refuses removal and a different role over a recorded group position", async 
     status: 409,
     body: { error: { code: "group_role_changed", key: "payments/pool" } },
   });
-  expect(await plan({ topology: "build", teams: { payments: {} } })).toMatchObject({
-    status: 409,
-    body: { error: { code: "group_not_empty", key: "payments/pool" } },
+  expect(resultOf(await plan({ topology: "build", teams: { payments: {} } }))).toMatchObject({
+    groups: [{ change: "removed", open: 1 }],
+    consequences: { positions: [{ fate: "removed", bound: true, ending: "drain", outstanding: 0, uncollected: 0 }] },
+  });
+});
+
+describe("removing a populated group", () => {
+  const topology = "build";
+  const group = "payments/pool";
+  const reader = { ...ADA, headers: { [CHARTER_HEADER]: CHARTER_READS } };
+  const full = { topology, teams: { payments: { pool: { role: "worker", up_to: 3 } } } };
+  const empty = { topology, teams: { payments: {} } };
+  const apply = (commandId: string, baseVersion: number, document: object, options = {}) =>
+    world.post("apply_topology", { topology, commandId, baseVersion, document, ...options }, reader);
+  const plan = (document: object, options = {}) =>
+    world.post("plan_topology", { topology, document, ...options }, reader);
+  const removing = async (options = {}) => topologyPlanAnswer.parse(resultOf(await plan(empty, options)));
+  async function join(id: string) {
+    const { code } = issuedRoleInviteAnswer.parse(
+      resultOf(await world.post("issue_role_invite", { commandId: id, topology, group }, ADA)),
+    );
+    return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: `join-${id}`, code })));
+  }
+  beforeEach(async () => {
+    resultOf(await apply("initial", 0, full));
+  });
+
+  it("invalidates a removal plan on either a join or a departure without an apply", async () => {
+    const before = await removing();
+    const { position } = await join("first");
+    const stale = { status: 409, body: { error: { code: "topology_plan_stale" } } };
+    expect(await apply("late-join", 1, empty, { planHash: before.hash })).toMatchObject(stale);
+    const during = await removing();
+    resultOf(await world.post("end_session", { commandId: "leave", topology, position }, ADA));
+    expect(await apply("late-end", 1, empty, { planHash: during.hash })).toMatchObject(stale);
+    expect((await removing()).hash).toBe(before.hash);
+  });
+
+  it("terminates every member without starting a timed drain when asked to terminate all", async () => {
+    const first = await join("first");
+    const second = await join("second");
+    const options = { terminate: "removed" };
+    expect(await plan(empty, { ...options, drainLimit: 900_000 })).toMatchObject({
+      status: 422,
+      body: { error: { code: "topology_drain_limit_unused" } },
+    });
+    const all = await removing(options);
+    expect(all.hash).not.toBe((await removing()).hash);
+    expect(resultOf(await apply("all", 1, empty, { ...options, planHash: all.hash }))).toMatchObject({
+      terminated: [first.key, second.key].sort(),
+    });
+    resultOf(await apply("immediate", 2, full));
+    expect((await removing()).consequences.positions).toEqual([]);
+  });
+
+  it("terminates one, drains the others and refuses re-adding until the last drain ends", async () => {
+    const one = await join("one");
+    const two = await join("two");
+    const three = await join("three");
+    const options = { terminate: [two.key], drainLimit: 900_000 };
+    const planned = await removing(options);
+    expect(planned.consequences.positions).toContainEqual(
+      expect.objectContaining({ key: two.key, ending: "terminate" }),
+    );
+    const remove = () => apply("remove", 1, empty, { ...options, planHash: planned.hash });
+    const answer = resultOf(await remove());
+    expect(answer).toMatchObject({ terminated: [two.key] });
+    expect(resultOf(await remove())).toEqual(answer);
+    const events = await world.log();
+    const drained = [one.position, three.position].sort();
+    expect(events.filter((e) => e.type === "TopologyApplied").at(-1)?.payload).toMatchObject({
+      kept: [],
+      retired: [],
+      terminated: [],
+      groupsRetired: [{ key: group, drained, terminated: [two.position] }],
+    });
+    const starts = events.filter((e) => e.type === "PositionDrainApplied");
+    expect(starts).toHaveLength(3);
+    for (const e of starts) {
+      expect(e.payload.drainEndsBy !== undefined).toBe(e.stream.id !== two.position);
+    }
+    const blocked = { status: 409, body: { error: { code: "group_draining", key: group } } };
+    expect(await plan(full)).toMatchObject(blocked);
+    resultOf(await apply("between", 2, { topology, teams: { payments: { lead: { role: "lead" } } } }));
+    expect(resultOf(await remove())).toEqual(answer);
+    expect(await plan(full)).toMatchObject(blocked);
+    for (const position of drained) {
+      expect(await apply(`retry-${position}`, 3, full)).toMatchObject(blocked);
+      resultOf(await world.post("end_drain", { commandId: position, topology, position }, ADA));
+    }
+    expect(await apply(`retry-${one.position}`, 3, full)).toMatchObject(blocked);
+    const back = topologyPlanAnswer.parse(resultOf(await plan(full)));
+    expect(back.groups).toMatchObject([{ key: group, open: 0 }]);
+    resultOf(await apply("restore", 3, full, { planHash: back.hash }));
+    expect((await join("new")).position).not.toBe(two.position);
   });
 });

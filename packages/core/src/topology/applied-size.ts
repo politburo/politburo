@@ -38,19 +38,37 @@ export function checkedContents(given: {
   const held = new Map(previous.map(({ key, id }) => [key, id]));
   const keys = new Set(document.positions.map(({ key }) => key));
   const groups = (document.groups ?? []).map(({ key, up_to }) => ({ key, ceiling: up_to }));
-  const active = new Set(groups.map(({ key }) => key));
+  const active = new Set<string>(groups.map(({ key }) => key));
+  const ending = new Set(terminated);
+  const groupsRetired = given.previousGroups
+    .filter(({ key }) => !active.has(key))
+    .map(({ key }) => {
+      const members = (given.joined ?? []).filter((entry) => entry.key.startsWith(`${key}.`));
+      return {
+        key,
+        drained: members
+          .filter((entry) => !ending.has(entry.key))
+          .map(({ id }) => id)
+          .sort(),
+        terminated: members
+          .filter((entry) => ending.has(entry.key))
+          .map(({ id }) => id)
+          .sort(),
+      };
+    });
   const contents: Contents = {
     groups,
-    groupsRetired: given.previousGroups
-      .filter(({ key }) => !active.has(key))
-      .map(({ key }) => ({ key, drained: [], terminated: [] })),
+    groupsRetired,
     version,
     document,
     grants,
     added: [...keys].filter((key) => !held.has(key)),
-    kept: [...[...keys].filter((key) => held.has(key)), ...(given.joined ?? [])],
+    kept: [
+      ...[...keys].filter((key) => held.has(key)),
+      ...(given.joined ?? []).filter(({ key }) => active.has(key.slice(0, key.lastIndexOf(".")))),
+    ],
     retired: previous.filter(({ key }) => !keys.has(key)),
-    terminated,
+    terminated: terminated.filter((key) => held.has(key)),
     appliedBy: { kind: "person", id: person },
   };
   const positions = document.positions.map(({ key }) => ({ key, id: held.get(key) ?? longestId }));

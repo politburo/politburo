@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, issuedRoleInviteAnswer } from "@politburo/core";
@@ -165,7 +165,9 @@ async function sentJson(
 const sentCalls = (): number => server.seen.filter((seen) => seen.path === "/w/acme/v1/list_sent").length;
 
 describe("leaving a group", () => {
-  it.each(["hand_over", "owner_ended"])("reports all unfinished mail after %s", async (reason) => {
+  const endings = ["hand_over", "owner_ended", "drain", "terminate"];
+  it.each(endings)("reports all unfinished mail after %s", async (ending) => {
+    const reason = ending === "drain" || ending === "hand_over" ? "hand_over" : "owner_ended";
     const { lead } = await enrolled();
     const world = server.world("acme");
     const document = { ...TEAM, teams: { payments: { ...TEAM.teams.payments, pool: { role: "worker", up_to: 1 } } } };
@@ -196,12 +198,24 @@ describe("leaving a group", () => {
     await ackReceipt(member, taken);
     await ackReceipt(member, named);
     await ackDone(member, done);
-    const end =
-      reason === "hand_over"
-        ? await cli(home, ["hand-over"])
-        : await cli(join(root, "owner"), ["end-session", key, "--topology", "build"], {
-            POLITBURO_OWNER_TOKEN: ADA_TOKEN,
-          });
+    const manage = (args: string[]) => cli(join(root, "owner"), args, { POLITBURO_OWNER_TOKEN: ADA_TOKEN });
+    let end: Ran;
+    if (ending === "hand_over") end = await cli(home, ["hand-over"]);
+    else if (ending === "owner_ended") end = await manage(["end-session", key, "--topology", "build"]);
+    else {
+      const file = join(root, "removed.json");
+      writeFileSync(file, JSON.stringify(TEAM));
+      const options = ending === "terminate" ? ["--terminate", key] : [];
+      const plan = await manage(["plan", file, ...options]);
+      expect(plan.stdout).toContain(`${key} removed, a session bound`);
+      expect(plan.stdout).toContain(ending === "terminate" ? "3 deliveries open going back" : "all unfinished mail");
+      const hash = /Plan hash: ([a-f0-9]{64})/.exec(plan.stdout)?.[1];
+      if (!hash) throw new Error("Expected the removal plan hash");
+      end = await manage(["apply", file, "--base-version", "2", "--plan-hash", hash, ...options]);
+      expect([end.exit, end.stderr]).toEqual([EXIT.ok, ""]);
+      if (ending === "drain") end = await cli(home, ["hand-over"]);
+      else expect(end.stdout).toContain(`Terminated: ${key}`);
+    }
     expect([end.exit, end.stderr]).toEqual([EXIT.ok, ""]);
     const inbox = await cli(lead.home, ["inbox", "--all"]);
     const listed = await sentJson(lead);
