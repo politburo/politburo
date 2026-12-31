@@ -7,6 +7,7 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
+import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
 import type { Storage } from "../storage/storage.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import type { PersonalInboxRead } from "./personal-inbox.ts";
@@ -33,9 +34,9 @@ async function team(topology = "build") {
   const lead = applied.positions.find((p) => p.key === "app/lead")?.id;
   const spare = applied.positions.find((p) => p.key === "app/spare")?.id;
   if (!lead || !spare) throw new Error("Missing positions");
-  const report = async (id: string) => {
+  const report = async (id: string, position = lead) => {
     const { code } = issuedEnrolmentCodeAnswer.parse(
-      resultOf(await world.post("issue_enrolment_code", { topology, position: lead, commandId: `issue-${id}` }, owner)),
+      resultOf(await world.post("issue_enrolment_code", { topology, position, commandId: `issue-${id}` }, owner)),
     );
     return reportedInAnswer.parse(resultOf(await world.post("report_in", { code, commandId: `join-${id}` })));
   };
@@ -287,6 +288,85 @@ describe("a person's inbox without handover", () => {
       entries: [{ body: "arrival" }, { body: "latest" }, { body: "old" }],
     });
   });
+  it("orders by time before limiting and stops on a full final page", async () => {
+    const { send } = await team();
+    await bind();
+    for (const time of [6, 5, 1, 2, 3, 4]) await send(`mail-${time}`, 10000 + time);
+    let current = await page({ ...scope, limit: 1 });
+    for (const time of [6, 5, 4, 3, 2, 1]) {
+      expect(current).toMatchObject({ more: time > 1, entries: [{ body: `mail-${time}` }] });
+      const before = current.entries[0]?.cursor;
+      if (!before) throw new Error("Missing boundary");
+      current = await page({ ...scope, limit: 1, before });
+    }
+    expect(current).toMatchObject({ more: false, entries: [] });
+  });
+
+  it("refuses invalid boundaries before querying mail", async () => {
+    const { send } = await team();
+    await bind();
+    await send("first");
+    const cursor = (await page()).entries[0]?.cursor;
+    if (!cursor) throw new Error("Missing boundary");
+    for (const invalid of [
+      { limit: 0 },
+      { limit: -1 },
+      { limit: 1.5 },
+      { before: { ...cursor, sequence: 0 } },
+      { before: { ...cursor, sequence: -1 } },
+      { before: { ...cursor, sequence: 1.5 } },
+    ]) {
+      const queries: string[] = [];
+      expect(await read({ ...scope, ...invalid }, queries)).toEqual({ ok: false, error: { code: "mailbox_unknown" } });
+      expect(queries.join(" ")).not.toMatch(/inbox|message_bodies/i);
+    }
+  });
+
+  it("merges older returns below newer mail and loads their shared body once", async () => {
+    const { lead, spare, report, send } = await team();
+    await bind();
+    await report("spare", spare);
+    const sessions = [lead, spare].map((position) => ({ position, generation: 1 }));
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            topology: "build",
+            commandId: "both",
+            kind: "direct",
+            to: { kind: "selection", sessions },
+            body: "shared",
+          },
+          { person: "test-viewer", headers: { [SESSIONS_HEADER]: SESSIONS_READS } },
+        ),
+      ),
+    );
+    await send("newer", 11000);
+    await report("next-lead");
+    await report("next-spare", spare);
+    await world.core((core, host, context) =>
+      core.runDue(host, {
+        context,
+        passedOver: (passed) => {
+          throw passed.error;
+        },
+      }),
+    );
+    const queries: string[] = [];
+    const result = await read({ ...scope, limit: 3 }, queries);
+    if (!result.ok) throw new Error(result.error.code);
+    const returned = { state: "returned", message: sent.message, body: "shared", returnedAt: 10000 };
+    expect(result.value).toMatchObject({ more: false, unread: 1, entries: [{ body: "newer" }, returned, returned] });
+    expect(
+      result.value.entries
+        .slice(1)
+        .map((entry) => entry.delivery)
+        .sort(),
+    ).toEqual([...sent.deliveries].sort());
+    expect(queries.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(2);
+  });
+
   it("caps each page at fifty and only loads displayed bodies", async () => {
     const { send } = await team();
     await bind();
