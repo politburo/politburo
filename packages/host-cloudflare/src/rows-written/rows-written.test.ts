@@ -561,3 +561,50 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
     });
   });
 });
+
+it("keeps the named events probe and migration summary lookup independent of other tables", async () => {
+  const workspace = "open-metadata";
+  const stub = env.WORKSPACE.getByName(workspace);
+  const measured = await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    const probe = () => {
+      const cursor = sql.exec("SELECT 1 FROM pragma_table_info('events') LIMIT 1");
+      const found = cursor.toArray().length;
+      return [found, cursor.rowsRead, cursor.rowsWritten];
+    };
+    const summary = () => {
+      const cursor = sql.exec("SELECT format, steps, digest FROM migration_summary WHERE id = 1");
+      const found = cursor.toArray().length;
+      return [found, cursor.rowsRead, cursor.rowsWritten];
+    };
+    const empty = probe();
+    sql.exec(
+      "CREATE TABLE migration_summary (id INTEGER PRIMARY KEY CHECK (id = 1), format INTEGER NOT NULL, steps INTEGER NOT NULL, digest TEXT NOT NULL)",
+    );
+    const absent = [probe(), summary()];
+    sql.exec("CREATE TABLE events (sequence INTEGER PRIMARY KEY, stream_kind TEXT NOT NULL)");
+    sql.exec("INSERT INTO migration_summary VALUES (1, 1, 32, 'sample')");
+    const present = [probe(), summary()];
+    for (let n = 0; n < 64; n++) {
+      sql.exec(`CREATE TABLE extra_${n} (v INTEGER)`);
+      sql.exec(`CREATE INDEX extra_key_${n} ON extra_${n} (v)`);
+    }
+    return { empty, absent, present, many: [probe(), summary()] };
+  });
+  // Each triple gives rows returned, rows read and rows written.
+  expect(measured).toEqual({
+    empty: [0, 0, 0],
+    absent: [
+      [0, 0, 0],
+      [0, 1, 0],
+    ],
+    present: [
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+    many: [
+      [1, 0, 0],
+      [1, 1, 0],
+    ],
+  });
+});
