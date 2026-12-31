@@ -48,6 +48,7 @@ type PersonOperation =
   | "unbind_role"
   | "list_positions"
   | "end_drain"
+  | "end_session"
   | "close_workspace"
   | "open_workspace"
   | "workspace_positions"
@@ -162,16 +163,18 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A later session has reported in for this position, so this one must stop working as it; no charter was handed over.",
   hand_over_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it; nothing was handed over, which is that session's to do.",
+  position_not_in_group:
+    "Use politburo end-session only for an active group position listed by politburo positions --as-person.",
   position_not_draining:
     "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and a topology owner or admin finds the positions that drain with politburo positions --as-person.",
   drain_end_not_owner:
-    "Only an owner or admin of the topology may end a drain: check --topology or POLITBURO_TOPOLOGY and the owner token or person token, or ask an owner or admin of the topology to end it.",
+    "Only an owner or admin of the topology may end a group session or a drain. Check --topology or POLITBURO_TOPOLOGY and the owner token or person token, or ask an owner or admin of the topology to end it.",
   message_sender_earlier_session:
     "An earlier session of this position used the same command id, and the message was not sent: run the command again, which sends it under a new id.",
   message_recipient_unknown:
     "No position or person with that name is in this topology: check the position id, or that the topology has an owner.",
   message_recipient_retired:
-    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run politburo positions to find whom to send to now.",
+    "An apply, a drain ending or a group session ending has retired that position, so nothing is delivered to it again: run politburo positions to find whom to send to now.",
   message_recipient_session_not_current:
     "The session the message named no longer holds that position, or never did, and nothing was sent: to reach whoever holds it now, send to the position.",
   position_draining:
@@ -218,7 +221,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A key given to --terminate, shown as key, is not one the file removes, so nothing was applied: run politburo plan on the file, which lists each position it removes, and give --terminate only those, or --terminate-removed for all of them. Shown with no key, this is a stored answer to an earlier run under the same command id that named other keys: run politburo plan on the file, which names the key it refuses.",
   group_unknown: "This topology has no such group. Run politburo positions --as-person and check the group key.",
   group_joins_closed:
-    "This release cannot yet end group sessions. Wait for a release that opens group joins. You may need a new invite then.",
+    "This server refused the group join. Check that it supports group sessions and retry with a fresh command id. You may need a new invite.",
   group_full: "The group has reached its ceiling. Wait for a place to open before joining again.",
   position_names_exhausted: "No unused position names remain. Tell a workspace owner.",
   position_in_group: "This position belongs to a group. Issue an invite with politburo issue-code --group instead.",
@@ -248,7 +251,7 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   position_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   position_retired:
-    "An apply or the end of its drain has retired that position, so no session works as it again: run politburo positions --as-person to find the positions the topology holds now. An end-drain refused this way still returns any of its mail a cut-off end left.",
+    "An apply, a drain ending or a group session ending has retired that position, so no session works as it again: run politburo positions --as-person to find the positions the topology holds now. An end-drain refused this way still returns any of its mail a cut-off end left.",
   enrolment_code_lifetime_out_of_range:
     "The server refused the code's lifetime, which this CLI does not choose: report it as a bug.",
   role_binding_not_owner:
@@ -373,7 +376,7 @@ export const PERSON_SENTENCES: Readonly<Record<PersonCode, string>> = {
   message_recipient_unknown:
     "No position with that id is in this topology: check the id, which apply printed first on each position's line, and --topology.",
   message_recipient_retired:
-    "An apply or the end of its drain has retired that position, so nothing is delivered to it again: run politburo positions --as-person to find the positions the topology holds now.",
+    "An apply, a drain ending or a group session ending has retired that position, so nothing is delivered to it again: run politburo positions --as-person to find the positions the topology holds now.",
   message_recipient_session_not_current: REFUSAL_SENTENCES.message_recipient_session_not_current,
   position_draining:
     "That position is draining, since an apply no longer holds it, and only a topology owner, an admin or a position that may direct it may send to it: an owner's or admin's send to it goes through, so this is the server's fault: report it as a bug.",

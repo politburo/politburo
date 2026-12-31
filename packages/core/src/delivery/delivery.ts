@@ -564,7 +564,9 @@ export type AckProcessing = AckReceipt;
 export type ReturnDelivery = Command & {
   readonly delivery: DeliveryId;
   readonly position: PositionId;
-  readonly reason: ReturnReason | SessionReturnReason;
+  readonly reason: ReturnReason | SessionReturnReason | "replaced";
+  /** Only a group position returns its own mail with the last generation. */
+  readonly groupGeneration?: number;
 };
 
 /**
@@ -822,6 +824,7 @@ export class Delivery {
       delivery: command.delivery,
       state: { ...state, recipient },
       reason: command.reason,
+      ...(command.groupGeneration === undefined ? {} : { groupGeneration: command.groupGeneration }),
     });
     const payload: DeliveryReturnedPayload = {
       sender: state.sender,
@@ -1064,20 +1067,35 @@ type Returnable = Extract<CreatedState, { readonly status: "created" | "handed_o
 };
 
 /**
- * The recipient a return of `state` names, giving `reason`. A position's
+ * The recipient a return of `state` names, giving `reason`. A numbered position's
  * mail a session acked receipt of stays under the version 3 rule; a reason only a
  * session's end gives, or only a position's, is refused for the other kind.
  * Each throws, as only a bug asks for one.
  */
-function returnedRecipient(asked: {
-  readonly delivery: string;
-  readonly state: Returnable;
-  readonly reason: ReturnReason | SessionReturnReason;
-}): DeliveryReturnedPayload["recipient"] {
+function returnedRecipient(
+  asked: Pick<ReturnDelivery, "reason" | "groupGeneration"> & {
+    readonly delivery: string;
+    readonly state: Returnable;
+  },
+): DeliveryReturnedPayload["recipient"] {
   const { delivery, state, reason } = asked;
   const { recipient } = state;
   switch (recipient.kind) {
     case "position":
+      if (asked.groupGeneration !== undefined) {
+        if (reason === "no_session" || reason === "session_replaced")
+          throw new Error(`Delivery ${delivery} cannot leave a group as ${reason}`);
+        const returned = {
+          kind: "group_position" as const,
+          position: recipient.position,
+          generation: asked.groupGeneration,
+          taken: state.status === "receipt_acked",
+          reason,
+        };
+        if (!matchesReturn(returned, state)) throw new Error(`Delivery ${delivery} was held by a later session`);
+        return returned;
+      }
+      if (reason === "replaced") throw new Error(`Delivery ${delivery} has no group generation`);
       if (state.status === "receipt_acked")
         throw new Error(`Delivery ${delivery} is returned, but a session acked receipt of it`);
       if (reason === "session_replaced")

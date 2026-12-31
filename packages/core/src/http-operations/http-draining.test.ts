@@ -67,6 +67,7 @@ const EXPECTED: { readonly [Name in OperationName]: DrainingSessionCall } = {
   list_positions: "allowed",
   hand_over: "allowed",
   end_drain: "refused",
+  end_session: "refused",
   close_workspace: "refused",
   open_workspace: "refused",
   workspace_positions: "refused",

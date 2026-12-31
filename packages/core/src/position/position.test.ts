@@ -599,7 +599,7 @@ describe("one bound session at a time", () => {
               [
                 "PositionRetired",
                 each.by === "hand-over" ? { kind: "control_plane" } : { kind: "person", id: "ada" },
-                { topologyVersion: drainAppliedIn },
+                { topologyVersion: drainAppliedIn, ended: { by: "drain_end" } },
               ],
             ]);
             drainEnded = each.by === "hand-over" ? "hand_over" : "owner";
@@ -1009,7 +1009,7 @@ describe("deciding an apply that carries a position to a new version", () => {
     });
   });
 
-  it("carries a bound position too, and records only the version, whatever else the command carries", () => {
+  it("carries a bound position too, and records only the version and cause, whatever else the command carries", () => {
     const position = Position.fromEvents(stored([created("position-1"), bound("position-1", 1)]));
 
     // A key beyond the command's type, as a caller's object may carry: the event's schema is strict.
@@ -1411,18 +1411,18 @@ describe("deciding a retirement", () => {
       value: [
         {
           type: "PositionRetired",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 9_000,
           commandId: "retire",
-          payload: { topologyVersion: 2 },
+          payload: { ended: { by: "apply" }, topologyVersion: 2 },
         },
       ],
     });
   });
 
-  it("records only the version, whatever else the command carries", () => {
+  it("records only the version and cause, whatever else the command carries", () => {
     const position = Position.fromEvents(stored([created("position-1")]));
 
     // A key beyond the command's type, as a caller's object may carry: the event's schema is strict.
@@ -1430,7 +1430,9 @@ describe("deciding a retirement", () => {
 
     const decided = position.retire(command_, at(9_000));
 
-    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([{ topologyVersion: 2 }]);
+    expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
+      { topologyVersion: 2, ended: { by: "apply" } },
+    ]);
   });
 
   it("retires a position carried to later versions, by a version past the last it holds", () => {
@@ -2062,12 +2064,12 @@ describe("deciding a hand-over", () => {
         },
         {
           type: "PositionRetired",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 1_000,
           commandId: "hand-over",
-          payload: { topologyVersion: 3 },
+          payload: { ended: { by: "drain_end" }, topologyVersion: 3 },
         },
       ],
     });
@@ -2124,12 +2126,12 @@ describe("deciding an owner's end of a drain", () => {
       value: [
         {
           type: "PositionRetired",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "person", id: "ada" },
           occurredAt: 1_000,
           commandId: "end-drain",
-          payload: { topologyVersion: 3 },
+          payload: { ended: { by: "drain_end" }, topologyVersion: 3 },
         },
       ],
     });
@@ -2195,12 +2197,12 @@ describe("deciding a removal by an apply (#259)", () => {
       value: [
         {
           type: "PositionRetired",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 9_000,
           commandId: "remove",
-          payload: { topologyVersion: 2 },
+          payload: { ended: { by: "apply" }, topologyVersion: 2 },
         },
       ],
     });
@@ -2244,12 +2246,12 @@ describe("deciding a removal by an apply (#259)", () => {
         },
         {
           type: "PositionRetired",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "person", id: "ada" },
           occurredAt: 9_000,
           commandId: "remove",
-          payload: { topologyVersion: 2 },
+          payload: { ended: { by: "drain_end" }, topologyVersion: 2 },
         },
       ],
     });
@@ -2546,12 +2548,12 @@ describe("deciding a drain's expiry (#297)", () => {
         },
         {
           type: "PositionRetired",
-          v: 1,
+          v: 2,
           stream: { kind: "position", id: "position-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 70_001,
           commandId: "expire",
-          payload: { topologyVersion: 3 },
+          payload: { ended: { by: "drain_end" }, topologyVersion: 3 },
         },
       ],
     });
@@ -2621,7 +2623,7 @@ describe("deciding a drain's expiry (#297)", () => {
     const decided = drainingUntil().expireDrain(wider, at(70_001));
     expect(decided.ok && decided.value.map((event) => event.payload)).toEqual([
       { generation: 2 },
-      { topologyVersion: 3 },
+      { topologyVersion: 3, ended: { by: "drain_end" } },
     ]);
   });
 });
@@ -2730,7 +2732,7 @@ describe("replaying a drain's expiry (#297)", () => {
   });
 });
 
-describe("reading PositionRetired v2 before writing it (#577)", () => {
+describe("reading PositionRetired v2 (#577)", () => {
   const positionIdText = "position-1";
   function retirement(topologyVersion: number, ended: PositionRetiredPayload["ended"]): PositionRetired {
     return { ...retired(positionIdText, topologyVersion), v: 2, payload: { topologyVersion, ended } };
@@ -2890,6 +2892,44 @@ describe("reading and writing PositionCreated v2 (#578, #585)", () => {
       },
     };
   }
+
+  it("refuses to end an active numbered session outside a drain", () => {
+    const position = id("position-1");
+    const model = Position.fromEvents(stored([created(position), bound(position, 1)]));
+    const endedBy = { kind: "person", id: "person-1" } as const;
+    expect(model.endSession({ position, endedBy, commandId: command("end") }, at(1000))).toEqual({
+      ok: false,
+      error: { code: "position_not_in_group" },
+    });
+  });
+
+  it("ends only the current group session, at its own version and generation", () => {
+    const position = id("position-1");
+    const model = Position.fromEvents(stored([joined(position), bound(position, 1), bound(position, 2)]));
+    const request = { position, commandId: command("leave") };
+    expect(model.declareHandOver({ ...request, generation: 1 }, at(1000))).toEqual({
+      ok: false,
+      error: { code: "hand_over_session_not_current" },
+    });
+    const endedBy = { kind: "person", id: "person-1" } as const;
+    for (const by of ["hand_over", "owner"] as const) {
+      const decision =
+        by === "owner"
+          ? model.endSession({ ...request, endedBy }, at(1000))
+          : model.declareHandOver({ ...request, generation: 2 }, at(1000));
+      expect(decision).toMatchObject({
+        ok: true,
+        value: [
+          {
+            type: "PositionRetired",
+            v: 2,
+            assertedBy: by === "owner" ? endedBy : { kind: "position", id: position },
+            payload: { topologyVersion: 1, ended: { by, generation: 2 } },
+          },
+        ],
+      });
+    }
+  });
 
   it("upcasts version 1 to the apply's origin, changing no other fact", () => {
     const { type, v, payload } = created("position-1");

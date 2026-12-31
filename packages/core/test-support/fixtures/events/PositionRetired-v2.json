@@ -1,0 +1,22 @@
+{
+  "type": "PositionRetired",
+  "v": 2,
+  "stream": {
+    "kind": "position",
+    "id": "position-1"
+  },
+  "streamVersion": 2,
+  "sequence": 7,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 1797379260000,
+  "recordedAt": 1797379260000,
+  "commandId": "reapply",
+  "payload": {
+    "topologyVersion": 2,
+    "ended": {
+      "by": "apply"
+    }
+  }
+}

@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { drainingWorker, type ReportedSession } from "../../test-support/http/draining-session.ts";
 import { type Answer, type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { issuedStandingInviteAnswer, OPERATIONS, type OperationName, receivedAnswer } from "./http-operations.ts";
+import {
+  issuedRoleInviteAnswer,
+  issuedStandingInviteAnswer,
+  OPERATIONS,
+  type OperationName,
+  receivedAnswer,
+  reportedInAnswer,
+} from "./http-operations.ts";
 
 // Given a person who held a role when the control plane stored their command,
 // when they send the same command again under its id once that role is gone,
@@ -70,6 +77,7 @@ const RETRY_CLASSES = {
   list_positions: "judges_afresh",
   hand_over: "not_person",
   end_drain: "replays_person_command",
+  end_session: "replays_person_command",
   close_workspace: "asks_deployment_owner",
   open_workspace: "asks_deployment_owner",
   workspace_positions: "judges_afresh",
@@ -165,6 +173,22 @@ const SCENARIOS: { readonly [Name in Replaying]: Scenario } = {
       return { commandId: "done", topology: "build", delivery };
     },
     refused: { status: 404, code: "mailbox_unknown" },
+  },
+  end_session: {
+    body: async () => {
+      const topology = "build";
+      const document = {
+        topology,
+        teams: { payments: { lead: { role: "lead" }, pool: { role: "worker", up_to: 1 } } },
+      };
+      resultOf(await world.post("apply_topology", { commandId: "pool", topology, baseVersion: 2, document }, ADA));
+      const { code } = issuedRoleInviteAnswer.parse(
+        resultOf(await world.post("issue_role_invite", { commandId: "invite", topology, group: "payments/pool" }, ADA)),
+      );
+      const { position } = reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: "join", code })));
+      return { commandId: "end", topology, position };
+    },
+    refused: { status: 403, code: "drain_end_not_owner" },
   },
   end_drain: {
     body: async () => ({ commandId: "end", topology: "build", position: worker.position }),

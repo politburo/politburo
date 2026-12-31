@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer } from "@politburo/core";
+import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, issuedRoleInviteAnswer } from "@politburo/core";
 import { giveDrain } from "@politburo/core/test-support/draining-session";
 import { type Interception, type LoopbackServer, loopbackServer } from "@politburo/core/test-support/http-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -163,6 +163,81 @@ async function sentJson(
 }
 
 const sentCalls = (): number => server.seen.filter((seen) => seen.path === "/w/acme/v1/list_sent").length;
+
+describe("leaving a group", () => {
+  it.each(["hand_over", "owner_ended"])("reports all unfinished mail after %s", async (reason) => {
+    const { lead } = await enrolled();
+    const world = server.world("acme");
+    const document = { ...TEAM, teams: { payments: { ...TEAM.teams.payments, pool: { role: "worker", up_to: 1 } } } };
+    const owner = { ...ADA, now: NOW };
+    resultOf(
+      await world.post("apply_topology", { commandId: "add", topology: "build", baseVersion: 1, document }, owner),
+    );
+    const issue = await world.post(
+      "issue_role_invite",
+      { commandId: "invite", topology: "build", group: "payments/pool" },
+      owner,
+    );
+    const { code } = issuedRoleInviteAnswer.parse(resultOf(issue));
+    const home = join(root, "pool");
+    const joined = await cli(home, ["enrol"], { POLITBURO_ENROLMENT_CODE: code });
+    expect(joined.exit).toBe(EXIT.ok);
+    const creation = (await world.log()).filter((e) => e.type === "PositionCreated").at(-1);
+    const key = creation?.payload.key;
+    if (creation === undefined || typeof key !== "string" || !key.startsWith("payments/pool."))
+      throw new Error("Missing group key");
+    const member = { home, position: creation.stream.id };
+    await send(member, ["--to", lead.position, "--kind", "inform", "--body", "Ready."]);
+    const direct = () => send(lead, ["--to", key, "--body", "Review this."]);
+    const taken = await direct();
+    const waiting = await direct();
+    const named = await send(lead, ["--to", member.position, "--session", "1", "--body", "Session only."]);
+    const done = await direct();
+    await ackReceipt(member, taken);
+    await ackReceipt(member, named);
+    await ackDone(member, done);
+    const end =
+      reason === "hand_over"
+        ? await cli(home, ["hand-over"])
+        : await cli(join(root, "owner"), ["end-session", key, "--topology", "build"], {
+            POLITBURO_OWNER_TOKEN: ADA_TOKEN,
+          });
+    expect([end.exit, end.stderr]).toEqual([EXIT.ok, ""]);
+    const inbox = await cli(lead.home, ["inbox", "--all"]);
+    const listed = await sentJson(lead);
+    for (const delivery of [taken, waiting, named]) {
+      expect(inbox.stdout).toContain(delivery);
+      const fetched = await cli(lead.home, ["fetch-return", delivery, "--json"]);
+      expect(fetched.exit).toBe(EXIT.ok);
+      expect(JSON.parse(fetched.stdout)).toMatchObject({
+        delivery,
+        generation: 1,
+        reason,
+        taken: delivery !== waiting,
+      });
+      expect(listed.sent.find((row) => row.delivery === delivery)).toMatchObject({
+        state: "returned",
+        reason,
+        recipient: { generation: 1 },
+      });
+    }
+    expect(inbox.stdout).not.toContain(done);
+    const returns = (await world.log()).filter((e) => e.type === "DeliveryReturned");
+    expect(returns).toHaveLength(3);
+    for (const event of returns)
+      expect(event).toMatchObject({
+        v: 4,
+        payload: {
+          recipient: {
+            kind: event.stream.id === named ? "session" : "group_position",
+            generation: 1,
+            reason,
+            taken: event.stream.id !== waiting,
+          },
+        },
+      });
+  });
+});
 
 describe("sent", () => {
   it("lists what the session sent, newest first, one line each with its recipient's key and its state in words", async () => {
@@ -516,7 +591,7 @@ describe("sent", () => {
         "d-0 m-0 to payments/worker, the session of generation 1 · not yet handed over",
         "d-1 m-1 to payments/worker, the session of generation 2 · returned: a later session took its position before the session it was sent to was done with it",
         "d-2 m-2 to payments/worker, returned from generation 3 · returned: its position handed over before processing was acked",
-        "d-3 m-3 to position p-1, returned from generation 4 · returned: an owner or admin of the topology ended its position's drain before processing was acked",
+        "d-3 m-3 to position p-1, returned from generation 4 · returned: an owner or admin of the topology ended the session before processing was acked",
         "d-4 m-4 to payments/worker, returned from generation 5 · returned: its position's drain ran out of time before processing was acked",
         "d-5 m-5 to payments/worker, returned from generation 6 · returned: a_later_reason",
         "d-6 m-6 to payments/worker, returned from generation 7 · returned: its position was replaced before processing was acked",

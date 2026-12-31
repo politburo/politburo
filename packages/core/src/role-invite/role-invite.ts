@@ -340,7 +340,7 @@ export class RoleInvite {
    * positions loaded from their streams in the order its issue recorded. An
    * invite never issued is `role_invite_invalid`; one whose uses are all
    * taken is `role_invite_used`, judged before its expiry; one whose expiry is
-   * at or before the call's time is `role_invite_expired`. A fresh group join waits for step 7b. A numbered invite with a
+   * at or before the call's time is `role_invite_expired`. A group join needs a free place. A numbered invite with a
    * position the topology no longer has is `role_invite_outdated`, since the
    * role it was issued for is not the role as it stands. Otherwise it takes
    * the first position with no session bound now that is not retired, and
@@ -385,7 +385,7 @@ export class RoleInvite {
     if (this.state.taken.length >= this.state.uses) return err({ code: "role_invite_used", invite });
     if (context.now >= this.state.expiresAt) return err({ code: "role_invite_expired", invite });
     if (this.state.target.kind === "group") {
-      if (opening === undefined) return err({ code: "group_joins_closed", invite });
+      if (opening === undefined) throw new Error("A group redemption requires an opening decision");
       const target = this.state.target;
       const group = currentGroup(opening.topology, target.group);
       if (group === undefined || group.role !== target.role || group.appliedIn !== target.appliedIn)

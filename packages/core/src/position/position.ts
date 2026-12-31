@@ -171,7 +171,7 @@ export type PositionRetiredPayload = {
  * Retirement ends the position and unbinds any last session. The person
  * ending a drain asserts the retirement. The control plane asserts one
  * from a removal without a session, a hand-over or a drain expiry.
- * Decisions still write version 1 while readers learn version 2.
+ * A group's session asserts its own departure directly, without a drain.
  */
 export type PositionRetired = PositionRetiredV1 | NewEvent<"PositionRetired", 2, PositionRetiredPayload>;
 
@@ -816,6 +816,7 @@ export type PositionError =
    * refused as `position_retired`.
    */
   | { readonly code: "position_not_draining" }
+  | { readonly code: "position_not_in_group" }
   /**
    * The session that declares a hand-over is not the draining one: an earlier
    * generation, or one never bound. A caller whose token checked can meet it,
@@ -1251,17 +1252,17 @@ export class Position {
     // Copied field by field, as the creation's payload is: the event's schema
     // is strict, and a key the command happened to carry would make the stream
     // unloadable.
-    const payload: PositionRetiredV1Payload = { topologyVersion: command.topologyVersion };
+    const payload: PositionRetiredPayload = { topologyVersion: command.topologyVersion, ended: { by: "apply" } };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = Position.events.safeParse({ type: "PositionRetired", v: 1, payload });
+    const readBack = Position.events.safeParse({ type: "PositionRetired", v: 2, payload });
     if (!readBack.success) {
       throw new Error(`RetirePosition decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
     return ok([
       {
         type: "PositionRetired",
-        v: 1,
+        v: 2,
         stream: Position.stream(command.position),
         assertedBy: { kind: "control_plane" },
         occurredAt: context.now,
@@ -1359,12 +1360,16 @@ export class Position {
   }
 
   /**
-   * Record the draining session's hand-over, and end the drain: the
+   * A group session retires directly. A draining session ends its drain with the
    * declaration, asserted by the position, then the retirement, asserted by
    * the control plane, which leaves the position with no session. Only the
    * session the drain was recorded for may declare it.
    */
   declareHandOver(command: DeclareHandOver, context: CallContext): Decision {
+    if (this.state.status === "bound" && this.state.origin.kind === "join") {
+      if (command.generation !== this.state.session.generation) return err({ code: "hand_over_session_not_current" });
+      return ok([endOfSession(command, this.state, "hand_over", { kind: "position", id: command.position }, context)]);
+    }
     const draining = this.#draining();
     if (!draining.ok) return draining;
     if (command.generation !== draining.value.session.generation) {
@@ -1392,6 +1397,14 @@ export class Position {
         decidedBy: "DeclareHandOver",
       }),
     ]);
+  }
+
+  /** Only a live group session may be ended outside a drain. */
+  endSession(command: EndDrain, context: CallContext): Decision {
+    if (this.state.status === "retired") return err({ code: "position_retired" });
+    if (this.state.status !== "bound" || this.state.origin.kind !== "join")
+      return err({ code: "position_not_in_group" });
+    return ok([endOfSession(command, this.state, "owner", { kind: "person", id: command.endedBy.id }, context)]);
   }
 
   /**
@@ -1817,13 +1830,17 @@ export class Position {
    * Why the mail no session of this retired position collected goes back to
    * its senders: how its drain ended, or `no_session` for a position an
    * apply retired with no session bound (24 Dec 2026, #259). Absent while it
-   * has not retired. A direct group session end has no numbered-position
-   * return reason. Groups step 4 introduces its DeliveryReturned v4 reader.
+   * has not retired. A group returns even mail its session collected.
+   * A direct session end only has that meaning on a position opened by a join.
    * Earlier generations still return as session_replaced through lastBound.
    */
-  returnReason(): ReturnReason | undefined {
+  returnReason(): ReturnReason | "replaced" | undefined {
     const { state } = this;
-    if (state.status !== "retired" || state.retiredBy === "session_end") return undefined;
+    if (state.status !== "retired") return undefined;
+    if (state.retiredBy === "session_end") {
+      if (state.origin.kind !== "join") return undefined;
+      return state.sessionEndedBy === "replaced" ? "replaced" : RETURN_REASONS[state.sessionEndedBy];
+    }
     return state.retiredBy === "apply" ? "no_session" : RETURN_REASONS[state.drainEndedBy];
   }
 
@@ -1942,7 +1959,7 @@ export class Position {
         });
       }
       case "PositionRetired": {
-        // Stored events arrive upcast. A decision folded directly still gives version 1.
+        // Stored events arrive upcast. A historical event folded directly may still give version 1.
         const { ended, topologyVersion: version } =
           event.v === 1 ? upcastPositionRetiredV1(event.payload) : event.payload;
         switch (ended.by) {
@@ -2170,6 +2187,28 @@ function nextGeneration(state: Exclude<PositionState, { readonly status: "absent
   return state.status === "bound" ? state.session.generation + 1 : 1;
 }
 
+/** A group session ends at the version it holds, even when its charter is older. */
+function endOfSession(
+  command: DeclareHandOver | EndDrain,
+  state: Extract<PositionState, { status: "bound" }>,
+  by: "hand_over" | "owner",
+  assertedBy: PositionRetired["assertedBy"],
+  context: CallContext,
+): PositionRetired {
+  return readBack(
+    {
+      type: "PositionRetired",
+      v: 2,
+      stream: Position.stream(command.position),
+      assertedBy,
+      occurredAt: context.now,
+      commandId: command.commandId,
+      payload: { topologyVersion: state.topologyVersion, ended: { by, generation: state.session.generation } },
+    },
+    "EndGroupSession",
+  );
+}
+
 /** The retirement that ends a drain, at the version whose apply began it, asserted by whoever ended it. */
 function endOfDrain({
   command,
@@ -2184,11 +2223,11 @@ function endOfDrain({
   readonly context: CallContext;
   readonly decidedBy: string;
 }): PositionRetired {
-  const payload: PositionRetiredV1Payload = { topologyVersion: drainAppliedIn };
+  const payload: PositionRetiredPayload = { topologyVersion: drainAppliedIn, ended: { by: "drain_end" } };
   return readBack(
     {
       type: "PositionRetired",
-      v: 1,
+      v: 2,
       stream: Position.stream(command.position),
       assertedBy,
       occurredAt: context.now,

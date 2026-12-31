@@ -2377,7 +2377,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
   ];
   const RULES = SESSION_COMMANDS.map((command) => `Bash(./node_modules/.bin/politburo ${command} *)`);
   const allows = (verb: string): string =>
-    ` Its allow rules ${verb} a session's commands, each run as ./node_modules/.bin/politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team, the server's people or settings: apply, plan, issue-code, bind-role, unbind-role, person, end-drain, standing-invites, revoke-invite, workspace and init.`;
+    ` Its allow rules ${verb} a session's commands, each run as ./node_modules/.bin/politburo <command>, without a harness's classifier judging them, so the text of a message a session sends is not looked at before it goes. A session's commands can act as a person where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team, the server's people or settings: apply, plan, issue-code, bind-role, unbind-role, person, end-drain, end-session, standing-invites, revoke-invite, workspace and init.`;
   const remaining = (count: number): string =>
     ` ${count} allow rules for a session's commands, which an earlier init wrote, are still in its permissions.allow, since init takes no rule away: remove them by hand if a session is no longer to run its commands unjudged.`;
   const pin = (manifest: unknown, folder: string = repository): void =>
@@ -2418,6 +2418,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
       "bind-role",
       "unbind-role",
       "end-drain",
+      "end-session",
       "standing-invites",
       "revoke-invite",
       "person",
@@ -2759,7 +2760,7 @@ describe("init's allow rules where package.json pins the CLI (#288)", () => {
   describe("with --allow-bare (#354)", () => {
     const BARE = SESSION_COMMANDS.map((command) => `Bash(politburo ${command} *)`);
     const NEVER =
-      " A session's commands can act as a person where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team, the server's people or settings: apply, plan, issue-code, bind-role, unbind-role, person, end-drain, standing-invites, revoke-invite, workspace and init.";
+      " A session's commands can act as a person where an owner token or a person token is in its environment or in a file it can read, so keep both kinds out of the environment of a session that runs under these rules, and out of any file it can read. They never allow the commands that change the team, the server's people or settings: apply, plan, issue-code, bind-role, unbind-role, person, end-drain, end-session, standing-invites, revoke-invite, workspace and init.";
     const TRUST =
       " These name no version: they trust whatever politburo comes first on the PATH of the shell a session runs in, another tool's or another version's as well as this one.";
 

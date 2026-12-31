@@ -2,6 +2,7 @@ import { z } from "zod";
 import { returnUncollected } from "../delivery-return/delivery-return.ts";
 import { clearDue, drainDueAt, markDue, returnsDueAt } from "../due/due.ts";
 import { commandId, type StoredEvent } from "../event/event.ts";
+import { indexGroupPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
@@ -34,11 +35,11 @@ import type { TopologyName } from "../topology-document/topology-names.ts";
 // refusal as `position_retired` runs the returns; on a host with no alarm,
 // only by `endDrain`.
 
-/** The draining session `generation` of `position` declares its hand-over. Its token was checked before. */
+/** The current group or draining session declares its hand-over. Its token was checked before. */
 export type HandOver = Command & { readonly position: PositionId; readonly generation: number };
 
 /**
- * Why a hand-over is refused. A session that holds its position and is not
+ * Why a hand-over is refused. A numbered session that holds its position and is not
  * draining has nothing to hand over: `position_not_draining`. The last
  * session of a position whose drain has ended since its token was checked is
  * told it is retired, the stop its token's next check gives, and one a later
@@ -55,10 +56,10 @@ export type HandOverRefusal =
   | { readonly code: "hand_over_session_not_current" }
   | SessionPositionRetired;
 
-/** What a hand-over records: the topology version the position retires in, the one whose apply began the drain. */
+/** The current group version or the version whose apply began the drain. */
 export type HandedOver = { readonly retiredIn: number };
 
-/** An owner or admin, `endedBy`, ends the drain of `position`, of the topology `topology` names. */
+/** An owner or admin ends a drain or an active group session in the named topology. */
 export type EndDrainAs = Command & {
   readonly topology: TopologyName;
   readonly position: PositionId;
@@ -75,6 +76,7 @@ export type EndDrainAs = Command & {
 export type EndDrainRefusal =
   | { readonly code: "drain_end_not_owner" }
   | { readonly code: "position_unknown" }
+  | { readonly code: "position_not_in_group" }
   | { readonly code: "position_not_draining" }
   | { readonly code: "position_retired" };
 
@@ -112,6 +114,7 @@ const handOverRefusal: z.ZodType<StoredHandOverRefusal> = z.strictObject({
 const END_DRAIN_CODES = [
   "drain_end_not_owner",
   "position_unknown",
+  "position_not_in_group",
   "position_not_draining",
   "position_retired",
 ] as const;
@@ -143,7 +146,7 @@ const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
   name: "HandOver",
   error: handOverRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
-  writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
+  writeIndexes: indexRetirement,
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.declareHandOver(command, context);
@@ -169,43 +172,47 @@ const handOverHandler: Handler<HandOver, StoredHandOverRefusal> = {
 // names, then that the position is of that topology, and then the position
 // decides. Read keyed by the command's topology, since streams are declared
 // before anything is loaded.
-const endDrainHandler: Handler<EndDrainAs, StoredEndDrainRefusal> = {
-  name: "EndDrain",
-  error: endDrainRefusal,
-  streams: (command) => ({
-    reads: [RoleBindings.stream(command.topology), Position.stream(command.position)],
-    writes: [Position.stream(command.position)],
-  }),
-  writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
-  async judgeRetry(models, command) {
-    const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (bindings.mayManage(command.endedBy.id)) return ok(undefined);
-    return err({
-      code: "drain_end_not_owner",
-      positionDigest: await positionDigestOf(command.position),
-      endedBy: command.endedBy.id,
-    });
-  },
-  async decide(models, command, context) {
-    const unchecked = { positionDigest: await positionDigestOf(command.position), endedBy: command.endedBy.id };
-    const judged = { position: command.position, endedBy: command.endedBy.id };
-    const { model: bindings } = await models.load(RoleBindings, command.topology);
-    if (!bindings.mayManage(command.endedBy.id)) return err({ code: "drain_end_not_owner", ...unchecked });
-    const { model: position } = await models.load(Position, command.position);
-    if (position.state.status === "absent" || position.state.topology !== command.topology) {
-      return err({ code: "position_unknown", ...unchecked });
-    }
-    const decided = position.endDrain(command, context);
-    if (decided.ok) return decided;
-    switch (decided.error.code) {
-      case "position_not_draining":
-      case "position_retired":
-        return err({ code: decided.error.code, ...judged });
-      default:
-        throw new Error(`An end of a drain was refused as ${decided.error.code} for position ${command.position}`);
-    }
-  },
-};
+function endHandler(name: "EndDrain" | "EndSession"): Handler<EndDrainAs, StoredEndDrainRefusal> {
+  return {
+    name,
+    error: endDrainRefusal,
+    streams: (command) => ({
+      reads: [RoleBindings.stream(command.topology), Position.stream(command.position)],
+      writes: [Position.stream(command.position)],
+    }),
+    writeIndexes: indexRetirement,
+    async judgeRetry(models, command) {
+      const { model: bindings } = await models.load(RoleBindings, command.topology);
+      if (bindings.mayManage(command.endedBy.id)) return ok(undefined);
+      return err({
+        code: "drain_end_not_owner",
+        positionDigest: await positionDigestOf(command.position),
+        endedBy: command.endedBy.id,
+      });
+    },
+    async decide(models, command, context) {
+      const unchecked = { positionDigest: await positionDigestOf(command.position), endedBy: command.endedBy.id };
+      const judged = { position: command.position, endedBy: command.endedBy.id };
+      const { model: bindings } = await models.load(RoleBindings, command.topology);
+      if (!bindings.mayManage(command.endedBy.id)) return err({ code: "drain_end_not_owner", ...unchecked });
+      const { model: position } = await models.load(Position, command.position);
+      if (position.state.status === "absent" || position.state.topology !== command.topology) {
+        return err({ code: "position_unknown", ...unchecked });
+      }
+      const decided =
+        name === "EndSession" ? position.endSession(command, context) : position.endDrain(command, context);
+      if (decided.ok) return decided;
+      switch (decided.error.code) {
+        case "position_not_in_group":
+        case "position_not_draining":
+        case "position_retired":
+          return err({ code: decided.error.code, ...judged });
+        default:
+          throw new Error(`${name} was refused as ${decided.error.code} for position ${command.position}`);
+      }
+    },
+  };
+}
 
 /**
  * Record the calling session's hand-over, which retires its position, then
@@ -226,13 +233,22 @@ export async function handOver(
     if (error.code === "session_position_retired") await returnUncollected(host, { position, context });
     return err(error);
   }
-  const [declared, retired, ...rest] = handled.value.map((stored) => parsedPositionEvent(stored));
+  const events = handled.value.map((stored) => parsedPositionEvent(stored));
+  const retired = events.at(-1);
+  const declared = events[0];
   if (
-    declared?.type !== "PositionHandOverDeclared" ||
     retired?.type !== "PositionRetired" ||
-    rest.length > 0 ||
-    declared.stream.id !== command.position ||
-    declared.payload.generation !== command.generation
+    retired.stream.id !== command.position ||
+    !(
+      (events.length === 1 &&
+        retired.v === 2 &&
+        retired.payload.ended.by === "hand_over" &&
+        retired.payload.ended.generation === command.generation) ||
+      (events.length === 2 &&
+        declared?.type === "PositionHandOverDeclared" &&
+        declared.stream.id === command.position &&
+        declared.payload.generation === command.generation)
+    )
   ) {
     throw handledForAnother(command);
   }
@@ -249,13 +265,26 @@ export async function handOver(
  * proof of permission. The boundary scopes the id to the person and the
  * position, so at the boundary such a retry is a bug.
  */
-export async function endDrain(
-  host: Pick<Host, "storage" | "notify" | "wake">,
-  call: { readonly command: EndDrainAs; readonly context: CallContext },
+export function endDrain(host: EndHost, call: EndCall): Promise<Result<DrainEnded, EndDrainRefusal>> {
+  return endPosition(host, call, "EndDrain");
+}
+
+type EndHost = Pick<Host, "storage" | "notify" | "wake">;
+type EndCall = { readonly command: EndDrainAs; readonly context: CallContext };
+
+/** A separate command name also keeps direct retries apart from an end of a drain. */
+export function endSession(host: EndHost, call: EndCall): Promise<Result<DrainEnded, EndDrainRefusal>> {
+  return endPosition(host, call, "EndSession");
+}
+
+async function endPosition(
+  host: EndHost,
+  call: EndCall,
+  name: "EndDrain" | "EndSession",
 ): Promise<Result<DrainEnded, EndDrainRefusal>> {
   const { command, context } = call;
   await host.wake.callAt(returnsDueAt(context.now));
-  const handled = await handle(host.storage, { handler: endDrainHandler, command, context });
+  const handled = await handle(host.storage, { handler: endHandler(name), command, context });
   if (!handled.ok) {
     const stored = handled.error;
     if (!(await judgedForPosition(stored, command.position)) || stored.endedBy !== command.endedBy.id) {
@@ -305,7 +334,7 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
   name: "ExpireDrain",
   error: expireDrainRefusal,
   streams: (command) => ({ reads: [Position.stream(command.position)], writes: [Position.stream(command.position)] }),
-  writeIndexes: (tx, { command, context }) => markReturnsDue(tx, { position: command.position, context }),
+  writeIndexes: indexRetirement,
   async decide(models, command, context) {
     const { model } = await models.load(Position, command.position);
     const decided = model.expireDrain(command, context);
@@ -427,9 +456,18 @@ function handledForAnother(command: HandOver | EndDrainAs): Error {
 // the second ask; either alone leaves a time waiting. Such a mark waits for
 // `endDrain`, or for the next time wake is asked for in the
 // workspace, whose alarm finds it due.
-function markReturnsDue(
+async function indexRetirement(
   tx: StorageTransaction,
-  marked: { readonly position: PositionId; readonly context: CallContext },
+  {
+    command,
+    context,
+    events,
+  }: {
+    readonly command: { readonly position: PositionId };
+    readonly context: CallContext;
+    readonly events: readonly StoredEvent[];
+  },
 ): Promise<void> {
-  return markDue(tx, { kind: "returns", position: marked.position, at: returnsDueAt(marked.context.now) });
+  await indexGroupPositions(tx, events);
+  await markDue(tx, { kind: "returns", position: command.position, at: returnsDueAt(context.now) });
 }

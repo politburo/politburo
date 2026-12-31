@@ -2,7 +2,12 @@ import fc from "fast-check";
 import { expect, it } from "vitest";
 import { drainingWorker } from "../../test-support/http/draining-session.ts";
 import { DOCUMENT, type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { issuedEnrolmentCodeAnswer, issuedRoleInviteAnswer, issuedStandingInviteAnswer } from "./http-operations.ts";
+import {
+  issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
+  issuedStandingInviteAnswer,
+  reportedInAnswer,
+} from "./http-operations.ts";
 
 const ADA = { person: "ada-credential" };
 const BEA = { person: "bea-credential" };
@@ -36,6 +41,70 @@ it("allows an admin to issue a group invite and checks the same authority again 
     });
     await admin(world, "unbind");
     expect(await issue()).toMatchObject({ status: 403, body: { error: { code: "role_invite_not_owner" } } });
+  } finally {
+    world.dispose();
+  }
+});
+
+it.each(["owner", "admin"])("lets only a current %s or another manager end an active group session", async (role) => {
+  const world = people();
+  try {
+    const document = {
+      topology,
+      teams: { payments: { lead: { role: "lead" }, builders: { role: "worker", up_to: 1 } } },
+    };
+    resultOf(await world.post("apply_topology", { commandId: "initial", topology, baseVersion: 0, document }, ADA));
+    const { code } = issuedRoleInviteAnswer.parse(
+      resultOf(
+        await world.post("issue_role_invite", { commandId: "invite", topology, group: "payments/builders" }, ADA),
+      ),
+    );
+    const { position, token } = reportedInAnswer.parse(
+      resultOf(await world.post("report_in", { commandId: "join", code })),
+    );
+    const request = { commandId: "end", topology, position };
+    for (const target of [position, "missing"]) {
+      expect(await world.post("end_session", { ...request, position: target, commandId: "before" }, BEA)).toMatchObject(
+        { status: 403, body: { error: { code: "drain_end_not_owner" } } },
+      );
+    }
+    const bind = role === "owner" ? owner : admin;
+    await bind(world, "bind");
+    expect(await world.post("end_session", { ...request, position: "id-1" }, BEA)).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_not_in_group" } },
+    });
+    expect(await world.post("end_drain", request, BEA)).toMatchObject({
+      status: 409,
+      body: { error: { code: "position_not_draining" } },
+    });
+    const other = "other";
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          commandId: "second",
+          topology: other,
+          baseVersion: 0,
+          document: { ...document, topology: other },
+        },
+        BEA,
+      ),
+    );
+    expect(await world.post("end_session", { ...request, topology: other }, BEA)).toMatchObject({
+      body: { error: { code: "position_unknown" } },
+    });
+    const end = () => world.post("end_session", request, BEA);
+    expect(resultOf(await end())).toEqual({ position, retiredIn: 1 });
+    const before = await world.log();
+    expect(resultOf(await end())).toEqual({ position, retiredIn: 1 });
+    expect(await world.log()).toEqual(before);
+    expect(await world.post("heartbeat", {}, { authorization: `Bearer ${token}` })).toMatchObject({
+      status: 409,
+      body: { error: { code: "session_position_retired" } },
+    });
+    await bind(world, "unbind");
+    expect(await end()).toMatchObject({ status: 403, body: { error: { code: "drain_end_not_owner" } } });
   } finally {
     world.dispose();
   }

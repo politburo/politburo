@@ -915,7 +915,7 @@ function lostLines(lost: Lost, cli: string): string {
         return `${head}\n`;
       }
       const why = lost.retired.includes(position)
-        ? "it is retired, by an apply or the end of its drain, and no session holds it again"
+        ? "it is retired, by an apply, the end of its drain or the end of its group session, and no session holds it again"
         : "it was replaced there, or the position is now bound to another session";
       const head = `politburo: position ${position} in this home is no longer this session's: ${why}.`;
       return carryOn === undefined

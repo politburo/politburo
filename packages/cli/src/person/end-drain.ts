@@ -1,5 +1,5 @@
-import { drainEndedAnswer, positionId, visibleJson, visibleLine } from "@politburo/core";
-import { type Options, parseOptions } from "../arguments/arguments.ts";
+import { drainEndedAnswer, parsePositionKey, positionId, visibleJson, visibleLine } from "@politburo/core";
+import { type Options, parseOptions, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
@@ -19,22 +19,48 @@ import { openOwner, topologyFrom } from "./owner.ts";
 // ended the drain, and running it again is refused as `position_retired`,
 // which says the drain is over.
 
-const OPTIONS = {
+const SESSION = {
   url: { type: "string" },
   workspace: { type: "string" },
   json: { type: "boolean" },
   topology: { type: "string" },
-  position: { type: "string" },
 } as const;
+const OPTIONS = { ...SESSION, position: { type: "string" } } as const;
 
 /** The options the command parses, which its help is made from. */
 export const END_DRAIN_OPTIONS: Options = OPTIONS;
+export const END_SESSION_OPTIONS: Options = SESSION;
+
+export async function endSession(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
+  const options = parseOptionsAndOne({ args, options: SESSION, what: "a group position key or id" });
+  const json = options.ok ? options.value.values.json === true : args.includes("--json");
+  if (!options.ok) return failUsage(io, { json, message: options.error.message });
+  const { values, argument } = options.value;
+  const valid = isPositionKey(argument)
+    ? argument.length <= POSITION_KEY_MAX_LENGTH && argument.includes(".") && parsePositionKey(argument).ok
+    : positionId(argument).ok;
+  if (!valid) return failUsage(io, { json, message: "Give the key or id of an active group position." });
+  return end(io, { ...values, position: argument }, json, "end_session");
+}
 
 export async function endDrain(io: PrintingIo, args: readonly string[]): Promise<ExitCode> {
   const options = parseOptions(args, OPTIONS);
   const json = options.ok ? options.value.json === true : args.includes("--json");
   if (!options.ok) return failUsage(io, { json, message: options.error.message });
-  const values = options.value;
+  return end(io, options.value, json, "end_drain");
+}
+
+async function end(
+  io: PrintingIo,
+  values: {
+    readonly url?: string;
+    readonly workspace?: string;
+    readonly topology?: string;
+    readonly position?: string;
+  },
+  json: boolean,
+  operation: "end_drain" | "end_session",
+): Promise<ExitCode> {
   const topology = topologyFrom(io, values.topology);
   if (!topology.ok) return failUsage(io, { json, message: topology.error.message });
   const named = values.position ?? "";
@@ -77,7 +103,7 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
   const result = await callRetrying(
     {
       server: owner.value.server,
-      operation: "end_drain",
+      operation,
       body: { commandId: io.newCommandId(), topology: topology.value, position: id },
       credential: owner.value.credential,
       answer: drainEndedAnswer,
@@ -86,6 +112,17 @@ export async function endDrain(io: PrintingIo, args: readonly string[]): Promise
   );
   if (result.kind !== "ok") return failCall(io, { json, failure: result, caller: "person" });
   const ended = result.value;
+  if (operation === "end_session") {
+    const text = `Ended the group session at position ${visibleLine(ended.position)}, retired at topology version ${ended.retiredIn}.`;
+    return printAnswer(io, {
+      text: json ? `${visibleJson(ended)}\n` : `${text}\n`,
+      json,
+      taken: {
+        said: `${text} Its key no longer appears in positions.`,
+        fields: { position: ended.position, retiredIn: ended.retiredIn },
+      },
+    });
+  }
   // The position is the server's text, so it is shown with its control characters escaped.
   return printAnswer(io, {
     text: json

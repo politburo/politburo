@@ -49,6 +49,7 @@ const TAKES_PERSON: Readonly<Record<OperationName, "takes_person" | "takes_no_pe
   list_positions: "takes_person",
   hand_over: "takes_no_person",
   end_drain: "takes_person",
+  end_session: "takes_person",
   // The deployment owner's rule reads a person, but serves the owner token
   // alone: a person token, even a current one, is refused (#455, part 2).
   close_workspace: "takes_no_person",
