@@ -4,10 +4,7 @@ import { BUNDLED_ASSETS, type BundledAsset } from "./bundled-assets.ts";
 
 // Each path names its content's hash, so a browser may keep an asset for good:
 // a changed asset is served at a new path, which the next page names.
-const ASSET_HEADERS = {
-  "Cache-Control": "public, max-age=31536000, immutable",
-  "X-Content-Type-Options": "nosniff",
-} as const;
+const PUBLIC_CACHE = "public, max-age=31536000, immutable";
 
 const ASSETS: ReadonlyMap<string, BundledAsset> = new Map(
   Object.values(BUNDLED_ASSETS).map((asset) => [asset.path, asset]),
@@ -28,8 +25,11 @@ const WEB = webApp({
 export async function serveWebView(request: Request): Promise<Response> {
   const asset = ASSETS.get(new URL(request.url).pathname);
   if (asset !== undefined && (request.method === "GET" || request.method === "HEAD")) {
+    // The Worker adds owner-only headers after routing. A public response
+    // could let a shared cache replay them even with Authorization present.
+    const cache = request.headers.has("authorization") ? "private, no-store" : PUBLIC_CACHE;
     return new Response(request.method === "HEAD" ? null : asset.body, {
-      headers: { ...ASSET_HEADERS, "Content-Type": asset.type },
+      headers: { "X-Content-Type-Options": "nosniff", "Cache-Control": cache, "Content-Type": asset.type },
     });
   }
   return WEB.fetch(request);

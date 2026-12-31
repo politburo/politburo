@@ -1,4 +1,4 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { BUNDLED_ASSETS } from "./bundled-assets.ts";
 
@@ -31,6 +31,20 @@ describe("the web view the Worker serves", () => {
       expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
       expect(response.headers.get("x-content-type-options")).toBe("nosniff");
       expect(await response.text()).toBe(asset.body);
+    }
+  });
+
+  it("keeps assets carrying the owner's version out of shared caches", async () => {
+    if (env.OWNER_TOKEN === undefined) throw new Error("The test configuration sets OWNER_TOKEN");
+    for (const method of ["GET", "HEAD"]) {
+      const response = await fetchFromWorker(BUNDLED_ASSETS.stylesheet.path, {
+        method,
+        headers: { authorization: `Owner ${env.OWNER_TOKEN}` },
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("politburo-host-version")).toBe(env.HOST_VERSION);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      await response.arrayBuffer();
     }
   });
 

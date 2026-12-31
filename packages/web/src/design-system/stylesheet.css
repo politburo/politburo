@@ -127,3 +127,18 @@ a {
 .own-message :focus-visible {
   outline-color: var(--link-on-accent);
 }
+
+/* Turbo updates the width and opacity. The page policy refuses its inline stylesheet. */
+.turbo-progress-bar {
+  position: fixed;
+  display: block;
+  top: 0;
+  left: 0;
+  height: 3px;
+  background: var(--accent);
+  z-index: 2147483647;
+  transition:
+    width 300ms ease-out,
+    opacity 150ms 150ms ease-in;
+  transform: translate3d(0, 0, 0);
+}
