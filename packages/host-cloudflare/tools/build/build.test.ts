@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { ImportType, initSync, parse } from "es-module-lexer";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
 import { BUNDLED_ASSET_NOTICES } from "../../src/web-view/bundled-assets.ts";
@@ -289,15 +290,41 @@ describe("the host's package", () => {
   });
 });
 
-describe("the built Worker", () => {
-  it("is one module that imports only the platform's own, and no TypeScript", () => {
-    const worker = readFileSync(join(out, BUILT_WORKER), "utf8");
-    const imported = [...worker.matchAll(/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)["']([^"']+)["']/g)].map(
-      (match) => match[1],
-    );
+// Scan the finished module without eliminating unused code. SQL and
+// examples inside comments can look like imports to a text search.
+function onlyWorkerImports(worker: string): boolean {
+  initSync();
+  const [imports] = parse(worker);
+  const paths = imports.filter((entry) => entry.t !== ImportType.ImportMeta);
+  return paths.length > 0 && paths.every((entry) => entry.n === "cloudflare:workers") && !/\brequire\s*\(/.test(worker);
+}
 
-    expect(new Set(imported)).toEqual(new Set(["cloudflare:workers"]));
-    expect(worker).not.toMatch(/\brequire\s*\(/);
+describe("the built Worker", () => {
+  const permitted = `import "cloudflare:workers";
+    // import "comment"
+    console.log('select * from "person"');`;
+
+  it("requires a platform import even when the module uses import.meta", () => {
+    expect(onlyWorkerImports("export const x = import.meta.url;")).toBe(false);
+  });
+
+  it("ignores apparent imports in SQL and comments", () => {
+    expect(onlyWorkerImports(permitted)).toBe(true);
+  });
+
+  it.each([
+    'import { unused } from "other";',
+    'import "other";',
+    'export { unused } from "./other.js";',
+    'function unused() { return import("other"); }',
+    'if (false) import("other");',
+    'function unused() { return require("other"); }',
+  ])("rejects even unused code with %s", (source) => {
+    expect(onlyWorkerImports(permitted + source)).toBe(false);
+  });
+
+  it("is one module that imports only the platform's own, and no TypeScript", () => {
+    expect(onlyWorkerImports(readFileSync(join(out, BUILT_WORKER), "utf8"))).toBe(true);
   });
 
   it("has the settings of wrangler.jsonc, but the name and the entry point, which are a deployment's", () => {

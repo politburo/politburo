@@ -86,10 +86,19 @@ describe("the Worker's routing", () => {
     ]);
   });
 
+  it("keeps the library sign-in and session routes private on GET", async () => {
+    for (const path of ["/api/auth/magic-link/verify", "/api/auth/get-session"]) {
+      expect(await send(path)).toEqual(ROUTE_UNKNOWN);
+    }
+  });
+
   it("answers 404 for any other path, before any workspace", async () => {
     const paths = [
       "/",
       "/v1/apply_topology",
+      "/api/auth/sign-in/magic-link",
+      "/api/auth/magic-link/verify",
+      "/api/auth/get-session",
       "/w/routing-gamma",
       "/w/routing-gamma/v1",
       "/w/routing-gamma/v2/apply_topology",

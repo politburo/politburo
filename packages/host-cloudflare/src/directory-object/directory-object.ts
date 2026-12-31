@@ -8,6 +8,7 @@ import {
   type StorageTransaction,
   unreachable,
 } from "@politburo/core";
+import { BROWSER_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
 
@@ -176,6 +177,7 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
     "ALTER TABLE workspaces ADD COLUMN released INTEGER NOT NULL DEFAULT 0 CHECK (released IN (0, 1))",
     "CREATE INDEX workspaces_by_maker ON workspaces (maker) WHERE maker IS NOT NULL",
   ],
+  BROWSER_TABLES,
 ];
 
 /**
@@ -236,6 +238,34 @@ export class DirectoryObject extends DurableObject {
 
   override async fetch(_request: Request): Promise<Response> {
     return routeUnknown();
+  }
+
+  // Load the sign-in code only on a browser call. Importing the library
+  // eagerly made unrelated requests pay for its initialization.
+  // Internal RPC only. Keep the library's SQL calls inside the same storage
+  // transaction as the directory checks, including the link consumption and
+  // session insert. No browser route calls these methods yet.
+  async issueBrowserLink(request: Request): Promise<Response> {
+    const { issue } = await import("../browser-sign-in/directory-sign-in.ts");
+    return this.#open(async () => {
+      const token = await issue({ sql: this.ctx.storage.sql, env: this.env }, request);
+      return token ? new Response(token.reveal()) : new Response(null, { status: 401 });
+    });
+  }
+
+  async redeemBrowserLink(request: Request): Promise<Response> {
+    const { redeem } = await import("../browser-sign-in/directory-sign-in.ts");
+    return this.#open(async () => {
+      const cookie = await redeem({ sql: this.ctx.storage.sql, env: this.env }, request);
+      return cookie
+        ? new Response(null, { headers: { "set-cookie": cookie.reveal() } })
+        : new Response(null, { status: 401 });
+    });
+  }
+
+  async browserViewer(request: Request): Promise<string | undefined> {
+    const { viewer } = await import("../browser-sign-in/directory-sign-in.ts");
+    return this.#open(() => viewer({ sql: this.ctx.storage.sql, env: this.env }, request));
   }
 
   /** The person the directory holds under `id`, or absent for an id it never gave. */
@@ -470,6 +500,10 @@ export class DirectoryObject extends DurableObject {
           "INSERT INTO people (id, name, generation, removed, workspaces, raises_limits) VALUES (?, ?, 1, 0, ?, ?)",
           [id, person.name, sentWith.workspaces, raises],
         );
+        await tx.exec(
+          "INSERT INTO browser_user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, datetime('now'), datetime('now'))",
+          [id, id, `${id}@people.invalid`],
+        );
         if (commandId !== undefined) {
           await tx.exec(
             "INSERT INTO people_added (command_id, person, workspaces, raises_limits) VALUES (?, ?, ?, ?)",
@@ -611,6 +645,8 @@ export class DirectoryObject extends DurableObject {
       const [held] = await tx.query("SELECT generation, removed FROM people WHERE id = ?", [id]);
       const person = held === undefined ? undefined : generationOf(held);
       if (person !== undefined && !person.removed) {
+        await tx.exec("DELETE FROM browser_link WHERE subject = ?", [id]);
+        await tx.exec("DELETE FROM browser_user WHERE id = ?", [id]);
         await tx.exec("UPDATE people SET removed = 1 WHERE id = ?", [id]);
         await this.#raiseGeneration(tx, { id, generation: person.generation });
       }
@@ -690,32 +726,44 @@ export class DirectoryObject extends DurableObject {
   ): Promise<number> {
     const generation = person.generation + 1;
     await tx.exec("UPDATE people SET generation = ? WHERE id = ?", [generation, person.id]);
+    // A renewal ends the old credential's records. On removal this is the
+    // second pass, after the directory no longer admits the person.
+    await tx.exec("DELETE FROM browser_link WHERE subject = ?", [person.id]);
+    await tx.exec("DELETE FROM browser_session WHERE userId = ?", [person.id]);
     return generation;
   }
 
   // Brings the schema up to date in the same transaction as the work.
   async #open<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
     return this.storage.transaction(async (tx) => {
-      await tx.exec(
-        "CREATE TABLE IF NOT EXISTS directory_schema_steps (step INTEGER PRIMARY KEY, statements TEXT NOT NULL) STRICT",
-        [],
-      );
-      const recorded = await tx.query("SELECT step, statements FROM directory_schema_steps ORDER BY step", []);
-      if (recorded.length > SCHEMA_STEPS.length) {
-        throw new Error("The directory records schema steps this code does not have");
-      }
-      for (const [index, statements] of SCHEMA_STEPS.entries()) {
-        const text = JSON.stringify(statements);
-        const row = recorded[index];
-        if (row === undefined) {
-          for (const statement of statements) await tx.exec(statement, []);
-          await tx.exec("INSERT INTO directory_schema_steps (step, statements) VALUES (?, ?)", [index + 1, text]);
-        } else if (row.step !== index + 1 || row.statements !== text) {
-          throw new Error(`The directory's schema step ${index + 1} differs from the step recorded`);
-        }
-      }
+      await openDirectorySchema(tx, SCHEMA_STEPS);
       return work(tx);
     });
+  }
+}
+
+/** Apply the steps this server knows, refusing a directory from a later release. */
+export async function openDirectorySchema(
+  tx: StorageTransaction,
+  steps: readonly (readonly string[])[],
+): Promise<void> {
+  await tx.exec(
+    "CREATE TABLE IF NOT EXISTS directory_schema_steps (step INTEGER PRIMARY KEY, statements TEXT NOT NULL) STRICT",
+    [],
+  );
+  const recorded = await tx.query("SELECT step, statements FROM directory_schema_steps ORDER BY step", []);
+  if (recorded.length > steps.length) {
+    throw new Error("The directory records schema steps this code does not have");
+  }
+  for (const [index, statements] of steps.entries()) {
+    const text = JSON.stringify(statements);
+    const row = recorded[index];
+    if (row === undefined) {
+      for (const statement of statements) await tx.exec(statement, []);
+      await tx.exec("INSERT INTO directory_schema_steps (step, statements) VALUES (?, ?)", [index + 1, text]);
+    } else if (row.step !== index + 1 || row.statements !== text) {
+      throw new Error(`The directory's schema step ${index + 1} differs from the step recorded`);
+    }
   }
 }
 

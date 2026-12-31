@@ -57,7 +57,9 @@ export async function buildHostPackage(given: { readonly version: string; readon
     platform: "neutral",
     format: "esm",
     target: "es2024",
-    conditions: ["workerd", "worker", "browser"],
+    // The workerd export of @better-auth/utils selects node:crypto.
+    // Select portable imports explicitly for the single-file package.
+    conditions: ["worker", "browser"],
     mainFields: ["module", "main"],
     external: ["cloudflare:*"],
     logLevel: "silent",
