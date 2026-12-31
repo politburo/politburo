@@ -6,6 +6,7 @@ import {
   positionId,
   Secret,
   type TopologyName,
+  visibleJson,
 } from "@politburo/core";
 import type { z } from "zod";
 import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
@@ -20,7 +21,6 @@ import type { PrintingIo } from "../io/io.ts";
 import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { ISSUE_CODE_SENTENCES } from "../refusal/refusal.ts";
 import { when } from "../time-text/time-text.ts";
-import { visibleJson } from "../visible/visible.ts";
 import { givenCommandId, type Owner, openOwner, topologyFrom } from "./owner.ts";
 import { issueStanding, type StandingGiven, type StandingPlace, standingUsage } from "./standing-invite.ts";
 

@@ -1,4 +1,4 @@
-import { unreachable } from "@politburo/core";
+import { unreachable, visibleJson } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
@@ -6,7 +6,6 @@ import { charterAgain } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { openSession, SESSION_OPTIONS } from "../mail/session.ts";
 import { charterText, type KeptCharters, readCharters } from "../state/kept-charter.ts";
-import { visibleJson } from "../visible/visible.ts";
 
 const OPTIONS = SESSION_OPTIONS;
 

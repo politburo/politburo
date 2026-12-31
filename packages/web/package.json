@@ -1,0 +1,26 @@
+{
+  "name": "@politburo/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Politburo web view: pages rendered on the server, mounted by a host.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/politburo/politburo.git",
+    "directory": "packages/web"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@politburo/core": "workspace:*",
+    "hono": "5.0.6"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}

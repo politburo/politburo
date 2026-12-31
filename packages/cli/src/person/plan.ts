@@ -1,4 +1,4 @@
-import { type TopologyPlanAnswer, topologyPlanAnswer, unreachable } from "@politburo/core";
+import { type TopologyPlanAnswer, topologyPlanAnswer, unreachable, visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -6,7 +6,6 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { age, when } from "../time-text/time-text.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import {
   drainLimitFrom,
   drainWithinText,

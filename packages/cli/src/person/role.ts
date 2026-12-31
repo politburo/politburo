@@ -1,11 +1,10 @@
-import { type OperationName, roleBindingAnswer } from "@politburo/core";
+import { type OperationName, roleBindingAnswer, visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner, topologyFrom } from "./owner.ts";
 
 // `politburo bind-role` and `unbind-role`: an owner of a topology binds a

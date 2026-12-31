@@ -1,9 +1,8 @@
-import { unreachable } from "@politburo/core";
+import { unreachable, visibleJson } from "@politburo/core";
 import type { CallResult } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { type Caller, inCommandForm, nextAtLine, refusalSentence } from "../refusal/refusal.ts";
-import { visibleJson } from "../visible/visible.ts";
 
 // How a command ends when it did not do its work: a line on standard error
 // for a person, or one JSON object there with `--json`, and the exit code

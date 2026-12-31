@@ -8,6 +8,7 @@ import {
   receivedAnswer,
   Secret,
   unreachable,
+  visibleJson,
 } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { CALL_TIMEOUT_DEFAULT, type CallResult, call, type DrainDeadline } from "../client/client.ts";
@@ -47,7 +48,6 @@ import {
 } from "../state/kept-listener.ts";
 import { changeShown, printedReturn, readShown } from "../state/kept-shown.ts";
 import { errorCode, keepCursor, keepMailboxToken, type SessionState, type StateKept } from "../state/state.ts";
-import { visibleJson } from "../visible/visible.ts";
 import { openSession, SESSION_OPTIONS, type Session } from "./session.ts";
 
 // `politburo listen`: a loop of waiting receives with the session's mailbox

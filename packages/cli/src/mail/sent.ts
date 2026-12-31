@@ -7,6 +7,8 @@ import {
   ok,
   type Result,
   unreachable,
+  visibleJson,
+  visibleLine,
 } from "@politburo/core";
 import { type Options, parseOptionsAndMaybeOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
@@ -15,7 +17,6 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { failMailCall, type Mailbox } from "./mailbox.ts";
 import { openSession, SESSION_OPTIONS } from "./session.ts";
 

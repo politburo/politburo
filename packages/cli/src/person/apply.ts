@@ -12,6 +12,8 @@ import {
   type Result,
   type TopologyName,
   topologyName,
+  visibleJson,
+  visibleLine,
 } from "@politburo/core";
 import type { Document } from "yaml";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
@@ -23,7 +25,6 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
 import { errorCode } from "../state/state.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner } from "./owner.ts";
 
 // `politburo apply <file>`: reads a topology file, YAML or JSON, and applies

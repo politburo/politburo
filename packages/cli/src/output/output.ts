@@ -1,6 +1,6 @@
+import { visibleJson } from "@politburo/core";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import type { PrintingIo } from "../io/io.ts";
-import { visibleJson } from "../visible/visible.ts";
 
 /**
  * What the server took, told when the answer could not be written, so a

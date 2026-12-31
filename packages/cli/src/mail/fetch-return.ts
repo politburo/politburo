@@ -1,4 +1,12 @@
-import { deliveryId, type FetchedReturnAnswer, fetchedReturnAnswer, unreachable } from "@politburo/core";
+import {
+  deliveryId,
+  type FetchedReturnAnswer,
+  fetchedReturnAnswer,
+  unreachable,
+  visibleBodyCounted,
+  visibleJson,
+  visibleLine,
+} from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -6,7 +14,7 @@ import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { changeShown, fetchedReturn } from "../state/kept-shown.ts";
-import { escapedBodyNote, visibleBodyCounted, visibleJson, visibleLine } from "../visible/visible.ts";
+import { escapedBodyNote } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 const OPTIONS = MAIL_OPTIONS;

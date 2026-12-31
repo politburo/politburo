@@ -2,17 +2,18 @@
 
 Rules for anyone, person or agent, changing Politburo. The reasons behind them are in [docs/design.md](docs/design.md) and its files under [docs/design/](docs/design/); the sections named below are the source, and this file is the short form. If the two disagree, the design document wins and this file needs fixing.
 
-A package's own traps are in its own `AGENTS.md`: [packages/core/AGENTS.md](packages/core/AGENTS.md), [packages/cli/AGENTS.md](packages/cli/AGENTS.md), [packages/host-cloudflare/AGENTS.md](packages/host-cloudflare/AGENTS.md), and [tools/check/AGENTS.md](tools/check/AGENTS.md) for the checks: `biome.json`, `lint/`, `enola-intent.yaml` and `tools/ripgrep`. Read the one for the package you change before changing it. An agent may load it on its own when it first opens a file there with its file tools, but a read through the shell loads nothing, so do not count on that.
+A package's own traps are in its own `AGENTS.md`: [packages/core/AGENTS.md](packages/core/AGENTS.md), [packages/cli/AGENTS.md](packages/cli/AGENTS.md), [packages/host-cloudflare/AGENTS.md](packages/host-cloudflare/AGENTS.md), [packages/web/AGENTS.md](packages/web/AGENTS.md), and [tools/check/AGENTS.md](tools/check/AGENTS.md) for the checks: `biome.json`, `lint/`, `enola-intent.yaml` and `tools/ripgrep`. Read the one for the package you change before changing it. An agent may load it on its own when it first opens a file there with its file tools, but a read through the shell loads nothing, so do not count on that.
 
 When you learn something non-obvious while working here (a trap, a subtle contract, a check that works), record it in this file, the package's own `AGENTS.md` or the closest doc, as part of the same change. This file stays at 40 KB or less, and the core's and the CLI's at 50 KB, which `tools/check/agents-size.test.ts` checks: what only one package needs goes in that package's file.
 
 ## Layout
 
-The server is TypeScript, split into two parts. The CLI is TypeScript as well and shares types with the server. Each is a pnpm workspace package under `packages/`, with a folder named after the package: `@politburo/core`, `@politburo/host-cloudflare` and `@politburo/cli`.
+The server is TypeScript, split into two parts. The CLI and the web view are TypeScript as well and share types with the server. Each is a pnpm workspace package under `packages/`, with a folder named after the package: `@politburo/core`, `@politburo/host-cloudflare`, `@politburo/cli` and `@politburo/web`.
 
 - **Core** (`@politburo/core`). Every domain rule: grants, mailboxes, acks, topology plan and apply. It knows nothing about the platform it runs on.
 - **Host** (`@politburo/host-cloudflare`). Supplies the core with eight things: storage, wake, notify, identity, secrets, a runner, a way to tell people and the providers that wake a position. The first and only host is Cloudflare (Workers, one Durable Object per workspace with its built-in SQLite).
 - **CLI** (`@politburo/cli`). A client of the HTTP boundary, run from source; [packages/cli/AGENTS.md](packages/cli/AGENTS.md#layout) has its folders, its dispatch and how a test runs a command.
+- **Web** (`@politburo/web`). The web view, rendered on the server with Hono's JSX and mounted by a host; [packages/web/AGENTS.md](packages/web/AGENTS.md) has its layers.
 
 ## Portability guardrails
 
@@ -78,7 +79,7 @@ Each event says who asserts it: the control plane, a position, a person or a pro
 - **ripgrep reads standard input when it is given no path and standard input is not a terminal,** which in an agent's shell waits for ever. Give `rg`, which is `node_modules/.bin/rg`, a path, such as `.`.
 - **Classes are fine outside the domain where they fit,** such as the Durable Object and host adapters.
 - **The repository's `.claude/settings.json` hooks run in every Claude Code session in the checkout,** the one changing them included, and a change to them is picked up while a session runs. With `POLITBURO_URL` unset their first shell test ends them before Node starts. An agent changing this repository never sets it in its own shell, only in a test's own environment; a person who exports it for their own commands sees the report-in text at each start of a session here, which says to carry on when the first prompt carries no invite or code. [packages/cli/AGENTS.md](packages/cli/AGENTS.md) has how a hook line is written.
-- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as in `[^\P{Cc}\t\n]` for all but a tab and a newline. What the CLI prints of others' text goes through its `visible/visible.ts`, not such a pattern.
+- **Biome's `noControlCharactersInRegex` refuses `\u0000`-style ranges;** match control characters with the Unicode property `\p{Cc}` and the `u` flag, as in `[^\P{Cc}\t\n]` for all but a tab and a newline. What the CLI prints of others' text goes through the core's `visible-text/visible-text.ts`, not such a pattern.
 
 ## Types and modules
 

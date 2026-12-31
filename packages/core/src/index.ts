@@ -693,6 +693,7 @@ export {
 } from "./topology-plan/plan-topology.ts";
 export { TELL_AFTER } from "./unattended/unattended.ts";
 export { unreachable } from "./unreachable/unreachable.ts";
+export { visibleBody, visibleBodyCounted, visibleJson, visibleLine } from "./visible-text/visible-text.ts";
 export { noWake, type Wake } from "./wake/wake.ts";
 export { openWorkspace, topologyApplied } from "./workspace/workspace.ts";
 export type { WorkspaceClosingError } from "./workspace-closing/workspace-closing.ts";

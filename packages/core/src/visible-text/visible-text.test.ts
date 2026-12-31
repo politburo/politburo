@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { visibleBody, visibleJson, visibleLine } from "./visible.ts";
+import { visibleBody, visibleJson, visibleLine } from "./visible-text.ts";
 
 // What the rule escapes (#130): the controls, the separators and every
 // character of \p{Default_Ignorable_Code_Point} but those left by name. Each

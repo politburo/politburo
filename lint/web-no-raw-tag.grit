@@ -1,0 +1,16 @@
+// Outside the design system a page is composed of its components, never of
+// raw HTML tags, so the escaping, the visible text rules and the one route
+// for links stay in one place (#630). A tag is a JSX name that begins with a
+// lower-case letter; a component's begins with a capital or is a member, such
+// as `Menu.Item`. biome.json limits this plugin to the web package's .tsx
+// outside `design-system/`.
+language js
+
+or {
+  JsxOpeningElement(name=$name),
+  JsxSelfClosingElement(name=$name)
+} as $tag where {
+  // Grit matches a regex against the whole name.
+  $name <: r"[a-z][A-Za-z0-9:-]*",
+  register_diagnostic(span=$tag, message="A raw HTML tag outside design-system/. Compose the page of the design system's components; add a component there if none fits.")
+}

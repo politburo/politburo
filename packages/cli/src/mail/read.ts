@@ -1,4 +1,13 @@
-import { ackedAnswer, deliveryId, type FetchedAnswer, fetchedAnswer, unreachable } from "@politburo/core";
+import {
+  ackedAnswer,
+  deliveryId,
+  type FetchedAnswer,
+  fetchedAnswer,
+  unreachable,
+  visibleBodyCounted,
+  visibleJson,
+  visibleLine,
+} from "@politburo/core";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying, type DrainDeadline } from "../client/client.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
@@ -7,7 +16,7 @@ import type { PrintingIo } from "../io/io.ts";
 import { drainDeadlineText } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
 import type { RefusalCode } from "../refusal/refusal.ts";
-import { escapedBodyNote, visibleBodyCounted, visibleJson, visibleLine } from "../visible/visible.ts";
+import { escapedBodyNote } from "../visible/visible.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox } from "./mailbox.ts";
 
 const OPTIONS = { ...MAIL_OPTIONS, ack: { type: "boolean" } } as const;

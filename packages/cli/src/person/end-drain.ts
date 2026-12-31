@@ -1,4 +1,4 @@
-import { drainEndedAnswer, positionId } from "@politburo/core";
+import { drainEndedAnswer, positionId, visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -6,7 +6,6 @@ import { failCall, failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 import { openOwner, topologyFrom } from "./owner.ts";
 
 // `politburo end-drain`: an owner of a topology ends the drain of

@@ -1,8 +1,8 @@
 import type { ReceivedAnswer } from "@politburo/core";
+import { visibleLine } from "@politburo/core";
 import type { DrainDeadline } from "../client/client.ts";
 import { reportInAgainAs } from "../refusal/refusal.ts";
 import { age, when } from "../time-text/time-text.ts";
-import { visibleLine } from "../visible/visible.ts";
 
 // One notice as a session is told of it: the listener prints a line for each
 // notice as mail arrives, and enrol and join print one for each delivery

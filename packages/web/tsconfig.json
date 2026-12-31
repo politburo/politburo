@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Hono's JSX types name the browser's events, and the Stimulus scripts
+    // to come run in a browser; no server code may use a DOM global, which
+    // its tests, run in Node, would show.
+    "lib": ["es2024", "dom"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "hono/jsx"
+  },
+  "include": ["src", "vitest.config.ts"]
+}

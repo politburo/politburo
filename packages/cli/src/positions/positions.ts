@@ -8,6 +8,8 @@ import {
   PRESENCE_WINDOW,
   TELL_AFTER,
   unreachable,
+  visibleJson,
+  visibleLine,
 } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
@@ -17,7 +19,6 @@ import type { PrintingIo } from "../io/io.ts";
 import { callerOf, failMailCall, MAIL_OPTIONS, openMailbox } from "../mail/mailbox.ts";
 import { printAnswer } from "../output/output.ts";
 import { age, when } from "../time-text/time-text.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = { ...MAIL_OPTIONS, waiting: { type: "boolean" } } as const;
 

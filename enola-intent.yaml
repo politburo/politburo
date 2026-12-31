@@ -11,6 +11,18 @@ components:
     match: ["packages/host-cloudflare/**"]
   - name: cli
     match: ["packages/cli/**"]
+  - name: web
+    match: ["packages/web/**"]
+  # The web view's layers (#630), named by file so each feature keeps its
+  # route, presenter and page in one folder, as docs/design/web-view.md says.
+  # enola takes a glob only as a basename, so each suffix is one that only
+  # the web package uses.
+  - name: web-design-system
+    match: ["packages/web/src/design-system/**"]
+  - name: web-route
+    match: ["**/*-route.tsx"]
+  - name: web-presenter
+    match: ["**/*-presenter.ts"]
   # By package name: the core may not declare a package of this workspace.
   # An alias (a different name pointing at one) is caught by the pin check
   # in tools/check/pins.ts, which allows no workspace: dependency in the core.
@@ -18,6 +30,11 @@ components:
     kind: dependency
     match: ["packages/core/package.json"]
     name_pattern: "pkg:npm/@politburo/*"
+  # By package name: the web view may declare the core, but no host.
+  - name: web-host-dependencies
+    kind: dependency
+    match: ["packages/web/package.json"]
+    name_pattern: "pkg:npm/@politburo/host-*"
 
 rules:
   - id: core-sees-no-host
@@ -34,6 +51,41 @@ rules:
     mode: strict
     because: "the CLI is a surface over the core, never a dependency of it"
 
+  - id: core-sees-no-web
+    forbid: core
+    to: web
+    via: imports
+    mode: strict
+    because: "the web view is a surface over the core, never a dependency of it"
+
+  - id: web-sees-no-host
+    forbid: web
+    to: host-cloudflare
+    via: imports
+    mode: strict
+    because: "the host mounts the web view and supplies its operations through an interface; the web view runs on any host"
+
+  - id: design-system-sees-no-route
+    forbid: web-design-system
+    to: web-route
+    via: imports
+    mode: strict
+    because: "a component renders its props; it sees no request, so it cannot reach the code that handles one"
+
+  - id: design-system-sees-no-presenter
+    forbid: web-design-system
+    to: web-presenter
+    via: imports
+    mode: strict
+    because: "a component is given the words a presenter chose; it chooses none itself"
+
+  - id: presenter-sees-no-route
+    forbid: web-presenter
+    to: web-route
+    via: imports
+    mode: strict
+    because: "a presenter is a pure function of an answer and the time; the route calls it, never the reverse"
+
   - id: test-support-is-for-tests
     protect: core-test-support
     owners: [core-test-support]
@@ -45,7 +97,7 @@ rules:
 
   - id: packages-never-cycle
     forbid_cycles: core
-    among: [host-cloudflare, cli]
+    among: [host-cloudflare, cli, web]
     mode: strict
     because: "packages that reach each other in a circle cannot be built, tested or published apart"
 
@@ -53,3 +105,8 @@ rules:
     forbid_fact: core-politburo-dependencies
     mode: strict
     because: "the core depends on no other package in this workspace"
+
+  - id: web-declares-no-host
+    forbid_fact: web-host-dependencies
+    mode: strict
+    because: "the web view is mounted by a host and depends on none"

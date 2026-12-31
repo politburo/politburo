@@ -1,4 +1,4 @@
-import { unreachable } from "@politburo/core";
+import { unreachable, visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
@@ -14,7 +14,6 @@ import {
 } from "../state/kept-binding.ts";
 import { readStop } from "../state/kept-heartbeat.ts";
 import { ENVIRONMENT_POSITION_KEY, findState, namedPosition } from "../state/state.ts";
-import { visibleJson, visibleLine } from "../visible/visible.ts";
 
 const OPTIONS = SESSION_OPTIONS;
 

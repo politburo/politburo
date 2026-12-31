@@ -27,6 +27,7 @@
       "path": "./lint/no-type-assertion.grit",
       "includes": [
         "packages/**/*.ts",
+        "packages/**/*.tsx",
         "tools/**/*.ts",
         "trials/**/*.ts",
         "vitest.config.ts",
@@ -44,6 +45,18 @@
     {
       "path": "./lint/core-no-aliased-clock.grit",
       "includes": ["packages/core/src/**/*.ts"]
+    },
+    {
+      "path": "./lint/web-no-raw-tag.grit",
+      "includes": ["packages/web/src/**/*.tsx", "!packages/web/src/design-system/**"]
+    },
+    {
+      "path": "./lint/web-no-inner-html.grit",
+      "includes": ["packages/web/src/**/*.ts", "packages/web/src/**/*.tsx"]
+    },
+    {
+      "path": "./lint/web-no-async-component.grit",
+      "includes": ["packages/web/src/**/*.tsx", "!packages/web/src/**/*-route.tsx", "!packages/web/src/**/*.test.tsx"]
     }
   ],
   "linter": {
@@ -207,11 +220,18 @@
                 "paths": {
                   "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
                   "@politburo/cli": "The core cannot see the CLI.",
+                  "@politburo/web": "The core cannot see the web view. The web view depends on the core, never the reverse.",
                   "yaml": "The core never reads YAML; it takes the parsed document. Only its test support may use this development dependency."
                 },
                 "patterns": [
                   {
-                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "group": [
+                      "@politburo/host-*",
+                      "@politburo/host-*/**",
+                      "@politburo/cli/**",
+                      "@politburo/web/**",
+                      "@politburo/core/**"
+                    ],
                     "message": "The core imports no other package's internals and no host."
                   },
                   {
@@ -224,6 +244,8 @@
                       "**/host-cloudflare/**",
                       "**/cli",
                       "**/cli/**",
+                      "**/web",
+                      "**/web/**",
                       "**/tools/**",
                       "**/packages/**"
                     ],
@@ -285,11 +307,18 @@
                 "paths": {
                   "@politburo/host-cloudflare": "The core cannot see a host. The host depends on the core, never the reverse.",
                   "@politburo/cli": "The core cannot see the CLI.",
+                  "@politburo/web": "The core cannot see the web view. The web view depends on the core, never the reverse.",
                   "yaml": "The core never reads YAML; it takes the parsed document. Only its test support may use this development dependency."
                 },
                 "patterns": [
                   {
-                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "group": [
+                      "@politburo/host-*",
+                      "@politburo/host-*/**",
+                      "@politburo/cli/**",
+                      "@politburo/web/**",
+                      "@politburo/core/**"
+                    ],
                     "message": "The core imports no other package's internals and no host."
                   },
                   {
@@ -306,10 +335,81 @@
                       "**/host-cloudflare/**",
                       "**/cli",
                       "**/cli/**",
+                      "**/web",
+                      "**/web/**",
                       "**/tools/**",
                       "**/packages/**"
                     ],
                     "message": "The core cannot reach another package by path."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/web/src/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error",
+            "noProcessGlobal": "error"
+          },
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@politburo/host-cloudflare": "The web view cannot see a host. The host mounts it and supplies the operations through an interface.",
+                  "@politburo/cli": "The web view cannot see the CLI.",
+                  "hono/html": "The web view writes no markup from a string: `raw` and `html` put text on the page unescaped. Compose the page of the design system's components.",
+                  "hono/jsx": {
+                    "allowImportNames": ["Child"],
+                    "message": "The web view builds elements only as JSX, so the lint rules see each tag, and takes only the types a component names from Hono. Write the element as JSX."
+                  },
+                  "hono/jsx/jsx-runtime": {
+                    "allowImportNames": ["JSX"],
+                    "message": "The web view builds elements only as JSX, so the lint rules see each tag, and takes only the types a component names from Hono. Write the element as JSX."
+                  },
+                  "hono/css": "The web view writes no markup from a string: `Style` puts its text on the page unescaped. The stylesheet is an asset the host serves.",
+                  "hono/jsx/jsx-dev-runtime": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
+                },
+                "patterns": [
+                  {
+                    "group": ["cloudflare:*", "node:*", "bun:*", "deno:*", "@cloudflare/**", "wrangler", "wrangler/**"],
+                    "message": "The web view cannot import a platform module; the host supplies what it needs through an interface."
+                  },
+                  {
+                    "group": ["@politburo/host-*", "@politburo/host-*/**", "@politburo/cli/**", "@politburo/core/**"],
+                    "message": "The web view imports no other package's internals and no host."
+                  },
+                  {
+                    "group": [
+                      "**/host-cloudflare",
+                      "**/host-cloudflare/**",
+                      "**/cli",
+                      "**/cli/**",
+                      "**/core/src/**",
+                      "**/tools/**",
+                      "**/packages/**"
+                    ],
+                    "message": "The web view cannot reach another package by path."
+                  },
+                  {
+                    "group": ["hono/utils/*", "hono/utils/**"],
+                    "message": "The web view writes no markup from a string: Hono's utilities include `raw`, which puts text on the page unescaped."
+                  },
+                  {
+                    "group": [
+                      "hono/jsx/dom",
+                      "hono/jsx/dom/**",
+                      "hono/jsx/streaming",
+                      "hono/jsx/signal",
+                      "hono/jsx-renderer"
+                    ],
+                    "message": "The web view builds elements only as JSX, so the lint rules see each tag. Write the element as JSX."
                   }
                 ]
               }

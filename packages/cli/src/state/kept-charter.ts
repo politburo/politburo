@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { access, readdir, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { err, ok, type Result } from "@politburo/core";
+import { err, ok, type Result, visibleBody } from "@politburo/core";
 import { z } from "zod";
-import { visibleBody } from "../visible/visible.ts";
 import { isFileSystemError } from "./kept-heartbeat.ts";
 import { CLAIM_WAIT_ENDED, type Claiming, claimIdentity, isClaimWaitEnded, underFileClaim } from "./kept-standing.ts";
 import {
