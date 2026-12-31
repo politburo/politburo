@@ -14,6 +14,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "gallery": "esbuild tools/gallery/serve.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/gallery.mjs && node node_modules/.cache/gallery.mjs",
     "typecheck": "tsc -p . && tsc -p tsconfig.test.json && tsc -p tsconfig.config.json && tsc -p tsconfig.tools.json",
     "deploy-worker": "wrangler deploy src/index.ts --config",
     "smoke": "node tools/smoke/smoke.ts",

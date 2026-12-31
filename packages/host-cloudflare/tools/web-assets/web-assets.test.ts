@@ -27,6 +27,14 @@ describe("the web view's bundled assets", () => {
     expect(rule).toContain("background: var(--accent)");
   });
 
+  it("keeps a link's host legible on the viewer's accent in both themes and quiet elsewhere", () => {
+    const css = BUNDLED_ASSETS.stylesheet.body;
+    expect(css).toContain("--on-accent: light-dark(#fff, #fff)");
+    expect(/^\.own-message\s*\{([^}]*)\}/m.exec(css)?.[1]).toContain("color: var(--on-accent)");
+    expect(/^\.own-message small\s*\{([^}]*)\}/m.exec(css)?.[1]).toContain("color: inherit");
+    expect(/^small\s*\{([^}]*)\}/m.exec(css)?.[1]).toContain("color: var(--text-quiet)");
+  });
+
   it("carry the licences of Turbo and Stimulus at the versions pinned", () => {
     const manifest: unknown = JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8"));
     const pins = Reflect.get(Reflect.get(Object(manifest), "devDependencies"), "@hotwired/turbo");

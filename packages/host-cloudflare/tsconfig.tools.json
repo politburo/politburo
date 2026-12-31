@@ -6,9 +6,11 @@
   // here with Node's types too, so it must import nothing.
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "types": ["node"]
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "hono/jsx"
   },
-  "include": ["tools"],
+  "include": ["tools", "src/jsx-events.d.ts"],
   // These run in the Workers runtime, and are checked with its types by tsconfig.test.json.
   "exclude": ["tools/smoke/smoke-run.test.ts", "tools/suite/suite-run.test.ts"]
 }

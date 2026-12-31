@@ -10,15 +10,17 @@ import type { AssetPaths } from "../app/web-app.ts";
  */
 export function Document({
   title,
+  theme,
   assets,
   children,
 }: {
   readonly title: string;
+  readonly theme?: "light" | "dark";
   readonly assets: AssetPaths;
   readonly children: Child;
 }): JSX.Element {
   return (
-    <html lang="en">
+    <html lang="en" data-theme={theme}>
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
