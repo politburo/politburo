@@ -8,7 +8,6 @@ import {
   type StorageTransaction,
   unreachable,
 } from "@politburo/core";
-import { issue, redeem, viewer } from "../browser-sign-in/directory-sign-in.ts";
 import { BROWSER_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
@@ -241,10 +240,13 @@ export class DirectoryObject extends DurableObject {
     return routeUnknown();
   }
 
+  // Load the sign-in code only on a browser call. Importing the library
+  // eagerly made unrelated requests pay for its initialization.
   // Internal RPC only. Keep the library's SQL calls inside the same storage
   // transaction as the directory checks, including the link consumption and
   // session insert. No browser route calls these methods yet.
   async issueBrowserLink(request: Request): Promise<Response> {
+    const { issue } = await import("../browser-sign-in/directory-sign-in.ts");
     return this.#open(async () => {
       const token = await issue({ sql: this.ctx.storage.sql, env: this.env }, request);
       return token ? new Response(token.reveal()) : new Response(null, { status: 401 });
@@ -252,6 +254,7 @@ export class DirectoryObject extends DurableObject {
   }
 
   async redeemBrowserLink(request: Request): Promise<Response> {
+    const { redeem } = await import("../browser-sign-in/directory-sign-in.ts");
     return this.#open(async () => {
       const cookie = await redeem({ sql: this.ctx.storage.sql, env: this.env }, request);
       return cookie
@@ -261,6 +264,7 @@ export class DirectoryObject extends DurableObject {
   }
 
   async browserViewer(request: Request): Promise<string | undefined> {
+    const { viewer } = await import("../browser-sign-in/directory-sign-in.ts");
     return this.#open(() => viewer({ sql: this.ctx.storage.sql, env: this.env }, request));
   }
 
