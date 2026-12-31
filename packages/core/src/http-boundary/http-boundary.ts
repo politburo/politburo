@@ -109,6 +109,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   position_in_group: { status: 409 },
   client_too_old_for_group: { status: 409 },
   group_not_empty: { status: 409 },
+  group_draining: { status: 409 },
   group_role_changed: { status: 409 },
   topology_too_large: { status: 422 },
   topology_drain_limit_unused: { status: 422 },

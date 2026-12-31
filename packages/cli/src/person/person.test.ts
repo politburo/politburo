@@ -2793,6 +2793,19 @@ describe("end-session", () => {
     return session;
   }
 
+  it("counts how many must leave at and above the planned ceiling", async () => {
+    const { position } = await groupSession();
+    const { code } = inviteIn(
+      (await cli(["issue-code", "--group", "payments/builders", "--topology", "build", "--command-id", "another"]))
+        .stdout,
+    );
+    resultIn((await server.world("acme").post("report_in", { commandId: "another-join", code })).body);
+    const lower = file("lower.yaml", YAML_BUILDERS.replace("count: 2", "up_to: 1"));
+    expect((await cli(["plan", lower])).stdout).toContain("2 open. No one joins until 2 leave.");
+    expect((await cli(["end-session", position, "--topology", "build"])).exit).toBe(EXIT.ok);
+    expect((await cli(["plan", lower])).stdout).toContain("1 open. No one joins until one leaves.");
+  });
+
   it("ends the session by key, removing its row", async () => {
     const { key, position } = await groupSession();
     const args = ["end-session", key, "--topology", "build"];

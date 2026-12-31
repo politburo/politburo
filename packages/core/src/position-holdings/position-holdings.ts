@@ -32,6 +32,7 @@ export type PositionHolding = {
    * How many of those go back to their senders if the position retires
    * (#326): its own mail no session collected, acking its receipt, and the
    * mail of any of its sessions that is not done with it (#360, part 4).
+   * For a group position every unfinished delivery goes back (#587).
    */
   readonly uncollected: number;
   /**
@@ -53,7 +54,10 @@ export async function readHoldings(
     const { model } = await load(tx, Position, id);
     const bound = boundOf(model, key);
     const outstanding = await countOpenToPosition(tx, id);
-    const uncollected = await countGoingBack(tx, { kind: "position_ended", position: id });
+    const uncollected =
+      model.state.status === "bound" && model.state.origin.kind === "join"
+        ? outstanding
+        : await countGoingBack(tx, { kind: "position_ended", position: id });
     const heard = model.state.status === "bound" ? await lastHeardFrom(tx, id) : undefined;
     const current = model.state.status === "bound" && heard?.generation === model.state.session.generation;
     holdings.set(key, {

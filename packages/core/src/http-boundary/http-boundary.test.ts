@@ -780,6 +780,7 @@ describe("refusals", () => {
       | "topology_plan_not_owner"
       | "topology_terminate_not_removed"
       | "group_not_empty"
+      | "group_draining"
       | "group_full"
       | "group_joins_closed"
       | "position_names_exhausted"
@@ -1055,7 +1056,7 @@ describe("role invites to a group", () => {
     expect(carried.map((event) => event.stream.id)).toEqual([other.position]);
   });
 
-  it("opens and binds exactly up to the ceiling, carries those positions and refuses to remove their group", async () => {
+  it("opens and binds exactly up to the ceiling, keeps everyone above a lower ceiling and admits only below it", async () => {
     const first = await joined();
     const second = made((await redeemGroup("last-place")).result);
     expect(first.position).not.toBe(second.position);
@@ -1077,10 +1078,12 @@ describe("role invites to a group", () => {
       [appliedLead, first.position, second.position].sort(),
     );
     expect((await redeemGroup("above-new-limit")).result).toEqual({ ok: false, error: { code: "group_full" } });
-    const removed = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
-    expect(refusal(await apply(ADA, { commandId: "remove", baseVersion: 2, document: removed }))).toMatchObject({
-      error: { code: "group_not_empty", key: group },
-    });
+    const end = async (position: string) =>
+      resultOf(await world.post("end_session", { commandId: position, topology: "build", position }, ADA));
+    await end(first.position);
+    expect((await redeemGroup("at-new-limit")).result).toEqual({ ok: false, error: { code: "group_full" } });
+    await end(second.position);
+    expect((await redeemGroup("below-new-limit")).result.ok).toBe(true);
   });
 
   it.each(["PositionRetired", "PositionDrainApplied"] as const)(

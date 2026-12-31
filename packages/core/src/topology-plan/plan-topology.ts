@@ -121,7 +121,7 @@ export type PlannedChange = TopologyChange & { readonly mark: ChangeMark };
 
 /** What applying a document would reach, read from current state. */
 export type PlanConsequences = {
-  /** Numbered positions of the version applied, in key order. */
+  /** Numbered positions then open group positions, each in key order. */
   readonly positions: readonly PlannedPosition[];
   readonly olderCharters: readonly OlderCharter[];
   /** Numbered keys first, then open group keys. Each recipient’s deliveries stay in order. */
@@ -151,7 +151,7 @@ export type TopologyPlan = {
 
 export type TopologyPlanError =
   | TooLarge
-  | Extract<TopologyError, { code: "group_role_changed" | "group_not_empty" }>
+  | Extract<TopologyError, { code: "group_role_changed" | "group_draining" }>
   /**
    * The person is neither an owner nor an admin of the topology, or the topology was never
    * applied, so it has no owner: one code for both, so a person learns
@@ -220,9 +220,15 @@ export function planTopology(
     // Where the apply's look judges it: the last check on the document.
     const raised = limitRaiseRefusal(document.value, caller.standing?.raisesLimits);
     if (raised !== undefined) return err(raised);
-    const terminating = applied.terminating({ document: given, ...(terminate === undefined ? {} : { terminate }) });
-    if (!terminating.ok) return terminating;
     const joined = before.document.groups === undefined ? [] : await openPositions(tx, topology);
+    const terminating = applied.terminating(
+      { document: given, ...(terminate === undefined ? {} : { terminate }) },
+      joined,
+    );
+    if (!terminating.ok) return terminating;
+    for (const { key, id } of applied.groupDrainsFor(document.value)) {
+      if ((await load(tx, Position, id)).model.state.status === "draining") return err({ code: "group_draining", key });
+    }
     const changed = changedGroupRole(before, document.value, joined);
     if (changed !== undefined) return err(changed);
     const terminated = new Set(terminating.value);
@@ -239,13 +245,14 @@ export function planTopology(
       if (group !== undefined) kept.set(key, { key, team: group.team, role: group.role });
     }
     const grants = grantSet(document.value);
-    const holdings = await readHoldings(tx, before.positions);
+    const holdings = await readHoldings(tx, members);
     // Each position removed, read as the apply's handler reads it, so the plan's hash and the apply's agree.
     const removedPositions = new Map<PositionId, Position>();
-    for (const { id } of applied.removedBy({ document: given })) {
+    const removed = applied.removedBy({ document: given }, joined);
+    for (const { id } of removed) {
       removedPositions.set(id, (await load(tx, Position, id)).model);
     }
-    const held = heldKeys(applied.removedBy({ document: given }), terminating.value, (id) => removedPositions.get(id));
+    const held = heldKeys(removed, terminating.value, (id) => removedPositions.get(id));
     if (held === undefined) throw new Error(`The plan of topology ${topology} read no position for a key it removes`);
     // A key added back is refused while its earlier position drains, as the apply refuses it.
     const holds = addedBackHolds(await readDrains(tx, applied.addedBackBy({ document: given })));
@@ -280,7 +287,7 @@ export function planTopology(
     const olderCharters: OlderCharter[] = [];
     const planned = { version: applied.version + 1, document: document.value, grants };
     // One after another: calls on one storage transaction are never made together.
-    for (const { key } of before.positions) {
+    for (const { key } of members) {
       const holding = holdings.get(key);
       if (holding === undefined) throw new Error(`The holdings of topology ${topology} leave out ${key}`);
       positions.push(
@@ -300,7 +307,7 @@ export function planTopology(
       const standing = await standingTo(tx, { position: id, recipient, grants, keyOf, kept });
       standingDirectives.push(...standing);
     }
-    const groups = plannedGroups(listedGroups(before.document), listedGroups(document.value));
+    const groups = plannedGroups(listedGroups(before.document), listedGroups(document.value), joined);
     return ok({
       ...(groups.length === 0 ? {} : { groups }),
       topology,
@@ -375,19 +382,24 @@ function keptSender(
   }
 }
 
-type PlannedGroup = ListedGroup & { readonly change: "added" | "kept" | "changed" | "removed" };
+type PlannedGroup = ListedGroup & { readonly open: number; readonly change: "added" | "kept" | "changed" | "removed" };
 
 /** Keep group entries separate from position changes. A released CLI
  * reads the latter with a closed list of change kinds. */
-function plannedGroups(before: readonly ListedGroup[], after: readonly ListedGroup[]): readonly PlannedGroup[] {
+function plannedGroups(
+  before: readonly ListedGroup[],
+  after: readonly ListedGroup[],
+  joined: readonly { readonly key: PositionKey }[],
+): readonly PlannedGroup[] {
+  const open = (group: ListedGroup) => joined.filter(({ key }) => key.startsWith(`${group.key}.`)).length;
   const previous = new Map(before.map((group) => [group.key, group]));
   const groups: PlannedGroup[] = after.map((group) => {
     const prior = previous.get(group.key);
     previous.delete(group.key);
     const change =
       prior === undefined ? "added" : prior.role === group.role && prior.ceiling === group.ceiling ? "kept" : "changed";
-    return { ...group, change };
+    return { ...group, open: open(group), change };
   });
-  for (const group of previous.values()) groups.push({ ...group, change: "removed" });
+  for (const group of previous.values()) groups.push({ ...group, open: open(group), change: "removed" });
   return groups.sort((a, b) => compareText(a.key, b.key));
 }

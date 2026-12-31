@@ -451,6 +451,10 @@ const PERSON_SECTIONS: readonly Section[] = [
             the mail it has not collected goes back, but its process runs
             on until stopped where it runs. A key removed and added again
             gets a new id.
+            Lowering a group ceiling ends no sessions. Removing a group
+            drains its members except those terminated. All unfinished
+            group mail goes back when each position retires. Wait for
+            the last drain to end before adding the group back.
               --base-version <n>   The version it replaces. Default: 0.
               --terminate <key>    Terminate this key removed rather than
                                    leave it to drain; give it once for
@@ -500,7 +504,8 @@ const PERSON_SECTIONS: readonly Section[] = [
             the plan's hash to give apply. A read: nothing is stored.
             Each position removed says whether it retires at once, drains
             or is terminated, with the mail that goes back and when its
-            session was last heard from.
+            session was last heard from. Each group shows its open count
+            and how many must leave before another session can join.
               --terminate <key>    Plan the apply that terminates this key
                                    removed; give it once for each key.
               --terminate-removed  Plan the apply that terminates every

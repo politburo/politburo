@@ -328,7 +328,11 @@ function appliedFrom(answered: {
     positions: applied.payload.positions,
   };
   return readsCharter
-    ? { ...answer, terminated: applied.payload.terminated ?? [], unreturned: outcome.unreturned }
+    ? {
+        ...answer,
+        terminated: [...applied.payload.terminated, ...outcome.terminatedGroupKeys],
+        unreturned: outcome.unreturned,
+      }
     : answer;
 }
 
@@ -2010,9 +2014,15 @@ export const planTopologyRequest: z.ZodType<PlanTopologyRequest> = z.strictObjec
 });
 
 type GroupAnswer = { readonly key: string; readonly role: string; readonly ceiling: number };
-type PlannedGroupAnswer = GroupAnswer & { readonly change: "added" | "kept" | "changed" | "removed" };
+type PlannedGroupAnswer = GroupAnswer & {
+  readonly open?: number;
+  readonly change: "added" | "kept" | "changed" | "removed";
+};
 const groupAnswer = answerObject({ key: z.string(), role: z.string(), ceiling: z.int().positive() });
-const plannedGroupAnswer = groupAnswer.extend({ change: z.enum(["added", "kept", "changed", "removed"]) });
+const plannedGroupAnswer = groupAnswer.extend({
+  open: z.int().nonnegative().exactOptional(),
+  change: z.enum(["added", "kept", "changed", "removed"]),
+});
 
 /** A plan as the boundary answers it: keys, never ids. */
 export type TopologyPlanAnswer = {
