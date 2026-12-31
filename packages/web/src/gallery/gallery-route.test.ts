@@ -36,7 +36,22 @@ describe("the development gallery", () => {
     expect((await webApp(HOST).request(path)).status).toBe(404);
   });
 
-  it("serves only the two fixed examples, read-only", async () => {
+  it.each(["continue", "expired", "partial", "confirmed"])(
+    "keeps %s local to the gallery and read-only",
+    async (name) => {
+      const path = `/gallery/sample/${name}`;
+      const response = await galleryApp(HOST).request(path);
+      expect(response.status).toBe(name === "expired" ? 401 : 200);
+      expect(response.headers.has("set-cookie")).toBe(false);
+      const html = await response.text();
+      expect(html).not.toMatch(/value="[^"]+"/);
+      if (name === "continue") expect(html).toContain('name="token" value=""');
+      expect((await webApp(HOST).request(path)).status).toBe(404);
+      expect((await galleryApp(HOST).request(path, { method: "POST" })).status).toBe(404);
+    },
+  );
+
+  it("serves fixed examples read-only", async () => {
     const app = galleryApp(HOST);
     expect((await app.request("/gallery/unknown")).status).toBe(404);
     expect((await app.request("/gallery/light", { method: "POST" })).status).toBe(404);

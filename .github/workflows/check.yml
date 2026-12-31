@@ -99,12 +99,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @politburo/check exec playwright install --with-deps --only-shell chromium
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: pnpm --filter @politburo/check browser
-      # v7.0.2. Only the fixed gallery examples, with and without script.
+      - run: test -s test-results/gallery/evidence-*/shown/journey.webm
+      # v7.0.2. Fixed examples and the files that passed the recording checks.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gallery
-          path: test-results/gallery/**/*.png
+          path: |-
+            test-results/gallery/gallery-*/*.png
+            test-results/gallery/evidence-*/shown/*.png
+            test-results/gallery/evidence-*/shown/*.gif
+            test-results/gallery/evidence-*/shown/*.webm
           if-no-files-found: error
           retention-days: 7
 

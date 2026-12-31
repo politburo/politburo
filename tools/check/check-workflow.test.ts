@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -44,15 +44,24 @@ describe("the check workflow's parts", () => {
     expect(commands).toEqual([
       "pnpm install --frozen-lockfile",
       "pnpm --filter @politburo/check exec playwright install --with-deps --only-shell chromium",
+      "command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)",
       "pnpm --filter @politburo/check browser",
+      "test -s test-results/gallery/evidence-*/shown/journey.webm",
     ]);
+    expect(at(WORKFLOW, "permissions")).toEqual({ contents: "read" });
+    expect(at(WORKFLOW, "jobs", "browser", "permissions")).toBeUndefined();
+    expect(at(steps("browser")[0], "with", "persist-credentials")).toBe(false);
     expect(at(WORKFLOW, "jobs", "browser", "continue-on-error")).toBeUndefined();
     for (const step of steps("browser")) {
       expect(at(step, "continue-on-error")).toBeUndefined();
       expect(at(step, "if")).toBeUndefined();
     }
     expect(at(steps("browser").at(-1), "with")).toMatchObject({
-      path: "test-results/gallery/**/*.png",
+      path: [
+        "test-results/gallery/gallery-*/*.png",
+        ...["png", "gif", "webm"].map((ext) => `test-results/gallery/evidence-*/shown/*.${ext}`),
+      ].join("\n"),
+      "retention-days": 7,
       "if-no-files-found": "error",
     });
   });
@@ -84,4 +93,22 @@ describe("the check workflow's parts", () => {
   it("run the static steps when the list of test files failed, and not when the run is cancelled", () => {
     expect(at(stepRunning("static", "tools/check/check.ts --part static"), "if")).toBe("success() || failure()");
   });
+});
+
+// GitHub accepts scalar, list and mapping triggers. Require explicit filters
+// so no push to evidence/<number> and no ref creation or deletion can run a job.
+it("keeps evidence refs outside every workflow trigger", () => {
+  const dir = join(ROOT, ".github", "workflows");
+  for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/i.test(name))) {
+    const events = at(parse(readFileSync(join(dir, file), "utf8")), "on");
+    if (!events || typeof events !== "object" || Array.isArray(events))
+      throw new Error(`Use explicit workflow triggers in ${file}`);
+    for (const event of Object.keys(events)) {
+      expect(["pull_request", "workflow_dispatch", "push"], file).toContain(event);
+      if (event === "push")
+        expect([{ branches: ["main"] }, { tags: ["cli-v*"] }, { tags: ["host-v*"] }], file).toContainEqual(
+          at(events, event),
+        );
+    }
+  }
 });
