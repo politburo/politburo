@@ -73,13 +73,40 @@ it.each(["renew", "remove"])("ends links and sessions on %s and refuses the prev
   if (action === "renew") expect((await stub.issueBrowserLink(await personRequest(id, 2))).ok).toBe(true);
 });
 
-it("checks the current owner credential even for records written under the old one", async () => {
+it("rejects a mismatched owner token before creating a user or link", async () => {
+  const stub = directory();
+  const response = await stub.issueBrowserLink(request(`Owner ${crypto.randomUUID()}`));
+  expect(response.status).toBe(401);
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    expect(sql.exec("SELECT count(*) AS n FROM browser_user").one().n).toBe(0);
+    expect(sql.exec("SELECT count(*) AS n FROM browser_link").one().n).toBe(0);
+  });
+});
+
+it("reserves a person's id for the new owner even before the owner signs in", async () => {
+  const stub = directory();
+  const { id } = await stub.addPerson({ name: "Recipient", workspaces: 0 });
+  const used = await link(stub, await personRequest(id, 1));
+  const spare = await link(stub, await personRequest(id, 1));
+  const opened = await stub.redeemBrowserLink(request(used.reveal()));
+  expect(await stub.browserViewer(withCookie(opened))).toBe(id);
+  await runInDurableObject(stub, async (_instance, state) => {
+    const directory = { sql: state.storage.sql, env: { ...env, OWNER_PERSON_ID: id } };
+    expect(await issue(directory, await personRequest(id, 1))).toBeUndefined();
+    expect(await viewer(directory, withCookie(opened))).toBeUndefined();
+    expect(await redeem(directory, request(spare.reveal()))).toBeUndefined();
+  });
+});
+
+it.each(["OWNER_TOKEN", "OWNER_PERSON_ID"])("invalidates owner records on changing only %s", async (setting) => {
   const stub = directory();
   const used = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
   const spare = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
   const opened = await stub.redeemBrowserLink(request(used.reveal()));
+  expect(await stub.browserViewer(withCookie(opened))).toBe(env.OWNER_PERSON_ID);
   await runInDurableObject(stub, async (_instance, state) => {
-    const directory = { sql: state.storage.sql, env: { ...env, OWNER_TOKEN: crypto.randomUUID() } };
+    const directory = { sql: state.storage.sql, env: { ...env, [setting]: crypto.randomUUID() } };
     expect(await viewer(directory, withCookie(opened))).toBeUndefined();
     expect(await redeem(directory, request(spare.reveal()))).toBeUndefined();
   });

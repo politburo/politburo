@@ -304,6 +304,10 @@ describe("the built Worker", () => {
     // import "comment"
     console.log('select * from "person"');`;
 
+  it("requires a platform import even when the module uses import.meta", () => {
+    expect(onlyWorkerImports("export const x = import.meta.url;")).toBe(false);
+  });
+
   it("ignores apparent imports in SQL and comments", () => {
     expect(onlyWorkerImports(permitted)).toBe(true);
   });
