@@ -7,8 +7,11 @@ import { buildCharter } from "../charter/charter.ts";
 import { drainDueAt } from "../due/due.ts";
 import { grantSet } from "../grant-set/grant-set.ts";
 import { load, parseEvent } from "../model/model.ts";
+import { positionId } from "../position-id/position-id.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { normaliseTopology, POSITION_COUNT_MAX, POSITIONS_MAX } from "../topology-document/topology-document.ts";
+import { parseGroupKey, parsePositionKey } from "../topology-document/topology-names.ts";
+import { checkedContents } from "./applied-size.ts";
 import { Topology } from "./topology.ts";
 import { applyPositionVersions, retirePositions } from "./topology-policies.ts";
 
@@ -62,6 +65,29 @@ function body(payload: unknown, v = 7) {
 function event(payload: typeof initial | typeof added | typeof kept | typeof removed, v = 7) {
   return { ...prior, streamVersion: payload.version, sequence: payload.version, v, payload };
 }
+
+it("sorts both retirement lists by id even when the index returns the opposite key order", () => {
+  const member = (name: string, id: string) => ({
+    key: made(parsePositionKey(`tools/pool.${name}`)),
+    id: made(positionId(id)),
+  });
+  const second = member("birch", "y");
+  const fourth = member("oak", "a");
+  const written = made(
+    checkedContents({
+      version: 2,
+      document: plain,
+      grants: grantSet(plain),
+      previous: [],
+      previousGroups: [{ key: made(parseGroupKey(pool.key)), ceiling: 4 }],
+      joined: [member("ash", "z"), second, member("maple", "b"), fourth],
+      terminated: [second.key, fourth.key],
+      person: "owner",
+      limited: false,
+    }),
+  );
+  expect(written.groupsRetired).toEqual([{ key: pool.key, drained: ["b", "z"], terminated: ["a", "y"] }]);
+});
 
 it("loads a mixed log and carries both numbered and joined positions forward", async () => {
   const world = topologyWorld();
