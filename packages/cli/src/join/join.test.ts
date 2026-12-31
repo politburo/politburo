@@ -1829,6 +1829,28 @@ describe("join", () => {
     };
     const NOTICE = /^([\w-]+) ([\w-]+) (\d+)$/;
 
+    it("shows the same receipt deadline on handover and the listener reminder", async () => {
+      const { world, positionOf, invite } = await workspaceWithTopology();
+      const position = positionOf("payments/lead");
+      const sent = await world.post(
+        "send",
+        {
+          commandId: commandId("send"),
+          topology: "build",
+          to: { kind: "position", position },
+          kind: "direct",
+          body: "Review.",
+          collectWithin: 900_000,
+        },
+        ADA,
+      );
+      expect(sent.status).toBe(200);
+      const joined = await cli(["join", await invite("payments/lead")]);
+      const line = mailPrinted(joined.stdout)[1];
+      expect(line).toContain("Ack receipt by 1970-01-01T00:15:10.000Z before acting.");
+      expect((await cli(["listen", "--once"])).stdout.trimEnd()).toBe(line);
+    });
+
     it("names each delivery report-in handed over, in the form the listener prints a notice, and how to list them again", async () => {
       const { world, positionOf, invite } = await workspaceWithTopology();
       const lead = positionOf("payments/lead");

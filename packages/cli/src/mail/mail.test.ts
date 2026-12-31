@@ -44,12 +44,15 @@ const secrets = new Set<string>();
 const printedIds = new Set<string>();
 
 let server: LoopbackServer;
+let serverTime: number;
 let root: string;
 let interceptions: ((seen: SeenRequest, count: number) => Interception | undefined)[];
 
 beforeEach(async () => {
   interceptions = [];
+  serverTime = 10_000;
   server = await loopbackServer({
+    now: () => serverTime,
     intercept: (seen, count) => interceptions.map((intercept) => intercept(seen, count)).find(Boolean),
   });
   root = mkdtempSync(join(tmpdir(), "politburo-mail-"));
@@ -244,6 +247,129 @@ async function inboxOf(session: Session, ...argv: string[]): Promise<readonly st
     .filter((line) => line !== "")
     .map((line) => line.split(" ")[0] ?? "");
 }
+
+describe("collection deadlines", () => {
+  it("keeps one deadline through a lost send answer, then clears it on receipt at the boundary", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const before = server.seen.length;
+    interceptions.push((_seen, count) => (count === before + 1 ? { kind: "lose" } : undefined));
+    const ran = await lead.as(["send", "--to", worker.position, "--collect-within", "15m", "--body", "Once."]);
+    const deadline = "1970-01-01T00:15:10.000Z";
+    const [message, due] = ran.stdout.split("\n");
+    expect(due).toBe(`Receipt due by ${deadline}.`);
+    const calls = callsTo("send").map(bodyOf);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(calls[1]);
+    expect(calls[0]).toMatchObject({ collectWithin: 900_000 });
+    const views = [["sent"], ["sent", "--message", message ?? ""]];
+    for (const view of views) expect((await lead.as(view)).stdout).toContain(`receipt due by ${deadline}`);
+    const positions = () =>
+      cli(root, ["positions", "--as-person", "--topology", "build"], { env: { POLITBURO_OWNER_TOKEN: ADA.person } });
+    expect((await positions()).stdout).toContain(`earliest receipt due by ${deadline}`);
+    const inbox = await worker.as(["inbox", "--all"]);
+    const delivery = inbox.stdout.split(" ")[0] ?? "";
+    const guidance = `Ack receipt by ${deadline} before acting. If collection expires, do not act.`;
+    expect(inbox.stdout).toContain(guidance);
+    expect((await worker.as(["inbox", "--unread"])).stdout).toContain(guidance);
+    expect((await worker.as(["read", delivery])).stdout).toContain(guidance);
+    serverTime = 910_000;
+    expect((await worker.as(["read", delivery, "--ack"])).exit).toBe(EXIT.ok);
+    serverTime++;
+    for (const view of views) {
+      const after = await lead.as(view);
+      expect(after.stdout).toContain("receipt acked");
+      expect(after.stdout).not.toContain(deadline);
+    }
+    // The same instant is still shown as last contact because receipt came exactly then.
+    const cleared = await positions();
+    expect(cleared.exit).toBe(EXIT.ok);
+    expect(cleared.stdout).toContain("no unread mail");
+    expect(cleared.stdout).not.toContain("earliest receipt due");
+    expect((await worker.as(["read", delivery])).stdout).not.toContain(deadline);
+  });
+
+  it("returns a named session's mail even if read when its receipt is late", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    const worker = await enrol("payments/worker");
+    const limited = await lead.as([
+      "send",
+      "--to",
+      worker.position,
+      "--session",
+      "1",
+      "--collect-within",
+      "1h30m",
+      "--body",
+      "Review.",
+      "--json",
+    ]);
+    const answer = sentAnswer.parse(JSON.parse(limited.stdout));
+    expect(answer.collectBy).toBe(5_410_000);
+    const delivery = answer.deliveries[0] ?? "";
+    const read = await worker.as(["read", delivery, "--json"]);
+    expect(JSON.parse(read.stdout)).toMatchObject({ body: "Review.", collectBy: 5_410_000 });
+    serverTime = 5_410_001;
+    expect((await worker.as(["ack", delivery])).stderr).toContain("Do not act on this message");
+    expect((await lead.as(["fetch-return", delivery])).stdout).toContain(
+      "collection_expired: the deadline passed without a receipt ack. A session may have read the message",
+    );
+    const view = await lead.as(["sent", "--message", answer.message]);
+    expect(view.stdout).toContain("before receipt was acked");
+    expect(view.stdout).not.toContain("receipt due");
+  });
+
+  it("rejects unsupported recipients and durations before reading input or making a call", async () => {
+    for (const options of [
+      ...["14m", "30d1m", "1.5h", "1m1h", "1s", ""].map((value) => ["--to", "target", "--collect-within", value]),
+      ...[
+        ["--to-people"],
+        ["--to-admins"],
+        ["--to-owners"],
+        ["--to-team", "team"],
+        ["--to-group", "team/pool"],
+        ["--to-session", "a@1"],
+      ].map((address) => [...address, "--collect-within", "1d"]),
+    ]) {
+      const result = await cli(root, ["send", ...options, "--kind", "inform"]);
+      expect(result).toMatchObject({ exit: EXIT.usage, stdinRead: false, stdout: "" });
+      expect(result.stderr).toContain("--collect-within");
+    }
+    expect(server.seen).toHaveLength(0);
+  });
+
+  it("never retries without a limit when an older server refuses it", async () => {
+    const { enrol } = await workspace();
+    const lead = await enrol("payments/lead");
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 400,
+      body: JSON.stringify({ error: { code: "request_invalid", path: [] } }),
+    }));
+    const refused = await lead.as([
+      "send",
+      "--to",
+      "target",
+      "--session",
+      "1",
+      "--collect-within",
+      "30d",
+      "--body",
+      "Ship.",
+    ]);
+    expect(refused.stderr).toContain("An older server may refuse --collect-within. Check sent before trying again.");
+    expect(refused.stdout).toBe("");
+    const person = await cli(
+      root,
+      ["send", "--as-person", "--topology", "build", "--to", "target", "--collect-within", "15m", "--body", "Ship."],
+      { env: { POLITBURO_OWNER_TOKEN: ADA.person } },
+    );
+    expect(person.stderr).toContain("Check with the recipient before trying again.");
+    expect(callsTo("send").map(bodyOf)).toMatchObject([{ collectWithin: 2_592_000_000 }, { collectWithin: 900_000 }]);
+  });
+});
 
 describe("send", () => {
   it("sends a direct to a position, the body from --body, and prints the message id", async () => {

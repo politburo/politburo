@@ -25,6 +25,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { inCommandForm } from "../refusal/refusal.ts";
 import { errorCode } from "../state/state.ts";
+import { DRAIN_UNITS, minuteLimit } from "../time-text/time-text.ts";
 import { openOwner } from "./owner.ts";
 
 // `politburo apply <file>`: reads a topology file, YAML or JSON, and applies
@@ -251,9 +252,6 @@ export function olderServerSentence(given: {
 /** The usage error for a drain limit, which names the bounds the server keeps. */
 const DRAIN_WITHIN_USAGE = `--drain-within is how long each session the apply leaves to drain has to hand over, in whole minutes, hours or days, such as 90m, 12h, 1d12h or 7d: at least ${DRAIN_LIMIT_MIN / 60_000}m and at most ${DRAIN_LIMIT_MAX / 86_400_000}d.`;
 
-/** Milliseconds in each unit `--drain-within` takes. */
-const DRAIN_UNITS: Readonly<Record<"d" | "h" | "m", number>> = { d: 86_400_000, h: 3_600_000, m: 60_000 };
-
 /**
  * The drain limit an apply or a plan gives, in milliseconds, from days, hours
  * and minutes written in that order, each at most once. It is checked against
@@ -262,12 +260,8 @@ const DRAIN_UNITS: Readonly<Record<"d" | "h" | "m", number>> = { d: 86_400_000, 
  */
 export function drainLimitFrom(given: string | undefined): Result<number | undefined, UsageError> {
   if (given === undefined) return ok(undefined);
-  const parts = /^(?:(\d{1,5})d)?(?:(\d{1,5})h)?(?:(\d{1,7})m)?$/.exec(given);
-  if (parts === null || given === "") return usage(DRAIN_WITHIN_USAGE);
-  const [, days, hours, minutes] = parts;
-  const limit =
-    Number(days ?? 0) * DRAIN_UNITS.d + Number(hours ?? 0) * DRAIN_UNITS.h + Number(minutes ?? 0) * DRAIN_UNITS.m;
-  return limit < DRAIN_LIMIT_MIN || limit > DRAIN_LIMIT_MAX ? usage(DRAIN_WITHIN_USAGE) : ok(limit);
+  const limit = minuteLimit(given);
+  return limit === undefined ? usage(DRAIN_WITHIN_USAGE) : ok(limit);
 }
 
 /** A drain limit as `--drain-within` takes it, in the largest units that write it whole. */

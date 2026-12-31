@@ -20,6 +20,7 @@ import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
 import { failKey, isPositionKey, lookUpKeys, POSITION_KEY_MAX_LENGTH } from "../position-key/position-key.ts";
 import { errorCode } from "../state/state.ts";
+import { minuteLimit, when } from "../time-text/time-text.ts";
 import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./mailbox.ts";
 
 // `politburo send`: sends a message from the session, or with `--as-person`
@@ -43,6 +44,7 @@ const OPTIONS = {
   "to-admins": { type: "boolean" },
   "to-owners": { type: "boolean" },
   session: { type: "string" },
+  "collect-within": { type: "string" },
   kind: { type: "string" },
   body: { type: "string" },
   "body-file": { type: "string" },
@@ -69,6 +71,20 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
 
   const to = addressee(values);
   if (!to.ok) return failUsage(io, { json, message: to.error.message });
+  const within = values["collect-within"];
+  const collectWithin = within === undefined ? undefined : minuteLimit(within);
+  if (within !== undefined) {
+    if (values.to === undefined)
+      return failUsage(io, {
+        json,
+        message: "--collect-within requires --to for one position or --to with --session for one session.",
+      });
+    if (collectWithin === undefined)
+      return failUsage(io, {
+        json,
+        message: "--collect-within takes 15m through 30d in whole days, hours and minutes, such as 1d12h30m.",
+      });
+  }
   const multicast = to.value.kind === "group" || to.value.kind === "team" || to.value.kind === "selection";
   if (multicast && values.kind === undefined)
     return failUsage(io, {
@@ -125,6 +141,7 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
     to: recipient,
     kind,
     body: body.value,
+    ...(collectWithin === undefined ? {} : { collectWithin }),
     ...(values.reference === undefined ? {} : { reference: values.reference }),
   };
   const result = await callRetrying(
@@ -164,15 +181,25 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
         : {}),
       failure: result,
       rerun: "may_repeat",
-      ...(recipient.kind === "session" ? { sentences: { request_invalid: SEND_SESSION_REQUEST_INVALID } } : {}),
+      ...(collectWithin !== undefined
+        ? {
+            sentences: {
+              request_invalid: `Check the address and options. An older server may refuse --collect-within. Check ${mailbox.value.caller === "session" ? "sent" : "with the recipient"} before trying again. Omitting the limit lets mail wait indefinitely.`,
+            },
+          }
+        : recipient.kind === "session"
+          ? { sentences: { request_invalid: SEND_SESSION_REQUEST_INVALID } }
+          : {}),
     });
   }
   // Each run is a new command id, so a run again is a second message: the line says not to.
   // The id is the server's text, so it is shown with its control characters escaped (#293).
   const message = result.value.message;
   const ids = multicast ? [message, ...result.value.deliveries] : [message];
+  const deadline = result.value.collectBy;
+  const by = deadline === undefined ? "" : `Receipt due by ${when(deadline)}.\n`;
   return printAnswer(io, {
-    text: json ? `${visibleJson(result.value)}\n` : `${ids.map(visibleLine).join("\n")}\n`,
+    text: json ? `${visibleJson(result.value)}\n` : `${ids.map(visibleLine).join("\n")}\n${by}`,
     json,
     taken: {
       said: `the message ${visibleLine(message)} was sent. Do not send it again: running send again sends a second message.`,

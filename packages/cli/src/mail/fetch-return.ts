@@ -130,6 +130,8 @@ function describe(returned: FetchedReturnAnswer): { readonly text: string; reado
 // Only session_replaced proves the send named a session. A group's
 // position can return mail acked by an earlier generation (#582).
 function taken(returned: FetchedReturnAnswer, namedSession: boolean): string {
+  if (returned.reason === "collection_expired")
+    return "the deadline passed without a receipt ack. A session may have read the message";
   switch (returned.taken) {
     case true:
       return namedSession

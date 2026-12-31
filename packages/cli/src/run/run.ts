@@ -123,6 +123,11 @@ const SESSION_SECTIONS: readonly Section[] = [
               --kind direct|inform            Default: direct to a position, inform to people.
               --body <text> | --body-file <path>
                                               The body; standard input if neither.
+              --collect-within <duration>     With --to, optionally --session.
+                                              Receipt due in 15m to 30d, e.g. 1h30m.
+                                              Prints the UTC deadline after the id.
+                                              Without a receipt ack in time the
+                                              message comes back, even if read.
               --reference <uri>               A URI the message points at.
             Choose one address. For any multicast form give --kind,
             and expect the message id then each delivery id, one per line.

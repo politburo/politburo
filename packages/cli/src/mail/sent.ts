@@ -20,6 +20,7 @@ import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
 import type { PrintingIo } from "../io/io.ts";
 import { printAnswer } from "../output/output.ts";
+import { when } from "../time-text/time-text.ts";
 import { failMailCall, MAIL_OPTIONS, type Mailbox, openMailbox } from "./mailbox.ts";
 
 // `politburo sent [<delivery>]`: the mail this session sent and where each
@@ -209,9 +210,10 @@ function selection(given: {
 // made visible.
 function line(delivery: Sent): string {
   const taken = delivery.taken === undefined ? "" : delivery.taken ? " · receipt acked" : " · receipt not acked";
+  const by = delivery.collectBy === undefined ? "" : ` · receipt due by ${when(delivery.collectBy)}`;
   const reference = delivery.reference === undefined ? "" : ` · ${delivery.reference}`;
   return visibleLine(
-    `${delivery.delivery} ${delivery.message} to ${recipient(delivery)} · ${state(delivery)}${taken}${reference}`,
+    `${delivery.delivery} ${delivery.message} to ${recipient(delivery)} · ${state(delivery)}${taken}${by}${reference}`,
   );
 }
 

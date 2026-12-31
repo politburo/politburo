@@ -233,4 +233,16 @@ it("leaves a listening session in place and shows message text safely", async ()
   expect(inbox).toContain(delivery);
   expect(read).toContain(`${text}\\x1b\\x7f\\u009b\\u202e\\u200b`);
   expect(JSON.parse(json)).toHaveProperty("body", body);
+
+  const limited = await cli({
+    home: "owner",
+    owner: true,
+    argv: ["send", "--as-person", "--to", "team/worker", "--collect-within", "15m", "--body", "Review.", "--json"],
+  });
+  const answer = JSON.parse(limited);
+  const by = new Date(answer.collectBy).toISOString();
+  const view = () => cli({ home: "owner", owner: true, argv: ["sent", "--as-person", "--message", answer.message] });
+  expect(await view()).toContain(`receipt due by ${by}`);
+  expect(await cli({ home, argv: ["read", answer.deliveries[0], "--ack"] })).toContain(`Ack receipt by ${by}`);
+  expect(await view()).toContain("receipt acked");
 }, 60_000);
