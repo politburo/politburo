@@ -78,7 +78,7 @@ import type { SendError, SendMessage } from "../message/message.ts";
 import { replyMessage, type SentMessage, sendMessage } from "../message/message-handlers.ts";
 import type { ReplyError, ReplyMessage } from "../message/reply.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
-import { type Addressee, type MessageSender, storedSessionRecipient } from "../message-party/message-party.ts";
+import { type MessageSender, storedSessionRecipient } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
 import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
@@ -128,6 +128,7 @@ import {
   type LimitValue,
   storedGroupKey,
   storedPositionKey,
+  storedTeamPath,
 } from "../topology-document/topology-document.ts";
 import type { GroupKey } from "../topology-document/topology-names.ts";
 import {
@@ -1165,7 +1166,7 @@ function bindingFrom(outcome: readonly StoredEvent[]): RoleBindingAnswer {
 export type SendRequest = {
   readonly commandId: CommandId;
   readonly topology: TopologyName;
-  readonly to: Addressee | { readonly kind: "people" };
+  readonly to: SendMessage["to"];
   readonly kind: MessageKind;
   readonly body: string;
   readonly reference?: string;
@@ -1185,6 +1186,14 @@ const messageFields = {
 export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
   ...messageFields,
   to: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("team"), team: storedTeamPath }),
+    z.strictObject({
+      kind: z.literal("selection"),
+      sessions: z
+        .array(z.strictObject({ position: idOf(positionId), generation: z.int().min(1) }))
+        .min(1)
+        .max(30),
+    }),
     z.strictObject({ kind: z.literal("position"), position: idOf(positionId) }),
     // One session of a position, which a server from before #360 part 5 refuses as `request_invalid`.
     z.strictObject({ kind: z.literal("session"), position: idOf(positionId), generation: z.int().min(1) }),

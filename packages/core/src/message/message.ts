@@ -59,6 +59,7 @@ import { storedGroupKey, storedTeamPath } from "../topology-document/topology-do
 import type { GroupKey, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { GRANT_KINDS } from "../topology-document/topology-roles.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
+import { type MulticastAddress, type SelectedSession, selectedSessions } from "./expansion.ts";
 import {
   type MessageStoredV2,
   type MessageStoredV3Payload,
@@ -288,6 +289,9 @@ export type MessageState = { readonly status: "absent" } | ({ readonly status: "
 
 export type SendError =
   | SendNotAuthorised
+  | { readonly code: "message_selection_invalid" }
+  | { readonly code: "message_selection_stale"; readonly stale: readonly SelectedSession[] }
+  | { readonly code: "message_too_many_recipients"; readonly selected: number; readonly maximum: number }
   | { readonly code: "send_request_changed" }
   /** The sending position was never created, or is not a position of the topology the send names. */
   | { readonly code: "message_sender_unknown" }
@@ -373,6 +377,21 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
     grantKind: z.enum(GRANT_KINDS),
     sender: storedMessageSender,
   }),
+  z.strictObject({ code: z.literal("message_selection_invalid"), sender: storedMessageSender }),
+  z.strictObject({
+    code: z.literal("message_selection_stale"),
+    sender: storedMessageSender,
+    stale: z
+      .array(z.strictObject({ position: storedPositionId, generation: z.int().min(1) }))
+      .min(1)
+      .max(30),
+  }),
+  z.strictObject({
+    code: z.literal("message_too_many_recipients"),
+    sender: storedMessageSender,
+    selected: z.int().min(1),
+    maximum: z.int().min(1).max(30),
+  }),
   z.strictObject({ code: z.literal("send_request_changed"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_sender_unknown"), sender: storedMessageSender }),
   z.strictObject({ code: z.literal("message_sender_not_current"), sender: storedMessageSender }),
@@ -404,7 +423,7 @@ export type SendMessage = Command & {
   readonly sentWith?: PersonSentWith;
   readonly topology: TopologyName;
   readonly sender: MessageSender;
-  readonly to: Addressee | { readonly kind: "people" };
+  readonly to: Addressee | { readonly kind: "people" } | MulticastAddress;
   readonly kind: MessageKind;
   readonly body: string;
   readonly reference?: string;
@@ -435,6 +454,10 @@ type Decision = Result<readonly MessageStoredV4[], SendRefusal>;
 
 export class Message {
   static readonly streamKind: string = "message";
+  /** Check the sender before discovering team members, and again in the decision. */
+  static admitsSender(command: SendMessageAs, reading: SendReading): boolean {
+    return senderParty(command, reading).ok;
+  }
   static readonly events: z.ZodType<EventBody<MessageStoredV4>> = messageEvents;
 
   readonly state: MessageState;
@@ -456,6 +479,7 @@ export class Message {
     const named = [command.sender, command.to].flatMap((party) =>
       party.kind === "position" || party.kind === "session" ? [party.position] : [],
     );
+    if (command.to.kind === "selection") named.push(...command.to.sessions.map(({ position }) => position));
     return [...new Set(named)];
   }
 
@@ -464,10 +488,21 @@ export class Message {
    * session under its position; none for a person's send, which is not
    * limited and counts towards no bound.
    */
-  static counted(command: SendMessage, bindings?: RoleBindings): readonly CountedRecipient[] {
+  static counted(
+    command: SendMessage,
+    bindings?: RoleBindings,
+    positions?: ReadonlyMap<PositionId, Position>,
+  ): readonly CountedRecipient[] {
     if (command.sender.kind === "person") return [];
     const { to } = command;
     switch (to.kind) {
+      case "team":
+      case "selection": {
+        if (!positions) throw new Error("Counting multicast requires the loaded positions");
+        const sessions = selectedSessions(to, command.sender, positions);
+        // A set over the cap cannot reach the rate judge.
+        return sessions.length > 30 ? [] : sessions.map(({ position }) => ({ kind: "position", position }));
+      }
       case "position":
       case "session":
         return [{ kind: "position", position: to.position }];
@@ -522,53 +557,27 @@ export class Message {
 
     const from = senderParty(command, reading);
     if (!from.ok) return refuse(from.error);
-    const to = recipientParty(command, reading);
-    if (!to.ok) return refuse(to.error);
-    const judged = judgedSend(reading.topology, { sender: from.value, recipient: to.value.side, kind: command.kind });
-    if (!judged.ok) return refuse(judged.error);
-    const authorised = authoriseSend(judged.value.source, judged.value.send);
-    if (!authorised.ok) return refuse(authorised.error);
-    // Both roles give the same stamp today. Removing this second check cannot fail a test
-    // until their grants differ. Add that test with the first difference in grants.
-    const address = to.value.address;
-    if (address.kind === "people" && address.roles.length === 2) {
-      const admin = judgedSend(reading.topology, {
-        sender: from.value,
-        recipient: { kind: "holding", party: { kind: "person_role", topology: command.topology, role: "admin" } },
-        kind: command.kind,
-      });
-      if (!admin.ok) return refuse(admin.error);
-      const allowed = authoriseSend(admin.value.source, admin.value.send);
-      if (!allowed.ok) return refuse(allowed.error);
-    }
-    const { to: addressed } = command;
-    // Only an authorised sender learns that the position belongs to a group.
-    if (!command.readsSessions && (addressed.kind === "position" || addressed.kind === "session")) {
-      const { state } = loadedPosition(reading, addressed.position);
-      if (state.status !== "absent" && state.origin.kind === "join")
-        return refuse({ code: "client_too_old_for_group" });
-    }
-    if (addressed.kind === "session" && !loadedPosition(reading, addressed.position).admits(addressed.generation)) {
-      return refuse({ code: "message_recipient_session_not_current" });
-    }
+    const addressed =
+      command.to.kind === "team" || command.to.kind === "selection"
+        ? addressSessions(command, command.to, reading, from.value)
+        : addressSingle(command, reading, from.value);
+    if (!addressed.ok) return refuse(addressed.error);
     const bodyBytes = measureBody(command.body);
     if (!bodyBytes.ok) return refuse(bodyBytes.error);
     const { reference } = command;
     if (reference !== undefined && !isMessageReference(reference)) {
       return refuse({ code: "message_reference_invalid" });
     }
-    const limited = judgedLimits(command, { reading, judged: judged.value, from: from.value, now: context.now });
+    const limited = judgedLimits(command, { reading, addressed: addressed.value, from: from.value, now: context.now });
     if (!limited.ok) return refuse(limited.error);
 
-    const payload: MessageStoredV3Payload & SentBy = {
+    const payload: MessageStoredPayload = {
+      ...addressed.value.record(context),
       sender,
       ...(sender.kind === "person" && command.sentWith !== undefined ? { sentWith: command.sentWith } : {}),
-      to: to.value.address,
       kind: command.kind,
-      stamp: authorised.value,
       bodyBytes: bodyBytes.value,
       ...(reference === undefined ? {} : { reference }),
-      deliveries: to.value.recipients.map((recipient) => ({ delivery: newDeliveryId(context), recipient })),
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
@@ -607,6 +616,116 @@ export class Message {
   }
 }
 
+type Addressed = {
+  readonly record: (context: CallContext) => Multicast | Pick<MessageStoredV3Payload, "stamp" | "to" | "deliveries">;
+  readonly directing: (position: PositionId) => Directing;
+  readonly mayDirect: boolean;
+};
+
+function addressSingle(command: SendMessageAs, reading: SendReading, from: Side<Sender>): Result<Addressed, SendError> {
+  const to = recipientParty(command, reading);
+  if (!to.ok) return err(to.error);
+  const judged = judgedSend(reading.topology, { sender: from, recipient: to.value.side, kind: command.kind });
+  if (!judged.ok) return err(judged.error);
+  const authorised = authoriseSend(judged.value.source, judged.value.send);
+  if (!authorised.ok) return err(authorised.error);
+  // Both roles give the same stamp today. Removing this second check cannot fail a test
+  // until their grants differ. Add that test with the first difference in grants.
+  const address = to.value.address;
+  if (address.kind === "people" && address.roles.length === 2) {
+    const admin = judgedSend(reading.topology, {
+      sender: from,
+      recipient: { kind: "holding", party: { kind: "person_role", topology: command.topology, role: "admin" } },
+      kind: command.kind,
+    });
+    if (!admin.ok) return err(admin.error);
+    const allowed = authoriseSend(admin.value.source, admin.value.send);
+    if (!allowed.ok) return err(allowed.error);
+  }
+  const { to: addressed } = command;
+  // Only an authorised sender learns that the position belongs to a group.
+  if (!command.readsSessions && (addressed.kind === "position" || addressed.kind === "session")) {
+    const { state } = loadedPosition(reading, addressed.position);
+    if (state.status !== "absent" && state.origin.kind === "join") return err({ code: "client_too_old_for_group" });
+  }
+  if (addressed.kind === "session" && !loadedPosition(reading, addressed.position).admits(addressed.generation)) {
+    return err({ code: "message_recipient_session_not_current" });
+  }
+
+  return ok({
+    record: (context) => ({
+      to: to.value.address,
+      stamp: authorised.value,
+      deliveries: to.value.recipients.map((recipient) => ({ delivery: newDeliveryId(context), recipient })),
+    }),
+    directing: () => directingOf(judged.value),
+    mayDirect: true,
+  });
+}
+
+/** Check every grant before reporting stale bindings or the number selected. */
+function addressSessions(
+  command: SendMessageAs,
+  to: MulticastAddress,
+  reading: SendReading,
+  from: Side<Sender>,
+): Result<Addressed, SendError> {
+  const { sender, kind } = command;
+  const sessions = selectedSessions(to, sender, reading.positions);
+  if (
+    to.kind === "selection" &&
+    (sessions.length === 0 ||
+      sessions.length > 30 ||
+      sessions.some(
+        ({ position, generation }, i) =>
+          sessions[i - 1]?.position === position ||
+          (sender.kind === "position" && sender.position === position && sender.generation === generation),
+      ))
+  )
+    return err({ code: "message_selection_invalid" });
+  if (!command.readsSessions) return err({ code: "client_too_old_for_group" });
+  if (!sessions.length) return err({ code: "message_recipient_unknown" });
+  const stale: SelectedSession[] = [];
+  const entries: Omit<Multicast["deliveries"][number], "delivery">[] = [];
+  const directions = new Map<PositionId, Directing>();
+  let mayDirect = from.kind !== "draining";
+  for (const { position, generation } of sessions) {
+    const model = loadedPosition(reading, position);
+    const recipient = positionParty(model, command.topology);
+    if (recipient.kind === "unknown") return err({ code: "message_recipient_unknown" });
+    if (recipient.kind === "retired") return err({ code: "message_recipient_retired" });
+    if (recipient.kind === "draining") return err({ code: "position_draining" });
+    const judged = judgedSend(reading.topology, { sender: from, recipient, kind });
+    if (!judged.ok) return err(judged.error);
+    const { source, send } = judged.value;
+    const authorised = authoriseSend(source, send);
+    if (!authorised.ok) return err(authorised.error);
+    if (!model.admits(generation)) stale.push({ position, generation });
+    entries.push({ recipient: { kind: "session", position, generation }, stamp: authorised.value });
+    if (sender.kind === "position") {
+      directions.set(position, directingOf(judged.value));
+      if (kind === "inform" && !authoriseSend(source, { ...send, kind: "direct" }).ok) mayDirect = false;
+    }
+  }
+  if (stale.length) return err({ code: "message_selection_stale", stale });
+  const limits = sender.kind === "position" ? senderLimits(reading.topology, from) : undefined;
+  const maximum = limits ? Math.min(30, limits.senderPerHour, limits.senderPerDay) : 30;
+  if (sessions.length > maximum)
+    return err({ code: "message_too_many_recipients", selected: sessions.length, maximum });
+  return ok({
+    record: (context) => ({
+      to: to.kind === "team" ? { kind: "team", team: to.team } : { kind: "selection" },
+      deliveries: entries.map((entry) => ({ ...entry, delivery: newDeliveryId(context) })),
+    }),
+    directing: (position) => {
+      const direction = directions.get(position);
+      if (!direction) throw new Error("Unjudged multicast pair");
+      return direction;
+    },
+    mayDirect,
+  });
+}
+
 /**
  * Whether a position's send passes the limits on sending, judged on the
  * counts read for it at the send's time. Each position recipient is given
@@ -623,19 +742,19 @@ function judgedLimits(
   command: SendMessageAs,
   given: {
     readonly reading: SendReading;
-    readonly judged: { readonly source: AuthoritySource; readonly send: Send };
+    readonly addressed: Addressed;
     readonly from: Side<Sender>;
     readonly now: Instant;
   },
 ): Result<undefined, SendLimitReached> {
-  const { reading, judged, from, now } = given;
+  const { reading, addressed, from, now } = given;
   if (command.sender.kind === "person") {
     if (reading.counts !== undefined) throw new Error("A person's send was read counts, though it is not limited");
     return ok(undefined);
   }
   const { counts } = reading;
   if (counts === undefined) throw new Error("A position's send was read no counts to judge");
-  const expected = Message.counted(command, reading.bindings);
+  const expected = Message.counted(command, reading.bindings, reading.positions);
   const named = counts.recipients;
   if (
     named.length !== expected.length ||
@@ -652,15 +771,20 @@ function judgedLimits(
     throw new Error("The counts read for a send name other recipients than the send addresses");
   }
   const recipients: readonly RecipientCounts[] = named.map((read) =>
-    read.kind === "position" ? { ...read, directing: directingOf(judged) } : read,
+    read.kind === "position" ? { ...read, directing: addressed.directing(read.position) } : read,
   );
-  return judgeSend({
+  const result = judgeSend({
     kind: command.kind,
     recipients,
     deliveries: counts.deliveries,
     at: now,
     limits: senderLimits(reading.topology, from),
   });
+  if (!result.ok && result.error.limit === "pair_per_day" && result.error.directivePasses && !addressed.mayDirect) {
+    const { directivePasses: _hint, ...error } = result.error;
+    return err(error);
+  }
+  return result;
 }
 
 /**
@@ -685,8 +809,7 @@ function senderLimits(topology: Topology, from: Side<Sender>): SendLimits {
 /**
  * How a position sender stands to the position it sends to, by the grants of
  * the version the send is judged at: one way when the sender may direct it
- * and it may not direct the sender back. The send has one recipient today,
- * the one the check judged.
+ * and it may not direct the sender back. Each recipient is judged separately.
  */
 function directingOf(judged: { readonly source: AuthoritySource; readonly send: Send }): Directing {
   const { source, send } = judged;
@@ -749,6 +872,9 @@ function recipientParty(
 > {
   const { to } = command;
   switch (to.kind) {
+    case "team":
+    case "selection":
+      throw new Error("Multicast requires per-session authority");
     case "position":
     case "session": {
       // A session is judged as its position is, and whether it holds the position only once the check allows the send.

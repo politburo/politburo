@@ -341,9 +341,25 @@ it.each([{ kind: "position", position: "p" }, first.recipient])(
   },
 );
 
-it("fails multicast creation until #594 can use each delivery's stamp", async () => {
+it("creates each delivery with its own stamp even when the versions differ", async () => {
   const event = parseEvent(Message, { ...prior, v: 4, payload: multicast });
-  await expect(createDeliveries.decide(models, event, sendingAt(GIVEN_AT))).rejects.toThrow(/multicast.*#594/);
+  const result = await world.inTransaction((core, tx) =>
+    createDeliveries.decide(
+      { load: (model, id) => core.load(tx, model, id), readIndex: unexpected },
+      event,
+      sendingAt(GIVEN_AT),
+    ),
+  );
+  const events = made(result);
+  expect(events).toHaveLength(2);
+  for (const [index, entry] of multicast.deliveries.entries()) {
+    expect(events[index]).toMatchObject({
+      type: "DeliveryCreated",
+      v: 4,
+      stream: { id: entry.delivery },
+      payload: { recipient: entry.recipient, stamp: entry.stamp },
+    });
+  }
 });
 
 it.each([BUILD, "other"])("checks the multicast topology (%s) on a person's retry", async (topology) => {

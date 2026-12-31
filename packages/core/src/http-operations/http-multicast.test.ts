@@ -1,0 +1,352 @@
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { type HttpWorld, httpWorld, type PostOptions, resultOf } from "../../test-support/http/http-world.ts";
+import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
+import { Message } from "../message/message.ts";
+import { parseEvent } from "../model/model.ts";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "./http-operations.ts";
+
+let world: HttpWorld;
+const topology = "build";
+const owner = { person: "ada-credential" };
+const headers = { [SESSIONS_HEADER]: SESSIONS_READS };
+const team = { kind: "team", team: "payments" };
+const as = (token: string) => ({ authorization: `Bearer ${token}` });
+const session = (position: string, generation = 1) => ({ position, generation });
+const list = (...sessions: readonly ReturnType<typeof session>[]) => ({ kind: "selection", sessions });
+const roles = {
+  boss: {
+    grants: [
+      { may: "direct", over: "team", to: ["worker"] },
+      { may: "message", over: "team" },
+    ],
+  },
+  worker: { grants: [{ may: "message", over: "team" }] },
+  peer: { grants: [{ may: "message", over: "team" }] },
+};
+const base = {
+  lead: { role: "boss" },
+  worker: { role: "worker" },
+  spare: { role: "worker" },
+  pool: { role: "worker", up_to: 2 },
+  teams: { child: { worker: { role: "worker" } } },
+};
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn(owner.person, "ada");
+});
+afterEach(() => world.dispose());
+
+async function apply(positions: object = base, version = 0, custom: object = roles) {
+  const document = { topology, roles: custom, teams: { payments: positions } };
+  const result = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        { topology, baseVersion: version, commandId: `apply-${version}`, document },
+        owner,
+      ),
+    ),
+  );
+  return (key: string) => {
+    const id = result.positions.find((p) => p.key === `payments/${key}`)?.id;
+    if (!id) throw new Error(`Missing position ${key}`);
+    return id;
+  };
+}
+
+async function report(position: string, id: string) {
+  const { code } = issuedEnrolmentCodeAnswer.parse(
+    resultOf(await world.post("issue_enrolment_code", { topology, commandId: `issue-${id}`, position }, owner)),
+  );
+  return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
+}
+
+async function join(id: string) {
+  const { code } = issuedRoleInviteAnswer.parse(
+    resultOf(
+      await world.post("issue_role_invite", { topology, commandId: `issue-${id}`, group: "payments/pool" }, owner),
+    ),
+  );
+  return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
+}
+
+function send(commandId: string, to: object, caller: PostOptions = owner, kind = "direct") {
+  return world.post("send", { topology, commandId, to, kind, body: "Check the build." }, { headers, ...caller });
+}
+
+it("fixes team membership in one send and replays it after a join and a replacement", async () => {
+  const id = await apply();
+  const lead = await report(id("lead"), "lead");
+  const worker = await report(id("worker"), "worker");
+  await report(id("child/worker"), "child");
+  const joined = await join("first");
+  const from = as(lead.token);
+  const sent = sentAnswer.parse(resultOf(await send("send", team, from)));
+  expect(sent.deliveries).toHaveLength(2);
+  const log = await world.log();
+  const event = log.find((e) => e.type === "MessageStored");
+  if (!event) throw new Error("No stored message");
+  const { payload } = parseEvent(Message, event);
+  if (payload.stamp !== undefined) throw new Error("Shared multicast stamp");
+  expect(payload.to).toEqual(team);
+  expect(payload.deliveries.map((d) => d.recipient)).toEqual(
+    [worker.position, joined.position].sort().map((position) => ({ kind: "session", position, generation: 1 })),
+  );
+  const deliveries = log.filter((e) => e.type === "DeliveryCreated");
+  expect(deliveries.map((e) => e.stream.id)).toEqual(sent.deliveries);
+  for (const [index, entry] of payload.deliveries.entries()) {
+    expect(deliveries[index]).toMatchObject({
+      v: 4,
+      stream: { id: entry.delivery },
+      payload: { message: sent.message, recipient: entry.recipient, stamp: entry.stamp },
+    });
+  }
+  await join("second");
+  await report(worker.position, "replacement");
+  const before = await world.log();
+  expect(resultOf(await send("send", team, from))).toEqual(sent);
+  expect((await send("send", { ...team, team: "payments/child" }, from)).body).toEqual({
+    error: { code: "send_request_changed" },
+  });
+  expect((await send("send", list(session(worker.position)), from)).body).toMatchObject({
+    error: { code: "send_request_changed" },
+  });
+  expect(await world.log()).toEqual(before);
+  expect(sentAnswer.parse(resultOf(await send("again", team, from))).deliveries).toHaveLength(3);
+});
+
+it("reports every stale request entry without a successor, and an owner can select across teams", async () => {
+  const id = await apply();
+  const worker = id("worker"),
+    child = id("child/worker");
+  await report(worker, "first");
+  await report(child, "child");
+  await report(worker, "next");
+  const stale = [worker, child].sort().map((position) => session(position, position === worker ? 1 : 7));
+  const answer = await send("stale", list(...stale));
+  expect(answer.status).toBe(409);
+  expect(answer.body).toMatchObject({ error: { code: "message_selection_stale", stale } });
+  expect(JSON.stringify(answer.body)).not.toContain('"generation":2');
+  const exact = list(session(child), session(worker, 2));
+  expect((await send("stale", exact)).body).toMatchObject({ error: { code: "send_request_changed" } });
+  expect(sentAnswer.parse(resultOf(await send("current", exact))).deliveries).toHaveLength(2);
+  const before = await world.log();
+  expect(before.filter((e) => e.type === "MessageStored")).toHaveLength(1);
+  // Vary one part of the reviewed list at a time, keeping the successful command id.
+  for (const changed of [
+    list(session(worker, 2), session(child)),
+    list(session(id("spare")), session(worker, 2)),
+    list(session(child), session(worker, 3)),
+  ]) {
+    expect((await send("current", changed)).body).toEqual({ error: { code: "send_request_changed" } });
+  }
+  expect(await world.log()).toEqual(before);
+});
+
+it("reveals no bindings or recipients when one grant fails, even beside a stale selection", async () => {
+  const id = await apply({ ...base, early: base.worker, peer: { role: "peer" } });
+  const lead = await report(id("lead"), "lead");
+  await report(id("early"), "worker");
+  await report(id("peer"), "peer");
+  // Check the allowed stale entry before the forbidden one in position id order.
+  expect(id("early") < id("peer")).toBe(true);
+  const before = await world.log();
+  for (const [i, to] of [team, list(session(id("early"), 3), session(id("peer")))].entries()) {
+    const answer = await send(`refuse-${i}`, to, as(lead.token));
+    expect(answer.status).toBe(403);
+    expect(answer.body).toEqual({ error: { code: "send_not_authorised", grantKind: "direct" } });
+  }
+  expect(await world.log()).toEqual(before);
+});
+
+it("refuses empty teams, self, duplicates, unknown positions and clients without session returns", async () => {
+  const id = await apply();
+  const lead = await report(id("lead"), "lead");
+  const from = as(lead.token);
+  const before = await world.log();
+  expect((await send("empty", team, from)).body).toMatchObject({ error: { code: "message_recipient_unknown" } });
+  expect((await send("self", list(session(lead.position)), from)).body).toMatchObject({
+    error: { code: "message_selection_invalid" },
+  });
+  expect((await send("duplicate", list(session(id("worker")), session(id("worker"), 2)))).body).toMatchObject({
+    error: { code: "message_selection_invalid" },
+  });
+  expect((await send("missing", list(session("missing")))).body).toMatchObject({
+    error: { code: "message_recipient_unknown" },
+  });
+  expect((await send("old", team, { ...owner, headers: {} })).body).toMatchObject({
+    error: { code: "client_too_old_for_group" },
+  });
+  expect((await send("none", list())).body).toMatchObject({ error: { code: "request_invalid" } });
+  expect((await send("many", list(...Array.from({ length: 31 }, (_, i) => session(String(i)))))).body).toMatchObject({
+    error: { code: "request_invalid" },
+  });
+  expect(await world.log()).toEqual(before);
+  await report(id("worker"), "late");
+  expect((await send("empty", team, from)).body).toMatchObject({ error: { code: "message_recipient_unknown" } });
+});
+
+it("refuses the whole list on a drain and excludes the draining position from its team", async () => {
+  const id = await apply();
+  await report(id("worker"), "worker");
+  await report(id("lead"), "lead");
+  const { worker: _removed, ...remaining } = base;
+  await apply(remaining, 1);
+  const before = await world.log();
+  expect((await send("list", list(session(id("worker")), session(id("lead"))))).body).toHaveProperty("error", {
+    code: "position_draining",
+  });
+  expect(await world.log()).toEqual(before);
+  expect(sentAnswer.parse(resultOf(await send("team", team))).deliveries).toHaveLength(1);
+});
+
+it("exempts only one-way pairs from the directive day and records each grant separately", async () => {
+  const id = await apply(
+    { lead: base.lead, worker: base.worker, peer: { role: "peer" }, limits: { pair_per_day: 1 } },
+    0,
+    {
+      ...roles,
+      boss: {
+        grants: [
+          { may: "direct", over: "team", to: ["worker"] },
+          { may: "direct", over: "team", to: ["peer"] },
+        ],
+      },
+      peer: { grants: [{ may: "direct", over: "team", to: ["boss"] }] },
+    },
+  );
+  const from = as((await report(id("lead"), "lead")).token);
+  await report(id("worker"), "worker");
+  await report(id("peer"), "peer");
+  const one = list(session(id("worker")));
+  resultOf(await send("prime", one, from));
+  const sent = sentAnswer.parse(resultOf(await send("mixed", team, from)));
+  expect(sent.deliveries).toHaveLength(2);
+  const before = await world.log();
+  const event = before.find((e) => e.stream.id === sent.message && e.type === "MessageStored");
+  if (!event) throw new Error("No mixed message");
+  const { payload } = parseEvent(Message, event);
+  if (payload.stamp !== undefined) throw new Error("Shared multicast stamp");
+  for (const entry of payload.deliveries) {
+    expect(entry.stamp).toMatchObject({
+      actedAs: "position",
+      membership: { role: "boss", team: "payments" },
+      grantKind: "direct",
+    });
+    const created = before.find((e) => e.stream.id === entry.delivery && e.type === "DeliveryCreated");
+    expect(created?.payload).toMatchObject({ stamp: entry.stamp, recipient: entry.recipient });
+  }
+  expect((await send("over", team, from)).body).toMatchObject({
+    error: { code: "send_limit_reached", limit: "pair_per_day", recipient: { kind: "position", position: id("peer") } },
+  });
+  expect(await world.log()).toEqual(before);
+  resultOf(await send("again", one, from));
+});
+
+it("suggests a directive only when the sender can direct the entire set", async () => {
+  const id = await apply({ lead: base.lead, worker: base.worker, peer: { role: "peer" }, limits: { pair_per_day: 1 } });
+  const from = as((await report(id("lead"), "lead")).token);
+  await report(id("worker"), "worker");
+  await report(id("peer"), "peer");
+  const one = list(session(id("worker")));
+  resultOf(await send("prime", one, from));
+  const alone = await send("alone", one, from, "inform");
+  expect(alone.body).toMatchObject({
+    error: { code: "send_limit_reached", limit: "pair_per_day", directivePasses: true },
+  });
+  const both = await send("both", team, from, "inform");
+  expect(both.body).toMatchObject({ error: { code: "send_limit_reached", limit: "pair_per_day" } });
+  expect(both.body).not.toHaveProperty("error.directivePasses");
+});
+
+it("replies to the original sender alone and never includes source events in the result", async () => {
+  const id = await apply();
+  const lead = await report(id("lead"), "lead");
+  const worker = await report(id("worker"), "worker");
+  await report(id("spare"), "spare");
+  const sent = sentAnswer.parse(resultOf(await send("original", team, as(lead.token))));
+  expect(sent.deliveries).toHaveLength(2);
+  const log = await world.log();
+  const stored = log.find((e) => e.type === "MessageStored" && e.stream.id === sent.message);
+  if (!stored) throw new Error("No message");
+  const source = parseEvent(Message, stored).payload.deliveries.find(
+    ({ recipient }) => recipient.kind === "session" && recipient.position === worker.position,
+  )?.delivery;
+  if (!source) throw new Error("No worker delivery");
+  const reply = (commandId: string, to: object) =>
+    world.post(
+      "reply",
+      { commandId, topology, source, to, kind: "inform", body: "Done." },
+      { ...as(worker.token), headers },
+    );
+  for (const to of [team, list(session(lead.position))]) {
+    expect((await reply("invalid", to)).body).toMatchObject({ error: { code: "request_invalid" } });
+  }
+  expect(await world.log()).toEqual(log);
+  const exact = { kind: "session", position: lead.position, generation: 1 };
+  const answer = sentAnswer.parse(resultOf(await reply("reply", exact)));
+  expect(answer.deliveries).toHaveLength(1);
+  expect(answer.deliveries).not.toContain(source);
+  expect((await world.log()).slice(log.length)).toMatchObject([
+    { type: "MessageStored", payload: { to: exact } },
+    { type: "DeliveryCreated", stream: { id: answer.deliveries[0] }, payload: { recipient: exact } },
+    { type: "DeliveryHandedOver", stream: { id: source } },
+    { type: "ReceiptAcked", stream: { id: source } },
+  ]);
+  expect(resultOf(await reply("reply", exact))).toEqual(answer);
+});
+
+it("lets a draining sender inform only a set made entirely of supervisors", async () => {
+  const id = await apply();
+  const worker = await report(id("worker"), "worker");
+  await report(id("lead"), "lead");
+  await report(id("spare"), "spare");
+  const { worker: _removed, ...remaining } = base;
+  await apply(remaining, 1);
+  const from = as(worker.token);
+  const before = await world.log();
+  expect((await send("whole", team, from, "inform")).body).toHaveProperty("error", { code: "position_draining" });
+  const supervisors = list(session(id("lead")));
+  expect((await send("direct", supervisors, from)).body).toHaveProperty("error", { code: "position_draining" });
+  expect(await world.log()).toEqual(before);
+  expect(sentAnswer.parse(resultOf(await send("inform", supervisors, from, "inform"))).deliveries).toHaveLength(1);
+});
+
+it("rejects a cross-topology selection as unknown and refuses mixed addresses at the boundary", async () => {
+  const id = await apply();
+  await report(id("worker"), "worker");
+  const elsewhere = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          topology: "other",
+          baseVersion: 0,
+          commandId: "other",
+          document: { topology: "other", teams: { tools: { worker: { role: "worker" } } } },
+        },
+        owner,
+      ),
+    ),
+  );
+  const other = elsewhere.positions[0];
+  if (!other) throw new Error("Missing position");
+  const before = await world.log();
+  expect((await send("foreign", list(session(id("worker")), session(other.id)))).body).toHaveProperty("error", {
+    code: "message_recipient_unknown",
+  });
+  for (const [index, to] of [
+    { ...team, sessions: [session(id("worker"))] },
+    list(session(id("worker"), 0)),
+    { ...list(session(id("worker"))), team: "payments" },
+  ].entries()) {
+    expect((await send(`invalid-${index}`, to)).body).toMatchObject({ error: { code: "request_invalid" } });
+  }
+  expect(await world.log()).toEqual(before);
+});
