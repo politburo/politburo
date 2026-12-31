@@ -33,10 +33,28 @@ const run = (step: unknown): string => {
 const stepRunning = (job: string, script: string): unknown => steps(job).find((step) => run(step).includes(script));
 
 describe("the check workflow's parts", () => {
-  it("run check.ts and gate the check job alongside the packed CLI", () => {
+  it("run check.ts and gate the check job alongside the packed CLI and browser", () => {
     const parts = jobs().filter((job) => steps(job).some((step) => run(step).includes("tools/check/check.ts")));
     expect(parts).toEqual(["static", "tests"]);
-    expect(at(WORKFLOW, "jobs", "check", "needs")).toEqual([...parts, "packed-cli"]);
+    expect(at(WORKFLOW, "jobs", "check", "needs")).toEqual([...parts, "packed-cli", "browser"]);
+  });
+
+  it("install the pinned browser and require the gallery journeys and screenshots", () => {
+    const commands = steps("browser").map(run).filter(Boolean);
+    expect(commands).toEqual([
+      "pnpm install --frozen-lockfile",
+      "pnpm --filter @politburo/check exec playwright install --with-deps --only-shell chromium",
+      "pnpm --filter @politburo/check browser",
+    ]);
+    expect(at(WORKFLOW, "jobs", "browser", "continue-on-error")).toBeUndefined();
+    for (const step of steps("browser")) {
+      expect(at(step, "continue-on-error")).toBeUndefined();
+      expect(at(step, "if")).toBeUndefined();
+    }
+    expect(at(steps("browser").at(-1), "with")).toMatchObject({
+      path: "test-results/gallery/**/*.png",
+      "if-no-files-found": "error",
+    });
   });
 
   it("run the check job whatever the parts did, so a failed or cancelled part fails it", () => {

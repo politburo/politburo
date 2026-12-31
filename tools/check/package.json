@@ -6,9 +6,11 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p . && tsc -p browser",
+    "browser": "playwright test --config browser/playwright.config.ts"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/node": "22.20.7",
     "vitest": "5.1.2",
     "yaml": "2.9.1"
