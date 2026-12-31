@@ -272,18 +272,30 @@ describe("runProgram", () => {
 
   it("keeps what a program printed before an abort ended it", async () => {
     const controller = new AbortController();
-    const running = runProgram({
+    const diagnostic = "refused: something useful";
+    let observed = "";
+    let ready = false;
+    // Even a silent child must close before the test fails. Leave time for forced shutdown.
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    const ran = await runProgram({
       command: process.execPath,
       args: ["-e", 'process.stdout.write("refused: something useful\\n"); setInterval(() => {}, 1000);'],
       env: {},
       signal: controller.signal,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    controller.abort();
+      graceMs: 2_000,
+      observe(chunk) {
+        observed += chunk;
+        if (!controller.signal.aborted && observed.includes(diagnostic)) {
+          ready = true;
+          controller.abort();
+        }
+      },
+    }).finally(() => clearTimeout(timeout));
 
-    const ran = await running;
-
-    expect(ran.out).toContain("refused: something useful");
+    expect(ready, `Child exited or timed out before printing "${diagnostic}". Saw ${JSON.stringify(observed)}`).toBe(
+      true,
+    );
+    expect(ran.out).toContain(diagnostic);
     expect(ran.code).not.toBe(0);
   });
 });
