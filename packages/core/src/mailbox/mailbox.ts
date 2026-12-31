@@ -8,7 +8,6 @@ import {
   type GivenReturnReason,
   type HandOverDelivery,
   type HandOverError,
-  type HandoverRoute,
   PROCESSING_OUTCOMES,
   type ProcessingAckError,
   type ProcessingOutcome,
@@ -1100,7 +1099,7 @@ function handOver(
   handing: {
     readonly request: { readonly topology: TopologyName; readonly caller: MailboxCaller };
     readonly delivery: DeliveryId;
-    readonly route: HandoverRoute;
+    readonly route: HandOverDelivery["route"];
     readonly context: CallContext;
   },
 ): Promise<Result<unknown, HandOverError>> {

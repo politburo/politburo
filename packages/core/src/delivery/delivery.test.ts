@@ -337,12 +337,12 @@ describe("handing a delivery over", () => {
 });
 
 describe("the delivery's fold over handovers", () => {
-  const ROUTES: readonly HandoverRoute[] = ["receive", "fetch", "report_in"];
+  const ROUTES: readonly HandoverRoute[] = ["receive", "fetch", "report_in", "reply", "choose", "mark_received"];
 
   function handedOver(route: HandoverRoute, generation?: number): DeliveryEvent {
     return {
       type: "DeliveryHandedOver",
-      v: 1,
+      v: 2,
       stream: { kind: "delivery", id: DELIVERY },
       assertedBy: { kind: "control_plane" },
       occurredAt: made(instant(6_000)),
