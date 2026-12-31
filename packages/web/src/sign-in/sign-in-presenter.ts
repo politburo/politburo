@@ -1,7 +1,7 @@
 import type { Secret } from "@politburo/core";
 
 export type SignIn =
-  | { readonly kind: "continue"; readonly token: Secret<string> }
+  | { readonly kind: "continue"; readonly token: Secret<string>; readonly csrf: Secret<string> }
   | { readonly kind: "again" }
   | {
       readonly kind: "signed-in";

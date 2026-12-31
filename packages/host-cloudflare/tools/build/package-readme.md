@@ -21,6 +21,8 @@ The first run of a version installs about 200 megabytes, the package, Wrangler, 
 
 ## Deploy
 
+Use a dedicated HTTPS origin. Successful sign-in clears storage for that origin, including unrelated data. **Do not issue links until you verify redaction.** Before rollout, use dummy values to check that platform logs, proxies, log exports, traces and error reports omit the query, request and response bodies, Authorization, Cookie and Set-Cookie on `/sign-in/link`, `/sign-in` and `/workspaces`. The Worker cannot redact records made upstream.
+
 ```sh
 npx @politburo/host-cloudflare@latest deploy --name my-team --domain politburo.example.org
 ```

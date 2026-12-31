@@ -33,7 +33,7 @@ export function Gallery({
         </header>
         <SignInCard>
           <Heading level={2} text="Sign in to Politburo" />
-          <ContinueForm token={new Secret("gallery-example")} />
+          <ContinueForm csrf={new Secret("gallery-proof")} token={new Secret("gallery-example")} />
           <RetryLink />
         </SignInCard>
         <section>

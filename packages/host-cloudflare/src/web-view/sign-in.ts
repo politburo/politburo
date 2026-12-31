@@ -3,6 +3,7 @@ import { PAGE_HEADERS, signInPage } from "@politburo/web";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "./bundled-assets.ts";
+import { matchesForm, preSession } from "./pre-session.ts";
 
 const assets = { stylesheet: BUNDLED_ASSETS.stylesheet.path, turbo: BUNDLED_ASSETS.turbo.path };
 
@@ -31,7 +32,11 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   const again = () => signInPage({ kind: "again" }, assets);
   if (pathname === "/sign-in" && request.method === "GET") {
     const token = tokenFrom(url.searchParams);
-    return token ? signInPage({ kind: "continue", token }, assets) : again();
+    if (!token) return again();
+    const { cookie, csrf } = await preSession(request, token);
+    const page = signInPage({ kind: "continue", token, csrf }, assets);
+    page.headers.set("Set-Cookie", cookie.reveal());
+    return page;
   }
   if (!env.DIRECTORY) return failure(503);
   const directory = env.DIRECTORY.getByName(DIRECTORY_NAME);
@@ -62,8 +67,13 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   if (type !== "application/x-www-form-urlencoded" || url.search) return failure(400);
   const bytes = await readBody(request);
   if (!bytes || bytes.length > 256) return failure(400);
-  const token = tokenFrom(new URLSearchParams(new TextDecoder().decode(bytes)));
+  const params = new URLSearchParams(new TextDecoder().decode(bytes));
+  const proofs = params.getAll("csrf");
+  if (proofs.length !== 1) return failure(403);
+  params.delete("csrf");
+  const token = tokenFrom(params);
   if (!token) return again();
+  if (!(await matchesForm(request, { token, csrf: proofs[0] ?? null }))) return failure(403);
   const result = await directory.redeemBrowserLink(
     new Request(origin, { headers: { authorization: token.reveal(), cookie } }),
   );

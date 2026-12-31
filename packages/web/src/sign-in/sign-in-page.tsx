@@ -10,11 +10,11 @@ import { presentSignIn, type SignIn } from "./sign-in-presenter.ts";
 export function SignInPage({ state, assets }: { readonly state: SignIn; readonly assets: AssetPaths }): JSX.Element {
   const { title, detail } = presentSignIn(state);
   return (
-    <Document assets={assets} title={title}>
+    <Document disableSnapshots assets={assets} title={title}>
       <SignInCard>
         <Heading level={1} text={title} />
         <Paragraph text={detail} />
-        {state.kind === "continue" && <ContinueForm token={state.token} />}
+        {state.kind === "continue" && <ContinueForm csrf={state.csrf} token={state.token} />}
         {state.kind === "signed-in" && (
           <>
             <Paragraph text="This list is incomplete." />

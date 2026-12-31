@@ -21,11 +21,33 @@ async function issue() {
   return path;
 }
 
-function submit(path: string, headers: Record<string, string>) {
+async function preview(path: string, existing = "") {
+  const landing = await send(path, { headers: { cookie: existing } });
+  const html = await landing.text();
+  const cookies = landing.headers.getSetCookie();
+  const set = cookies[0];
+  if (cookies.length !== 1 || !set?.startsWith("__Host-politburo-pre="))
+    throw new Error("Expected only the pre-session cookie");
+  for (const flag of ["Secure", "HttpOnly", "Path=/", "Max-Age=300", "SameSite=Lax"])
+    expect(set.includes(flag)).toBe(true);
+  expect(set.includes("Domain=")).toBe(false);
+  const cookie = set.split(";")[0];
+  const proof = /name="csrf" value="([a-f0-9]{64})"/.exec(html)?.[1];
+  if (!cookie || !proof) throw new Error("Missing form proof");
+  const params = new URL(path, origin).searchParams;
+  params.set("csrf", proof);
+  return { landing, html, cookie, body: params.toString() };
+}
+
+function submit(form: { readonly cookie: string; readonly body: string }, headers: Record<string, string>) {
   return send("/sign-in", {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
-    body: new URL(path, origin).searchParams.toString(),
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      ...headers,
+      cookie: [headers.cookie, form.cookie].filter(Boolean).join("; "),
+    },
+    body: form.body,
   });
 }
 
@@ -45,13 +67,11 @@ it("does not issue from a cookie or accept a cross-origin browser request", asyn
 
 it("allows previews, checks the exact origin and consumes only on Continue", async () => {
   const path = await issue();
-  for (let i = 0; i < 2; i++) {
-    const landing = await send(path);
+  const form = await preview(path);
+  for (const { landing, html } of [form, await preview(path, form.cookie)]) {
     expect(landing.status).toBe(200);
-    expect(landing.headers.get("set-cookie")).toBeNull();
     expect(landing.headers.get("referrer-policy")).toBe("strict-origin");
     expect(landing.headers.get("cache-control")).toContain("no-store");
-    const html = await landing.text();
     expect(html.includes('action="/sign-in"')).toBe(true);
     expect(html.includes(owner.slice(6))).toBe(false);
     expect(html.includes(path)).toBe(false);
@@ -65,15 +85,15 @@ it("allows previews, checks the exact origin and consumes only on Continue", asy
     expect(state.storage.sql.exec("SELECT count(*) AS n FROM browser_session").one().n).toBe(0);
   });
   for (const wrong of ["null", `${origin}:444`, `${origin}.invalid`, "http://example.invalid", ""]) {
-    expect((await submit(path, wrong ? { origin: wrong } : {})).status).toBe(403);
+    expect((await submit(form, wrong ? { origin: wrong } : {})).status).toBe(403);
   }
-  const accepted = await submit(path, { origin });
+  const accepted = await submit(form, { origin });
   expect(accepted.status).toBe(303);
   expect(accepted.headers.get("location")).toBe("/workspaces");
   expect(accepted.headers.get("clear-site-data")).toBe('"storage"');
   const cookie = accepted.headers.get("set-cookie")?.split(";")[0];
   if (!cookie) throw new Error("Expected a session");
-  const replay = await submit(path, { origin, cookie });
+  const replay = await submit(form, { origin, cookie });
   expect(replay.status).toBe(401);
   const refusal = await replay.text();
   expect(refusal.includes(token)).toBe(false);
@@ -93,7 +113,8 @@ it("leaves an expired link unusable", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const path = await issue();
   vi.setSystemTime(Date.now() + 300001);
-  const result = await submit(path, { origin });
+  const form = await preview(path);
+  const result = await submit(form, { origin });
   expect(result.status).toBe(401);
   const token = new URL(path, origin).searchParams.get("token");
   if (!token) throw new Error("Expected a test link");
@@ -110,8 +131,8 @@ it("keeps query values, credentials and failures out of logs and error pages", a
   const path = await issue();
   const token = new URL(path, origin).searchParams.get("token");
   if (!token) throw new Error("Missing test link");
-  await send(path);
-  await submit(path, { origin });
+  const form = await preview(path);
+  await submit(form, { origin });
   const failure = new Error(`${path} ${owner}`);
   const broken = {
     ...env,
@@ -128,8 +149,8 @@ it("keeps query values, credentials and failures out of logs and error pages", a
   const failed = await serveSignIn(
     new Request(`${origin}/sign-in`, {
       method: "POST",
-      headers: { origin, "content-type": "application/x-www-form-urlencoded" },
-      body: `token=${token}`,
+      headers: { origin, cookie: form.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: form.body,
     }),
     broken,
   );
@@ -157,16 +178,49 @@ it("rejects queries on issuance and malformed forms without consuming a valid li
   const issued = await send("/sign-in/link?x=1", { method: "POST", headers: { authorization: owner } });
   expect(issued.status).toBe(400);
   const path = await issue();
-  const body = new URL(path, origin).searchParams.toString();
+  const { body, cookie } = await preview(path);
   const type = "application/x-www-form-urlencoded";
   for (const [url, content, value, status] of [
     ["/sign-in", "text/plain", body, 400],
     ["/sign-in?x=1", type, body, 400],
-    ["/sign-in", type, `${body}&${body}`, 401],
+    ["/sign-in", type, `${body}&${new URL(path, origin).searchParams.toString()}`, 401],
     ["/sign-in", type, body.padEnd(257, "&"), 400],
     ["/sign-in", type, body.padEnd(256, "&"), 303],
   ] as const) {
-    const result = await send(url, { method: "POST", headers: { origin, "content-type": content }, body: value });
+    const result = await send(url, {
+      method: "POST",
+      headers: { origin, cookie, "content-type": content },
+      body: value,
+    });
     expect(result.status).toBe(status);
   }
+});
+
+it("binds each form to this browser and link while keeping both tabs usable", async () => {
+  const path = await issue();
+  const first = await preview(path);
+  const other = await preview(path);
+  const second = await preview(await issue(), first.cookie);
+  expect(second.cookie === first.cookie).toBe(true);
+  expect((await send("/workspaces", { headers: { cookie: first.cookie } })).status).toBe(401);
+  const tokenOnly = new URL(path, origin).searchParams.toString();
+  for (const bad of [
+    { ...first, cookie: "" },
+    { ...first, cookie: other.cookie },
+    { ...first, cookie: `${first.cookie}; ${first.cookie}` },
+    { ...first, body: tokenOnly },
+    { ...first, body: `${first.body}&csrf=duplicate` },
+    { ...first, body: `${tokenOnly}&csrf=${"0".repeat(64)}` },
+    { ...first, body: `${tokenOnly}&csrf=${new URLSearchParams(second.body).get("csrf")}` },
+  ]) {
+    expect((await submit(bad, { origin })).status).toBe(403);
+  }
+  const opened = await submit(first, { origin });
+  expect(opened.status).toBe(303);
+  const session = opened.headers.get("set-cookie")?.split(";")[0];
+  if (!session) throw new Error("Expected an authenticated cookie");
+  await preview(path, `${session}; ${first.cookie}`);
+  expect((await send("/workspaces", { headers: { cookie: session } })).status).toBe(200);
+  expect((await submit(second, { origin, cookie: session })).status).toBe(303);
+  expect((await send("/workspaces", { headers: { cookie: session } })).status).toBe(401);
 });

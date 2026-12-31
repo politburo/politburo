@@ -266,7 +266,7 @@ export class DirectoryObject extends DurableObject {
 
   // Only a scheduling hint. Eviction starts discovery over. Bound the number of
   // interrupted searches, and never trust a cached admission on the next call.
-  readonly #searches = new Map<string, Progress>();
+  readonly #searches = new Map<string, { readonly progress: Progress | undefined }>();
 
   async browserWorkspaces(request: Request): Promise<
     | {
@@ -281,19 +281,25 @@ export class DirectoryObject extends DurableObject {
     const current = () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request));
     const session = await current();
     if (!session) return undefined;
-    const previous = new URL(request.url).search === "?retry=1" && this.#searches.get(session.id);
-    const start = previous || { admitted: [], pending: await this.notedWorkspaces(), unconfirmed: [] };
+    // Reserve this turn before any directory or workspace read. A later
+    // request supersedes it even if that request has no progress to keep.
+    const progressBefore =
+      new URL(request.url).search === "?retry=1" ? this.#searches.get(session.id)?.progress : undefined;
+    const turn = { progress: progressBefore };
+    this.#searches.delete(session.id);
+    const oldest = this.#searches.keys().next();
+    if (this.#searches.size >= 64 && !oldest.done) this.#searches.delete(oldest.value);
+    this.#searches.set(session.id, turn);
+    const start = progressBefore ?? { admitted: [], pending: await this.notedWorkspaces(), unconfirmed: [] };
     const progress = await discover(start, async (name) =>
       this.env.WORKSPACE.getByName(name).admitsViewer(session.person),
     );
-    if ((await current())?.id !== session.id) return undefined;
-    const retry = progress.pending.length > 0;
+    const valid = (await current())?.id === session.id;
+    if (this.#searches.get(session.id) !== turn) return undefined;
     this.#searches.delete(session.id);
-    if (retry) {
-      const oldest = this.#searches.keys().next();
-      if (this.#searches.size >= 64 && !oldest.done) this.#searches.delete(oldest.value);
-      this.#searches.set(session.id, progress);
-    }
+    if (!valid) return undefined;
+    const retry = progress.pending.length > 0;
+    if (retry) this.#searches.set(session.id, { progress });
     return { person: session.person, workspaces: progress.admitted, unconfirmed: progress.unconfirmed, retry };
   }
 

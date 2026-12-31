@@ -299,3 +299,60 @@ it("discards the page if the session ends during discovery", async () => {
     }
   });
 });
+
+async function searchFixture() {
+  const stub = directory();
+  const signIn = async () => {
+    const token = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+    const session = withCookie(await stub.redeemBrowserLink(request(token.reveal())));
+    return new Request("https://example.invalid/?retry=1", { headers: session.headers });
+  };
+  const first = await signIn();
+  const second = await signIn();
+  const check = vi.fn<() => Promise<boolean>>().mockRejectedValue(new Error("Unavailable"));
+  await runInDurableObject(stub, (instance: DirectoryObject) => {
+    Object.defineProperty(instance, "env", {
+      value: {
+        ...env,
+        WORKSPACE: {
+          getByName: (name: string) => ({
+            admitsViewer: async () => {
+              if (name === "known") return check();
+              throw new Error("Unavailable");
+            },
+          }),
+        },
+      },
+    });
+    vi.spyOn(instance, "notedWorkspaces").mockResolvedValue(["known", "other"]);
+  });
+  check.mockResolvedValueOnce(true);
+  expect((await stub.browserWorkspaces(first.clone()))?.workspaces).toEqual(["known"]);
+  return { stub, first, second, check };
+}
+
+it("keeps earlier admissions private to one browser session of the same person", async () => {
+  const { stub, first, second } = await searchFixture();
+  expect(await stub.browserWorkspaces(first)).toMatchObject({ workspaces: [], unconfirmed: ["known"] });
+  expect(await stub.browserWorkspaces(second)).toMatchObject({ workspaces: [], unconfirmed: [] });
+});
+
+it("does not let a late failure overwrite a newer refusal", async () => {
+  const { stub, first, check } = await searchFixture();
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<boolean>();
+  check
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    })
+    .mockResolvedValueOnce(false);
+  await runInDurableObject(stub, async (instance: DirectoryObject) => {
+    const early = instance.browserWorkspaces(first.clone());
+    await started.promise;
+    expect(await instance.browserWorkspaces(first.clone())).toMatchObject({ workspaces: [], unconfirmed: [] });
+    pending.reject(new Error("Late"));
+    expect(await early).toBeUndefined();
+    expect(await instance.browserWorkspaces(first)).toMatchObject({ workspaces: [], unconfirmed: [] });
+  });
+});
