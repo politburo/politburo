@@ -114,7 +114,7 @@ Run one of the two, not both, and choose the address you mean to keep: it is par
 
 ## 2. Point the CLI at your server
 
-From here on you use the published CLI, `@politburo/cli`, in any folder. This page was checked with version 0.26.0, so install that one; `npm view @politburo/cli version` shows the latest. Never install or run the unscoped `politburo` package, which belongs to someone else.
+From here on you use the published CLI, `@politburo/cli`, in any folder. Steps 2 to 8 use version 0.26.0. Install that version for the walkthrough. The optional [group example](#run-a-group) needs a newer CLI and server. `npm view @politburo/cli version` shows the latest CLI. Never install or run the unscoped `politburo` package, which belongs to someone else.
 
 ```bash
 npm install -g @politburo/cli@0.26.0
@@ -461,9 +461,94 @@ Look for a generation beside `app/workers-3` where it said `unbound`. The exampl
 
 **Change a role.** A kept key keeps its role. Add a new key with the desired role and remove the old key in the same file. Review both changes. After applying, arrange the handover and invite the replacement.
 
-**Change a group ceiling.** Edit `up_to`, then plan and apply. Lowering it leaves current sessions in place. If there is already room, skip the edit and use a [group invite](design/groups.md#joining). Hand over its prompt privately as above and use the key the join prints. See the [group guide work](https://github.com/politburo/politburo/issues/589).
+**Change a group ceiling.** Edit `up_to`, then plan and apply. Lowering it leaves current sessions in place. If there is already room, skip the edit and use a [group invite](design/groups.md#joining). Hand over its prompt privately as above and use the key the join prints. See [Run a group](#run-a-group).
 
 **Lost the file?** Check version control or a backup. The positions list cannot reconstruct the role grants. The CLI has no command to export the full applied topology. Stop until you can recover it.
+
+## Run a group
+
+Use a group when the number of workers changes often. Here the three numbered workers stay in place. Up to two extra workers can join and leave without another change to the file.
+
+**Check versions first.** The host 0.3.0 from step 1 predates groups. Stop here unless your server supports group joins and session ends. For this section use CLI 0.28.0 or later in both the owner and session shells. With the older install from step 2, substitute `npx -y @politburo/cli@0.28.0` for `politburo` below.
+
+### Add the group
+
+As the owner or admin, copy the file from [Add a third worker](#add-a-third-worker) to `group.yaml` and add just the last line. For your own team, start with the file you last applied and keep all existing entries.
+
+```yaml
+topology: my-team
+teams:
+  app:
+    lead: { role: lead }
+    workers: { role: worker, count: 3 }
+    builders: { role: worker, up_to: 2 }
+```
+
+```bash
+politburo plan group.yaml
+```
+
+Look for `Group app/builders · role worker · up to 2 · added`. Stop if anything else changes. Here the plan is over version 2. Use the version you see. Run the next line alone and paste the value after `Plan hash:`.
+
+```bash
+read -r plan_hash
+```
+
+```bash
+politburo apply group.yaml --base-version 2 --plan-hash "$plan_hash"
+```
+
+### Invite two sessions
+
+The group starts empty. Issue a role invite in your own shell.
+
+```bash
+politburo issue-code --group app/builders --uses 2 --cli-version 0.28.0
+```
+
+Give the prompt privately to each of two sessions and tell each you want it to join. Keep your token out of both shells. Give each a separate home or set a different `POLITBURO_HOME` for each before joining and for all later commands and hooks. In a shared state folder the same invite can resume the first session.
+
+Each session runs the prompt’s `join -` command with the invite on standard input. It gets its own key, for example `app/builders.maple-otter`. Check both keys in your own shell.
+
+```bash
+politburo positions --as-person
+```
+
+Expect two distinct positions under `app/builders`, each at generation 1. Give the lead each full key so it can direct that member.
+
+`up_to` limits how many positions can be open at once. `--uses` limits successful joins over the invite’s life. At `group_full`, check the list and wait for a member to leave. Leaving frees room but never restores a spent use. For another join after both uses, issue a fresh invite. A role invite cannot be revoked.
+
+### Leave or end a session
+
+**A member leaves.** First tell the lead what remains unfinished and where to find the work. Then run this in that member’s session. A group member can leave without waiting for a drain. Keep the listener running until hand-over succeeds, then stop it.
+
+```bash
+politburo hand-over
+```
+
+**An owner or admin ends a session.** If the other session cannot hand over, check the list again.
+
+```bash
+politburo positions --as-person
+```
+
+The first member’s key should be gone. Confirm which member to end. Run the next line alone and paste that member’s full key.
+
+```bash
+read -r member
+```
+
+```bash
+politburo end-session "$member"
+```
+
+This immediately cuts off that session’s access. Stop its process separately. Check the list once more.
+
+```bash
+politburo positions --as-person
+```
+
+Both member keys should be gone. The empty group remains. Both ways of leaving return every delivery without a processing acknowledgement to its sender, even after receipt. A new join gets a fresh key and an empty mailbox. Send the new member any work it should take on.
 
 ## Where to read more
 

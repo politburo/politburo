@@ -2,7 +2,7 @@
 
 Part of [the design](../design.md).
 
-**A group** (designed 30 Dec 2026, [#559](https://github.com/politburo/politburo/issues/559), part of [#332](https://github.com/politburo/politburo/issues/332); [role invite joins and session ends](../decisions/586-session-end.md) built on 31 Dec 2026) is a role in a team with a ceiling and no numbered positions: "builders, up to 10". A session joins it and leaves it. Today a team that wants another builder needs an apply for each numbered position, and a builder that leaves keeps its number filled until an owner retires it.
+**A group** (designed 30 Dec 2026, [#559](https://github.com/politburo/politburo/issues/559), part of [#332](https://github.com/politburo/politburo/issues/332); [role invite joins and session ends](../decisions/586-session-end.md) built on 31 Dec 2026) is a role in a team with a ceiling and no numbered positions: "builders, up to 10". A session joins it and leaves it. The [guide](../your-own.md#run-a-group) adds a group alongside numbered positions. Members can come and go within the ceiling without another apply.
 
 This page starts from #332's answers of 24 and 25 December and from what has been built since: mail to one session of a position ([#360](https://github.com/politburo/politburo/issues/360)), returns that say whether a session took the mail, and [standing invites](standing-invites.md), whose join rules already say what a group should do. What the owners and the maintainer decided is in [the last section](#what-the-owners-decided).
 
@@ -160,7 +160,7 @@ Each leaves something that runs, and each new event version is a change of its o
 7. **A join and a session's end, in one release,** as two steps: 7a ([#585](https://github.com/politburo/politburo/issues/585), built), the join, refused as `group_joins_closed`, and 7b ([#586](https://github.com/politburo/politburo/issues/586), built 31 Dec 2026), a session's end in a group, which opens joins. Step 7a rebuilds `position_names` from the log, including names of retired positions. Together they are the role invite to a group, `group_positions`, `group_full`, `issue-code --group`, an apply carrying a group's open positions under `kept`, an enrolment code refused for a group's position, an apply that removes a group with open positions refused as `group_not_empty` until sub-issue 8, a send to a group's position refused as `client_too_old_for_group` from a request without `politburo-sessions: reads`, `hand-over` for any session in a group, `end-session` for an owner, and the retirement with its returns carrying `taken`. Step 7b keeps the version 4 writer from #628 for every return.
 8. **Lowering a ceiling and removing a group with open positions** in `plan` and `apply`: the drain, `--terminate` and the hash over a group's open positions. [Built 31 Dec 2026](../decisions/587-group-removal.md).
 9. **A standing join to a group,** by the three rules above, with [owners told of each join](../decisions/588-join-notices.md). Built in #588.
-10. **The guide and this project's own team,** moved as [above](#moving-a-running-team), with a recorded run.
+10. **The [group guide](../your-own.md#run-a-group)** covers role invite joins, hand-over and ending a session (#589). [Moving this project’s team](#moving-a-running-team) and recording the run remain a [separate change](../decisions/589-guide.md).
 
 ## Words
 

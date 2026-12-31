@@ -338,10 +338,11 @@ describe("docs/your-own.md", () => {
           throw new Error(`Line ${block.line} of the page: the test maps no --body-file`);
         if (words[1] === "apply" || words[1] === "plan") {
           const file = words[2];
-          if (file !== "team.yaml" && file !== "next.yaml") throw new Error("Unexpected topology file");
+          if (file !== "team.yaml" && file !== "next.yaml" && file !== "group.yaml")
+            throw new Error("Unexpected topology file");
           const flags = words.slice(3);
-          if (words[1] === "apply" && file === "next.yaml") {
-            expect(flags).toEqual(["--base-version", "1", "--plan-hash", "$plan_hash"]);
+          if (words[1] === "apply" && file !== "team.yaml") {
+            expect(flags).toEqual(["--base-version", file === "next.yaml" ? "1" : "2", "--plan-hash", "$plan_hash"]);
             if (!planHash) throw new Error("Missing plan hash");
             flags[3] = planHash;
           } else expect(flags).toEqual([]);
@@ -609,6 +610,46 @@ describe("docs/your-own.md", () => {
     expect(
       (await asSession(lead, ["inbox", "--all"])).stdout.split("\n").some((row) => row.split(" ")[1] === messageId),
     ).toBe(true);
+    // Run a group. Both sessions use the same prompt, each in its own state folder.
+    writeFileSync(join(team, "group.yaml"), take("yaml").text);
+    const groupPlan = only(await runs(team));
+    expect(groupPlan.stdout).toContain("over version 2.");
+    expect(groupPlan.stdout).toContain("Group app/builders · role worker · up to 2 · added");
+    expect(take("bash").text).toBe("read -r plan_hash");
+    planHash = /^Plan hash: ([a-f0-9]{64})$/m.exec(groupPlan.stdout)?.[1];
+    expect(only(await runs(team)).stdout).toContain("at version 3.");
+    const groupInvite = only(await runs(team));
+    expect(groupInvite.stdout.includes("@politburo/cli@0.28.0 join -")).toBe(true);
+    files.set("group", groupInvite.stdout);
+    const joinMember = async (folder: string) => {
+      const env = { POLITBURO_HOME: join(root, folder) };
+      const joined = await cli(["join", "-"], { env, cwd: repo, stdin: inviteOf("group") });
+      expect(joined.exit, joined.stderr).toBe(0);
+      const key = /app\/builders\.[a-z]+-[a-z]+/.exec(joined.stdout)?.[0];
+      if (!key) throw new Error("Missing group member key");
+      return { env, key };
+    };
+    const first = await joinMember("first");
+    const second = await joinMember("second");
+    expect(first.key).not.toBe(second.key);
+    const members = only(await runs(team)).stdout;
+    for (const { key } of [first, second]) {
+      expect(members.split("\n").find((line) => line.startsWith(`${key} `))).toContain("generation 1");
+    }
+    expect(take("bash").text).toBe("politburo hand-over");
+    const left = await cli(["hand-over"], { env: first.env, cwd: repo });
+    expect(left.exit, left.stderr).toBe(0);
+    const remaining = only(await runs(team)).stdout;
+    expect(remaining).not.toContain(first.key);
+    expect(remaining).toContain(second.key);
+    expect(take("bash").text).toBe("read -r member");
+    expect(take("bash").text).toBe('politburo end-session "$member"');
+    const ended = await cli(["end-session", second.key], { env: owner, cwd: team });
+    expect(ended.exit, ended.stderr).toBe(0);
+    const empty = only(await runs(team)).stdout;
+    expect(empty).toContain("Group app/builders · role worker · up to 2");
+    expect(empty).not.toContain("app/builders.");
+    expect(empty).toContain("app/workers-3 ");
     expect(blocks.slice(next)).toEqual([]);
     // An entry no line matches any more gives a reason for nothing: take it out.
     expect(NOT_RUN.map((each) => each.starts).filter((starts) => !skippedLines.has(starts))).toEqual([]);
