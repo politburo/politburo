@@ -20,6 +20,7 @@ import { SENT_OPTIONS, sent } from "../mail/sent.ts";
 import { SESSION_OPTIONS } from "../mail/session.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, END_SESSION_OPTIONS, endDrain, endSession } from "../person/end-drain.ts";
+import { EXPORT_OPTIONS, topology } from "../person/export.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
 import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
@@ -513,6 +514,17 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["topology"],
+    text: `  topology export
+            As an owner or admin, print the current topology as YAML.
+            Save it to a file and run plan first. Apply ignores the version
+            comment. Give --base-version and --plan-hash explicitly.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
+              --url <url>          Server URL.
+              --workspace <name>   Workspace to read.
+`,
+  },
+  {
     commands: ["plan"],
     text: `  plan <file>
             Read a topology file as apply does and print, without applying
@@ -989,6 +1001,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   listen: { calls: "server", run: listen, options: LISTEN_OPTIONS, caller: "session" },
   apply: { calls: "server", run: apply, options: APPLY_OPTIONS, caller: "person" },
   plan: { calls: "server", run: plan, options: PLAN_OPTIONS, caller: "person" },
+  topology: { calls: "server", run: topology, options: EXPORT_OPTIONS, caller: "person" },
   "issue-code": { calls: "server", run: issueCode, options: ISSUE_CODE_OPTIONS, caller: "person" },
   "bind-role": { calls: "server", run: bindRole, options: ROLE_OPTIONS, caller: "person" },
   "unbind-role": { calls: "server", run: unbindRole, options: ROLE_OPTIONS, caller: "person" },

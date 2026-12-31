@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  normaliseTopology,
   reportedInAnswer,
   roleBindingAnswer,
   sentAnswer,
@@ -16,6 +17,7 @@ import {
   loopbackServer,
   type SeenRequest,
 } from "@politburo/core/test-support/http-server";
+import fc from "fast-check";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
@@ -32,6 +34,7 @@ import {
   TOPOLOGY_FILE_MAX_BYTES,
   YAML_ALIAS_APPEARANCES_MAX,
 } from "./apply.ts";
+import { topologyFile } from "./export.ts";
 import { SAY_IT_YOURSELF, SOURCE_VERSION } from "./issue-code.ts";
 import { PLAN_ROUTE_UNKNOWN } from "./plan.ts";
 
@@ -3234,4 +3237,92 @@ it("explains key_unknown for up_to on an older server and the retry after upgrad
   expect(REFUSAL_SENTENCES.topology_invalid).toContain(
     "A key_unknown at a path ending in up_to on an entry in a team may mean an older server cannot apply groups. Put up_to on the team entry, never under roles. After a server upgrade, retry a refused apply with politburo apply --fresh.",
   );
+});
+
+describe("topology export", () => {
+  it("plans the exported file without changes at its recorded version", async () => {
+    let index = 0;
+    await fc.assert(
+      fc.asyncProperty(
+        fc.record({
+          count: fc.integer({ min: 1, max: 12 }),
+          ceiling: fc.integer({ min: 1, max: 15 }),
+          override: fc.boolean(),
+          nested: fc.boolean(),
+          rate: fc.integer({ min: 1, max: 50 }),
+          name: fc.constantFrom("true", "tools", "null", "001", "worker-3"),
+        }),
+        async ({ count, ceiling, override, nested, rate, name }) => {
+          const topology = `export-${++index}`;
+          const document = {
+            topology,
+            limits: { pair_per_hour: rate },
+            roles: {
+              ...(override ? { lead: { grants: [] } } : {}),
+              helper: { grants: [{ may: "message", over: "team", to: ["worker"] }] },
+              unused: { grants: [] },
+            },
+            teams: {
+              payments: {
+                limits: { pair_per_hour: rate },
+                lead: { role: "lead" },
+                [name]: { role: "worker", count },
+                pool: { role: "helper", up_to: ceiling },
+                ...(nested ? { teams: { child: { solo: { role: "worker" } }, empty: {} } } : {}),
+              },
+            },
+          };
+          const original = normaliseTopology(document);
+          expect(original.ok).toBe(true);
+          const applied = await cli(["apply", file("source.json", JSON.stringify(document))]);
+          expect(applied.stderr).toBe("");
+          const exported = await cli(["topology", "export", "--topology", topology]);
+          expect(exported.stderr).toBe("");
+          expect(exported.stdout).toContain("--base-version 1");
+          const path = file("recovered.yaml", exported.stdout);
+          const planned = await cli(["plan", path, "--json"]);
+          expect(planned.stderr).toBe("");
+          const answer = topologyPlanAnswer.parse(JSON.parse(planned.stdout));
+          expect(answer).toMatchObject({ baseVersion: 1, changes: [] });
+          expect(normaliseTopology(bodyOf(callsTo("plan_topology").at(-1)).document)).toEqual(original);
+        },
+      ),
+      { numRuns: 12 },
+    );
+  }, 60000);
+
+  it("keeps diagnostics off stdout and gives the same denial for absent and inaccessible topologies", async () => {
+    await applied();
+    const deny = (name: string) =>
+      cli(["topology", "export", "--topology", name], { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } });
+    const denied = await deny("build");
+    expect(denied.stdout).toBe("");
+    expect(denied.stderr).toContain("caller_not_allowed");
+    expect((await deny("absent")).stderr).toEqual(denied.stderr);
+  });
+
+  it("uses compact JSON only when needed and refuses an incomplete file with recovery advice", () => {
+    const roles = Object.fromEntries(
+      Array.from({ length: 35 }, (_, i) => [
+        `custom-${i}`,
+        { grants: [{ may: "message", over: "subtree", to: ["lead", "worker"] }] },
+      ]),
+    );
+    const doc = normaliseTopology({ ...TEAM, roles });
+    if (!doc.ok) throw new Error("Invalid test topology");
+    const value = { version: 7, document: doc.value };
+    const ordinary = topologyFile(value);
+    if (!("text" in ordinary)) throw new Error(ordinary.error);
+    expect(ordinary.text).not.toContain("Compact JSON");
+    const compact = topologyFile(value, Buffer.byteLength(ordinary.text) - 1);
+    if (!("text" in compact)) throw new Error(compact.error);
+    expect(compact.text).toContain("Compact JSON");
+    expect(normaliseTopology(JSON.parse(compact.text.split("\n").find((line) => line.startsWith("{")) ?? ""))).toEqual(
+      doc,
+    );
+    expect(topologyFile(value, 1)).toEqual({
+      error:
+        "The complete export would exceed the file or request size limit. Recover the original file from version control or a backup before making changes. Nothing was changed.",
+    });
+  });
 });

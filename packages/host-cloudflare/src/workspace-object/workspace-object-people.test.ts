@@ -25,6 +25,7 @@ const TEAM = { topology: "build", teams: { payments: { lead: { role: "lead" } } 
 // Typed over every route, so the compiler asks about a route added.
 const TAKES_PERSON: Readonly<Record<OperationName, "takes_person" | "takes_no_person">> = {
   apply_topology: "takes_person",
+  export_topology: "takes_person",
   plan_topology: "takes_person",
   issue_enrolment_code: "takes_person",
   issue_role_invite: "takes_person",

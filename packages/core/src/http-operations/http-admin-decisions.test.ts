@@ -119,6 +119,7 @@ async function owner(world: HttpWorld, action: "bind" | "unbind") {
 // The management rows of the design table, written independently of the
 // decisions. Bindings are the only two of these an owner alone may change.
 const ADMIN = [
+  "export_topology",
   "plan_topology",
   "list_positions",
   "list_standing_invites",
@@ -145,6 +146,7 @@ async function decisions(role: "owner" | "admin" | "neither" | "both", helper: s
     );
     const allowed: string[] = [];
     const tries = [
+      ["export_topology", {}],
       ["plan_topology", { document }],
       ["list_positions", { after: 0 }],
       ["list_standing_invites", { after: 0 }],
@@ -294,6 +296,48 @@ it("keeps workspace limits and permission to start a topology separate from admi
       { stream: { id: "build" }, payload: { person: "bea", role: "admin" } },
       { stream: { id: "other" }, payload: { person: "bea", role: "owner" } },
     ]);
+  } finally {
+    world.dispose();
+  }
+});
+
+it("exports only the current applied document to managers and never a joined session", async () => {
+  const world = people();
+  try {
+    const team = { builders: { role: "worker", up_to: 2 } };
+    const document = { topology, teams: { payments: team } };
+    resultOf(await world.post("apply_topology", { topology, commandId: "first", baseVersion: 0, document }, ADA));
+    const { code } = issuedRoleInviteAnswer.parse(
+      resultOf(
+        await world.post("issue_role_invite", { topology, commandId: "issue", group: "payments/builders" }, ADA),
+      ),
+    );
+    const { token, position } = reportedInAnswer.parse(
+      resultOf(await world.post("report_in", { commandId: "join", code })),
+    );
+    const next = { ...document, limits: { pair_per_hour: 4 } };
+    resultOf(
+      await world.post("apply_topology", { topology, commandId: "second", baseVersion: 1, document: next }, ADA),
+    );
+    await admin(world, "bind");
+    const before = await world.log();
+    const read = (who: { person: string } | { authorization: string }, name = topology) =>
+      world.post("export_topology", { topology: name }, who);
+    const answer = resultOf(await read(ADA));
+    expect(answer).toMatchObject({
+      version: 2,
+      document: { limits: next.limits, positions: [], groups: [{ key: "payments/builders", up_to: 2 }] },
+    });
+    expect(JSON.stringify(answer)).not.toContain(position);
+    expect(resultOf(await read(BEA))).toEqual(answer);
+    expect(await world.log()).toEqual(before);
+    await admin(world, "unbind");
+    const denied = await read(BEA, "absent");
+    expect(denied).toMatchObject({ status: 403, body: { error: { code: "caller_not_allowed" } } });
+    for (const caller of [BEA, { authorization: `Bearer ${token}` }]) {
+      const refused = await read(caller);
+      expect([refused.status, refused.body]).toEqual([denied.status, denied.body]);
+    }
   } finally {
     world.dispose();
   }

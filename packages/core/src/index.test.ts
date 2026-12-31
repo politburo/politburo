@@ -105,6 +105,8 @@ const VALUES = [
   "endSession",
   "enrolmentCodeId",
   "err",
+  "exportTopology",
+  "exportedTopologyAnswer",
   "fetchCharter",
   "fetchCharterRequest",
   "fetchMessage",
