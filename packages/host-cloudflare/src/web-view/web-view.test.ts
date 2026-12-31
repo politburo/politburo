@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { BUNDLED_ASSETS } from "./bundled-assets.ts";
+import { serveWebView } from "./web-view.ts";
 
 // The web view as a browser meets it, through the Worker's default export:
 // its page, the assets that page names, and the API's own answers beside it.
@@ -48,12 +49,19 @@ describe("the web view the Worker serves", () => {
     }
   });
 
-  it("names each asset by its content, so a changed asset has a new path", () => {
+  it("serves each asset under its name, digest and extension", () => {
     expect(Object.values(BUNDLED_ASSETS).map((asset) => asset.path)).toEqual([
       expect.stringMatching(/^\/assets\/stylesheet-[0-9a-f]{16}\.css$/),
       expect.stringMatching(/^\/assets\/turbo-[0-9a-f]{16}\.js$/),
       expect.stringMatching(/^\/assets\/stimulus-[0-9a-f]{16}\.js$/),
     ]);
+  });
+
+  it("constructs no body for HEAD before the runtime strips it", async () => {
+    const request = new Request(new URL(BUNDLED_ASSETS.turbo.path, ORIGIN), { method: "HEAD" });
+    const response = await serveWebView(request);
+    expect(response.status).toBe(200);
+    expect(response.body).toBeNull();
   });
 
   it("answers HEAD of an asset with its headers and no body", async () => {

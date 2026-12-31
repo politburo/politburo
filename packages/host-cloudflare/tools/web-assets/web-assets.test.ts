@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,6 +11,13 @@ describe("the web view's bundled assets", () => {
   it("are committed as the generator writes them from the pins and the stylesheet", () => {
     // On a failure, run `node tools/web-assets/web-assets.ts` in the host's folder and commit what it writes.
     expect(readFileSync(join(PACKAGE, GENERATED), "utf8")).toBe(bundledAssetsModule());
+  });
+
+  it("names each immutable asset with the first 16 hex digits of its content's SHA-256", () => {
+    for (const asset of Object.values(BUNDLED_ASSETS)) {
+      const digest = createHash("sha256").update(asset.body).digest("hex").slice(0, 16);
+      expect(asset.path).toContain(`-${digest}.`);
+    }
   });
 
   it("styles Turbo's progress bar when the policy refuses its inline style", () => {
