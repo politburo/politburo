@@ -18,6 +18,7 @@ import { type DeliveryId, deliveryId } from "../delivery-id/delivery-id.ts";
 import type { NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Command } from "../handler/handler.ts";
+import { PERSON_SENT_WITH, type PersonSentWith } from "../identity/identity.ts";
 import { MESSAGE_BODY_MAX_BYTES, type MessageBodyError, measureBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
@@ -93,15 +94,6 @@ type Multicast = {
   }[];
 };
 
-/**
- * How the host verified the person who sent a message: a browser session or a
- * token, such as the CLI's or a script's. It holds no credential and nothing
- * a form claims. A message without it says only that how it was sent was not
- * recorded, never that it came from the CLI.
- */
-export type PersonSentWith = (typeof PERSON_SENT_WITH)[number];
-const PERSON_SENT_WITH = ["browser_session", "token"] as const;
-
 // Only a person's message may say how it was sent, since a session always
 // sends with its own token. The reader refuses the mark on a session's
 // message; the type does not say so, since the compiler does not narrow a
@@ -165,7 +157,7 @@ const singleStamp = z.strictObject({
   deliveries: z.array(z.strictObject({ delivery: storedDeliveryId, recipient: storedDeliveryRecipient })).min(1),
 });
 
-const writtenMessageStored = z.strictObject({
+const messageStoredV3 = z.strictObject({
   type: z.literal("MessageStored"),
   v: z.literal(3),
   payload: singleStamp,
@@ -282,7 +274,7 @@ const messageEvents = z.discriminatedUnion("type", [
       v: 4 as const,
       payload: upcastMessageStoredV3(upcastMessageStoredV2(body.payload)),
     })),
-    writtenMessageStored.transform((body) => ({
+    messageStoredV3.transform((body) => ({
       type: body.type,
       v: 4 as const,
       payload: upcastMessageStoredV3(body.payload),
@@ -408,6 +400,8 @@ export const sendRefusal: z.ZodType<SendRefusal> = z.discriminatedUnion("code", 
  */
 export type SendMessage = Command & {
   readonly readsSessions?: boolean;
+  /** Only the verified identity of a person supplies this. */
+  readonly sentWith?: PersonSentWith;
   readonly topology: TopologyName;
   readonly sender: MessageSender;
   readonly to: Addressee | { readonly kind: "people" };
@@ -437,7 +431,7 @@ export type SendReading = {
   readonly counts?: SendCounts;
 };
 
-type Decision = Result<readonly MessageStoredV3[], SendRefusal>;
+type Decision = Result<readonly MessageStoredV4[], SendRefusal>;
 
 export class Message {
   static readonly streamKind: string = "message";
@@ -566,8 +560,9 @@ export class Message {
     const limited = judgedLimits(command, { reading, judged: judged.value, from: from.value, now: context.now });
     if (!limited.ok) return refuse(limited.error);
 
-    const payload: MessageStoredV3Payload = {
+    const payload: MessageStoredV3Payload & SentBy = {
       sender,
+      ...(sender.kind === "person" && command.sentWith !== undefined ? { sentWith: command.sentWith } : {}),
       to: to.value.address,
       kind: command.kind,
       stamp: authorised.value,
@@ -577,7 +572,7 @@ export class Message {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = writtenMessageStored.safeParse({ type: "MessageStored", v: 3, payload });
+    const readBack = messageStoredV4.safeParse({ type: "MessageStored", v: 4, payload });
     if (!readBack.success) {
       throw new Error(`SendMessage decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }

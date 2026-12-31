@@ -1,23 +1,44 @@
 /**
+ * How the host verified the person who sent a message: a browser session or a
+ * token, such as the CLI's or a script's. It holds no credential and nothing
+ * a form claims. A message without it says only that how it was sent was not
+ * recorded, never that it came from the CLI.
+ */
+export type PersonSentWith = (typeof PERSON_SENT_WITH)[number];
+export const PERSON_SENT_WITH: readonly ["browser_session", "token"] = ["browser_session", "token"];
+
+/**
  * Who the host verified a request came from: a person, named by the id of the
- * workspace user they signed in as, or nobody.
+ * workspace user they signed in as, or nobody. A host that knows how it
+ * verified the person gives that method in verifiedWith, never a credential.
+ * A host that omits it leaves that fact unrecorded.
  *
  * Only people sign in. An agent is identified by its session token, which the
  * core issues and checks itself, so it never appears here. Another kind of
  * caller would be another variant of this union.
  */
 export type Caller =
-  | { readonly kind: "person"; readonly id: string; readonly standing?: PersonStanding }
+  | {
+      readonly kind: "person";
+      readonly id: string;
+      readonly standing?: PersonStanding;
+      readonly verifiedWith?: PersonSentWith;
+    }
   | { readonly kind: "none" };
 
 /**
  * A person as an event records them: kind and id alone (#420, 26 Dec 2026).
- * The standing a host gives a caller is a fact of the call, never of the
- * log, and `standing?: never` stops a caller that carries one from being
- * recorded: a variable is not checked for keys a type lacks, so a type
- * without the key would let a standing through to a payload.
+ * A caller's standing and verification method must stay off this record.
+ * Explicit never fields prevent a caller assigned through a variable from
+ * carrying extra keys into the log. Only MessageStored records the method,
+ * separately from the sender.
  */
-export type RecordedPerson = { readonly kind: "person"; readonly id: string; readonly standing?: never };
+export type RecordedPerson = {
+  readonly kind: "person";
+  readonly id: string;
+  readonly standing?: never;
+  readonly verifiedWith?: never;
+};
 
 /**
  * What a host says of a person beyond who they are (#420, 26 Dec 2026): the

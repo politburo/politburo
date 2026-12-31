@@ -71,7 +71,9 @@ export class OwnerIdentity implements Identity {
     }
     const owner = setUp.value;
     if (owner.kind === "none") return NOBODY;
-    return (await sameText(presented, owner.token.reveal())) ? { kind: "person", id: owner.personId } : NOBODY;
+    return (await sameText(presented, owner.token.reveal()))
+      ? { kind: "person", verifiedWith: "token", id: owner.personId }
+      : NOBODY;
   }
 
   /**

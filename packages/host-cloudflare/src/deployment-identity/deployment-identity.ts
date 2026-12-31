@@ -220,7 +220,7 @@ export class DeploymentIdentity implements Identity {
       if (this.#topology === "none") await this.#note(route, "owner");
       const standing = await this.#ownerStanding(route);
       if (this.#topology === "applied") await this.#note(route, "owner");
-      return { kind: "person", id: owner.id, standing };
+      return { kind: "person", verifiedWith: "token", id: owner.id, standing };
     }
     const found = await this.#heldPerson(request);
     if (found === undefined) return NOBODY;
@@ -230,7 +230,7 @@ export class DeploymentIdentity implements Identity {
     // write it again with the owner's rules (#470 part 5).
     if (this.#topology !== "none") await this.#note(route, "person");
     if (route === undefined || !BOUNDED_ROUTES.has(route)) {
-      return { kind: "person", id: subject.person, standing: PERSON_STANDING };
+      return { kind: "person", verifiedWith: "token", id: subject.person, standing: PERSON_STANDING };
     }
     const maker = (await this.#ask((asked) => asked.workspace(this.#workspace)))?.maker;
     // The standing to make workspaces is given only in the workspace whose
@@ -243,6 +243,7 @@ export class DeploymentIdentity implements Identity {
     const raisesLimits = await this.#raisesLimits(maker);
     return {
       kind: "person",
+      verifiedWith: "token",
       id: subject.person,
       standing: { ...PERSON_STANDING, makesWorkspaces, startsTopology, raisesLimits },
     };

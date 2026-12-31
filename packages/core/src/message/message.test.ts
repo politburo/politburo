@@ -97,7 +97,7 @@ describe("a send from a position to a position it may reach", () => {
     const [stored] = (await world.log()).slice(GIVEN);
     expect(stored).toEqual({
       type: "MessageStored",
-      v: 3,
+      v: 4,
       stream: { kind: "message", id: "id-1" },
       streamVersion: 1,
       sequence: GIVEN + 1,
@@ -594,7 +594,7 @@ describe("a refused send", () => {
     );
     expect(sent.ok).toBe(true);
     expect((await world.log()).slice(GIVEN + 1)).toMatchObject([
-      { type: "MessageStored", v: 3, payload: { to: { kind: "person_role", role: "admin" } } },
+      { type: "MessageStored", v: 4, payload: { to: { kind: "person_role", role: "admin" } } },
       { type: "DeliveryCreated", v: 4, payload: { recipient: { person: "holder", role: "admin" } } },
     ]);
     await world.given({ ...ownerBound("ada"), v: 2, payload: { ...ownerBound("ada").payload, role: "admin" } });
@@ -615,7 +615,7 @@ describe("a refused send", () => {
       { recipient: "owner", messages: 1 },
     ]);
     expect((await world.log()).slice(-3)).toMatchObject([
-      { type: "MessageStored", v: 3, payload: { to: { kind: "people", roles: ["owner", "admin"] } } },
+      { type: "MessageStored", v: 4, payload: { to: { kind: "people", roles: ["owner", "admin"] } } },
       { type: "DeliveryCreated", v: 4, payload: { recipient: { person: "ada", role: "owner" } } },
       { type: "DeliveryCreated", v: 4, payload: { recipient: { person: "holder", role: "admin" } } },
     ]);
@@ -627,7 +627,7 @@ describe("a refused send", () => {
     const sent = await world.send(send({ sender: { kind: "person", person: "lin" } }), sendingAt(5000));
     expect(sent.ok).toBe(true);
     expect((await world.log()).slice(-2)).toMatchObject([
-      { type: "MessageStored", v: 3, payload: { stamp: { role: "admin" } } },
+      { type: "MessageStored", v: 4, payload: { stamp: { role: "admin" } } },
       { type: "DeliveryCreated", v: 4, payload: { stamp: { role: "admin" } } },
     ]);
   });
@@ -755,7 +755,7 @@ describe("a send to one session of a position (#360)", () => {
     const [stored, delivery] = (await world.log()).slice(GIVEN + 1);
     expect(stored).toMatchObject({
       type: "MessageStored",
-      v: 3,
+      v: 4,
       payload: { to: SESSION, deliveries: [{ delivery: "id-2", recipient: SESSION }] },
     });
     expect(delivery).toMatchObject({ type: "DeliveryCreated", v: 4, payload: { recipient: SESSION } });
@@ -1099,11 +1099,17 @@ describe("an owner's send", () => {
     expect(delivered?.payload).toMatchObject({ sender: ADA, stamp });
   });
 
-  it("is stored at version 3, without how the person was sent (#614)", async () => {
+  it("keeps verified person methods off a session's message", async () => {
+    expect((await world.send(send({ sentWith: "token" }), sendingAt(5000))).ok).toBe(true);
+    const [stored] = (await world.log()).slice(GIVEN);
+    expect(stored?.payload).not.toHaveProperty("sentWith");
+  });
+
+  it("leaves the method absent in version 4 when no verification method was recorded", async () => {
     await world.send(send({ sender: ADA }), sendingAt(5_000));
 
     const [stored] = (await world.log()).slice(GIVEN);
-    expect(stored).toMatchObject({ type: "MessageStored", v: 3, payload: { sender: ADA } });
+    expect(stored).toMatchObject({ type: "MessageStored", v: 4, payload: { sender: ADA } });
     expect(Object.keys(stored?.payload ?? {})).not.toContain("sentWith");
   });
 

@@ -5,7 +5,7 @@ import { dueAt } from "../due/due.ts";
 import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
-import { type Caller, isPersonId, type PersonStanding } from "../identity/identity.ts";
+import { type Caller, isPersonId, PERSON_SENT_WITH, type PersonStanding } from "../identity/identity.ts";
 import { type Contact, recordContact } from "../last-heard/last-heard.ts";
 import type { MailboxTokenCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { checkListenerToken, type MailboxTokenInvalid, mailboxTokenSubject } from "../mailbox-token/mailbox-token.ts";
@@ -488,13 +488,16 @@ async function knownHere(host: Host, person: PersonCaller): Promise<boolean> {
 // object carries reaches an operation. A standing whose values the contract
 // does not name is a fault in the host, as an id that is not one is.
 function copiedPerson(caller: PersonCaller): PersonCaller {
-  const { id, standing } = caller;
-  if (standing === undefined) return { kind: "person", id };
+  const { id, standing, verifiedWith } = caller;
+  if (verifiedWith !== undefined && !PERSON_SENT_WITH.includes(verifiedWith))
+    throw new Error("The host's identity gave an unknown verification method");
+  const person = { kind: "person" as const, id, ...(verifiedWith === undefined ? {} : { verifiedWith }) };
+  if (standing === undefined) return person;
   const { startsTopology, makesWorkspaces, raisesLimits } = standing;
   if (!named(STARTS, startsTopology) || !named(MAKES, makesWorkspaces) || !named(RAISES, raisesLimits)) {
     throw new Error("The host's identity gave a person a standing the contract does not name");
   }
-  return { kind: "person", id, standing: { startsTopology, makesWorkspaces, raisesLimits } };
+  return { ...person, standing: { startsTopology, makesWorkspaces, raisesLimits } };
 }
 
 // A value the record names. The type test comes first, since `Object.hasOwn`

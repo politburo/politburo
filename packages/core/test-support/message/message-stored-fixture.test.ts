@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StoredEvent } from "../../src/event/event.ts";
 import { messageId } from "../../src/message-id/message-id.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
-import { command, made } from "../topology/topology-world.ts";
+import { command, firstOwnerBound, made } from "../topology/topology-world.ts";
 import {
   BUILD,
   bound,
@@ -19,9 +19,10 @@ import {
 // by that version, from a lead to the owners of its topology, two people,
 // with a reference, so it records a person role addressed and a delivery for
 // each holder; it is only reopened now, read through its upcaster. Versions 2
-// and 3 record the same example: a lead's directive to one session of a worker's
+// through 4 record the same example: a lead's directive to one session of a worker's
 // position (#360 part 5), with a reference, so it records a session
-// addressed and the one delivery to it.
+// addressed and the one delivery to it. Version 4 also records the same
+// send by a person whose host verified a token.
 
 const SENT_AT = 1_797_379_200_000;
 
@@ -31,17 +32,20 @@ beforeEach(() => {
 });
 afterEach(() => world.dispose());
 
-async function writtenByThisVersion(): Promise<StoredEvent> {
+async function writtenByThisVersion(person = false): Promise<StoredEvent> {
   await world.given(teamApplied(), created(LEAD, "lead"), created(WORKER, "worker"), bound(LEAD, 1), bound(WORKER, 1));
+  if (person) await world.given(firstOwnerBound("person-1"));
   const sent = await world.send(
     {
       commandId: command("send"),
       topology: BUILD,
-      sender: { kind: "position", position: LEAD, generation: 1 },
+      ...(person
+        ? { sender: { kind: "person", person: "person-1" } as const, sentWith: "token" as const }
+        : { sender: { kind: "position", position: LEAD, generation: 1 } as const }),
       to: { kind: "session", position: WORKER, generation: 1 },
       kind: "direct",
       body: "Finish the review you started before you hand over.",
-      reference: "https://example.com/pulls/7",
+      reference: "urn:review:7",
     },
     sendingAt(SENT_AT),
   );
@@ -98,11 +102,11 @@ describe("the stored MessageStored v1", () => {
   });
 });
 
-describe("the stored MessageStored v3 writer", () => {
-  it("reopens what the code writes now, field for field", async () => {
-    const written = await writtenByThisVersion();
-    expect(written.v).toBe(3);
-    const fixture = eventFixture(written, "writer");
+describe("the stored MessageStored v4 writer", () => {
+  it.each([false, true])("reopens what the code writes now, field for field (person %s)", async (person) => {
+    const written = await writtenByThisVersion(person);
+    expect(written.v).toBe(4);
+    const fixture = eventFixture(written, person ? "person-writer" : "writer");
     expect(fixture).toEqual(written);
     const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
     const fresh = messageWorld();
@@ -112,6 +116,17 @@ describe("the stored MessageStored v3 writer", () => {
     } finally {
       fresh.dispose();
     }
+  });
+});
+
+it("reopens the earlier version 3 writer's session message unchanged", async () => {
+  const fixture = readEventFixture("MessageStored", 3, "writer");
+  const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+  await world.record([event], recordedAt);
+  expect(await world.log()).toEqual([{ ...fixture, sequence: 1 }]);
+  expect((await world.loadMessage(made(messageId(fixture.stream.id)))).model.state).toEqual({
+    status: "stored",
+    ...fixture.payload,
   });
 });
 
