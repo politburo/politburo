@@ -1242,6 +1242,17 @@ describe("a re-apply's grants judge the next send (#207)", () => {
   });
 });
 
+it("leaves sentWith absent when the host identifies the person without a method", async () => {
+  world.host.identity.signIn(ADA.person, "person-1");
+  const { worker } = await staffed();
+  const before = await world.log();
+  resultOf(await send(ADA, toPosition(worker.position)));
+  const [stored] = (await world.log()).slice(before.length);
+  expect(stored).toMatchObject({ type: "MessageStored", v: 4 });
+  expect(stored?.payload.sender).toEqual({ kind: "person", person: "person-1" });
+  expect(stored?.payload).not.toHaveProperty("sentWith");
+});
+
 it.each(["token", "browser_session"] as const)(
   "records only the host's %s verification on a person's send",
   async (verifiedWith) => {
