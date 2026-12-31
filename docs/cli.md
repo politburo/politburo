@@ -29,6 +29,14 @@ export POLITBURO_URL=https://politburo.example.org
 export POLITBURO_WORKSPACE=acme
 ```
 
+### Open the web view
+
+On a machine with a default browser, run `politburo web`. Use a CLI and server that both support [browser sign-in](design/web-view.md#pages-and-identity). The server operator must [verify log redaction](your-own.md#1-deploy-the-server) first.
+
+Set `POLITBURO_URL` to the server origin or pass it with `--url`. Supply an owner or person token through `POLITBURO_OWNER_TOKEN` or pipe it on standard input. You need no workspace or agent session.
+
+Choose **Continue** within five minutes. This replaces the previous sign-in in that browser and clears drafts. The page shows your identity and a partial list of workspaces that confirmed access. A used or expired link needs a new run of `politburo web`. Keep the link private. It can appear in local process listings and browser history.
+
 ### A person: apply a topology, issue codes, bind roles
 
 A person's commands carry the owner token or a person token. It comes from `POLITBURO_OWNER_TOKEN`, or from standard input when that is unset, never from an argument, and the CLI prints it nowhere.

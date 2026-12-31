@@ -13,6 +13,7 @@ import { installedHere, onPath, startedBy } from "./hook/installed-cli.ts";
 import { cliCommand } from "./hook/shell-word.ts";
 import { STARTER_GONE, STDERR_LOST } from "./io/io.ts";
 import { thisMachine } from "./machine/machine.ts";
+import { openBrowser } from "./person/open-browser.ts";
 import { type ProxyLaunch, proxyLaunch, RESTARTED, USE_ENV_PROXY } from "./proxy/proxy.ts";
 import { callsServer, endsOnSignal, run } from "./run/run.ts";
 import { errorCode } from "./state/state.ts";
@@ -107,6 +108,7 @@ switch (launch.kind) {
     process.exitCode = await run(
       {
         argv: process.argv.slice(2),
+        openBrowser,
         env: process.env,
         stdin: async () => new Uint8Array(await buffer(process.stdin)),
         stdinIsTerminal: process.stdin.isTTY === true,

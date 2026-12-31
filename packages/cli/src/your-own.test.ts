@@ -74,6 +74,11 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
  */
 const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [
   {
+    source: /revoke-invite, web, workspace and init/,
+    pinned: "revoke-invite, workspace and init",
+    why: "CLI 0.26.0 predates web (#631).",
+  },
+  {
     source: /person, end-drain, end-session, standing-invites,/,
     pinned: "person, end-drain, standing-invites,",
     why: "CLI 0.26.0 predates end-session in the list of commands init never allows (#586).",
