@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
-import { freePort, type LocalServer, serveInstalled } from "../local-server/local-server.ts";
+import { type LocalServer, serveInstalled, startLocal } from "../local-server/local-server.ts";
 import { filesUnder, tarballDigest, wrongFiles } from "../packed/packed-run.ts";
 import { type Clis, runSuite } from "../suite/suite-run.ts";
 
@@ -81,7 +81,7 @@ export async function runUpdate(settings: UpdateSettings): Promise<UpdateOutcome
     print(`Not run further: ${reason}`);
     return "failed";
   };
-  const printedBy: { readonly name: string; readonly server: LocalServer }[] = [];
+  const printedBy: { readonly name: string; readonly server: Pick<LocalServer, "printed"> }[] = [];
   try {
     print("## The release suite's update check against the packed package");
     print("");
@@ -125,28 +125,25 @@ export async function runUpdate(settings: UpdateSettings): Promise<UpdateOutcome
     };
     const ownerToken = `update-${randomBytes(24).toString("hex")}`;
     const deploymentSecret = `update-${randomBytes(24).toString("hex")}`;
-    const port = await freePort();
-    const serve = (installed: string, served: string): LocalServer => {
-      const started = serveInstalled({
-        installed,
-        folder,
-        // One name for both, as a deploy keeps the Worker's: the runtime keeps a Durable Object's storage under it.
-        name: "politburo-update",
-        port,
-        // One folder for both, as a deploy keeps each workspace's storage.
-        state: join(folder, "state"),
-        environment,
-        ownerToken,
-        ownerPersonId: "update-owner",
-        deploymentSecret,
-      });
-      printedBy.push({ name: served, server: started });
-      return started;
+    const shared = {
+      folder,
+      // One name for both, as a deploy keeps the Worker's: the runtime keeps a Durable Object's storage under it.
+      name: "politburo-update",
+      // One folder for both, as a deploy keeps each workspace's storage.
+      state: join(folder, "state"),
+      environment,
+      ownerToken,
+      ownerPersonId: "update-owner",
+      deploymentSecret,
     };
-    server = serve(installedBefore, `of ${previous}`);
-    if (!(await server.ready)) {
-      return fail(`the local runtime did not serve ${previous}'s Worker. Wrangler printed:\n${server.printed()}`);
+    const first = await startLocal({ ...shared, installed: installedBefore }, (current) => {
+      server = current;
+    });
+    if (!first.ready) {
+      return fail(`the local runtime did not serve ${previous}'s Worker. Wrangler printed:\n${first.printed()}`);
     }
+    const { port } = first;
+    printedBy.push({ name: `of ${previous}`, server: first });
     print(`${previous}'s Worker is served on the local runtime by the Wrangler it installed.`);
 
     const told: string[] = [];
@@ -162,7 +159,9 @@ export async function runUpdate(settings: UpdateSettings): Promise<UpdateOutcome
       update: async () => {
         await server?.end();
         // Kept before the wait for ready, so an interrupt while the runtime starts ends this server, not the last.
-        server = serve(installedAfter, `of ${version}`);
+        // A listener already has this address. The replacement must keep it.
+        server = serveInstalled({ ...shared, installed: installedAfter, port });
+        printedBy.push({ name: `of ${version}`, server });
         if (!(await server.ready))
           throw new Error(`the local runtime did not serve ${version}'s Worker on the kept storage`);
       },

@@ -142,7 +142,7 @@ jobs:
         run: node tools/check/parts.ts "$GITHUB_WORKSPACE" "$RUNNER_TEMP/tests/listed.json" "$RUNNER_TEMP"/tests/ran-*.json
       # The aim is a check that ends within 6 minutes (#530): said, never failed on.
       - name: Say how long the check took
-        if: always() && needs.static.outputs.started != ''
+        if: always() && needs.static.outputs.started != '' && hashFiles('tools/check/took.ts') != ''
         env:
           STARTED: ${{ needs.static.outputs.started }}
           STARTED_IN: ${{ needs.static.outputs.started_in }}
