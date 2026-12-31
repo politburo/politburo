@@ -11,11 +11,13 @@ import type { AssetPaths } from "../app/web-app.ts";
 export function Document({
   title,
   theme,
+  disableSnapshots,
   assets,
   children,
 }: {
   readonly title: string;
   readonly theme?: "light" | "dark";
+  readonly disableSnapshots?: boolean;
   readonly assets: AssetPaths;
   readonly children: Child;
 }): JSX.Element {
@@ -25,6 +27,7 @@ export function Document({
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="color-scheme" content="light dark" />
+        {disableSnapshots && <meta name="turbo-cache-control" content="no-cache" />}
         <title>{visibleLine(title)}</title>
         <link rel="stylesheet" href={assets.stylesheet} />
         <script type="module" src={assets.turbo} />

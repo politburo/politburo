@@ -4,6 +4,7 @@ import { directoryMissingFor, withDirectoryMissing } from "../directory-told/dir
 import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
 import { hostVersionFor, withHostVersion } from "../host-version/host-version.ts";
 import { callObject } from "../object-call/object-call.ts";
+import { serveSignIn } from "../web-view/sign-in.ts";
 import { serveWebView } from "../web-view/web-view.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 
@@ -66,6 +67,7 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
 
 async function route(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
+  if (["/sign-in", "/sign-in/link", "/workspaces"].includes(url.pathname)) return serveSignIn(request, env);
   if (!API_PATH.test(url.pathname)) return serveWebView(request);
   const deployment = DEPLOYMENT_PATH.exec(url.pathname)?.groups?.operation;
   if (deployment !== undefined) {

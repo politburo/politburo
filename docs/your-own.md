@@ -47,9 +47,13 @@ Keep the owner token out of every session's environment and out of any file a se
 
 ## 1. Deploy the server
 
+**Before enabling [browser sign-in](decisions/631-sign-in-http.md)**, use a dedicated HTTPS origin. Deploy [directory step 7](decisions/631-directory-schema.md) separately first. The query on `/sign-in` contains a one-use token. Require `"redact_query_string": true` directly under Wrangler's `observability` even with invocation logs off. Check with a dummy value that proxies, logs, exports, traces and error reports omit the query, request and response bodies, cookies and authorization headers. Hold the rollout until every layer is safe.
+
 **Upgrading from 0.2.0.** An update goes forward only. Once the server has run 0.3.0, do not deploy 0.2.0 again. [The older version cannot read what the newer one writes](design/runtime-and-deployment.md#deploying-the-cloudflare-host). If something goes wrong, deploy a newer version with the fix.
 
-The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.3.0, so run that one. Try it first with a dry run, which builds the Worker and needs no account:
+The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.3.0, so run that one. The examples include the extra “Added redact_query_string” line from builds with browser sign-in. The pinned 0.3.0 release predates browser sign-in and omits that line.
+
+Try it first with a dry run, which builds the Worker and needs no account:
 
 ```bash
 npx @politburo/host-cloudflare@0.3.0 deploy --name my-team --dry-run
@@ -57,6 +61,7 @@ npx @politburo/host-cloudflare@0.3.0 deploy --name my-team --dry-run
 
 ```text
 Building @politburo/host-cloudflare 0.3.0 as my-team with Wrangler, without deploying it.
+Added redact_query_string: true to protect one-use browser sign-in links.
 Built @politburo/host-cloudflare 0.3.0 as my-team, without deploying it.
 ```
 
@@ -74,6 +79,7 @@ npx @politburo/host-cloudflare@0.3.0 deploy --name my-team --domain politburo.ex
 
 ```text
 Deploying @politburo/host-cloudflare 0.3.0 as my-team: Wrangler is asked for the Worker's secrets first.
+Added redact_query_string: true to protect one-use browser sign-in links.
 Deployed @politburo/host-cloudflare 0.3.0 as my-team, at https://politburo.example.com.
 Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
 Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://politburo.example.com and POLITBURO_OWNER_TOKEN holding the token in that file.
@@ -89,13 +95,14 @@ npx @politburo/host-cloudflare@0.3.0 deploy --name my-team
 ```text
 Deploying @politburo/host-cloudflare 0.3.0 as my-team: Wrangler is asked for the Worker's secrets first.
 Deploying to the account's workers.dev address. Moving the deployment to another address later means every session reports in again; give --domain to serve it on a domain of your own from the start.
+Added redact_query_string: true to protect one-use browser sign-in links.
 Deployed @politburo/host-cloudflare 0.3.0 as my-team, at https://my-team.example-account.workers.dev.
 Its settings are kept in /home/you/.config/politburo/my-team/deployment.json, and the owner token in /home/you/.config/politburo/my-team/owner-token.
 Next, apply a topology with @politburo/cli, with POLITBURO_URL=https://my-team.example-account.workers.dev and POLITBURO_OWNER_TOKEN holding the token in that file.
 A person can be told in a chat channel of mail that waits with no session asking for it, and of sends refused at a limit: run again with --tell-webhook-file <path>, a file holding the channel's webhook address.
 ```
 
-Run one of the two, not both, and choose the address you mean to keep: it is part of every session's state, so moving the server later means every session reports in again. Your account's own subdomain stands where this shows `example-account`. Any warning Wrangler gave comes on standard error, between these lines. Now copy the owner token from the file the third line names into your password manager, and delete the file, as the secrets above say.
+Run one of the two, not both, and choose the address you mean to keep: it is part of every session's state, so moving the server later means every session reports in again. Your account's own subdomain stands where this shows `example-account`. Any warning Wrangler gave comes on standard error, between these lines. Now copy the owner token from the file named after “the owner token in” into your password manager, and delete the file, as the secrets above say.
 
 **What goes wrong.** A domain must be a zone in the same Cloudflare account as the Worker. If Wrangler is not signed in, the command stops at its first step, saying it could not list the Worker's secrets, with Wrangler's own words after; sign in and run it again. A name that a Worker in the account already has is refused, since this machine keeps no deployment of it: choose another name, or give `--take-over` if that Worker is one you mean to replace. A run that stops partway says what it left, whether the settings are kept, the Worker deployed and each secret set, and the same command run again finishes it, never making a second secret.
 

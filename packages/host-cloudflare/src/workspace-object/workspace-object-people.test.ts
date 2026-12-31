@@ -1035,3 +1035,24 @@ describe("the directory's note of a workspace", () => {
     expect(await directory().workspace(workspace)).toEqual({ opened: false });
   });
 });
+
+it("checks actual roles for browser admission and leaves an unused name unopened", async () => {
+  const name = "browser-roles";
+  const workspace = env.WORKSPACE.getByName(name);
+  const person = await directory().addPerson({ name: "Recipient", workspaces: 1 });
+  expect(await workspace.admitsViewer(person.id)).toBe(false);
+  expect(await tablesOf(name)).toEqual([]);
+  await openedBy(name);
+  expect(await workspace.admitsViewer(person.id)).toBe(false);
+  expect((await answer(`/w/${name}/v1/bind_role`, OWNER, roleFor(person.id))).status).toBe(200);
+  await runInDurableObject(workspace, async (instance: WorkspaceObject, state) => {
+    const sql = state.storage.sql;
+    const versions = () => sql.exec("SELECT * FROM projector_versions WHERE projector = 'message_others'").toArray();
+    const before = versions();
+    expect(before).toHaveLength(1);
+    sql.exec("DELETE FROM projector_versions WHERE projector = 'message_others'");
+    expect(versions()).toHaveLength(0);
+    expect(await instance.admitsViewer(person.id)).toBe(true);
+    expect(versions()).toHaveLength(1);
+  });
+});

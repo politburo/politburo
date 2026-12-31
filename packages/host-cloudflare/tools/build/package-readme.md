@@ -21,6 +21,8 @@ The first run of a version installs about 200 megabytes, the package, Wrangler, 
 
 ## Deploy
 
+Use a dedicated HTTPS origin. Successful sign-in clears storage for that origin, including unrelated data. **Do not issue links until you verify redaction.** Before rollout, use dummy values to check that platform logs, proxies, log exports, traces and error reports omit the query, request and response bodies, Authorization, Cookie and Set-Cookie on `/sign-in/link`, `/sign-in` and `/workspaces`. The Worker cannot redact records made upstream.
+
 ```sh
 npx @politburo/host-cloudflare@latest deploy --name my-team --domain politburo.example.org
 ```
@@ -83,6 +85,10 @@ A run that fails says what it left: whether the settings are kept, the Worker is
 One run at a time: a run holds `deploy.lock` in the deployment's folder from its list of the Worker's secrets to its last secret written, and a second run on the same machine stops while it is held, rather than waiting. A lock there means either that another deploy is running, as the process the lock records, or that one was cut off, since Ctrl-C or a killed run leaves the lock behind: the run says which file and which process, and when no deploy is running, remove that file and run again. A lock on one machine cannot see another, so never deploy one deployment from two machines at once: two first runs could each set a new `DEPLOYMENT_SECRET`, and the credentials issued under the first would stop checking.
 
 ## Upgrading
+
+Before a new or existing deployment serves `/sign-in`, set `"redact_query_string": true` directly under Wrangler's `observability`. Verify this in the effective configuration even if invocation logs are off. The query contains a one-use token. Confirm with a dummy value that proxies, log exports, traces and error reports also redact it or exclude the path. Hold the upgrade until you have verified every layer.
+
+The packaged command adds `redact_query_string: true` when missing and reports the addition. It preserves other observability settings. An existing deployment without observability keeps logging off. An explicit `false` stops the upgrade before Wrangler runs. In the saved `deployment.json`, set the option to `true` or remove it so the command can supply it.
 
 Run the command with a later version: `npx @politburo/host-cloudflare@<version> deploy --name my-team`. The settings kept from the last run are used again, and the secrets are left as they are.
 

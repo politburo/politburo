@@ -246,3 +246,113 @@ it("refuses an absent, empty or short owner credential and an unknown person", a
     expect(state.storage.sql.exec("SELECT count(*) AS n FROM browser_user").one().n).toBe(0);
   });
 });
+
+it("ends only the browser's previous session on a successful switch", async () => {
+  const stub = directory();
+  const { id } = await stub.addPerson({ name: "Recipient", workspaces: 0 });
+  const signIn = async () => {
+    const token = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+    return withCookie(await stub.redeemBrowserLink(request(token.reveal())));
+  };
+  const previous = await signIn();
+  const other = await signIn();
+  const change = new Request(previous);
+  change.headers.set("authorization", "unknown");
+  expect((await stub.redeemBrowserLink(change.clone())).status).toBe(401);
+  expect(await stub.browserViewer(previous.clone())).toBe(env.OWNER_PERSON_ID);
+  const token = await link(stub, await personRequest(id, 1));
+  change.headers.set("authorization", token.reveal());
+  const next = await stub.redeemBrowserLink(change);
+  expect(await stub.browserViewer(previous)).toBeUndefined();
+  expect(await stub.browserViewer(other)).toBe(env.OWNER_PERSON_ID);
+  expect(await stub.browserViewer(withCookie(next))).toBe(id);
+});
+
+it("leaves the current session alone when a stored link has expired", async () => {
+  const stub = directory();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const first = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+  const cookie = withCookie(await stub.redeemBrowserLink(request(first.reveal())));
+  const second = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+  const change = cookie.clone();
+  change.headers.set("authorization", second.reveal());
+  vi.setSystemTime(Date.now() + 300001);
+  expect((await stub.redeemBrowserLink(change)).status).toBe(401);
+  expect(await stub.browserViewer(cookie)).toBe(env.OWNER_PERSON_ID);
+});
+
+it("discards the page if the session ends during discovery", async () => {
+  const stub = directory();
+  const token = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+  const cookie = withCookie(await stub.redeemBrowserLink(request(token.reveal())));
+  expect(await stub.browserViewer(cookie.clone())).toBe(env.OWNER_PERSON_ID);
+  await runInDurableObject(stub, async (instance: DirectoryObject, state) => {
+    const lookup = vi.spyOn(instance, "notedWorkspaces").mockImplementationOnce(async () => {
+      state.storage.sql.exec("DELETE FROM browser_session");
+      return [];
+    });
+    try {
+      expect(await instance.browserWorkspaces(cookie)).toBeUndefined();
+      expect(lookup).toHaveBeenCalledOnce();
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+});
+
+async function searchFixture() {
+  const stub = directory();
+  const signIn = async () => {
+    const token = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+    const session = withCookie(await stub.redeemBrowserLink(request(token.reveal())));
+    return new Request("https://example.invalid/?retry=1", { headers: session.headers });
+  };
+  const first = await signIn();
+  const second = await signIn();
+  const check = vi.fn<() => Promise<boolean>>().mockRejectedValue(new Error("Unavailable"));
+  await runInDurableObject(stub, (instance: DirectoryObject) => {
+    Object.defineProperty(instance, "env", {
+      value: {
+        ...env,
+        WORKSPACE: {
+          getByName: (name: string) => ({
+            admitsViewer: async () => {
+              if (name === "known") return check();
+              throw new Error("Unavailable");
+            },
+          }),
+        },
+      },
+    });
+    vi.spyOn(instance, "notedWorkspaces").mockResolvedValue(["known", "other"]);
+  });
+  check.mockResolvedValueOnce(true);
+  expect((await stub.browserWorkspaces(first.clone()))?.workspaces).toEqual(["known"]);
+  return { stub, first, second, check };
+}
+
+it("keeps earlier admissions private to one browser session of the same person", async () => {
+  const { stub, first, second } = await searchFixture();
+  expect(await stub.browserWorkspaces(first)).toMatchObject({ workspaces: [], unconfirmed: ["known"] });
+  expect(await stub.browserWorkspaces(second)).toMatchObject({ workspaces: [], unconfirmed: [] });
+});
+
+it("does not let a late failure overwrite a newer refusal", async () => {
+  const { stub, first, check } = await searchFixture();
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<boolean>();
+  check
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    })
+    .mockResolvedValueOnce(false);
+  await runInDurableObject(stub, async (instance: DirectoryObject) => {
+    const early = instance.browserWorkspaces(first.clone());
+    await started.promise;
+    expect(await instance.browserWorkspaces(first.clone())).toMatchObject({ workspaces: [], unconfirmed: [] });
+    pending.reject(new Error("Late"));
+    expect(await early).toBeUndefined();
+    expect(await instance.browserWorkspaces(first)).toMatchObject({ workspaces: [], unconfirmed: [] });
+  });
+});

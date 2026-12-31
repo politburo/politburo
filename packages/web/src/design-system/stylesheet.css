@@ -147,3 +147,26 @@ a {
     opacity 150ms 150ms ease-in;
   transform: translate3d(0, 0, 0);
 }
+
+.sign-in {
+  margin: clamp(24px, 12vh, 100px) auto;
+  padding: 24px;
+  max-width: 26rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--card-radius);
+  background: var(--card);
+  box-shadow: var(--raised);
+  overflow-wrap: anywhere;
+}
+
+.sign-in button {
+  padding: 0 20px;
+  min-height: var(--control-height);
+  border: none;
+  border-radius: var(--pill-radius);
+  font: inherit;
+  font-weight: 600;
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+}

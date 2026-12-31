@@ -102,11 +102,24 @@ export async function redeem(directory: Directory, request: Request): Promise<Se
     .exec<Binding>("SELECT subject, fingerprint FROM browser_link WHERE identifier = ?", await linkKey(token))
     .toArray()[0];
   if (!binding || !(await admitted(directory, binding))) return undefined;
-  return redeemLink(await store(directory, request), { ...binding, token });
+  const records = await store(directory, request);
+  const cookie = request.headers.get("cookie");
+  const previous = cookie && (await sessionId(records, new Secret(cookie)));
+  const next = await redeemLink(records, { ...binding, token });
+  // Replace both sessions in one transaction. A failed Continue keeps the old session.
+  if (next && previous) directory.sql.exec("DELETE FROM browser_session WHERE id = ?", previous);
+  return next;
 }
 
 /** A browser proves a person id alone. No standing or owner powers follow from the cookie. */
 export async function viewer(directory: Directory, request: Request): Promise<string | undefined> {
+  return (await browserSession(directory, request))?.person;
+}
+
+export async function browserSession(
+  directory: Directory,
+  request: Request,
+): Promise<{ readonly id: string; readonly person: string } | undefined> {
   const cookie = request.headers.get("cookie");
   if (!cookie) return undefined;
   const id = await sessionId(await store(directory, request), new Secret(cookie));
@@ -114,5 +127,6 @@ export async function viewer(directory: Directory, request: Request): Promise<st
   const binding = directory.sql
     .exec<Binding>("SELECT subject, fingerprint FROM browser_session WHERE id = ?", id)
     .toArray()[0];
-  return binding && admitted(directory, binding);
+  const person = binding && (await admitted(directory, binding));
+  return person ? { id, person } : undefined;
 }

@@ -9,6 +9,7 @@ The [trial](../../trials/passkey/README.md) used the host configuration with Wra
 | Trial #569 | 710 | 489 |
 | Host at e2da297 | 377.36 | 284.32 |
 | Host with browser records | 680.20 | 476.08 |
+| Host with sign-in pages (part 2, no further runtime dependencies) | 689.04 | 483.21 |
 
 Each new direct runtime dependency is pinned. Wrangler’s metafile attributes the following bytes to its inputs before gzip. The numbers exclude shared code and transitive dependencies. Compression works across the bundle, so the gzip totals above include those effects.
 

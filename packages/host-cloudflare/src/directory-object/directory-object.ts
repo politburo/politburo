@@ -8,6 +8,7 @@ import {
   type StorageTransaction,
   unreachable,
 } from "@politburo/core";
+import { discover, type Progress } from "../browser-sign-in/discovery.ts";
 import { BROWSER_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
@@ -244,7 +245,7 @@ export class DirectoryObject extends DurableObject {
   // eagerly made unrelated requests pay for its initialization.
   // Internal RPC only. Keep the library's SQL calls inside the same storage
   // transaction as the directory checks, including the link consumption and
-  // session insert. No browser route calls these methods yet.
+  // session insert.
   async issueBrowserLink(request: Request): Promise<Response> {
     const { issue } = await import("../browser-sign-in/directory-sign-in.ts");
     return this.#open(async () => {
@@ -261,6 +262,45 @@ export class DirectoryObject extends DurableObject {
         ? new Response(null, { headers: { "set-cookie": cookie.reveal() } })
         : new Response(null, { status: 401 });
     });
+  }
+
+  // Only a scheduling hint. Eviction starts discovery over. Bound the number of
+  // interrupted searches, and never trust a cached admission on the next call.
+  readonly #searches = new Map<string, { readonly progress: Progress | undefined }>();
+
+  async browserWorkspaces(request: Request): Promise<
+    | {
+        readonly person: string;
+        readonly workspaces: readonly string[];
+        readonly unconfirmed: readonly string[];
+        readonly retry: boolean;
+      }
+    | undefined
+  > {
+    const { browserSession } = await import("../browser-sign-in/directory-sign-in.ts");
+    const current = () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request));
+    const session = await current();
+    if (!session) return undefined;
+    // Reserve this turn before any directory or workspace read. A later
+    // request supersedes it even if that request has no progress to keep.
+    const progressBefore =
+      new URL(request.url).search === "?retry=1" ? this.#searches.get(session.id)?.progress : undefined;
+    const turn = { progress: progressBefore };
+    this.#searches.delete(session.id);
+    const oldest = this.#searches.keys().next();
+    if (this.#searches.size >= 64 && !oldest.done) this.#searches.delete(oldest.value);
+    this.#searches.set(session.id, turn);
+    const start = progressBefore ?? { admitted: [], pending: await this.notedWorkspaces(), unconfirmed: [] };
+    const progress = await discover(start, async (name) =>
+      this.env.WORKSPACE.getByName(name).admitsViewer(session.person),
+    );
+    const valid = (await current())?.id === session.id;
+    if (this.#searches.get(session.id) !== turn) return undefined;
+    this.#searches.delete(session.id);
+    if (!valid) return undefined;
+    const retry = progress.pending.length > 0;
+    if (retry) this.#searches.set(session.id, { progress });
+    return { person: session.person, workspaces: progress.admitted, unconfirmed: progress.unconfirmed, retry };
   }
 
   async browserViewer(request: Request): Promise<string | undefined> {

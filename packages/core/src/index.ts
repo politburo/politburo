@@ -563,6 +563,7 @@ export {
   type UnbindRole,
 } from "./role-bindings/role-bindings.ts";
 export { bindRole, reassignRole, unbindRole } from "./role-bindings/role-bindings-handlers.ts";
+export { holdsARoleHere } from "./role-bindings/role-holder.ts";
 export type { RedeemRoleInviteError, RoleInviteIssueError } from "./role-invite/role-invite.ts";
 export {
   type IssuedRoleInvite,
