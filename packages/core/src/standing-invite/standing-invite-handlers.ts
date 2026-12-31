@@ -419,7 +419,7 @@ export async function joinStandingInvite(
     if (invite !== command.invite) throw joinedForAnother(command.commandId, invite, command.invite);
     return err(error);
   }
-  const joined = joinOutcome(handled.value);
+  const joined = joinOutcome(handled.value, model);
   if (joined.invite !== command.invite) throw joinedForAnother(command.commandId, joined.invite, command.invite);
   // A join was stored, so the invite was issued, which nothing undoes: the read before the command saw it.
   if (read === undefined)
@@ -430,6 +430,36 @@ export async function joinStandingInvite(
   const stands = await host.storage.transaction(async (tx) => {
     const { model: invite } = await load(tx, StandingInvite, command.invite);
     const { model: position } = await load(tx, Position, joined.redeemed.position);
+    if (invite.state.status === "issued" && invite.state.covers.kind === "group") {
+      const { covers, topology, replaces, id } = invite.state;
+      // Origin survives later bindings, applies and retirement. Leave current
+      // possession to retryStands so a valid but displaced join still lapses.
+      const checkSeat = ({ state }: Position) => {
+        if (
+          state.status === "absent" ||
+          state.topology !== topology ||
+          state.role !== covers.role ||
+          state.origin.kind !== "join" ||
+          state.origin.group !== covers.group ||
+          state.origin.credential.kind !== "standing_invite" ||
+          (state.origin.credential.id !== id && !replaces.includes(state.origin.credential.id))
+        )
+          throw new Error("JoinStandingInvite stored a position outside its group or chain");
+      };
+      checkSeat(position);
+      if (joined.retired !== undefined) {
+        // Retirement is terminal. The fold checks the generation and version
+        // against the binding immediately before the retirement, not today's topology.
+        const { model: old } = await load(tx, Position, joined.retired);
+        checkSeat(old);
+        if (
+          old.state.status !== "retired" ||
+          old.state.retiredBy !== "session_end" ||
+          old.state.sessionEndedBy !== "replaced"
+        )
+          throw new Error("JoinStandingInvite stored a replacement without retiring its predecessor");
+      }
+    }
     // The retry names the topology the join was judged in, the invite's own, as report-in names none.
     return invite.retryStands({ topology: read.topology, joined: joined.redeemed, position }, context);
   });
@@ -476,30 +506,77 @@ function joinedForAnother(commandId: string, stored: string, sent: StandingInvit
   return new Error(`Command id ${commandId} was handled for invite ${stored}, and sent again for ${sent}`);
 }
 
-/** What a join's stored outcome records: the invite's join, then the binding its policy made. Anything else is a bug. */
-function joinOutcome(stored: readonly StoredEvent[]): {
+/** A redemption and binding, with a creation and possibly a retirement between them for a new group position. */
+function joinOutcome(
+  stored: readonly StoredEvent[],
+  invite: StandingInvite,
+): {
   readonly invite: string;
   readonly redeemed: StandingInviteRedeemedPayload;
+  readonly retired?: string;
   readonly charterVersion: number;
 } {
-  const [redeemedEvent, boundEvent, ...rest] = stored;
-  if (redeemedEvent === undefined || boundEvent === undefined || rest.length > 0) {
+  const redeemedEvent = stored[0];
+  const boundEvent = stored.at(-1);
+  if (redeemedEvent === undefined || boundEvent === undefined || stored.length < 2 || stored.length > 4) {
     throw new Error(`JoinStandingInvite stored ${stored.length} events where a join and a binding belong`);
   }
   const redeemed = parseEvent(StandingInvite, redeemedEvent);
   if (redeemed.type !== "StandingInviteRedeemed") {
     throw new Error(`JoinStandingInvite stored ${redeemed.type} where StandingInviteRedeemed belongs`);
   }
+  if (
+    redeemed.stream.kind !== StandingInvite.streamKind ||
+    stored.slice(1).some((event) => event.stream.kind !== Position.streamKind || event.commandId !== redeemed.commandId)
+  )
+    throw new Error("JoinStandingInvite stored events from another stream kind or command");
   const bound = parseEvent(Position, boundEvent);
   if (
     bound.type !== "SessionBound" ||
     bound.stream.id !== redeemed.payload.position ||
-    bound.payload.generation !== redeemed.payload.generation
+    bound.payload.generation !== redeemed.payload.generation ||
+    bound.payload.boundBy.kind !== "standing_invite" ||
+    bound.payload.boundBy.id !== redeemed.stream.id
   ) {
     throw new Error("JoinStandingInvite stored a binding other than the one its join took");
   }
   const { charterVersion } = bound.payload;
   if (charterVersion === undefined)
     throw new Error("JoinStandingInvite stored a binding that records no charter version");
+  const state = invite.state;
+  const creation = stored.length > 2 ? stored.at(-2) : undefined;
+  if (creation !== undefined) {
+    const created = parseEvent(Position, creation);
+    if (
+      state.status !== "issued" ||
+      state.covers.kind !== "group" ||
+      created.type !== "PositionCreated" ||
+      created.stream.id !== bound.stream.id ||
+      created.payload.origin.kind !== "join" ||
+      created.payload.origin.credential.kind !== "standing_invite" ||
+      created.payload.origin.credential.id !== redeemed.stream.id ||
+      created.payload.origin.group !== state.covers.group ||
+      created.payload.role !== state.covers.role ||
+      created.payload.topology !== state.topology ||
+      created.payload.topologyVersion !== charterVersion ||
+      bound.payload.generation !== 1
+    )
+      throw new Error("JoinStandingInvite stored a creation that disagrees with its invite or binding");
+    const retirement = stored.length === 4 ? stored[1] : undefined;
+    if (retirement !== undefined) {
+      const retired = parseEvent(Position, retirement);
+      if (
+        retired.type !== "PositionRetired" ||
+        retired.v !== 2 ||
+        retired.payload.ended.by !== "replaced" ||
+        retired.stream.id === bound.stream.id ||
+        retired.payload.topologyVersion !== charterVersion
+      )
+        throw new Error("JoinStandingInvite stored an invalid replacement retirement");
+      return { invite: redeemed.stream.id, redeemed: redeemed.payload, charterVersion, retired: retired.stream.id };
+    }
+  } else if (state.status === "issued" && state.covers.kind === "group" && redeemed.payload.replaced === undefined) {
+    throw new Error("JoinStandingInvite stored a new group binding without a creation");
+  }
   return { invite: redeemed.stream.id, redeemed: redeemed.payload, charterVersion };
 }
