@@ -102,7 +102,13 @@ export async function redeem(directory: Directory, request: Request): Promise<Se
     .exec<Binding>("SELECT subject, fingerprint FROM browser_link WHERE identifier = ?", await linkKey(token))
     .toArray()[0];
   if (!binding || !(await admitted(directory, binding))) return undefined;
-  return redeemLink(await store(directory, request), { ...binding, token });
+  const records = await store(directory, request);
+  const cookie = request.headers.get("cookie");
+  const previous = cookie && (await sessionId(records, new Secret(cookie)));
+  const next = await redeemLink(records, { ...binding, token });
+  // Replace both sessions in one transaction. A failed Continue keeps the old session.
+  if (next && previous) directory.sql.exec("DELETE FROM browser_session WHERE id = ?", previous);
+  return next;
 }
 
 /** A browser proves a person id alone. No standing or owner powers follow from the cookie. */

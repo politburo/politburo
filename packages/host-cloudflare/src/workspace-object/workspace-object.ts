@@ -4,6 +4,7 @@ import {
   type CallContext,
   commandId,
   DUE_RETRY,
+  holdsARoleHere,
   type Host,
   type Identity,
   instant,
@@ -212,6 +213,13 @@ export class WorkspaceObject extends DurableObject {
   /** A held socket broken, as a close the Worker never sent: it holds no place from now on, as at a close. */
   override webSocketError(socket: WebSocket): void {
     if (socket.readyState === WebSocket.OPEN) socket.close(1011, "the hold's socket broke");
+  }
+
+  /** A directory hint alone proves neither that the workspace exists nor that the viewer belongs. */
+  async admitsViewer(person: string): Promise<boolean> {
+    if (!(await topologyApplied(this.storage))) return false;
+    await openWorkspace(this.storage, { at: callContext().now });
+    return this.storage.transaction((tx) => holdsARoleHere(tx, person));
   }
 
   /**

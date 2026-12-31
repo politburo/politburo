@@ -119,6 +119,7 @@ const VALUES = [
   "handle",
   "heartbeatAnswer",
   "heartbeatRequest",
+  "holdsARoleHere",
   "holdsStandingInvite",
   "idConstructor",
   "inboxProjector",

@@ -246,3 +246,24 @@ it("refuses an absent, empty or short owner credential and an unknown person", a
     expect(state.storage.sql.exec("SELECT count(*) AS n FROM browser_user").one().n).toBe(0);
   });
 });
+
+it("ends only the browser's previous session on a successful switch", async () => {
+  const stub = directory();
+  const { id } = await stub.addPerson({ name: "Recipient", workspaces: 0 });
+  const signIn = async () => {
+    const token = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+    return withCookie(await stub.redeemBrowserLink(request(token.reveal())));
+  };
+  const previous = await signIn();
+  const other = await signIn();
+  const change = new Request(previous);
+  change.headers.set("authorization", "unknown");
+  expect((await stub.redeemBrowserLink(change.clone())).status).toBe(401);
+  expect(await stub.browserViewer(previous.clone())).toBe(env.OWNER_PERSON_ID);
+  const token = await link(stub, await personRequest(id, 1));
+  change.headers.set("authorization", token.reveal());
+  const next = await stub.redeemBrowserLink(change);
+  expect(await stub.browserViewer(previous)).toBeUndefined();
+  expect(await stub.browserViewer(other)).toBe(env.OWNER_PERSON_ID);
+  expect(await stub.browserViewer(withCookie(next))).toBe(id);
+});
