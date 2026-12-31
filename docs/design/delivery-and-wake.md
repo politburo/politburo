@@ -137,7 +137,10 @@ Wherever the design says "unacked mail", it means mail with no processing ack: t
 
 The version 4 reader accepts a deadline for a position, including one in a group, or a named session. A group address itself cannot carry a deadline. The delivery and the inbox, on append and rebuild, reject an instant earlier than the creation’s `occurredAt` and accept equality. The writer checks this before append. The duration bounds belong to the send. The inbox rebuild reads these events without a new column. Every new `DeliveryCreated` and `DeliveryReturned` uses version 4, including ordinary mail. No live send sets a deadline or returns mail for collection expiry yet.
 
-**Rollback after #628.** The first version 4 creation requires the reader in #618, even without a deadline. The first version 4 return requires the reader in #613. Older code can fail to load a delivery or rebuild the inbox. The delivery readers are together in `ff19d76`. The rollback target for this step is `b1d2035` (#627), which keeps both readers and admin mail. Keep any later changes other stored events require too.
+**Rollback after #628.** Keep the readers the log needs and the schema steps the workspace has applied, whichever requires the later build.
+
+- **Delivery events.** The first version 4 creation requires the reader in #618, even without a deadline. The first version 4 return requires the reader in #613. Older code can fail to load a delivery or rebuild the inbox. Both readers and admin mail are in `b1d2035` (#627).
+- **Workspace schema.** Opening a workspace with [#624](https://github.com/politburo/politburo/pull/624) applies step 30 even to an empty workspace with no mail or groups. From then on, `b1d2035` refuses to open it because it knows only 29 steps. Keep step 30, both readers and any later schema steps or event readers the workspace requires. Fix forward from a build that meets all those requirements.
 
 The control plane asserts the return and its reason together, so no separate time event is needed. Older events upcast without inventing a deadline, and a retry of an old send replays its original outcome. Each shared version's first reader includes the fields of every design that shares it. Once deployed and written, a version is permanent.
 
