@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { positionName } from "./standing-instructions.ts";
+import { INSTALLED_CLI } from "./shell-word.ts";
+import { positionName, standingInstructions } from "./standing-instructions.ts";
 
 describe("positionName", () => {
   // A kept key is read as any string, and every line built with this goes to an agent's context and a terminal.
@@ -20,5 +21,19 @@ describe("the session kit page", () => {
     expect(page).toContain(
       "read and ack mail `enrol` or `join` listed the same way, once, and before arming the listener, since a listener prints again at its start what is not yet acked",
     );
+  });
+});
+
+describe("directives to several sessions (#598)", () => {
+  it("distinguishes work for everyone from work only one session can claim", () => {
+    const guide = readFileSync(new URL("../../../../docs/your-own.md", import.meta.url), "utf8");
+    for (const text of [standingInstructions(INSTALLED_CLI), standingInstructions("node cli.ts", "worker"), guide]) {
+      expect(text).toContain("everyone");
+      expect(text).toContain("only if");
+      expect(text).toContain("claim it in the system of record before starting");
+      expect(text).toContain("only one session can win");
+      expect(text).toContain("If another session wins, leave the work to it");
+    }
+    expect(guide).toContain("several sessions may still do the same work");
   });
 });

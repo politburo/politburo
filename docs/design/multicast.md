@@ -22,7 +22,7 @@ Write the body once, the message, all deliveries and their indexes together or n
 
 **Yes.** A lead can tell every builder to push and stop, or to claim an issue and work on it. The sender always names the kind. A client starts with `inform` for several recipients and the web view asks for confirmation before sending a directive to several. The CLI requires `--kind inform` or `--kind direct` for every multicast. The server never infers the kind from the address or the count.
 
-When CLI support ships, give the session the following guidance in the [standing instructions](../session-kit.md) and the [guide](../your-own.md).
+The [standing instructions](../session-kit.md#the-standing-instructions) and the [guide](../your-own.md#7-send-the-first-message) now distinguish instructions for everyone from [work to claim](../decisions/598-claim-work.md). Each session follows instructions for everyone and takes its own assigned work.
 
 > If a directive went to several sessions and does not say which work is yours, claim the work in the system of record before starting. Use an action only one session can win, such as creating a branch with an agreed name only if it does not exist. If another session won, leave that work to it. An issue can have several assignees, so assigning yourself does not secure the claim.
 
