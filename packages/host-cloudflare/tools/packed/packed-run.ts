@@ -8,6 +8,7 @@ import { BUILT_COMMAND, BUILT_NOTICES, BUILT_SETTINGS, BUILT_WORKER } from "../b
 import { freePort, type LocalServer, serveInstalled } from "../local-server/local-server.ts";
 import { LOCAL_PAUSE_MS, runSmoke } from "../smoke/smoke-run.ts";
 import { CHECKS, type Clis, runSuite } from "../suite/suite-run.ts";
+import { checkWebView } from "../web-view-check/web-view-check.ts";
 import { pageDeploys, pageVersion } from "../your-own-page/your-own-page.ts";
 
 // The release suite against the package to be published (#500, a part of
@@ -197,6 +198,9 @@ export async function runPacked(settings: PackedSettings): Promise<PackedOutcome
     if (!(await server.ready))
       return fail(`the local runtime did not serve the installed Worker. Wrangler printed:\n${printed()}`);
     print(`Its Worker is served on the local runtime by the Wrangler it installed.`);
+    const webView = await checkWebView({ fetch, baseUrl: `http://127.0.0.1:${port}/` });
+    if (webView !== undefined) return fail(`its Worker did not serve the web view: ${webView}.`);
+    print(`Its Worker serves the web view's page and the assets bundled into it.`);
 
     const checks = (settings.checks ?? CHECKS).filter((name) => name !== "smoke");
     if (checks.length === 0) return fail("no check of the suite's was given beside the smoke run.");

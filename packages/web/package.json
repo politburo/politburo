@@ -11,7 +11,8 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./stylesheet.css": "./src/design-system/stylesheet.css"
   },
   "scripts": {
     "typecheck": "tsc -p ."

@@ -1,0 +1,129 @@
+/*
+ * The web view's one stylesheet, written from the section on the look in
+ * docs/design/web-view.md, which the owners approved on 29 Dec 2026. Each
+ * value is a variable named for what it is for, light then dark through
+ * light-dark(), so the page follows the system; data-theme on the root
+ * element holds one. Components take their shapes from these as each is
+ * needed. The host serves this file from a generated module (#642).
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --page: light-dark(#fff, #141518);
+  --sidebar: light-dark(#f5f5f6, #0d0e10);
+  --well: light-dark(#f5f5f6, #1d1f23);
+  --control: light-dark(#e9eaec, #26282d);
+  --card: light-dark(#fff, #1f2126);
+  --text: light-dark(#15171c, #f1f2f4);
+  --text-quiet: light-dark(#616772, #a0a6b1);
+  --rule: light-dark(#e5e6e9, #2a2c32);
+  --accent: light-dark(#2257e7, #3565ea);
+  --on-accent: light-dark(#fff, #fff);
+  --link: light-dark(#1f4fd6, #93b2ff);
+  /* A link in the viewer's own message, which sits on --accent (the lead's ruling of 31 Dec 2026). */
+  --link-on-accent: light-dark(#fff, #fff);
+  --to-viewer: light-dark(#e6eeff, #1c2c54);
+  --warning: light-dark(#bd3208, #ff9d7e);
+  --warning-ground: light-dark(#fff0ea, #38200f);
+  --present: light-dark(#16a35f, #3fd08a);
+  --raised: 0 1px 2px #0001, 0 8px 28px #0002;
+
+  /* A role's colour, --role, is one of these, chosen by the role's place in a fixed order. */
+  --role-1: light-dark(#6d43d6, #bfa3ff);
+  --role-2: light-dark(#08796a, #5fdcc0);
+  --role-3: light-dark(#ad5207, #ffb870);
+  --role-4: light-dark(#b02c7b, #ff9bd2);
+  --role-5: light-dark(#55700a, #c3e070);
+  --role-6: light-dark(#94452c, #f3b39c);
+  --role-7: light-dark(#08708b, #7ddcf2);
+  --role-8: light-dark(#555e6d, #c6cbd4);
+
+  --font: system-ui, -apple-system, sans-serif;
+  --text-size: 15px;
+  --text-small: 13px;
+  --line-height: 1.45;
+  --heading-1: 17px;
+  --heading-2: 16px;
+
+  --control-height: 34px;
+  --control-radius: 10px;
+  --pill-radius: 17px;
+  --bubble-radius: 19px;
+  --bubble-corner: 6px;
+  --card-radius: 14px;
+  --dialog-radius: 20px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@media (max-width: 600px) {
+  :root {
+    --text-size: 16px;
+    --control-height: 42px;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-size);
+  line-height: var(--line-height);
+}
+
+h1,
+h2 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+h1 {
+  font-size: var(--heading-1);
+}
+
+h2 {
+  font-size: var(--heading-2);
+}
+
+small {
+  font-size: var(--text-small);
+  color: var(--text-quiet);
+}
+
+a {
+  color: var(--link);
+}
+
+:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+/* A message's body keeps its newlines and tabs, and breaks a long word rather than the page. */
+.body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The viewer's own message: white text on the blue, and its links white and always underlined, since colour alone cannot tell them from its text. */
+.own-message {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.own-message a {
+  color: var(--link-on-accent);
+  text-decoration: underline;
+}
+
+.own-message :focus-visible {
+  outline-color: var(--link-on-accent);
+}

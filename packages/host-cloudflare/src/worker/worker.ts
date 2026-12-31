@@ -4,6 +4,7 @@ import { directoryMissingFor, withDirectoryMissing } from "../directory-told/dir
 import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
 import { hostVersionFor, withHostVersion } from "../host-version/host-version.ts";
 import { callObject } from "../object-call/object-call.ts";
+import { serveWebView } from "../web-view/web-view.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 
 // The workspace, then the core's own path, which starts at /v1/. What follows
@@ -13,6 +14,9 @@ const PATH = /^\/w\/(?<workspace>[^/]+)(?<core>\/v1\/.*)$/;
 // The deployment's own operations, the directory's (#462 part 2), which the
 // Worker serves itself, since they belong to no workspace.
 const DEPLOYMENT_PATH = /^\/d\/v1\/(?<operation>[^/]+)$/;
+
+// The API's own prefixes. A path under neither is the web view's (#642).
+const API_PATH = /^\/[wd]\//;
 
 /**
  * The Worker: routes `/w/<workspace>/v1/<operation>` to the Durable Object
@@ -34,6 +38,9 @@ const DEPLOYMENT_PATH = /^\/d\/v1\/(?<operation>[^/]+)$/;
  *
  * `/d/v1/<operation>` is the deployment's own, the directory's operations,
  * which the Worker serves itself for the owner alone (`serveDeployment`).
+ * A path under neither `/w/` nor `/d/` is the web view's, its pages and its
+ * bundled assets (`serveWebView`); one it has no route for is still 404
+ * `route_unknown`.
  *
  * An answer to the owner says which version of the host gave it, when the
  * deployment names one (`hostVersionFor`). That is judged before the object
@@ -59,6 +66,7 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
 
 async function route(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
+  if (!API_PATH.test(url.pathname)) return serveWebView(request);
   const deployment = DEPLOYMENT_PATH.exec(url.pathname)?.groups?.operation;
   if (deployment !== undefined) {
     // A fault here is the Worker's own, logged and answered as one met before a workspace's object is;

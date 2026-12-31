@@ -103,6 +103,12 @@ describe("text from mail", () => {
   });
 
   it("titles a whole page with the title as text, its hidden characters shown", () => {
-    expect(rendered(<Document title={HOSTILE}>{""}</Document>)).toContain(`<title>${SHOWN}</title>`);
+    expect(
+      rendered(
+        <Document title={HOSTILE} assets={{ stylesheet: "/s.css", turbo: "/t.js" }}>
+          {""}
+        </Document>,
+      ),
+    ).toContain(`<title>${SHOWN}</title>`);
   });
 });

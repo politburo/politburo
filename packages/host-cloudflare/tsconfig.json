@@ -1,7 +1,11 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "types": ["@cloudflare/workers-types"]
+    "types": ["@cloudflare/workers-types"],
+    // The Worker bundles the web view, whose pages are .tsx rendered with
+    // Hono's JSX, so its files type-check here as they do in its own package.
+    "jsx": "react-jsx",
+    "jsxImportSource": "hono/jsx"
   },
   "include": ["src"],
   "exclude": ["src/**/*.test.ts"]

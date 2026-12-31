@@ -6,7 +6,10 @@
   "compilerOptions": {
     // The pool's types name Symbol.dispose and Symbol.asyncDispose.
     "lib": ["es2024", "esnext.disposable"],
-    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"],
+    // As in tsconfig.json, for the web view the Worker bundles.
+    "jsx": "react-jsx",
+    "jsxImportSource": "hono/jsx"
   },
   // The smoke run's and the release suite's steps use web-standard APIs alone,
   // and their tests run in the Workers runtime.
