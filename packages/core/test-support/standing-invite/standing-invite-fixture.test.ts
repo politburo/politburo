@@ -423,6 +423,35 @@ describe("StandingInviteIssued v2", () => {
     expect(eventFixture(written)).toStrictEqual(written);
   });
 
+  it("retains every distinct position when a group has used many more names than seats", () => {
+    const issue = parseEvent(StandingInvite, readEventFixture("StandingInviteIssued", 2));
+    const join = parseEvent(StandingInvite, readEventFixture("StandingInviteRedeemed", 1));
+    if (join.type !== "StandingInviteRedeemed") throw new Error("Expected a join");
+    const joins = Array.from({ length: 4000 }, (_, i) => ({
+      ...join,
+      sequence: i + 2,
+      streamVersion: i + 2,
+      commandId: made(commandId(`redeem-${i}`)),
+      payload: { position: made(positionId(`seat-${i}`)), generation: 1 },
+    }));
+    const { state } = StandingInvite.fromEvents([issue, ...joins]);
+    if (state.status !== "issued") throw new Error("Expected an issued invite");
+    expect(Object.keys(state.lastJoins)).toHaveLength(joins.length);
+    expect(joins.every(({ payload }) => state.lastJoins[payload.position]?.generation === 1)).toBe(true);
+    expect(() =>
+      StandingInvite.fromEvents([
+        issue,
+        ...joins,
+        {
+          ...join,
+          sequence: 4002,
+          streamVersion: 4002,
+          payload: { position: made(positionId("seat-0")), generation: 1 },
+        },
+      ]),
+    ).toThrow(/not past its join/);
+  });
+
   it("reopens both issue versions and a group's redemption and revoke in one log", async () => {
     const position = readEventFixture("StandingInviteIssued", 1, "position");
     const group = readEventFixture("StandingInviteIssued", 2);

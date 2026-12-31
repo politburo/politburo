@@ -442,7 +442,15 @@ export class StandingInvite {
   }
 
   static fromEvents(events: readonly StoredEvent<StandingInviteEvent>[]): StandingInvite {
-    return events.reduce((invite, event) => invite.#evolve(event), new StandingInvite({ status: "absent" }));
+    // Only this fold owns the index until it returns. A group may have
+    // opened many more positions over its lifetime than it has seats.
+    const lastJoins: Partial<Record<PositionId, StandingJoin>> = {};
+    const folded = events.reduce(
+      (invite, event) => invite.#evolve(event, lastJoins),
+      new StandingInvite({ status: "absent" }),
+    );
+    Object.freeze(lastJoins);
+    return folded;
   }
 
   /**
@@ -1065,7 +1073,10 @@ export class StandingInvite {
 
   // Never refuses an event: the decisions above already did. An event that
   // cannot follow the state is a bug or corruption, so it throws.
-  #evolve(event: StoredEvent<StandingInviteEvent>): StandingInvite {
+  #evolve(
+    event: StoredEvent<StandingInviteEvent>,
+    lastJoins: Partial<Record<PositionId, StandingJoin>>,
+  ): StandingInvite {
     const at = `in standing-invite/${event.stream.id} at stream version ${event.streamVersion}`;
     switch (event.type) {
       case "StandingInviteIssued":
@@ -1076,7 +1087,7 @@ export class StandingInvite {
           const id = standingInviteId(event.stream.id);
           if (!id.ok)
             throw new Error(`StandingInviteIssued is in a stream whose id does not parse: ${id.error.code}, ${at}`);
-          return new StandingInvite({ status: "issued", ...event.payload, id: id.value, lastJoins: {} });
+          return new StandingInvite({ status: "issued", ...event.payload, id: id.value, lastJoins });
         }
       case "StandingInviteRedeemed": {
         if (this.state.status === "absent") {
@@ -1092,16 +1103,14 @@ export class StandingInvite {
         if (this.state.revoked !== undefined || event.occurredAt >= this.state.expiresAt) {
           throw new Error(`StandingInviteRedeemed follows an invite that admits nobody new, ${at}`);
         }
-        const earlier = this.state.lastJoins[position];
+        const earlier = Object.hasOwn(lastJoins, position) ? lastJoins[position] : undefined;
         if (earlier !== undefined && generation <= earlier.generation) {
           throw new Error(
             `StandingInviteRedeemed binds generation ${generation} of ${position}, not past its join of ${earlier.generation}, ${at}`,
           );
         }
-        return new StandingInvite({
-          ...this.state,
-          lastJoins: { ...this.state.lastJoins, [position]: { ...event.payload, at: event.occurredAt } },
-        });
+        lastJoins[position] = { ...event.payload, at: event.occurredAt };
+        return this;
       }
       case "StandingInviteRevoked":
         if (this.state.status === "absent") {

@@ -383,7 +383,7 @@ export async function revokeInvite(io: PrintingIo, args: readonly string[]): Pro
   return printAnswer(io, {
     text: json
       ? `${visibleJson(done)}\n`
-      : `Revoked standing invite ${visibleLine(done.invite)}: it admits no new session, and the sessions that joined by it stay until they leave. \`${io.cli} issue-code --standing <position> --replaces ${visibleLine(done.invite)} --topology ${topology.value}\`, with --team <team> --role <role> --seats <n> in place of the position for an invite to a role, issues one for the same position or team and role that keeps their seats; one issued without --replaces cannot take them, and an enrolment code from \`${io.cli} issue-code <position> --topology ${topology.value}\` takes one position's seat.\n`,
+      : `Revoked standing invite ${visibleLine(done.invite)}: it admits no new session, and the sessions that joined by it stay until they leave. \`${io.cli} issue-code --standing <position> --replaces ${visibleLine(done.invite)} --topology ${topology.value}\` keeps their seats. For a role, replace <position> with --team <team> --role <role> --seats <n>. For a group, use --group <team/name> --seats <n>. A new invite without --replaces cannot take those seats. For a numbered position only, an enrolment code from \`${io.cli} issue-code <position> --topology ${topology.value}\` takes that seat.\n`,
     json,
     taken: { said: `standing invite ${visibleLine(done.invite)} was revoked.`, fields: { invite: done.invite } },
   });

@@ -447,7 +447,13 @@ describe("the fold over a standing invite's events", () => {
 
   it("throws for a join that binds no later generation of its position than the join before it", () => {
     const once = foldedWith(issued(), redeemed(6_000, "position-3", 2));
-    expect(() => foldedWith(once, redeemed(7_000, "position-3", 3))).not.toThrow();
+    const twice = foldedWith(once, redeemed(7_000, "position-3", 3));
+    const another = foldedWith(twice, redeemed(8_000, "position-4", 1));
+    expect(once.state).toMatchObject({ lastJoins: { "position-3": { generation: 2 } } });
+    expect(twice.state).toMatchObject({ lastJoins: { "position-3": { generation: 3 } } });
+    if (another.state.status !== "issued") throw new Error("Expected an issued invite");
+    expect(Object.isFrozen(another.state.lastJoins)).toBe(true);
+    expect(another.state.lastJoins).toMatchObject({ "position-3": { generation: 3 }, "position-4": { generation: 1 } });
     expect(() => foldedWith(once, redeemed(7_000, "position-3", 2))).toThrow(/not past its join of 2/);
     expect(() => foldedWith(once, redeemed(7_000, "position-4", 1))).not.toThrow();
   });
