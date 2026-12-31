@@ -1442,4 +1442,31 @@ describe("replying to one delivery", () => {
     expect(refusal(await world.post("reply", request, as(worker.token)))).toEqual(refused);
     expect(await world.log()).toEqual(before);
   });
+
+  it("refuses a reply to an admin who is not an owner without suggesting the owners on either attempt", async () => {
+    const { worker } = await staffed();
+    const admin = { person: "admin-credential" };
+    world.host.identity.signIn(admin.person, "admin-only");
+    resultOf(
+      await world.post(
+        "bind_role",
+        { commandId: "bind-admin", topology: "build", person: "admin-only", role: "admin" },
+        ADA,
+      ),
+    );
+    const source = onlyDelivery(await send(admin, toPosition(worker.position)));
+    const request = {
+      topology: "build",
+      commandId: "reply",
+      kind: "inform",
+      body: "Done.",
+      source,
+      to: { kind: "person" },
+    };
+    const before = await world.log();
+    const refused = { status: 403, error: { code: "reply_to_person" } };
+    expect(refusal(await world.post("reply", request, as(worker.token)))).toEqual(refused);
+    expect(refusal(await world.post("reply", request, as(worker.token)))).toEqual(refused);
+    expect(await world.log()).toEqual(before);
+  });
 });
