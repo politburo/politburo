@@ -46,11 +46,15 @@ describe("the release suite on the platform, in the publish workflow", () => {
   });
 
   test("runs one at a time on the account, and never cuts one short", () => {
-    expect(at(PUBLISH, "jobs", SUITE, "concurrency")).toEqual({ group: "host-suite", "cancel-in-progress": false });
+    expect(at(PUBLISH, "jobs", SUITE, "concurrency")).toEqual({
+      group: "host-suite",
+      queue: "max",
+      "cancel-in-progress": false,
+    });
     expect(at(PUBLISH, "concurrency", "cancel-in-progress")).toBe(false);
   });
 
-  test("runs on a tag alone, which the environment limits to host-v tags", () => {
+  test("runs on a host-v tag alone", () => {
     expect(at(PUBLISH, "on")).toEqual({ push: { tags: ["host-v*"] } });
   });
 
