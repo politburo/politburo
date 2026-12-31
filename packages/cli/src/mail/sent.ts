@@ -207,7 +207,7 @@ const SENT_SESSION_RETURN_REASONS: { readonly [Reason in SentSessionReason]: str
   replaced: "its position was replaced before processing was acked",
   session_replaced: "a later session took its position before the session it was sent to was done with it",
   hand_over: "its position handed over before processing was acked",
-  owner_ended: "an owner or admin of the topology ended its position's drain before processing was acked",
+  owner_ended: "an owner or admin of the topology ended the session before processing was acked",
   drain_expired: "its position's drain ran out of time before processing was acked",
 };
 

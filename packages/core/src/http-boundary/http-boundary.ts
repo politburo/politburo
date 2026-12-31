@@ -118,6 +118,7 @@ export const REFUSALS: Readonly<Record<RefusalCode, RefusalAnswer>> = {
   position_unknown: { status: 404 },
   position_retired: { status: 409 },
   position_not_draining: { status: 409 },
+  position_not_in_group: { status: 409 },
   hand_over_session_not_current: { status: 401, stop: true },
   drain_end_not_owner: { status: 403 },
   enrolment_code_lifetime_out_of_range: { status: 422 },

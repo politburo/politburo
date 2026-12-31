@@ -14,6 +14,7 @@ import {
   type AppliedTopologyAnswer,
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   reportedInAnswer,
   sentAnswer,
   type TopologyPlanAnswer,
@@ -447,6 +448,49 @@ async function sent(
 }
 
 describe("the directives a plan lists as standing on no grant of the document", () => {
+  it("looks up both open group keys for an outstanding directive and the session holding the old grant", async () => {
+    const document = {
+      topology: "build",
+      teams: {
+        payments: {
+          leads: { role: "lead", up_to: 1 },
+          workers: { role: "worker", up_to: 1 },
+        },
+      },
+    };
+    await applied(document);
+    async function join(name: string) {
+      const { code } = issuedRoleInviteAnswer.parse(
+        resultOf(
+          await world.post(
+            "issue_role_invite",
+            { topology: "build", group: `payments/${name}`, commandId: `issue-${name}` },
+            ADA,
+          ),
+        ),
+      );
+      return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: `join-${name}`, code })));
+    }
+    const lead = await join("leads");
+    const worker = await join("workers");
+    const sender = { authorization: `Bearer ${lead.token}`, headers: { "politburo-sessions": "reads" } };
+    const { message } = await sent(
+      sender,
+      { kind: "position", position: worker.position },
+      { kind: "direct", commandId: "directive", now: 30_000 },
+    );
+    const changed = { ...document, roles: NO_DIRECT.roles };
+    const { consequences } = await planned(changed);
+    expect(consequences.olderCharters).toContainEqual({ key: lead.key, generation: lead.generation });
+    expect(consequences.standingDirectives).toEqual([
+      { message, sender: { key: lead.key }, recipient: { key: worker.key }, sentAt: 30_000 },
+    ]);
+    resultOf(await world.post("hand_over", { commandId: "leave" }, sender));
+    const after = (await planned(changed)).consequences;
+    expect(after.standingDirectives).toEqual([]);
+    expect(after.olderCharters).not.toContainEqual({ key: lead.key, generation: lead.generation });
+  });
+
   it("lists each directive no grant of the document covers, by message, keys and time sent, never the body", async () => {
     const answer = await applied();
     const lead = { authorization: `Bearer ${await reportIn(idOf(answer, "payments/lead"), "lead")}` };

@@ -1057,8 +1057,8 @@ describe("a re-apply that removes keys no session was bound to and that hold no 
       ["TopologyApplied", "build", "again", expect.anything()],
       ["PositionVersionApplied", "position-2", "again", { topologyVersion: 2 }],
       ["PositionVersionApplied", "position-3", "again", { topologyVersion: 2 }],
-      ["PositionRetired", "position-1", "again", { topologyVersion: 2 }],
-      ["PositionRetired", "position-4", "again", { topologyVersion: 2 }],
+      ["PositionRetired", "position-1", "again", { topologyVersion: 2, ended: { by: "apply" } }],
+      ["PositionRetired", "position-4", "again", { topologyVersion: 2, ended: { by: "apply" } }],
     ]);
     for (const id of ["position-1", "position-4"]) {
       const { state } = (await world.loadPosition(made(positionId(id)))).model;

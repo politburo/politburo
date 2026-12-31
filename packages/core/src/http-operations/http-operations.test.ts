@@ -63,6 +63,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   plan_topology: "planTopology",
   hand_over: "handOver",
   end_drain: "endDrain",
+  end_session: "endSession",
   close_workspace: "closeTheWorkspace",
   open_workspace: "openTheWorkspace",
   workspace_positions: "listWorkspacePositions",

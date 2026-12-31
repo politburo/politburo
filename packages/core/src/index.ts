@@ -91,6 +91,7 @@ export {
   type EndDrainAs,
   type EndDrainRefusal,
   endDrain,
+  endSession,
   type HandedOver,
   type HandOver,
   type HandOverRefusal,

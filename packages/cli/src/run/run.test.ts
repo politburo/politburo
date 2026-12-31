@@ -19,7 +19,7 @@ import { READ_OPTIONS } from "../mail/read.ts";
 import { SEND_OPTIONS } from "../mail/send.ts";
 import { SENT_OPTIONS } from "../mail/sent.ts";
 import { APPLY_OPTIONS } from "../person/apply.ts";
-import { END_DRAIN_OPTIONS } from "../person/end-drain.ts";
+import { END_DRAIN_OPTIONS, END_SESSION_OPTIONS } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
 import { PERSON_OPTIONS } from "../person/people.ts";
 import { PLAN_OPTIONS } from "../person/plan.ts";
@@ -100,6 +100,7 @@ const COMMANDS = [
   "unbind-role",
   "person",
   "end-drain",
+  "end-session",
   "standing-invites",
   "revoke-invite",
   "workspace",
@@ -157,6 +158,7 @@ describe("help", () => {
     "unbind-role": ROLE_OPTIONS,
     person: PERSON_OPTIONS,
     "end-drain": END_DRAIN_OPTIONS,
+    "end-session": END_SESSION_OPTIONS,
     "standing-invites": STANDING_INVITES_OPTIONS,
     "revoke-invite": REVOKE_INVITE_OPTIONS,
     workspace: WORKSPACE_OPTIONS,
@@ -199,6 +201,7 @@ describe("help", () => {
       "unbind-role",
       "person",
       "end-drain",
+      "end-session",
       "standing-invites",
       "revoke-invite",
       "workspace",

@@ -14,6 +14,7 @@ import {
   type DrainEnded,
   type EndDrainRefusal,
   endDrain,
+  endSession,
   type HandedOver,
   type HandOverRefusal,
   handOver,
@@ -2398,10 +2399,10 @@ function asReleased(position: PositionList["positions"][number]): PositionList["
   return rest;
 }
 
-// --- hand_over and end_drain --------------------------------------------------
+// --- hand_over, end_session and end_drain --------------------------------------------------
 
 /**
- * The calling session, whose position drains, declares that it has handed
+ * The calling group or draining session declares that it has handed
  * over, which retires the position (23 Dec 2026, #258). Its tokens then stop
  * by that state, as `session_position_retired`, at their next call: a
  * session that runs the command again after its answer was lost meets that
@@ -2411,7 +2412,7 @@ export type HandOverRequest = { readonly commandId: CommandId };
 
 export const handOverRequest: z.ZodType<HandOverRequest> = z.strictObject({ commandId: givenCommandId });
 
-/** What a hand-over answers: the topology version the position retired in, the one whose apply began the drain. */
+/** What a hand-over answers: the version the position retired in. */
 export type HandedOverAnswer = { readonly retiredIn: number };
 
 export const handedOverAnswer: z.ZodType<HandedOverAnswer> = answerObject({ retiredIn: z.int() });
@@ -2468,18 +2469,20 @@ const endDrainCommand = ({
     about: [input.topology, input.position],
   });
 
-const endDrainRoute: Route<CallerRefusal | EndDrainRefusal> = route({
-  caller: PERSON,
-  input: endDrainRequest,
-  command: endDrainCommand,
-  run: async (host, call) => {
-    const { caller, input, context } = call;
-    const { commandId: _given, ...named } = input;
-    const stored = await endDrainCommand(call);
-    return endDrain(host, { command: { commandId: stored, ...named, endedBy: caller }, context });
-  },
-  answer: (ended: DrainEnded) => ({ position: ended.position, retiredIn: ended.retiredIn }),
-});
+function endingRoute(end: typeof endDrain): Route<CallerRefusal | EndDrainRefusal> {
+  return route({
+    caller: PERSON,
+    input: endDrainRequest,
+    command: endDrainCommand,
+    run: async (host, call) => {
+      const { caller, input, context } = call;
+      const { commandId: _given, ...named } = input;
+      const stored = await endDrainCommand(call);
+      return end(host, { command: { commandId: stored, ...named, endedBy: caller }, context });
+    },
+    answer: (ended: DrainEnded) => ({ position: ended.position, retiredIn: ended.retiredIn }),
+  });
+}
 
 // --- closing a workspace ----------------------------------------------------
 
@@ -2652,6 +2655,7 @@ export type Operations = {
   readonly list_positions: Route<CallerRefusal | PositionListError>;
   readonly hand_over: Route<CallerRefusal | HandOverRefusal>;
   readonly end_drain: Route<CallerRefusal | EndDrainRefusal>;
+  readonly end_session: Route<CallerRefusal | EndDrainRefusal>;
   readonly close_workspace: Route<CallerRefusal | WorkspaceClosingError>;
   readonly open_workspace: Route<CallerRefusal | WorkspaceOpeningRefusal>;
   readonly workspace_positions: Route<CallerRefusal>;
@@ -2684,7 +2688,8 @@ export const OPERATIONS: Operations = {
   fetch_charter: fetchCharterRoute,
   list_positions: listPositionsRoute,
   hand_over: handOverRoute,
-  end_drain: endDrainRoute,
+  end_drain: endingRoute(endDrain),
+  end_session: endingRoute(endSession),
   close_workspace: closeWorkspaceRoute,
   open_workspace: openWorkspaceRoute,
   workspace_positions: workspacePositionsRoute,
@@ -2732,6 +2737,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   list_positions: "allowed",
   hand_over: "allowed",
   end_drain: "refused",
+  end_session: "refused",
   close_workspace: "refused",
   open_workspace: "refused",
   workspace_positions: "refused",

@@ -2772,13 +2772,62 @@ describe("a position named by its key (#374)", () => {
   });
 });
 
-describe("issue-code for a role", () => {
-  const YAML_BUILDERS = `topology: build
+const YAML_BUILDERS = `topology: build
 teams:
   payments:
     lead: { role: lead }
     builders: { role: worker, count: 2 }
 `;
+
+describe("end-session", () => {
+  async function groupSession() {
+    expect((await cli(["apply", file("group.yaml", YAML_BUILDERS.replace("count: 2", "up_to: 2"))])).exit).toBe(
+      EXIT.ok,
+    );
+    const { code } = inviteIn(
+      (await cli(["issue-code", "--group", "payments/builders", "--topology", "build"])).stdout,
+    );
+    const reported = await server.world("acme").post("report_in", { commandId: "join", code });
+    const session = reportedInAnswer.parse(resultIn(reported.body));
+    secrets.add(session.token);
+    return session;
+  }
+
+  it("ends the session by key, removing its row", async () => {
+    const { key, position } = await groupSession();
+    const args = ["end-session", key, "--topology", "build"];
+    const ended = await cli(args);
+    expect(ended.exit).toBe(EXIT.ok);
+    expect(ended.stdout).toContain("Ended the group session");
+    expect(bodyOf(callsTo("end_session")[0])).toMatchObject({ position, topology: "build" });
+    expect((await cli(args)).exit).toBe(EXIT.refused);
+    expect(callsTo("end_session")).toHaveLength(1);
+  });
+
+  it("never falls back to ending a drain on an older server", async () => {
+    const { key } = await groupSession();
+    interceptions.push((seen) =>
+      seen.path.endsWith("/end_session")
+        ? { kind: "answer", status: 404, body: JSON.stringify({ error: { code: "route_unknown" } }) }
+        : undefined,
+    );
+    const result = await cli(["end-session", key, "--topology", "build"]);
+    expect(result.exit).toBe(EXIT.refused);
+    expect(result.stderr).toContain("route_unknown");
+    expect(callsTo("end_drain")).toHaveLength(0);
+  });
+
+  it.each([[], ["position-1"], ["payments/lead"], ["payments/builders.name", "extra"]])(
+    "requires a single group key %j",
+    async (...args) => {
+      const result = await cli(["end-session", ...args, "--topology", "build"]);
+      expect(result.exit).toBe(EXIT.usage);
+      expect(callsTo("list_positions")).toHaveLength(0);
+    },
+  );
+});
+
+describe("issue-code for a role", () => {
   const appliedBuilders = async (): Promise<void> => {
     const ran = await cli(["apply", file("builders.yaml", YAML_BUILDERS)]);
     expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);

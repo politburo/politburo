@@ -230,7 +230,7 @@ export function standingInstructions(cli: string, position?: string): string {
     `- A line \`<delivery> <message> <cursor>\` is a notice: read it and ack receipt with \`${command("read <delivery> --ack")}\`. Mail enrol or join listed is read the same way, once, before you arm the listener, which prints again at its start what is not yet acked.`,
     `- When you are done with a message, whether you did what it asks, declined it or are blocked, ack it as done with \`${command("ack <delivery> --done")}\`. The ack says nothing of the work: write where it stands in the system of record, such as the issue or pull request it is about, and message whoever directs you with a pointer to that.`,
     `- A line that begins \`charter changed:\` says your role charter changed, and needs no ack. When the line says this session's state can no longer be read, no command runs, the listener included, until you report in again as the line says; then, as for any other line, read it with \`${command("charter")}\`, or with \`${command("fetch-charter")}\` when the line names that command, and take direction by it from then on.`,
-    `- A line that begins \`draining:\` says an apply no longer holds your position: hand over as \`${command("hand-over --help")}\` says, then run \`${command("hand-over")}\` and stop working as the position for good, whatever a hook says later.`,
+    `- When leaving a group or told \`draining:\`, hand over as \`${command("hand-over --help")}\` says, then run \`${command("hand-over")}\` and stop working as the position for good, whatever a hook says later.`,
     `- A line that begins \`returned:\`, or one \`inbox\` lists ending in \`returned\`, is mail your position sent that came back: read it once with \`${command("fetch-return <delivery>")}\`, which says why it came back, never ack it, and decide whether to send it again or to someone else.`,
     `- Lines that begin \`server failing:\` or \`server answering:\` need no ack and do not end the listener: keep the listener armed and carry on. Once you have seen \`server failing:\`, also run \`${command("inbox")}\` about every 15 minutes, whatever \`server answering:\` says, until it lists, empty or not, as \`inbox --help\` says.`,
     `- Find whom you may send to with \`${command("positions")}\`; send to one by its key with \`${command("send --to <key>")}\`, adding \`--kind inform\` for one marked \`may message\`.`,
@@ -298,7 +298,7 @@ export function stopReason(code: string, named: NamedPosition): string {
     return `the server's owner closed the workspace of position ${position}, so no session works in it until they open it again`;
   }
   return code === POSITION_RETIRED
-    ? `position ${position} is retired, by an apply or the end of its drain, and no session holds it again`
+    ? `position ${position} is retired, by an apply, the end of its drain or the end of its group session, and no session holds it again`
     : `a later session holds position ${position}`;
 }
 

@@ -437,6 +437,7 @@ const OWNER_ASKS: Readonly<Record<OperationName, "asks_and_notes" | "asks" | "as
   list_positions: "asks_nothing",
   hand_over: "asks_nothing",
   end_drain: "asks_nothing",
+  end_session: "asks_nothing",
   close_workspace: "asks_nothing",
   open_workspace: "asks_nothing",
   workspace_positions: "asks_nothing",

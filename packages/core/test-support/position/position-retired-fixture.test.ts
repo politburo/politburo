@@ -5,10 +5,7 @@ import { topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { at, command, made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
 
-// The stored PositionRetired v1, written by version 1 and reopened by every
-// later one. It is written as the code writes it: by a re-apply whose
-// document drops a key nothing holds, a minute after the first apply created
-// its position, through the apply's policy that retires it.
+// Re-apply drops the key with no session. Both versions reopen after its creation.
 
 const APPLIED_AT = 1_797_379_200_000;
 const BUILD = made(topologyName("build"));
@@ -50,27 +47,16 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
   return event;
 }
 
-describe("the stored PositionRetired v1", () => {
-  // While v1 is the version the code writes. When the v2 writer arrives, this test moves
-  // to the v2 fixture, and this one is only reopened.
-  it("is what the code writes now, field for field but for its place in the log", async () => {
+describe("the stored PositionRetired", () => {
+  it("records the apply in version 2", async () => {
     const written = await writtenByThisVersion();
-
-    // The fixture was written by the Position model's decision, recorded after
-    // the first apply's three events. Written now by the re-apply's policy, it
-    // follows a kept position too, the second the first apply created, and
-    // the re-apply's own TopologyApplied and the kept position's
-    // PositionVersionApplied: its sequence is the scenario's, not the code's,
-    // three more, and every other field exact.
-    expect(written.v).toBe(1);
-    const fixture = eventFixture(written);
-    expect(written.sequence).toBe(fixture.sequence + 3);
-    expect({ ...fixture, sequence: written.sequence }).toEqual(written);
+    expect(written.v).toBe(2);
+    expect(eventFixture(written)).toEqual(written);
   });
 
-  it("reopens after the creation it follows: both append to a fresh log unchanged, and load into the retired position", async () => {
+  it.each([1, 2])("reopens version %i after the creation it follows", async (version) => {
     const created = readEventFixture("PositionCreated", 1);
-    const fixture = readEventFixture("PositionRetired", 1);
+    const fixture = readEventFixture("PositionRetired", version);
     for (const each of [created, fixture]) {
       const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = each;
       await world.record([event], recordedAt);
@@ -82,7 +68,9 @@ describe("the stored PositionRetired v1", () => {
       { ...created, sequence: 1 },
       { ...fixture, sequence: 2 },
     ]);
-    expect(fixture.payload).toEqual({ topologyVersion: 2 });
+    expect(fixture.payload).toEqual(
+      version === 1 ? { topologyVersion: 2 } : { topologyVersion: 2, ended: { by: "apply" } },
+    );
     const { state } = (await world.loadPosition(made(positionId(fixture.stream.id)))).model;
     expect(state).toEqual({
       status: "retired",

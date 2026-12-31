@@ -20,7 +20,7 @@ import { parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { RoleInvite } from "../role-invite/role-invite.ts";
-import { redeemAtGate, redeemRoleInvite, redemption } from "../role-invite/role-invite-handlers.ts";
+import { redeemRoleInvite, redemption } from "../role-invite/role-invite-handlers.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { positionName, topologyName } from "../topology-document/topology-names.ts";
 import { REFUSALS, type RefusalCode } from "./http-boundary.ts";
@@ -860,6 +860,7 @@ describe("refusals", () => {
       | "position_list_session_unknown"
       | "charter_session_not_current"
       | "position_not_draining"
+      | "position_not_in_group"
       | "hand_over_session_not_current"
       | "drain_end_not_owner"
     >();
@@ -950,7 +951,7 @@ describe("role invites to a group", () => {
     );
   });
 
-  it("keeps joins closed until a session can end, including on retry", async () => {
+  it("replays a join once and frees the place when the session hands over", async () => {
     const answer = issuedRoleInviteAnswer.parse(resultOf(await invite()));
     expect(answer).toMatchObject({ group, team: "payments", role: "worker", uses: 3 });
     expect(resultOf(await invite())).toEqual(answer);
@@ -960,9 +961,17 @@ describe("role invites to a group", () => {
       v: 2,
       payload: { target: { kind: "group", group, role: "worker", appliedIn: 1 } },
     });
-    for (const id of ["join", "join", "other"])
-      expect(refusal(await reportIn(answer.code, id))).toEqual({ status: 409, error: { code: "group_joins_closed" } });
-    expect(await world.log()).toEqual(before);
+    const join = async (id: string) => reportedInAnswer.parse(resultOf(await reportIn(answer.code, id)));
+    const first = await join("join");
+    expect(await join("join")).toEqual(first);
+    await join("other");
+    expect(refusal(await reportIn(answer.code, "full")).error).toEqual({ code: "group_full" });
+    resultOf(
+      await world.post("hand_over", { commandId: "leave" }, { authorization: `Bearer ${first.token}`, now: 31_000 }),
+    );
+    const next = await join("new");
+    expect(next.position).not.toEqual(first.position);
+    expect(refusal(await reportIn(answer.code, "spent")).error).toEqual({ code: "role_invite_used" });
   });
 
   it("separates uses from the live ceiling and invalidates a role change even when undone", async () => {
@@ -1007,20 +1016,19 @@ describe("role invites to a group", () => {
     expect(await decide(0)).toMatchObject({ ok: false, error: { code: "role_invite_outdated" } });
   });
 
-  // Exercise the next release's admission path without exposing a gate in any request.
-  async function joinAtGate(id: string) {
+  async function redeemGroup(id: string) {
     const answer = issuedRoleInviteAnswer.parse(resultOf(await invite()));
     const commandId = command(id);
     const inviteId = made(roleInviteId(answer.id));
     const result = await world.core(
-      (_core, host, context) => redeemAtGate(host, { command: { commandId, invite: inviteId }, context }, "open"),
+      (_core, host, context) => redeemRoleInvite(host, { command: { commandId, invite: inviteId }, context }),
       30_000,
     );
     return { result, commandId, invite: inviteId };
   }
 
   async function joined() {
-    const { result, ...rest } = await joinAtGate("committed-join");
+    const { result, ...rest } = await redeemGroup("committed-join");
     return { ...rest, ...made(result) };
   }
 
@@ -1035,11 +1043,10 @@ describe("role invites to a group", () => {
     const other = made(
       await world.core(
         (_core, host, context) =>
-          redeemAtGate(
-            host,
-            { command: { commandId: command("other-join"), invite: made(roleInviteId(answer.id)) }, context },
-            "open",
-          ),
+          redeemRoleInvite(host, {
+            command: { commandId: command("other-join"), invite: made(roleInviteId(answer.id)) },
+            context,
+          }),
         30_000,
       ),
     );
@@ -1050,7 +1057,7 @@ describe("role invites to a group", () => {
 
   it("opens and binds exactly up to the ceiling, carries those positions and refuses to remove their group", async () => {
     const first = await joined();
-    const second = made((await joinAtGate("last-place")).result);
+    const second = made((await redeemGroup("last-place")).result);
     expect(first.position).not.toBe(second.position);
     const before = await world.log();
     expect(before.slice(-3).map((event) => event.type)).toEqual([
@@ -1058,7 +1065,7 @@ describe("role invites to a group", () => {
       "PositionCreated",
       "SessionBound",
     ]);
-    expect((await joinAtGate("one-too-many")).result).toEqual({ ok: false, error: { code: "group_full" } });
+    expect((await redeemGroup("one-too-many")).result).toEqual({ ok: false, error: { code: "group_full" } });
     expect(await world.log()).toEqual(before);
     const document = {
       topology: "build",
@@ -1069,7 +1076,7 @@ describe("role invites to a group", () => {
     expect(carried.map((event) => event.stream.id).sort()).toEqual(
       [appliedLead, first.position, second.position].sort(),
     );
-    expect((await joinAtGate("above-new-limit")).result).toEqual({ ok: false, error: { code: "group_full" } });
+    expect((await redeemGroup("above-new-limit")).result).toEqual({ ok: false, error: { code: "group_full" } });
     const removed = { topology: "build", teams: { payments: { lead: { role: "lead" } } } };
     expect(refusal(await apply(ADA, { commandId: "remove", baseVersion: 2, document: removed }))).toMatchObject({
       error: { code: "group_not_empty", key: group },
@@ -1083,7 +1090,7 @@ describe("role invites to a group", () => {
       for (let i = 0; i < 50; i++) resultOf(await invite(ADA.person, { ...body, commandId: `padding-${i}` }));
       expect((await world.log()).length).toBeGreaterThan(50);
       const first = await joined();
-      const second = made((await joinAtGate("second")).result);
+      const second = made((await redeemGroup("second")).result);
       const indexes = () =>
         world.core((_core, host) =>
           host.storage.transaction(async (tx) => ({
@@ -1151,7 +1158,7 @@ describe("role invites to a group", () => {
     }
   });
 
-  it("replays a committed three-event join through the closed gate without consuming another use", async () => {
+  it("replays a committed three-event join without consuming another use", async () => {
     const { position, commandId, invite } = await joined();
     const before = await world.log();
     expect(

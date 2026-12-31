@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { CHARTER_HEADER, CHARTER_READS, LIMITS_HEADER, LIMITS_READS } from "../http-route/http-route.ts";
-import { redeemAtGate } from "../role-invite/role-invite-handlers.ts";
+import { redeemRoleInvite } from "../role-invite/role-invite-handlers.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import {
   issuedEnrolmentCodeAnswer,
@@ -189,7 +189,7 @@ it("refuses removal and a different role over a recorded group position", async 
   const invite = made(roleInviteId(issued.id));
   made(
     await world.core((_core, host, context) =>
-      redeemAtGate(host, { command: { commandId: command("join"), invite }, context }, "open"),
+      redeemRoleInvite(host, { command: { commandId: command("join"), invite }, context }),
     ),
   );
   expect(await plan(document("lead"))).toMatchObject({

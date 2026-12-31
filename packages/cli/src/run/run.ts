@@ -18,7 +18,7 @@ import { READ_OPTIONS, read } from "../mail/read.ts";
 import { SEND_OPTIONS, send } from "../mail/send.ts";
 import { SENT_OPTIONS, sent } from "../mail/sent.ts";
 import { APPLY_OPTIONS, apply } from "../person/apply.ts";
-import { END_DRAIN_OPTIONS, endDrain } from "../person/end-drain.ts";
+import { END_DRAIN_OPTIONS, END_SESSION_OPTIONS, endDrain, endSession } from "../person/end-drain.ts";
 import { ISSUE_CODE_OPTIONS, issueCode } from "../person/issue-code.ts";
 import { PERSON_OPTIONS, person } from "../person/people.ts";
 import { PLAN_OPTIONS, plan } from "../person/plan.ts";
@@ -282,9 +282,12 @@ const SESSION_SECTIONS: readonly Section[] = [
   },
   {
     commands: ["hand-over"],
-    text: `  hand-over Declare that the session has handed over its draining
-            position, which ends the drain and retires it; then stop
-            working as it. Mail it has not acked does not hold it
+    text: `  hand-over Retire this position and stop working as it. A group
+            session can leave without a drain. Report unfinished work
+            first. All its mail without a processing ack goes back,
+            including mail it took. Keep the listener armed until
+            hand-over and stop it afterwards.
+            A numbered position must be draining. Open mail cannot hold it
             back, so finish or report what you can first. Run again
             after a lost answer, it says the position is already
             retired and ends with 0.
@@ -393,7 +396,8 @@ const SESSION_SECTIONS: readonly Section[] = [
             can read.
             They never allow the commands that change the team, the
             server's people or settings: apply, plan, issue-code,
-            bind-role, unbind-role, end-drain, person, workspace and init.
+            bind-role, unbind-role, end-drain, end-session, person,
+            workspace and init.
             Rules an earlier init wrote stay where this one writes none, to
             be removed by hand.
             Anywhere else, or with --hooks-only, it writes the hooks
@@ -533,7 +537,7 @@ const PERSON_SECTIONS: readonly Section[] = [
             Takes the options above but a position.
   issue-code --group <team/name> [--uses <n>]
             Invite sessions to a group. The use count defaults to 1.
-            Group joins stay closed until sessions can end.
+            A group session can leave with hand-over.
 `,
   },
   {
@@ -645,6 +649,17 @@ const PERSON_SECTIONS: readonly Section[] = [
                                    nothing more and prints their current
                                    token. Default: a new id, which renews
                                    again.
+`,
+  },
+  {
+    commands: ["end-session"],
+    text: `  end-session <group-position-key>
+            An owner or admin can end an active group session at once.
+            Use its key from the owner’s list. The position retires,
+            disappears from the list and returns all unfinished mail,
+            including mail the session took. A spare invite use can fill
+            the place again.
+              --topology <name>    Default: POLITBURO_TOPOLOGY.
 `,
   },
   {
@@ -943,6 +958,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
   positions: { calls: "server", run: positions, options: POSITIONS_OPTIONS, caller: "session" },
   "hand-over": { calls: "server", run: handOver, options: HAND_OVER_OPTIONS, caller: "session" },
   "end-drain": { calls: "server", run: endDrain, options: END_DRAIN_OPTIONS, caller: "person" },
+  "end-session": { calls: "server", run: endSession, options: END_SESSION_OPTIONS, caller: "person" },
   "standing-invites": {
     calls: "server",
     run: standingInvites,

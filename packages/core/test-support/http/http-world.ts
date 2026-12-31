@@ -309,6 +309,7 @@ const ANSWERS: { readonly [Name in OperationName]: z.ZodType } = {
   list_positions: listedPositionsAnswer,
   hand_over: handedOverAnswer,
   end_drain: drainEndedAnswer,
+  end_session: drainEndedAnswer,
   close_workspace: workspaceClosedAnswer,
   open_workspace: workspaceOpenedAnswer,
   workspace_positions: workspacePositionsAnswer,

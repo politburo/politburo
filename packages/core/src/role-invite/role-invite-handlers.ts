@@ -275,20 +275,11 @@ export async function redeemRoleInvite(
   host: RoleInviteRedeemHost,
   call: { readonly command: Command & { readonly invite: RoleInviteId }; readonly context: CallContext },
 ): Promise<Result<RedeemedRoleInvite, RedeemRoleInviteError>> {
-  return redeemAtGate(host, call, "closed");
-}
-
-/** The production entry above stays closed until #586. No request field controls the gate. */
-export async function redeemAtGate(
-  host: RoleInviteRedeemHost,
-  call: { readonly command: Command & { readonly invite: RoleInviteId }; readonly context: CallContext },
-  gate: "closed" | "open",
-): Promise<Result<RedeemedRoleInvite, RedeemRoleInviteError>> {
   const { command, context } = call;
   const { model } = await host.storage.transaction((tx) => load(tx, RoleInvite, command.invite));
   const positions = invitedPositions(model);
   let opening: { readonly position: PositionId; readonly topology: TopologyName } | undefined;
-  if (gate === "open" && model.state.status === "issued" && model.state.target.kind === "group") {
+  if (model.state.status === "issued" && model.state.target.kind === "group") {
     const position = positionId(context.newId());
     if (!position.ok) throw new Error("Invalid new group position id");
     opening = { position: position.value, topology: model.state.topology };

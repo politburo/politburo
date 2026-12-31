@@ -58,6 +58,8 @@ export type PlanTopology = {
   readonly drainLimit?: Duration;
 };
 
+type Member = Pick<NormalisedPosition, "key" | "team" | "role">;
+
 /**
  * What an apply would do to a position of the version applied: `kept`, the
  * document holds its key, or `removed`, it does not. Whether its role or its
@@ -119,10 +121,10 @@ export type PlannedChange = TopologyChange & { readonly mark: ChangeMark };
 
 /** What applying a document would reach, read from current state. */
 export type PlanConsequences = {
-  /** Each position of the version applied, in key order. */
+  /** Numbered positions of the version applied, in key order. */
   readonly positions: readonly PlannedPosition[];
   readonly olderCharters: readonly OlderCharter[];
-  /** In the applied version's order of recipient keys, then each recipient's order of deliveries. */
+  /** Numbered keys first, then open group keys. Each recipient’s deliveries stay in order. */
   readonly standingDirectives: readonly StandingDirective[];
   /**
    * Each position of the topology that drains now, with when it began, in
@@ -224,8 +226,18 @@ export function planTopology(
     const changed = changedGroupRole(before, document.value, joined);
     if (changed !== undefined) return err(changed);
     const terminated = new Set(terminating.value);
-    const kept = new Map(document.value.positions.map((position) => [position.key, position]));
-    const keyOf = new Map(before.positions.map(({ key, id }) => [id, key]));
+    const kept = new Map<PositionKey, Member>(document.value.positions.map((position) => [position.key, position]));
+    // A position can join after the last apply. Read the live index for both
+    // sides of a directive, even when neither key is in the numbered map.
+    const members = [...before.positions, ...joined];
+    const keyOf = new Map(members.map(({ key, id }) => [id, key]));
+    const groupsByKey = new Map<string, Pick<Member, "team" | "role">>(
+      document.value.groups?.map((group) => [group.key, group]),
+    );
+    for (const { key } of joined) {
+      const group = groupsByKey.get(key.slice(0, key.lastIndexOf(".")));
+      if (group !== undefined) kept.set(key, { key, team: group.team, role: group.role });
+    }
     const grants = grantSet(document.value);
     const holdings = await readHoldings(tx, before.positions);
     // Each position removed, read as the apply's handler reads it, so the plan's hash and the apply's agree.
@@ -268,7 +280,7 @@ export function planTopology(
     const olderCharters: OlderCharter[] = [];
     const planned = { version: applied.version + 1, document: document.value, grants };
     // One after another: calls on one storage transaction are never made together.
-    for (const { key, id } of before.positions) {
+    for (const { key } of before.positions) {
       const holding = holdings.get(key);
       if (holding === undefined) throw new Error(`The holdings of topology ${topology} leave out ${key}`);
       positions.push(
@@ -276,6 +288,8 @@ export function planTopology(
           ? { key, fate: "kept", ...holding }
           : { key, fate: "removed", ending: terminated.has(key) ? "terminate" : "drain", ...holding },
       );
+    }
+    for (const { key, id } of members) {
       const recipient = kept.get(key);
       if (recipient === undefined) continue;
       const older = await sessionHoldingOlder(tx, {
@@ -317,10 +331,10 @@ async function standingTo(
   tx: StorageTransaction,
   to: {
     readonly position: PositionId;
-    readonly recipient: NormalisedPosition;
+    readonly recipient: Member;
     readonly grants: GrantSet;
     readonly keyOf: ReadonlyMap<PositionId, PositionKey>;
-    readonly kept: ReadonlyMap<PositionKey, NormalisedPosition>;
+    readonly kept: ReadonlyMap<PositionKey, Member>;
   },
 ): Promise<readonly StandingDirective[]> {
   const { position, recipient, grants, keyOf, kept } = to;
@@ -346,7 +360,7 @@ function keptSender(
   sender: MessageSender,
   positions: {
     readonly keyOf: ReadonlyMap<PositionId, PositionKey>;
-    readonly kept: ReadonlyMap<PositionKey, NormalisedPosition>;
+    readonly kept: ReadonlyMap<PositionKey, Member>;
   },
 ): StandingDirective["sender"] | undefined {
   switch (sender.kind) {

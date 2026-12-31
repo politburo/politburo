@@ -101,7 +101,7 @@ function groupInvite() {
   const { positions: _positions, ...fields } = first.payload;
   return { ...first, v: 2, payload: { ...fields, target: groupTarget } };
 }
-it("refuses live group redemption on the reader without taking a use", async () => {
+it("refuses a group absent from the topology without taking a use", async () => {
   const event = groupInvite();
   await world.record([event], event.recordedAt);
   const before = await world.log();
@@ -110,7 +110,7 @@ it("refuses live group redemption on the reader without taking a use", async () 
       { commandId: command("try"), invite: made(roleInviteId(event.stream.id)) },
       { now: event.recordedAt, newId: () => "unused" },
     ),
-  ).toEqual({ ok: false, error: { code: "group_joins_closed" } });
+  ).toEqual({ ok: false, error: { code: "role_invite_outdated" } });
   expect(await world.log()).toEqual(before);
 });
 
