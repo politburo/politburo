@@ -730,6 +730,27 @@ export class Delivery {
     ]);
   }
 
+  /** Decide both facts before a reply commits. Fold a new handover exactly as a load will. */
+  receiveForReply(command: HandOverDelivery, reading: CallerReading, context: CallContext): Decision<ReceiptAckError> {
+    const handed = this.handOver(command, reading, context);
+    if (!handed.ok) return handed;
+    const [event] = handed.value;
+    let next: Delivery = this;
+    if (event !== undefined) {
+      if (event.type !== "DeliveryHandedOver" || this.state.status === "absent" || this.state.status === "returned")
+        throw new Error("A handover must name an open delivery");
+      next = this.#afterHandover(this.state, event.payload);
+    }
+    const receipt = next.ackReceipt(command, reading, context);
+    if (receipt.ok) return ok([...handed.value, ...receipt.value]);
+    if (
+      receipt.error.code === "delivery_receipt_already_acked" ||
+      receipt.error.code === "delivery_processing_already_acked"
+    )
+      return ok([]);
+    return receipt;
+  }
+
   /**
    * Record that `caller` is done with the delivery's message, when the
    * delivery's current receipt is from the caller's own session, or for a
@@ -874,6 +895,29 @@ export class Delivery {
     };
   }
 
+  #afterHandover(
+    state: Exclude<CreatedState, { readonly status: "returned" }>,
+    payload: DeliveryHandedOverPayload,
+  ): Delivery {
+    // A later handover, and one after a receipt, leave the delivery's
+    // status as it is, and move the session it was handed over to on.
+    // Only the latest counts, and a log never holds an earlier one after
+    // it, since a replaced session is refused; the fold keeps the later of
+    // the two all the same, as it never refuses an event.
+    const handedOverTo = latestHandedOverTo(state, payload);
+    switch (state.status) {
+      case "created":
+      case "handed_over":
+        return new Delivery({ status: "handed_over", ...createdOf(state), handedOverTo });
+      case "receipt_acked":
+        return new Delivery({ ...state, handedOverTo });
+      case "processing_acked":
+        return this;
+      default:
+        return unreachable(state);
+    }
+  }
+
   // Never refuses an event: the decisions above already did. An event that
   // cannot follow the state is a bug or corruption, so it throws.
   #evolve(event: StoredEvent<DeliveryEvent>): Delivery {
@@ -885,23 +929,7 @@ export class Delivery {
       case "DeliveryHandedOver": {
         const state = this.#created(event);
         if (state.status === "returned") throw cannotFollow(event, state);
-        // A later handover, and one after a receipt, leave the delivery's
-        // status as it is, and move the session it was handed over to on.
-        // Only the latest counts, and a log never holds an earlier one after
-        // it, since a replaced session is refused; the fold keeps the later of
-        // the two all the same, as it never refuses an event.
-        const handedOverTo = latestHandedOverTo(state, event.payload);
-        switch (state.status) {
-          case "created":
-          case "handed_over":
-            return new Delivery({ status: "handed_over", ...createdOf(state), handedOverTo });
-          case "receipt_acked":
-            return new Delivery({ ...state, handedOverTo });
-          case "processing_acked":
-            return this;
-          default:
-            return unreachable(state);
-        }
+        return this.#afterHandover(state, event.payload);
       }
       case "ReceiptAcked": {
         const state = this.#created(event);

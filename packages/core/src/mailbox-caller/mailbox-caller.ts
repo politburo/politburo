@@ -1,4 +1,5 @@
 import type { StreamRef } from "../event/event.ts";
+import type { ModelLoader } from "../handler/handler.ts";
 import type { DeliveryRecipient } from "../message-party/message-party.ts";
 import { Position } from "../position/position.ts";
 import type { SessionPositionRetired } from "../position/session-token.ts";
@@ -76,6 +77,22 @@ export function callerStream(caller: MailboxCaller, topology: TopologyName): Str
       return Position.stream(caller.position);
     case "person":
       return RoleBindings.stream(topology);
+    default:
+      return unreachable(caller);
+  }
+}
+
+/** The caller's standing, read from the one stream `callerStream` names. */
+export async function readCaller(
+  models: ModelLoader,
+  judged: { readonly caller: MailboxCaller; readonly topology: TopologyName },
+): Promise<CallerReading> {
+  const { caller, topology } = judged;
+  switch (caller.kind) {
+    case "position":
+      return { kind: "position", position: (await models.load(Position, caller.position)).model };
+    case "person":
+      return { kind: "person", bindings: (await models.load(RoleBindings, topology)).model };
     default:
       return unreachable(caller);
   }
