@@ -166,12 +166,18 @@ export async function startLocal(
     const current = serveInstalled({ ...settings, port });
     track(current);
     const ready = await current.ready;
-    // A Worker or a warning can mention the address too. Match the pinned
-    // Wrangler's error for the requested socket, ignoring its terminal colours.
-    const collision = `[ERROR] Address already in use (127.0.0.1:${port}).`;
-    if (ready || attempt >= 3 || !stripVTControlCharacters(current.printed()).includes(collision))
-      return { port, ready, printed: current.printed };
+    if (ready || attempt >= 3 || !portTaken(current.printed(), port)) return { port, ready, printed: current.printed };
     await current.end();
     track(undefined);
   }
+}
+
+/** Only the pinned Wrangler's own error line for the chosen socket counts.
+ * A Worker can quote the same words in an unrelated startup exception. */
+export function portTaken(printed: string, port: number): boolean {
+  const collision = `✘ [ERROR] Address already in use (127.0.0.1:${port}). Please check that you are not already running a server on this address or specify a different port with --port.`;
+  const firstError = stripVTControlCharacters(printed)
+    .split("\n")
+    .find((line) => line.trimStart().startsWith("✘ [ERROR]"));
+  return firstError?.trim() === collision;
 }

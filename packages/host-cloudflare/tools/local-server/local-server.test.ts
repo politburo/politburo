@@ -1,22 +1,25 @@
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { BUILT_SETTINGS, BUILT_WORKER } from "../build/build.ts";
-import { freePort, type LocalServer, startLocal } from "./local-server.ts";
+import { freePort, type LocalServer, portTaken, startLocal } from "./local-server.ts";
 
 const held: Server[] = [];
 let server: LocalServer | undefined;
 let folder: string;
 
-function fixture() {
+function fixture(inspectorPort = 0) {
   folder = mkdtempSync(join(tmpdir(), "local-server-"));
   mkdirSync(join(folder, "dist"));
   mkdirSync(join(folder, "node_modules"));
   symlinkSync(join(import.meta.dirname, "../../node_modules/wrangler"), join(folder, "node_modules/wrangler"), "dir");
-  writeFileSync(join(folder, BUILT_SETTINGS), JSON.stringify({ compatibility_date: "2025-01-01" }));
+  writeFileSync(
+    join(folder, BUILT_SETTINGS),
+    JSON.stringify({ compatibility_date: "2025-01-01", dev: { inspector_port: inspectorPort } }),
+  );
   writeFileSync(join(folder, BUILT_WORKER), 'export default { fetch() { return new Response("started"); } };');
   return {
     installed: folder,
@@ -72,6 +75,14 @@ test("stops after three collisions and keeps Wrangler's last diagnostic", async 
   expect(started.ready).toBe(false);
   expect(held).toHaveLength(3);
   expect(started.printed()).toContain(`Address already in use (127.0.0.1:${started.port}).`);
+  expect(portTaken(started.printed(), started.port)).toBe(true);
+  expect(
+    portTaken(
+      `✘ [ERROR] service core:user:local-test: Uncaught Error: startup exception quoting\n${started.printed()}`,
+      started.port,
+    ),
+  ).toBe(false);
+  expect(portTaken(started.printed(), started.port === 65535 ? 65534 : started.port + 1)).toBe(false);
 }, 400_000);
 
 test("reports an unrelated startup failure on the first attempt", async () => {
@@ -85,4 +96,36 @@ test("reports an unrelated startup failure on the first attempt", async () => {
   expect(started.ready).toBe(false);
   expect(attempts).toBe(1);
   expect(started.printed()).toContain(BUILT_WORKER);
+}, 150_000);
+
+test("a Worker quoting the bind error fails immediately even if a second start would succeed", async () => {
+  const settings = fixture();
+  const worker = join(folder, BUILT_WORKER);
+  const good = readFileSync(worker, "utf8");
+  let attempts = 0;
+  const started = await startLocal(settings, track, async () => {
+    const port = await freePort();
+    attempts++;
+    const message = `startup exception quoting ✘ [ERROR] Address already in use (127.0.0.1:${port}). Please check that you are not already running a server on this address or specify a different port with --port.`;
+    writeFileSync(worker, attempts === 1 ? `throw new Error(${JSON.stringify(message)});\n${good}` : good);
+    return port;
+  });
+  expect(started.ready).toBe(false);
+  expect(attempts).toBe(1);
+  expect(started.printed()).toContain("startup exception quoting");
+}, 150_000);
+
+test("an occupied inspector port is not a collision on the chosen server port", async () => {
+  const inspector = await freePort();
+  await take(inspector);
+  const settings = fixture(inspector);
+  let attempts = 0;
+  const started = await startLocal(settings, track, () => {
+    attempts++;
+    return freePort();
+  });
+  expect(started.ready, started.printed()).toBe(false);
+  expect(attempts).toBe(1);
+  // The pinned runtime names the inspector by socket, not by its port.
+  expect(started.printed()).toContain('Address already in use (socket "direct:1:default")');
 }, 150_000);
