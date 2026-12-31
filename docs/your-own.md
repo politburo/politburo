@@ -403,6 +403,66 @@ A position is listed once its mail has waited about 16 minutes and no listener h
 
 **What goes wrong.** Sessions that joined with invites of their own may share a state folder, as the three here do. Only sessions that joined with the same role invite must not: in one folder they act as one session, under the same tokens, and the server cannot tell them apart. A folder of your own, named by `POLITBURO_HOME`, is needed for a second workspace on one machine. A session that sees calls fail for minutes on end, with `server failing:` from its listener, may have met your plan's daily limit: [when every call fails](../README.md#when-every-call-fails) says where to look.
 
+## Change a running team
+
+A topology owner or admin makes the change in their own shell. If a session is helping, it can explain the steps with `politburo help add-position` on a CLI that includes this topic. It never needs your token. The commands below work with the CLI pinned in [step 2](#2-point-the-cli-at-your-server).
+
+Check the server, workspace and topology from step 2. Keep `POLITBURO_OWNER_TOKEN` in your own shell. If you deployed the example server, the deploy command kept its owner token in `~/.config/politburo/my-team/owner-token`. An admin uses their own person token.
+
+### Add a third worker
+
+Find the last file you applied. Make a copy for editing and call it `next.yaml`. Every key you leave out removes a position. Keep all other settings too. In the [original example](#3-apply-a-first-topology), change just the count from 2 to 3.
+
+```yaml
+topology: my-team
+teams:
+  app:
+    lead: { role: lead }
+    workers: { role: worker, count: 3 }
+```
+
+That adds `app/workers-3`. For a named position instead, add a new entry such as `helper: { role: worker }` beside `workers`. Check the proposed change before you apply it.
+
+```bash
+politburo plan next.yaml
+```
+
+Look for `app/workers-3 added: taken` and the other three keys marked `kept`. Stop if the plan shows any other change or a refusal. Read the base version from the first line, after `over version`. Here it is 1. Use the version your plan shows.
+
+Run the next line on its own. Paste just the value after `Plan hash:` and press Enter.
+
+```bash
+read -r plan_hash
+```
+
+```bash
+politburo apply next.yaml --base-version 1 --plan-hash "$plan_hash"
+```
+
+If the version or hash no longer matches, get the latest file, repeat the edit and read a new plan. After a successful apply, keep the new file with the version it applied. Invite the new worker.
+
+```bash
+politburo issue-code app/workers-3 --cli-version 0.26.0
+```
+
+Paste the prompt privately into the new session and say in your own words that you want it to join. The invite is secret. It works once and expires in an hour. In [Codex](codex.md#start-a-turn), have the session repeat `politburo listen --once --position app/workers-3` in the foreground after handling each delivery. A person starts its next turn.
+
+```bash
+politburo positions --as-person
+```
+
+Look for a generation beside `app/workers-3` where it said `unbound`. The example worker may message its lead, so ask it to send a first message and check that the lead got it. If the role cannot send to the coordinator, the bound position is enough.
+
+### Other changes
+
+**Remove a position.** Omit its entry or lower the count to remove the last numbered positions. Plan and apply as above. A position with a session drains while it hands over. An unbound one retires immediately.
+
+**Change a role.** A kept key keeps its role. Add a new key with the desired role and remove the old key in the same file. Review both changes. After applying, arrange the handover and invite the replacement.
+
+**Change a group ceiling.** Edit `up_to`, then plan and apply. Lowering it leaves current sessions in place. If there is already room, skip the edit and use a [group invite](design/groups.md#joining). Hand over its prompt privately as above and use the key the join prints. See the [group guide work](https://github.com/politburo/politburo/issues/589).
+
+**Lost the file?** Check version control or a backup. The positions list cannot reconstruct the role grants. The CLI has no command to export the full applied topology. Stop until you can recover it.
+
 ## Where to read more
 
 - [The command line](cli.md): every person's and session's command, and joining from any repository.

@@ -29,6 +29,8 @@ export POLITBURO_URL=https://politburo.example.org
 export POLITBURO_WORKSPACE=acme
 ```
 
+To explain [how to change a running team](your-own.md#change-a-running-team) without contacting the server, run `politburo help add-position`.
+
 ### Open the web view
 
 On a machine with a default browser, run `politburo web`. Use a CLI and server that both support [browser sign-in](design/web-view.md#pages-and-identity). The server operator must [verify log redaction](your-own.md#1-deploy-the-server) first.

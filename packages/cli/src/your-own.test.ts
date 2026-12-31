@@ -306,6 +306,7 @@ describe("docs/your-own.md", () => {
     // The owner's shell, as step 2 sets it: its exports, and the token `read` takes.
     const owner: Record<string, string> = { HOME: join(root, "home") };
     const files = new Map<string, string>();
+    let planHash: string | undefined;
     /** Runs one shell block of the page as the owner, and gives what each command printed. */
     const runs = async (cwd: string): Promise<readonly { readonly line: string; readonly ran: Ran }[]> => {
       const block = take("bash");
@@ -331,19 +332,20 @@ describe("docs/your-own.md", () => {
         // The page's commands name its own run's positions; this run names its own.
         let ours = line;
         for (const [pageId, runId] of runIds) ours = ours.split(pageId).join(runId);
-        // apply and send --body-file read a file from the process's own folder, not from Io's; the page names only
-        // apply's. Only that word names a file, so a message or another argument that happens to name one runs as the
-        // page wrote it, and an apply line of another shape fails here, saying so, rather than reading the wrong place.
+        // Only the guide's files in the temporary team folder may be read.
         let words = wordsOf(ours);
         if (words.includes("--body-file"))
           throw new Error(`Line ${block.line} of the page: the test maps no --body-file`);
-        if (words[1] === "apply") {
+        if (words[1] === "apply" || words[1] === "plan") {
           const file = words[2];
-          if (words.length !== 3 || file === undefined || file.startsWith("-"))
-            throw new Error(
-              `Line ${block.line} of the page: the test maps only \`politburo apply <file>\`, not \`${line}\``,
-            );
-          words = [...words.slice(0, 2), join(cwd, file)];
+          if (file !== "team.yaml" && file !== "next.yaml") throw new Error("Unexpected topology file");
+          const flags = words.slice(3);
+          if (words[1] === "apply" && file === "next.yaml") {
+            expect(flags).toEqual(["--base-version", "1", "--plan-hash", "$plan_hash"]);
+            if (!planHash) throw new Error("Missing plan hash");
+            flags[3] = planHash;
+          } else expect(flags).toEqual([]);
+          words = [...words.slice(0, 2), join(cwd, file), ...flags];
         }
         if (words[0] !== "politburo")
           throw new Error(`Line ${block.line} of the page: the test cannot run \`${line}\``);
@@ -570,6 +572,38 @@ describe("docs/your-own.md", () => {
 
     leadListens.stop.abort();
     expect((await leadListens.ran).exit).toBe(0);
+    // Change a running team. The same loopback workspace still has the three sessions.
+    writeFileSync(join(team, "next.yaml"), take("yaml").text);
+    const planned = only(await runs(team));
+    expect(planned.stdout).toContain("over version 1.");
+    expect(planned.stdout).toContain("app/workers-3 added: taken");
+    for (const { key } of ids) expect(planned.stdout).toContain(`  ${key} kept,`);
+    expect(take("bash").text).toBe("read -r plan_hash");
+    planHash = /^Plan hash: ([a-f0-9]{64})$/m.exec(planned.stdout)?.[1];
+    if (!planHash) throw new Error("Missing plan hash");
+    const changed = only(await runs(team));
+    expect(changed.stdout).toContain("at version 2.");
+    expect(changed.stdout).toContain("app/workers-3");
+    const invite = only(await runs(team));
+    expect(invite.stdout.includes(`@politburo/cli@${version} join`)).toBe(true);
+    files.set("new-worker", invite.stdout);
+    expect((await joins("new-worker")).stdout.includes("app/workers-3")).toBe(true);
+    const listed = only(await runs(team));
+    expect(listed.stdout).toMatch(/^app\/workers-3 .*generation 1/m);
+    const firstMessage = await asSession("app/workers-3", [
+      "send",
+      "--to",
+      "app/lead",
+      "--kind",
+      "inform",
+      "--body",
+      "Joined",
+    ]);
+    const messageId = firstMessage.stdout.trim();
+    expect(messageId).not.toBe("");
+    expect(
+      (await asSession(lead, ["inbox", "--all"])).stdout.split("\n").some((row) => row.split(" ")[1] === messageId),
+    ).toBe(true);
     expect(blocks.slice(next)).toEqual([]);
     // An entry no line matches any more gives a reason for nothing: take it out.
     expect(NOT_RUN.map((each) => each.starts).filter((starts) => !skippedLines.has(starts))).toEqual([]);
