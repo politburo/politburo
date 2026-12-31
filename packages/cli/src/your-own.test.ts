@@ -492,6 +492,7 @@ describe("docs/your-own.md", () => {
     shows(notice);
     const [delivery = ""] = notice.split(" ");
     shows((await asSession(lead, ["read", delivery, "--ack"])).stdout);
+    expect(only(await runs(team)).stdout).toContain("receipt acked");
     // The lead tells the owners the work is under way, as the page says; its command is the lead's, which the page does not show.
     await asSession(lead, [
       "send",

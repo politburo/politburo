@@ -35,6 +35,7 @@ const FIELDS = new Set([
   "invite",
   "kind",
   "lifetime",
+  "message",
   "name",
   "outcome",
   "person",

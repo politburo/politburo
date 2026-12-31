@@ -279,6 +279,12 @@ from: person owner
 Hello. Please split issue 1 between the two workers, and tell me when it is under way.
 ```
 
+Check the lead’s receipt with the message id from your send. If you sent to several sessions, the same command shows all their deliveries together.
+
+```bash
+politburo sent --as-person --message 220286e6-434d-478f-9ba9-7300dc5f156d
+```
+
 From there the sessions work by their charters. The lead sends each worker its part with `send --to <key>`, a worker's listener prints a notice and it reads it the same way, and each acks a message with `ack <delivery> --done` once it has dealt with it. Where the work stands goes in your issues, not in the mail.
 
 The lead tells you when the work is under way, as a message to the owners. You see it in your inbox:

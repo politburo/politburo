@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eventFixture } from "../../test-support/fixtures/event-fixtures.ts";
 import { type HttpWorld, httpWorld, type PostOptions, resultOf } from "../../test-support/http/http-world.ts";
 import { messageWorld } from "../../test-support/message/message-world.ts";
@@ -540,4 +540,208 @@ it("rejects a cross-topology selection as unknown and refuses mixed addresses at
     expect((await send(`invalid-${index}`, to)).body).toMatchObject({ error: { code: "request_invalid" } });
   }
   expect(await world.log()).toEqual(before);
+});
+
+describe("the original sender's whole message", () => {
+  function open(message: string, caller: PostOptions, name = topology) {
+    return world.post("fetch_sent", { topology: name, message }, caller);
+  }
+  it("shows a full team beyond a sent page, by original session only", async () => {
+    const id = await apply({ ...base, pool: { role: "worker", up_to: 21 } });
+    const lead = await report(id("lead"), "lead");
+    const recipients = [];
+    for (let n = 0; n < 21; n++) recipients.push(await join(`member-${n}`));
+    const sent = sentAnswer.parse(resultOf(await send("team", team, as(lead.token))));
+    const before = await world.log();
+    expect(sent.deliveries).toHaveLength(21);
+    const positions = recipients.map((member) => member.position).sort();
+    expect(resultOf(await open(sent.message, as(lead.token)))).toEqual({
+      message: sent.message,
+      to: team,
+      kind: "direct",
+      deliveries: sent.deliveries.map((delivery, index) => ({
+        delivery,
+        recipient: { kind: "position", position: positions[index], generation: 1 },
+        state: "created",
+      })),
+    });
+    const unknown = { error: { code: "delivery_unknown" } };
+    const [first] = recipients;
+    if (!first) throw new Error("No recipient");
+    expect((await open(sent.message, as(first.token))).body).toEqual(unknown);
+    expect((await open(sent.message, owner)).body).toEqual(unknown);
+    expect((await open("missing", as(lead.token))).body).toEqual(unknown);
+    expect((await open(sent.message, as(lead.mailboxToken.text))).status).not.toBe(200);
+    expect(await world.log()).toEqual(before);
+    const replacement = await report(id("lead"), "next");
+    expect((await open(sent.message, as(replacement.token))).body).toEqual(unknown);
+    expect((await open(sent.message, as(lead.token))).status).not.toBe(200);
+  });
+
+  it("checks the sending person's identity, topology and continuing role", async () => {
+    await apply();
+    const member = await join("member");
+    const other = { person: "other-credential" };
+    world.host.identity.signIn(other.person, "viewer");
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          commandId: "parallel",
+          topology: "parallel",
+          baseVersion: 0,
+          document: { topology: "parallel", roles, teams: { payments: base } },
+        },
+        other,
+      ),
+    );
+    const role = { topology, person: "viewer", role: "admin" };
+    resultOf(await world.post("bind_role", { ...role, commandId: "add" }, owner));
+    const single = sentAnswer.parse(
+      resultOf(await send("single", { kind: "position", position: member.position }, other, "inform")),
+    );
+    expect((await open(single.message, other, "parallel")).body).toEqual({ error: { code: "delivery_unknown" } });
+    const sent = sentAnswer.parse(resultOf(await send("by-person", pool, other, "inform")));
+    expect(resultOf(await open(sent.message, other))).toEqual({
+      message: sent.message,
+      kind: "inform",
+      to: pool,
+      deliveries: [
+        {
+          delivery: sent.deliveries[0],
+          state: "created",
+          recipient: { kind: "position", position: member.position, generation: 1 },
+        },
+      ],
+    });
+    for (const denied of [
+      await open(sent.message, other, "parallel"),
+      await open(sent.message, owner),
+      await open(sent.message, as(member.token)),
+    ]) {
+      expect(denied.body).toEqual({ error: { code: "delivery_unknown" } });
+    }
+    resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+    expect((await open(sent.message, other)).body).toEqual({ error: { code: "mailbox_unknown" } });
+  });
+
+  it("returns an unoccupied numbered position's delivery untaken when an apply removes it", async () => {
+    const id = await apply();
+    const lead = await report(id("lead"), "lead");
+    const to = { kind: "position", position: id("worker") };
+    const sent = sentAnswer.parse(resultOf(await send("numbered", to, as(lead.token))));
+    const { worker: _removed, ...remaining } = base;
+    await apply(remaining, 1);
+    expect(resultOf(await open(sent.message, as(lead.token)))).toEqual({
+      message: sent.message,
+      kind: "direct",
+      to,
+      deliveries: [
+        { delivery: sent.deliveries[0], recipient: to, state: "returned", reason: "no_session", taken: false },
+      ],
+    });
+  });
+
+  it("keeps the reference and original recipients after another session joins the group", async () => {
+    const id = await apply();
+    const lead = await report(id("lead"), "lead");
+    const first = await join("first");
+    const reference = "urn:sample";
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            topology,
+            commandId: "reference",
+            to: pool,
+            kind: "direct",
+            body: "Check the build.",
+            reference,
+          },
+          { headers, ...as(lead.token) },
+        ),
+      ),
+    );
+    await join("later");
+    expect(resultOf(await open(sent.message, as(lead.token)))).toEqual({
+      message: sent.message,
+      kind: "direct",
+      reference,
+      to: pool,
+      deliveries: [
+        {
+          delivery: sent.deliveries[0],
+          recipient: { kind: "position", position: first.position, generation: 1 },
+          state: "created",
+        },
+      ],
+    });
+  });
+
+  it("shows a person by role alone", async () => {
+    const id = await apply();
+    const lead = await report(id("lead"), "lead");
+    const to = { kind: "person_role", role: "owner" };
+    const sent = sentAnswer.parse(resultOf(await send("owners", to, as(lead.token), "inform")));
+    expect(resultOf(await open(sent.message, as(lead.token)))).toEqual({
+      message: sent.message,
+      kind: "inform",
+      to,
+      deliveries: [{ delivery: sent.deliveries[0], state: "created", recipient: { kind: "person", role: "owner" } }],
+    });
+  });
+
+  it("keeps the original selection and generation through receipt, done and both kinds of return", async () => {
+    const id = await apply();
+    const lead = await report(id("lead"), "lead");
+    const worker = await report(id("worker"), "worker");
+    const selection = list(session(worker.position));
+    const sendOne = async (name: string) => sentAnswer.parse(resultOf(await send(name, selection, as(lead.token))));
+    const done = await sendOne("done");
+    const taken = await sendOne("taken");
+    const waiting = await sendOne("waiting");
+    const view = async (message: string) => resultOf(await open(message, as(lead.token)));
+    for (const item of [done, taken]) {
+      const delivery = item.deliveries[0];
+      resultOf(await world.post("fetch", { topology, delivery }, as(worker.token)));
+      expect(await view(item.message)).toMatchObject({ deliveries: [{ state: "handed_over" }] });
+      resultOf(await world.post("ack_receipt", { topology, commandId: `ack-${delivery}`, delivery }, as(worker.token)));
+      expect(await view(item.message)).toMatchObject({ deliveries: [{ state: "receipt_acked" }] });
+    }
+    resultOf(
+      await world.post(
+        "ack_processing",
+        { topology, commandId: "finish", delivery: done.deliveries[0], outcome: "finished" },
+        as(worker.token),
+      ),
+    );
+    await report(id("worker"), "next");
+    expect(await view(taken.message)).toMatchObject({ deliveries: [{ state: "receipt_acked" }] });
+    expect(await view(waiting.message)).toMatchObject({ deliveries: [{ state: "created" }] });
+    await world.core((core, host, context) =>
+      core.runDue(host, {
+        context,
+        passedOver: (passed) => {
+          throw passed.error;
+        },
+      }),
+    );
+    for (const item of [done, taken, waiting]) {
+      expect(await view(item.message)).toEqual({
+        message: item.message,
+        kind: "direct",
+        to: { kind: "selection" },
+        deliveries: [
+          {
+            delivery: item.deliveries[0],
+            recipient: { kind: "position", position: worker.position, generation: 1 },
+            ...(item === done
+              ? { state: "done" }
+              : { state: "returned", reason: "session_replaced", taken: item === taken }),
+          },
+        ],
+      });
+    }
+  });
 });

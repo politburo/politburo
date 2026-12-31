@@ -93,6 +93,7 @@ A person sends and reads their own mail with the session's mail commands and `--
 
 ```sh
 politburo send --as-person --to <position id> --body "Cut the release."
+politburo sent --as-person --message <id>    # one message you sent
 politburo inbox --as-person                  # "<delivery> <message> <cursor>" per notice, from cursor 0
 politburo inbox --as-person --after <cursor> # only what came after; the cursor to pass next goes to standard error
 politburo read --as-person <delivery>
@@ -116,6 +117,7 @@ politburo send --to <position id> --body "Ship the release notes."
 politburo send --to-people < note.txt        # owners and admins, one copy per person
 politburo send --to-admins < note.txt        # admins only
 politburo send --to-owners --kind inform < note.txt  # owners only, including on older servers
+politburo sent --message <id>                # every delivery of the message, in one answer
 politburo sent                               # this session's deliveries, newest first
 politburo fetch-return <delivery>            # read a returned message and why it came back, no ack needed
 politburo inbox                              # "<delivery> <message> <cursor>" per notice, without waiting; one line on standard error when none
@@ -129,6 +131,8 @@ politburo fetch-charter                      # asks the server for the session's
 politburo status                             # which position's session is kept here, without a call
 politburo hand-over                          # leave a group or finish a drain after handing over the work
 ```
+
+Give `politburo sent --message <id>` the message id printed first by `send`. Only the original session or person with current access can see the recorded address and all deliveries together. Each line shows the generation where recorded and the latest state. A return gives the reason and whether receipt was acknowledged. Use `--json` for the full answer, including `taken` on returns.
 
 `politburo sent` lists up to 20 deliveries with the message, recipient, state, reason for a return and reference. Use `sent <delivery>` for one, `sent --before <cursor>` for older mail or `sent --not-acked` for deliveries with neither a receipt nor a return. Standard error tells you how to continue. `--json` includes the cursor, kind and recipient id. Mail addressed to one session can still come back after receipt until that session acknowledges it as done.
 

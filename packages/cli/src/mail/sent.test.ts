@@ -164,6 +164,37 @@ async function sentJson(
 
 const sentCalls = (): number => server.seen.filter((seen) => seen.path === "/w/acme/v1/list_sent").length;
 
+describe("sent --message", () => {
+  it("shows the recorded team and what became of its copy without listing any pages", async () => {
+    const { lead, worker } = await enrolled();
+    const sent = await cli(lead.home, ["send", "--to-team", "payments", "--kind", "direct", "--body", "Update"]);
+    const [message = "", delivery = ""] = sent.stdout.trim().split("\n");
+    const view = () => cli(lead.home, ["sent", "--message", message]);
+    expect((await view()).stdout).toBe(
+      `message ${message} to team payments\n${delivery} ${message} to payments/worker, the session of generation 1 · not yet handed over\n`,
+    );
+    await ackDone(worker, delivery);
+    expect((await view()).stdout).toContain("done with the message");
+    expect((await cli(worker.home, ["sent", "--message", message])).exit).toBe(EXIT.refused);
+    expect(sentCalls()).toBe(0);
+  });
+  it("lets a sending person ask by message id only", async () => {
+    await enrolled();
+    const person = (args: string[]) =>
+      cli(root, [...args, "--as-person", "--topology", "build"], { POLITBURO_OWNER_TOKEN: ADA_TOKEN });
+    const sent = await person(["send", "--to-team", "payments", "--kind", "inform", "--body", "Update"]);
+    const [message = ""] = sent.stdout.split("\n");
+    const answer = await person(["sent", "--message", message, "--json"]);
+    expect(answer.exit).toBe(EXIT.ok);
+    expect(JSON.parse(answer.stdout)).toMatchObject({
+      message,
+      to: { kind: "team", team: "payments" },
+      deliveries: [{ state: "created" }, { state: "created" }],
+    });
+    expect(sentCalls()).toBe(0);
+  });
+});
+
 describe("leaving a group", () => {
   const endings = ["hand_over", "owner_ended", "drain", "terminate"];
   it.each(endings)("reports all unfinished mail after %s", async (ending) => {
@@ -229,7 +260,13 @@ describe("leaving a group", () => {
         reason,
         taken: delivery !== waiting,
       });
-      expect(listed.sent.find((row) => row.delivery === delivery)).toMatchObject({
+      const row = listed.sent.find((entry) => entry.delivery === delivery);
+      const detail = await cli(lead.home, ["sent", "--message", row?.message ?? ""]);
+      const single = await cli(lead.home, ["sent", delivery]);
+      expect(detail.exit).toBe(EXIT.ok);
+      expect(single.stdout).toContain("returned from generation 1 · returned:");
+      expect(detail.stdout).toContain(`${single.stdout.trim()} · receipt ${delivery === waiting ? "not " : ""}acked`);
+      expect(row).toMatchObject({
         state: "returned",
         reason,
         recipient: { generation: 1 },
@@ -703,7 +740,12 @@ describe("sent", () => {
     [["sent", "--before", "99999999999999999999"], "--before takes a cursor"],
     [["sent", "not a delivery id!"], "That is not a delivery id"],
     [["sent", "one", "two"], "at most one argument"],
-    [["sent", "--as-person"], "An unknown option: --as-person."],
+    [["sent", "--as-person"], "--as-person requires --message"],
+    [["sent", "--message", "one", "--message", "two"], "Give --message alone"],
+    [["sent", "--message", "invalid id!"], "message id"],
+    [["sent", "delivery", "--message", "message"], "Give --message alone"],
+    [["sent", "--message", "message", "--not-acked"], "Give --message alone"],
+    [["sent", "--message", "message", "--before", "1"], "Give --message alone"],
   ])("refuses %j as a usage error before any call", async (argv, said) => {
     const { lead } = await enrolled();
     const before = sentCalls();
