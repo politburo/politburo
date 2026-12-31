@@ -330,14 +330,23 @@ it("rebuilds the same counts after a membership change, resolving no team again"
 const unexpected = (): never => {
   throw new Error("unexpected access");
 };
-const models = { load: unexpected, readIndex: unexpected };
 
 it.each([{ kind: "position", position: "p" }, first.recipient])(
-  "blocks creation for a $kind with collectBy until #297",
+  "copies the recorded collectBy to the $kind delivery",
   async (to) => {
-    const payload = { ...common, to, stamp, collectBy: 0, deliveries: [{ delivery: "d", recipient: to }] };
+    const collectBy = GIVEN_AT + 900_000;
+    const payload = { ...common, to, stamp, collectBy, deliveries: [{ delivery: "d", recipient: to }] };
     const event = parseEvent(Message, { ...prior, v: 4, payload });
-    await expect(createDeliveries.decide(models, event, sendingAt(GIVEN_AT))).rejects.toThrow(/collectBy.*#297/);
+    const result = await world.inTransaction((core, tx) =>
+      createDeliveries.decide(
+        { load: (model, id) => core.load(tx, model, id), readIndex: unexpected },
+        event,
+        sendingAt(GIVEN_AT),
+      ),
+    );
+    expect(made(result)).toMatchObject([
+      { type: "DeliveryCreated", v: 4, stream: { id: "d" }, payload: { recipient: to, stamp, collectBy } },
+    ]);
   },
 );
 
