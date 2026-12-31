@@ -22,7 +22,9 @@
   },
   "dependencies": {
     "@politburo/core": "workspace:*",
-    "@politburo/web": "workspace:*"
+    "@politburo/web": "workspace:*",
+    "better-auth": "1.7.32",
+    "kysely": "0.29.10"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.11.3",
