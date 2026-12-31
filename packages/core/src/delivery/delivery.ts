@@ -33,9 +33,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type DeliveryCreatedV2,
   type DeliveryCreatedV3,
-  type DeliveryCreatedV3Payload,
   type DeliveryReturnedV3,
-  type DeliveryReturnedV3Payload,
   RETURN_REASONS_V1,
   upcastDeliveryCreatedV1,
   upcastDeliveryCreatedV2,
@@ -212,7 +210,7 @@ export type DeliveryReturnedPayload = {
  *
  * Version 4 (#582) reads returns of a group's position, including mail
  * taken but not done, and collection expiry before receipt (#297). Version
- * 3 remains the only write and upcasts without changing the payload.
+ * 3 upcasts without changing the payload. All new returns use version 4.
  * Version 3 (26 Dec 2026, #360 part 4) lets the recipient be one session,
  * and moves the reason into the recipient, since each kind has reasons of
  * its own. Version 2 (25 Dec 2026, #297) widened the reason with
@@ -277,7 +275,7 @@ const deliveryV2 = z.strictObject({
 });
 
 const createdV3 = z.strictObject({ ...createdFields, stamp: storedAuthorityStamp, recipient: storedDeliveryRecipient });
-const writtenDeliveryCreated = z.strictObject({
+const deliveryV3 = z.strictObject({
   type: z.literal("DeliveryCreated"),
   v: z.literal(3),
   payload: createdV3,
@@ -291,7 +289,7 @@ const createdV4 = createdV3
     { path: ["collectBy"], message: "Only a position or named session may have a collection limit" },
   );
 
-const writtenDeliveryReturned = z.strictObject({
+const returnV3 = z.strictObject({
   type: z.literal("DeliveryReturned"),
   v: z.literal(3),
   payload: z.strictObject({
@@ -352,7 +350,7 @@ const deliveryEvents = z.discriminatedUnion("type", [
       v: 4 as const,
       payload: upcastDeliveryCreatedV3(upcastDeliveryCreatedV2(body.payload)),
     })),
-    writtenDeliveryCreated.transform((body) => ({
+    deliveryV3.transform((body) => ({
       type: body.type,
       v: 4 as const,
       payload: upcastDeliveryCreatedV3(body.payload),
@@ -424,7 +422,7 @@ const deliveryEvents = z.discriminatedUnion("type", [
         v: 4 as const,
         payload: upcastDeliveryReturnedV3(upcastDeliveryReturnedV2(body.payload)),
       })),
-    writtenDeliveryReturned.transform((body) => ({
+    returnV3.transform((body) => ({
       type: body.type,
       v: 4 as const,
       payload: upcastDeliveryReturnedV3(body.payload),
@@ -556,7 +554,7 @@ export type ReturnDelivery = Command & {
 export type ReturnError = { readonly code: "delivery_already_returned" };
 
 /** Create the delivery `delivery` of a message stored. Issued by the message's policy, never by a caller. */
-export type CreateDelivery = Command & { readonly delivery: DeliveryId } & DeliveryCreatedV3Payload;
+export type CreateDelivery = Command & { readonly delivery: DeliveryId } & Omit<DeliveryCreatedPayload, "collectBy">;
 
 type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError | ReturnError> = Result<
   readonly DeliveryEvent[],
@@ -568,7 +566,7 @@ type RecipientEventBody =
   | Pick<DeliveryHandedOver, "type" | "v" | "payload">
   | Pick<ReceiptAcked, "type" | "v" | "payload">
   | Pick<ProcessingAcked, "type" | "v" | "payload">
-  | Pick<DeliveryReturnedV3, "type" | "v" | "payload">;
+  | Pick<DeliveryReturnedV4, "type" | "v" | "payload">;
 
 /** A delivery's state once it is created. */
 type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
@@ -577,7 +575,7 @@ type CreatedState = Exclude<DeliveryState, { readonly status: "absent" }>;
  * The body parser cannot see the envelope. The fold and inbox both check
  * against the creation itself, even if the store recorded it later.
  */
-export function checkCollectionTime(event: StoredEvent & EventBody<DeliveryCreated>): void {
+export function checkCollectionTime(event: NewEvent & EventBody<DeliveryCreated>): void {
   if (event.v === 4 && event.payload.collectBy !== undefined && event.payload.collectBy < event.occurredAt) {
     throw new Error(`DeliveryCreated collectBy precedes creation in delivery/${event.stream.id}`);
   }
@@ -629,19 +627,21 @@ export class Delivery {
     };
     // Read back as a load will read it, so an event the model could not load
     // is never appended: that would make every later load of the stream throw.
-    const readBack = writtenDeliveryCreated.safeParse({ type: "DeliveryCreated", v: 3, payload });
+    const readBack = createdV4.safeParse(payload);
     if (!readBack.success) {
       throw new Error(`CreateDelivery decided an event its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
-    return ok([
-      {
-        ...readBack.data,
-        stream: Delivery.stream(command.delivery),
-        assertedBy: { kind: "control_plane" },
-        occurredAt: context.now,
-        commandId: command.commandId,
-      },
-    ]);
+    const creation: DeliveryCreatedV4 = {
+      type: "DeliveryCreated",
+      v: 4,
+      payload: readBack.data,
+      stream: Delivery.stream(command.delivery),
+      assertedBy: { kind: "control_plane" },
+      occurredAt: context.now,
+      commandId: command.commandId,
+    };
+    checkCollectionTime(creation);
+    return ok([creation]);
   }
 
   /**
@@ -802,7 +802,7 @@ export class Delivery {
       state: { ...state, recipient },
       reason: command.reason,
     });
-    const payload: DeliveryReturnedV3Payload = {
+    const payload: DeliveryReturnedPayload = {
       sender: state.sender,
       recipient: returned,
       message: state.message,
@@ -810,7 +810,7 @@ export class Delivery {
     };
     return ok([
       this.#decided({
-        body: { type: "DeliveryReturned", v: 3, payload },
+        body: { type: "DeliveryReturned", v: 4, payload },
         command,
         context,
         by: { kind: "control_plane" },
@@ -858,10 +858,7 @@ export class Delivery {
   }): DeliveryEvent {
     const { body, command, context, by } = decided;
     const { type, v, payload } = body;
-    const readBack =
-      type === "DeliveryReturned"
-        ? writtenDeliveryReturned.safeParse(body)
-        : Delivery.events.safeParse({ type, v, payload });
+    const readBack = Delivery.events.safeParse({ type, v, payload });
     if (!readBack.success) {
       throw new Error(`${type} was decided with a payload its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
@@ -1052,7 +1049,7 @@ function returnedRecipient(asked: {
   readonly delivery: string;
   readonly state: Returnable;
   readonly reason: ReturnReason | SessionReturnReason;
-}): DeliveryReturnedV3Payload["recipient"] {
+}): DeliveryReturnedPayload["recipient"] {
   const { delivery, state, reason } = asked;
   const { recipient } = state;
   switch (recipient.kind) {

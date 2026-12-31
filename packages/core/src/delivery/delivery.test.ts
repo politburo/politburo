@@ -81,7 +81,7 @@ describe("creating a delivery", () => {
     expect(decided.value).toEqual([
       {
         type: "DeliveryCreated",
-        v: 3,
+        v: 4,
         stream: { kind: "delivery", id: "delivery-1" },
         assertedBy: { kind: "control_plane" },
         occurredAt: 5_000,
@@ -1459,7 +1459,7 @@ describe("returning a delivery", () => {
         value: [
           {
             type: "DeliveryReturned",
-            v: 3,
+            v: 4,
             stream: { kind: "delivery", id: DELIVERY },
             assertedBy: { kind: "control_plane" },
             occurredAt: CONTEXT.now,
@@ -1526,8 +1526,12 @@ describe("returning a delivery", () => {
         const decided = deliveryOf(...before).returnToSender(returnTo({ reason }), CONTEXT);
         if (!decided.ok) throw new Error("Expected a return");
 
-        expect(decided.value.map((event) => event.payload)).toEqual([
-          expect.objectContaining({ recipient: { kind: "session", position: WORKER, generation: 2, reason, taken } }),
+        expect(decided.value).toMatchObject([
+          {
+            type: "DeliveryReturned",
+            v: 4,
+            payload: { recipient: { kind: "session", position: WORKER, generation: 2, reason, taken } },
+          },
         ]);
         expect(deliveryOf(...before, ...decided.value).state).toMatchObject({
           status: "returned",
