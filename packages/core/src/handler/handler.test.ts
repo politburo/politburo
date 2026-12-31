@@ -202,6 +202,60 @@ describe("handle: a throw rolls everything back", () => {
 });
 
 describe("handle: the streams a handler declares", () => {
+  it("declares further reads once, after the initial load and never on replay", async () => {
+    await world.given(installed(FRONT), installed(BACK));
+    let expansions = 0;
+    const handler: Handler<Command, DoorError> = {
+      ...testHandler({ reads: [Door.stream(FRONT)], writes: [] }, async (models, _command, _context, expanded) => {
+        expect(expanded).toEqual([Door.stream(BACK)]);
+        await models.load(Door, BACK);
+        return ok([]);
+      }),
+      async expandReads(models) {
+        await models.load(Door, FRONT);
+        expansions++;
+        return [Door.stream(BACK)];
+      },
+    };
+    for (const now of [5000, 6000]) expect(await world.when(() => handler, OPEN_FRONT, at(now))).toEqual(ok([]));
+    expect(expansions).toBe(1);
+  });
+
+  it("rejects undeclared loads during and after expansion", async () => {
+    for (const early of [true, false]) {
+      const handler: Handler<Command, DoorError> = {
+        ...testHandler({ reads: [], writes: [] }, async (models) => {
+          await models.load(Door, FRONT);
+          return ok([]);
+        }),
+        async expandReads(models) {
+          if (early) await models.load(Door, FRONT);
+          return [Door.stream(BACK)];
+        },
+      };
+      await expect(world.when(() => handler, OPEN_FRONT, at(5000))).rejects.toThrow(
+        /loaded door\/front, a stream it did not declare/,
+      );
+    }
+  });
+
+  it("expands reads only, even when a decision loads and writes the same stream", async () => {
+    await world.given(installed(FRONT));
+    const handler: Handler<Command, DoorError> = {
+      ...testHandler({ reads: [], writes: [] }, async (models, { commandId }) => {
+        await models.load(Door, FRONT);
+        return ok([withCommand(opened(FRONT), commandId)]);
+      }),
+      async expandReads() {
+        return [Door.stream(FRONT)];
+      },
+    };
+    await expect(world.when(() => handler, OPEN_FRONT, at(5000))).rejects.toThrow(
+      /appended to door\/front, a stream it did not declare/,
+    );
+    expect(await world.log()).toHaveLength(1);
+  });
+
   it("throws when the handler loads a stream it did not declare it reads", async () => {
     await world.given(installed(FRONT));
     const handler = testHandler({ reads: [Door.stream(BACK)], writes: [Door.stream(FRONT)] }, async (models) => {
