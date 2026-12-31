@@ -12,7 +12,7 @@ import {
 } from "../../src/standing-invite/standing-invite-events.ts";
 import { standingInviteId } from "../../src/standing-invite-id/standing-invite-id.ts";
 import { instant } from "../../src/time/time.ts";
-import { parseTeamPath, roleName, topologyName } from "../../src/topology-document/topology-names.ts";
+import { parseGroupKey, parseTeamPath, roleName, topologyName } from "../../src/topology-document/topology-names.ts";
 import { eventFixture, readEventFixture } from "../fixtures/event-fixtures.ts";
 import { made, type TopologyWorld, topologyWorld } from "../topology/topology-world.ts";
 import { type Applied, applied, heard, position } from "./standing-invite-given.ts";
@@ -304,16 +304,19 @@ async function issuedToPositionByThisVersion(): Promise<StoredEvent> {
   return stored;
 }
 
-describe("the stored standing invite events v1", () => {
-  // While v1 is the version written. When a v2 of one arrives, its test moves
-  // to the v2 fixture, and this one is only reopened.
+describe("the stored standing invite events", () => {
   it("are what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
     expect(written.map((event) => event.type)).toEqual(TYPES);
     for (const event of written) {
-      expect(event.v).toBe(1);
-      expect(eventFixture(event)).toStrictEqual(event);
+      expect(event.v).toBe(event.type === "StandingInviteIssued" ? 2 : 1);
+      // Numbered targets retain every field of the upcast v1 fixture.
+      const expected =
+        event.type === "StandingInviteIssued"
+          ? parseEvent(StandingInvite, readEventFixture(event.type, 1))
+          : eventFixture(event);
+      expect(expected).toStrictEqual(event);
     }
   });
 
@@ -335,8 +338,8 @@ describe("the stored standing invite events v1", () => {
   it("keep the issue of an invite to one position, the other shape of what it covers, as the code writes it", async () => {
     const written = await issuedToPositionByThisVersion();
 
-    expect(written.v).toBe(1);
-    expect(eventFixture(written, "position")).toEqual(written);
+    expect(written.v).toBe(2);
+    expect(parseEvent(StandingInvite, readEventFixture("StandingInviteIssued", 1, "position"))).toStrictEqual(written);
   });
 
   it("reopen the issue of an invite to one position, reading back its direct grant", async () => {
@@ -353,10 +356,6 @@ describe("the stored standing invite events v1", () => {
   });
 });
 
-// The test supplies the group cover because no v1 issue can upcast to it.
-// The schema and store write the fixture until step 9 can regenerate it from
-// the actual issue decision, before the first v2 write reaches a deployment.
-// A second issue must have its own stream.
 describe("StandingInviteIssued v2", () => {
   const covers = {
     kind: "group",
@@ -367,19 +366,61 @@ describe("StandingInviteIssued v2", () => {
     direct: "not_allowed",
   };
   it("stores the group target with its replacement chain", async () => {
-    const prior = readEventFixture("StandingInviteIssued", 1);
     const owner = { kind: "person", id: "owner" } as const;
-    const event = parseEvent(StandingInvite, {
-      ...prior,
-      v: 2,
-      assertedBy: owner,
-      payload: { ...issued, issuedBy: owner, covers },
-    });
-    await world.record([event], event.recordedAt);
-    const [stored] = await world.log();
-    if (!stored) throw new Error("Expected a stored group issue");
-    expect(stored.payload).toStrictEqual({ ...issued, issuedBy: owner, covers });
-    expect(eventFixture(stored)).toStrictEqual(stored);
+    const topology = issued.topology;
+    const base = topologyWorld();
+    try {
+      const group = { role: "worker", up_to: 2 };
+      const payments = TEAM.teams.payments;
+      const expanded = { topology: "build", teams: { payments: { ...payments, teams: { web: { workers: group } } } } };
+      let next = 0;
+      const context = { now: made(instant(ISSUED_AT)), newId: () => `position-${++next}` };
+      for (const [baseVersion, document] of [TEAM, expanded].entries()) {
+        const applied = await base.when(
+          { commandId: made(commandId(`apply-${baseVersion}`)), topology, baseVersion, document, appliedBy: owner },
+          context,
+        );
+        expect(applied.ok).toBe(true);
+      }
+      const reads = {
+        bindings: (await base.loadRoleBindings(topology)).model,
+        topology: (await base.load(topology)).model,
+      };
+      const request = {
+        topology,
+        issuedBy: owner,
+        covers: { kind: "group", group: made(parseGroupKey(covers.group)), seats: 2 },
+      } as const;
+      const first = made(standingInviteId("standing-1"));
+      const prior = only(
+        StandingInvite.fromEvents([]).issue(
+          { ...request, commandId: made(commandId("first")), invite: first },
+          reads,
+          context,
+        ),
+      );
+      const old = StandingInvite.fromEvents([stored(prior, 1, 1)]);
+      const event = only(
+        StandingInvite.fromEvents([]).issue(
+          {
+            ...request,
+            commandId: made(commandId("issue")),
+            invite: INVITE,
+            replaces: first,
+            replacing: { chain: [], positions: [] },
+          },
+          { ...reads, replaced: { invite: old, chain: [], positions: [] } },
+          context,
+        ),
+      );
+      await world.record([event], event.occurredAt);
+    } finally {
+      base.dispose();
+    }
+    const [written] = await world.log();
+    if (!written) throw new Error("Expected a stored group issue");
+    expect(written.payload).toStrictEqual({ ...issued, issuedBy: owner, covers });
+    expect(eventFixture(written)).toStrictEqual(written);
   });
 
   it("reopens both issue versions and a group's redemption and revoke in one log", async () => {

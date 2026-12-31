@@ -998,6 +998,31 @@ describe("standing group seats", () => {
     });
   });
 
+  it("redeclares predecessor seats and keeps the same silent harness through renewal", async () => {
+    expect((await join("first", 2000, true)).ok).toBe(true);
+    const next = await world.issue(
+      { ...issueCommand("renew"), covers: { kind: "group", group, seats: 1 }, replaces: invite },
+      counting(3000, "renewed"),
+    );
+    if (!next.ok) throw new Error(next.error.code);
+    const renewal = { invite: next.value.id, harness, commandId: command("return") };
+    const later = presenceEnds(made(instant(2000)));
+    expect(await world.join(renewal, counting(later, "again"))).toMatchObject({
+      ok: true,
+      value: { position: "first-1", generation: 2 },
+    });
+    const events = await world.log();
+    expect(events.filter((event) => event.commandId === renewal.commandId).map((event) => event.type)).toEqual([
+      "StandingInviteRedeemed",
+      "SessionBound",
+    ]);
+    expect(await world.join(renewal, counting(later + 1, "retry"))).toMatchObject({
+      ok: true,
+      value: { position: "first-1", generation: 2 },
+    });
+    expect(await world.log()).toEqual(events);
+  });
+
   it("bounds issuance by the ceiling and counts seats across a replacement chain", async () => {
     const request = { ...issueCommand("next"), covers: { kind: "group", group, seats: 1 }, replaces: invite } as const;
     expect(

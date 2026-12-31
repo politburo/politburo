@@ -71,7 +71,8 @@ export type StandingGiven = {
 export function standingUsage(
   given: StandingGiven & { readonly forGroup?: boolean; readonly forRole: boolean },
 ): string | undefined {
-  if (given.seats !== undefined && !given.forRole && !given.forGroup) return "--seats goes with --team and --role.";
+  if (given.seats !== undefined && !given.forRole && !given.forGroup)
+    return "--seats goes with --team and --role or with --group.";
   if (given.seats === undefined && given.forRole) {
     return "A standing invite to a role takes --seats, how many of its positions its sessions may hold at once.";
   }
