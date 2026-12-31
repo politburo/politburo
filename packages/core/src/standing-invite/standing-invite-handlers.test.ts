@@ -10,8 +10,10 @@ import {
 } from "../../test-support/standing-invite/standing-invite-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import { CredentialKey } from "../credential/credential.ts";
+import type { NewEvent } from "../event/event.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
 import { PRESENCE_WINDOW, presenceEnds } from "../last-heard/last-heard.ts";
+import { Position } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { ok } from "../result/result.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
@@ -648,10 +650,9 @@ describe("the position list", () => {
   });
 });
 
-it("reads a stored group issue on retry and in the list, but opens no position and cannot replace it with a role", async () => {
+async function storedGroupIssue() {
   const invite = made(standingInviteId("group-invite"));
   const stream = StandingInvite.stream(invite);
-  const numbered = await issued();
   const request = issueCommand("group-issue");
   const covers = {
     kind: "group",
@@ -687,6 +688,12 @@ it("reads a stored group issue on retry and in the list, but opens no position a
     },
   };
   await world.within((host) => handle(host.storage, { handler, command: request, context: at(1000) }));
+  return { invite, covers, request };
+}
+
+it("reads a stored group issue on retry and in the list, but opens no position and cannot replace it with a role", async () => {
+  const numbered = await issued();
+  const { invite, covers, request } = await storedGroupIssue();
   const log = await world.log();
   const retry = await world.issue(request, at(2000));
   expect(retry.ok && retry.value.covers).toStrictEqual(covers);
@@ -710,3 +717,121 @@ it("reads a stored group issue on retry and in the list, but opens no position a
   });
   expect(await world.log()).toStrictEqual(log);
 });
+
+/** Seed a later writer's command without enabling group joins in this release. */
+async function storedJoin(
+  invite: StandingInviteId,
+  name: string,
+  previous?: string,
+  change?: (events: NewEvent[]) => void,
+) {
+  const position = made(positionId(name));
+  const stream = Position.stream(position);
+  const old = previous === undefined ? undefined : made(positionId(previous));
+  const commandId = command(`join-${name}`);
+  const boundBy = { kind: "standing_invite", id: invite };
+  const streams = [StandingInvite.stream(invite), stream, ...(old === undefined ? [] : [Position.stream(old)])];
+  const handler: Handler<Command, { readonly code: "never" }> = {
+    name: "JoinStandingInvite",
+    error: z.strictObject({ code: z.literal("never") }),
+    streams: () => ({ reads: streams, writes: streams }),
+    decide: async (models, call, context) => {
+      await models.load(StandingInvite, invite);
+      await models.load(Position, position);
+      if (old !== undefined) await models.load(Position, old);
+      const common = {
+        commandId: call.commandId,
+        assertedBy: { kind: "control_plane" },
+        occurredAt: context.now,
+      } as const;
+      const events: NewEvent[] = [
+        {
+          ...common,
+          type: "StandingInviteRedeemed",
+          v: 1,
+          stream: StandingInvite.stream(invite),
+          payload: { position, generation: 1 },
+        },
+      ];
+      if (old !== undefined)
+        events.push({
+          ...common,
+          type: "PositionRetired",
+          v: 2,
+          stream: Position.stream(old),
+          payload: { topologyVersion: 1, ended: { by: "replaced", generation: 1 } },
+        });
+      events.push(
+        {
+          ...common,
+          type: "PositionCreated",
+          v: 2,
+          stream,
+          payload: {
+            topology: BUILD,
+            topologyVersion: 1,
+            key: `payments/builders.${name}`,
+            team: "payments",
+            role: "lead",
+            origin: { kind: "join", group: "payments/builders", name, credential: boundBy },
+          },
+        },
+        { ...common, type: "SessionBound", v: 4, stream, payload: { generation: 1, boundBy, charterVersion: 1 } },
+      );
+      change?.(events);
+      return ok(events);
+    },
+  };
+  await world.within((host) =>
+    handle(host.storage, { handler, command: { commandId }, context: at(old === undefined ? 2000 : 3000) }),
+  );
+  return { commandId, invite };
+}
+
+it("replays a creation and a replacement, checking the old seat again without changing any table", async () => {
+  const { invite } = await storedGroupIssue();
+  const first = await storedJoin(invite, "maple-otter");
+  const before = await world.everyValue();
+  expect(await world.join(first, at(2500))).toEqual(ok({ position: "maple-otter", generation: 1, charterVersion: 1 }));
+  expect(await world.everyValue()).toEqual(before);
+  const next = await storedJoin(invite, "river-fox", "maple-otter");
+  const after = await world.everyValue();
+  expect(await world.join(next, at(4000))).toEqual(ok({ position: "river-fox", generation: 1, charterVersion: 1 }));
+  expect(await world.join(first, at(4000))).toMatchObject({
+    ok: false,
+    error: { code: "standing_invite_join_lapsed" },
+  });
+  expect(await world.everyValue()).toEqual(after);
+});
+
+it.each(["missing creation", "wrong retirement", "same stream", "wrong creation", "wrong binding"] as const)(
+  "rejects a stored replacement with %s",
+  async (fault) => {
+    const { invite } = await storedGroupIssue();
+    await storedJoin(invite, "maple-otter");
+    const next = await storedJoin(invite, "river-fox", "maple-otter", (events) => {
+      const [, retired, created, bound] = events;
+      if (!retired || !created || !bound) throw new Error("Missing test events");
+      switch (fault) {
+        case "missing creation":
+          events.splice(1, 2);
+          break;
+        case "wrong retirement":
+          events[1] = { ...retired, payload: { topologyVersion: 1, ended: { by: "owner", generation: 1 } } };
+          break;
+        case "same stream":
+          events[1] = { ...retired, stream: bound.stream };
+          break;
+        case "wrong creation":
+          events[2] = { ...created, stream: retired.stream };
+          break;
+        case "wrong binding":
+          events[3] = { ...bound, payload: { ...bound.payload, boundBy: { kind: "standing_invite", id: "other" } } };
+          break;
+      }
+    });
+    const before = await world.everyValue();
+    await expect(world.join(next, at(4000))).rejects.toThrow("JoinStandingInvite stored");
+    expect(await world.everyValue()).toEqual(before);
+  },
+);
