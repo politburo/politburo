@@ -32,6 +32,7 @@ import {
   drainWithinText,
   TERMINATE_NEEDS_PLAN_HASH,
   TOPOLOGY_FILE_MAX_BYTES,
+  topologyDocumentFrom,
   YAML_ALIAS_APPEARANCES_MAX,
 } from "./apply.ts";
 import { topologyFile } from "./export.ts";
@@ -3247,19 +3248,20 @@ describe("topology export", () => {
         fc.record({
           count: fc.integer({ min: 1, max: 12 }),
           ceiling: fc.integer({ min: 1, max: 15 }),
-          override: fc.boolean(),
+          override: fc.constantFrom("lead", "worker", "neither"),
+          scope: fc.constantFrom("team", "subtree", "parent", "topology"),
           nested: fc.boolean(),
           rate: fc.integer({ min: 1, max: 50 }),
           name: fc.constantFrom("true", "tools", "null", "001", "worker-3"),
         }),
-        async ({ count, ceiling, override, nested, rate, name }) => {
+        async ({ count, ceiling, override, scope, nested, rate, name }) => {
           const topology = `export-${++index}`;
           const document = {
             topology,
-            limits: { pair_per_hour: rate },
+            limits: { pair_per_hour: rate, pair_per_day: "none" },
             roles: {
-              ...(override ? { lead: { grants: [] } } : {}),
-              helper: { grants: [{ may: "message", over: "team", to: ["worker"] }] },
+              ...(override === "neither" ? {} : { [override]: { grants: [] } }),
+              helper: { grants: [{ may: "message", over: scope, to: ["worker"] }] },
               unused: { grants: [] },
             },
             teams: {
@@ -3268,6 +3270,7 @@ describe("topology export", () => {
                 lead: { role: "lead" },
                 [name]: { role: "worker", count },
                 pool: { role: "helper", up_to: ceiling },
+                singleton: { role: "helper", count: 1 },
                 ...(nested ? { teams: { child: { solo: { role: "worker" } }, empty: {} } } : {}),
               },
             },
@@ -3276,15 +3279,27 @@ describe("topology export", () => {
           expect(original.ok).toBe(true);
           const applied = await cli(["apply", file("source.json", JSON.stringify(document))]);
           expect(applied.stderr).toBe("");
-          const exported = await cli(["topology", "export", "--topology", topology]);
-          expect(exported.stderr).toBe("");
-          expect(exported.stdout).toContain("--base-version 1");
-          const path = file("recovered.yaml", exported.stdout);
-          const planned = await cli(["plan", path, "--json"]);
-          expect(planned.stderr).toBe("");
-          const answer = topologyPlanAnswer.parse(JSON.parse(planned.stdout));
-          expect(answer).toMatchObject({ baseVersion: 1, changes: [] });
-          expect(normaliseTopology(bodyOf(callsTo("plan_topology").at(-1)).document)).toEqual(original);
+          const binding = await cli(["bind-role", "--topology", topology, "--person", "bea", "--role", "admin"]);
+          expect(binding.exit, binding.stderr).toBe(EXIT.ok);
+          const files = [];
+          for (const token of [ADA_TOKEN, BEA_TOKEN]) {
+            const caller = { env: { POLITBURO_OWNER_TOKEN: token } };
+            const exported = await cli(["topology", "export", "--topology", topology], caller);
+            expect(exported.exit, exported.stderr).toBe(EXIT.ok);
+            expect(exported.stdout).toContain("--base-version 1");
+            files.push(exported.stdout);
+            const path = file("recovered.yaml", exported.stdout);
+            const planned = await cli(["plan", path, "--json"], caller);
+            expect(planned.exit, planned.stderr).toBe(EXIT.ok);
+            const answer = topologyPlanAnswer.parse(JSON.parse(planned.stdout));
+            expect(answer).toMatchObject({ baseVersion: 1, changes: [] });
+            expect(answer.consequences.positions.every((entry) => entry.fate === "kept" && !entry.ending)).toBe(true);
+            expect(answer.consequences.olderCharters).toEqual([]);
+            expect(answer.consequences.draining ?? []).toEqual([]);
+            expect(answer.consequences.standingDirectives ?? []).toEqual([]);
+            expect(normaliseTopology(bodyOf(callsTo("plan_topology").at(-1)).document)).toEqual(original);
+          }
+          expect(files[1]).toBe(files[0]);
         },
       ),
       { numRuns: 12 },
@@ -3301,6 +3316,66 @@ describe("topology export", () => {
     expect((await deny("absent")).stderr).toEqual(denied.stderr);
   });
 
+  it("keeps the exported version separate when another apply wins before plan", async () => {
+    await applied();
+    const command = ["topology", "export", "--topology", "build"];
+    const first = await cli(command);
+    expect(first.stdout).toContain("--base-version 1");
+    const path = file("copy.yaml", first.stdout);
+    const changed = file(
+      "changed.yaml",
+      YAML_TEAM.replace("worker: { role: worker }", "worker: { role: worker, count: 2 }"),
+    );
+    expect((await cli(["apply", changed, "--base-version", "1"])).exit).toBe(EXIT.ok);
+    const plan = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", path, "--json"])).stdout));
+    expect(plan.baseVersion).toBe(2);
+    expect(plan.changes.length).toBeGreaterThan(0);
+    expect((await cli(command)).stdout).toContain("--base-version 2");
+  });
+
+  it("round trips near the real size limit with 50 declared roles, and refuses oversize before stdout", async () => {
+    function large(width: number) {
+      const names = Array.from({ length: 50 }, (_, i) => String(i).padStart(width, "x"));
+      const roles = Object.fromEntries(
+        names.map((name) => [
+          name,
+          {
+            grants: Array.from({ length: 20 }, (_, i) => ({
+              may: "message",
+              over: "team",
+              to: names.slice(i, i + 20),
+            })),
+          },
+        ]),
+      );
+      const doc = normaliseTopology({ ...TEAM, roles });
+      if (!doc.ok) throw new Error("Invalid large topology");
+      expect(doc.value.roles).toHaveLength(52);
+      return doc.value;
+    }
+    let document = large(47);
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { version: 7, document } }),
+    }));
+    const command = ["topology", "export", "--topology", "build"];
+    const result = await cli(command);
+    expect(result.exit, result.stderr).toBe(EXIT.ok);
+    expect(result.stdout).toContain("Compact JSON");
+    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(TOPOLOGY_FILE_MAX_BYTES);
+    const read = await topologyDocumentFrom(file("large.yaml", result.stdout));
+    if (!read.ok) throw new Error(read.error.message);
+    expect(normaliseTopology(read.value.json)).toEqual({ ok: true, value: document });
+    document = large(48);
+    const refused = await cli(command);
+    expect(refused.stdout).toBe("");
+    expect(refused.exit).toBe(EXIT.usage);
+    expect(refused.stderr).toContain(
+      "The complete export would exceed the file or request size limit. Recover the original file from version control or a backup before making changes.",
+    );
+  });
+
   it("uses compact JSON only when needed and refuses an incomplete file with recovery advice", () => {
     const roles = Object.fromEntries(
       Array.from({ length: 35 }, (_, i) => [
@@ -3314,9 +3389,12 @@ describe("topology export", () => {
     const ordinary = topologyFile(value);
     if (!("text" in ordinary)) throw new Error(ordinary.error);
     expect(ordinary.text).not.toContain("Compact JSON");
+    expect(topologyFile(value, Buffer.byteLength(ordinary.text))).toEqual(ordinary);
     const compact = topologyFile(value, Buffer.byteLength(ordinary.text) - 1);
     if (!("text" in compact)) throw new Error(compact.error);
     expect(compact.text).toContain("Compact JSON");
+    expect(topologyFile(value, Buffer.byteLength(compact.text))).toEqual(compact);
+    expect(topologyFile(value, Buffer.byteLength(compact.text) - 1)).toHaveProperty("error");
     expect(normaliseTopology(JSON.parse(compact.text.split("\n").find((line) => line.startsWith("{")) ?? ""))).toEqual(
       doc,
     );

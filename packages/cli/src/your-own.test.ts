@@ -74,6 +74,11 @@ const NOT_RUN: readonly { readonly starts: string; readonly why: string }[] = [
  */
 const PINNED_PRINTS: readonly { readonly source: RegExp; readonly pinned: string; readonly why: string }[] = [
   {
+    source: /apply, plan, topology, issue-code,/,
+    pinned: "apply, plan, issue-code,",
+    why: "CLI 0.26.0 predates topology export in the commands init never allows (#676).",
+  },
+  {
     source: /revoke-invite, web, workspace and init/,
     pinned: "revoke-invite, workspace and init",
     why: "CLI 0.26.0 predates web (#631).",

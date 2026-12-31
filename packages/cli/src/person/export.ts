@@ -79,12 +79,14 @@ export function topologyFile(
   const file = recover(document);
   if (!file)
     return { error: `This CLI cannot reproduce the entire applied version. Try a matching CLI version. ${advice}` };
+  // Plan sends only topology and document. Apply adds the version, a fixed-width
+  // hash and the command id. If that larger request fits, so does plan.
   const request = { topology: document.topology, baseVersion: version, document: file, planHash: "0".repeat(64) };
   const error = `The complete export would exceed the file or request size limit. ${advice}`;
   if (Buffer.byteLength(JSON.stringify({ ...request, commandId: contentCommandId(request) })) > REQUEST_BODY_MAX_BYTES)
     return { error };
-  const header = `# Applied version ${version}. Original comments, layout and order are unavailable.
-# Run politburo plan topology.yaml first. Check the base version and changes.
+  const header = `# Applied version ${version}. Original comments, anchors, layout and order are unavailable.
+# Run politburo plan topology.yaml first. Check the changes. If the version differs, export again.
 # Apply ignores these comments. Copy the version and supply the plan hash explicitly.
 # politburo apply topology.yaml --base-version ${version} --plan-hash <hash>
 `;
@@ -120,6 +122,7 @@ export async function topology(io: PrintingIo, args: readonly string[]): Promise
       caller: "person",
       failure: result,
       sentences: {
+        route_unknown: "Check the server address. An older server may not support topology export.",
         caller_not_allowed: "Check the topology name and use an owner or admin credential for that topology.",
       },
     });

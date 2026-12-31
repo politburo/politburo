@@ -518,7 +518,8 @@ const PERSON_SECTIONS: readonly Section[] = [
     text: `  topology export
             As an owner or admin, print the current topology as YAML.
             Save it to a file and run plan first. Apply ignores the version
-            comment. Give --base-version and --plan-hash explicitly.
+            comment. Match the plan version to the comment or export
+            again. Give --base-version and --plan-hash explicitly.
               --topology <name>    Default: POLITBURO_TOPOLOGY.
               --url <url>          Server URL.
               --workspace <name>   Workspace to read.
