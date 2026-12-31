@@ -1,0 +1,67 @@
+{
+  "type": "MessageStored",
+  "v": 4,
+  "stream": {
+    "kind": "message",
+    "id": "id-12"
+  },
+  "streamVersion": 1,
+  "sequence": 18,
+  "assertedBy": {
+    "kind": "control_plane"
+  },
+  "occurredAt": 10000,
+  "recordedAt": 10000,
+  "commandId": "434f013bfe8c54d0a20ea58f5c9501750f3ea3308aed6c643640b48128d377ce",
+  "payload": {
+    "sender": {
+      "kind": "position",
+      "position": "id-2",
+      "generation": 1
+    },
+    "kind": "direct",
+    "bodyBytes": 16,
+    "to": {
+      "kind": "group",
+      "group": "payments/pool"
+    },
+    "deliveries": [
+      {
+        "delivery": "id-13",
+        "recipient": {
+          "kind": "session",
+          "position": "id-10",
+          "generation": 1
+        },
+        "stamp": {
+          "actedAs": "position",
+          "topology": "build",
+          "topologyVersion": 1,
+          "membership": {
+            "role": "boss",
+            "team": "payments"
+          },
+          "grantKind": "direct"
+        }
+      },
+      {
+        "delivery": "id-14",
+        "recipient": {
+          "kind": "session",
+          "position": "id-7",
+          "generation": 1
+        },
+        "stamp": {
+          "actedAs": "position",
+          "topology": "build",
+          "topologyVersion": 1,
+          "membership": {
+            "role": "boss",
+            "team": "payments"
+          },
+          "grantKind": "direct"
+        }
+      }
+    ]
+  }
+}

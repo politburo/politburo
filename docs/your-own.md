@@ -312,6 +312,8 @@ With a CLI and server that support multicast, choose one address and give `--kin
 politburo send --as-person --to-team app --kind inform --body "The issue now has a checklist."
 ```
 
+The two numbered workers in this example are separate from [groups](design/groups.md#joining). If your team also has a group declared as `builders: { role: worker, up_to: 4 }`, use `politburo send --as-person --to-group app/builders --kind inform --body "The checklist is ready."` to reach just its current sessions. A later join gets no copy. With no recipients the send fails.
+
 For just the two workers, copy each id and generation together from its line in step 6. Repeat `--to-session` for up to 30 positions. If either session has changed, the whole send fails.
 
 ```bash

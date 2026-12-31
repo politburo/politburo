@@ -671,6 +671,7 @@ export {
 export {
   type PositionKey,
   type PositionName,
+  parseGroupKey,
   parsePositionKey,
   parseTeamPath,
   type RoleName,

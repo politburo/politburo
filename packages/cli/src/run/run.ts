@@ -107,6 +107,7 @@ const SESSION_SECTIONS: readonly Section[] = [
               --to <position>                 The recipient: a position's key,
                                               such as app/workers-1, or its id.
               --to-team <path>                Current sessions on one team.
+              --to-group <key>                Current sessions in one group.
               --to-session ID@GENERATION      Repeat for up to 30 positions.
               --to-people                     All owners and admins, once each.
               --to-owners                     Owners only.
@@ -120,8 +121,9 @@ const SESSION_SECTIONS: readonly Section[] = [
               --body <text> | --body-file <path>
                                               The body; standard input if neither.
               --reference <uri>               A URI the message points at.
-            Choose one address. For either multicast form give --kind,
+            Choose one address. For any multicast form give --kind,
             and expect the message id then each delivery id, one per line.
+              send --to-group app/builders --kind inform --body "Update"
               send --to-team app --kind inform --body "Update"
               send --to-session a@1 --to-session b@2 --kind direct --body "Claim first"
 `,

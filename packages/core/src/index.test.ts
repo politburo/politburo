@@ -171,6 +171,7 @@ const VALUES = [
   "openProjections",
   "openTheWorkspace",
   "openWorkspace",
+  "parseGroupKey",
   "parsePlainJson",
   "parsePlainJsonObject",
   "parsePositionKey",

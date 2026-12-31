@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import {
   ok,
   type PositionId,
+  parseGroupKey,
   parseTeamPath,
   positionId,
   type Result,
@@ -35,6 +36,7 @@ import { failMailCall, MAIL_OPTIONS, openMailbox, ownerTokenOnStdin } from "./ma
 const OPTIONS = {
   ...MAIL_OPTIONS,
   to: { type: "string" },
+  "to-group": { type: "string", multiple: true },
   "to-team": { type: "string", multiple: true },
   "to-session": { type: "string", multiple: true },
   "to-people": { type: "boolean" },
@@ -67,9 +69,12 @@ export async function send(io: PrintingIo, args: readonly string[]): Promise<Exi
 
   const to = addressee(values);
   if (!to.ok) return failUsage(io, { json, message: to.error.message });
-  const multicast = to.value.kind === "team" || to.value.kind === "selection";
+  const multicast = to.value.kind === "group" || to.value.kind === "team" || to.value.kind === "selection";
   if (multicast && values.kind === undefined)
-    return failUsage(io, { json, message: "Give --kind inform or --kind direct with --to-team or --to-session." });
+    return failUsage(io, {
+      json,
+      message: "Give --kind inform or --kind direct with --to-team, --to-group or --to-session.",
+    });
   // No grant lets anyone direct a person, so a message to people is an inform unless the caller says otherwise.
   const kind = values.kind ?? (to.value.kind === "person_role" || to.value.kind === "people" ? "inform" : "direct");
   if (kind !== "direct" && kind !== "inform") return failUsage(io, { json, message: "--kind is direct or inform." });
@@ -180,6 +185,7 @@ type Addressee = SendRequest["to"] | { readonly kind: "key"; readonly key: strin
 
 function addressee(values: {
   readonly to?: string | undefined;
+  readonly "to-group"?: readonly string[] | undefined;
   readonly "to-team"?: readonly string[] | undefined;
   readonly "to-session"?: readonly string[] | undefined;
   readonly "to-people"?: boolean | undefined;
@@ -191,19 +197,33 @@ function addressee(values: {
   const owners = values["to-owners"] === true;
   const admins = values["to-admins"] === true;
   const people = values["to-people"] === true;
+  const groups = values["to-group"];
   const teams = values["to-team"];
   const selected = values["to-session"];
   if (
-    [values.to !== undefined, owners, admins, people, teams !== undefined, selected !== undefined].filter(Boolean)
-      .length !== 1
+    [
+      values.to !== undefined,
+      owners,
+      admins,
+      people,
+      groups !== undefined,
+      teams !== undefined,
+      selected !== undefined,
+    ].filter(Boolean).length !== 1
   ) {
     return usage(
-      "Name the recipient once: --to <position>, --to-team, repeated --to-session, --to-people, --to-owners or --to-admins.",
+      "Name the recipient once: --to <position>, --to-team, --to-group, repeated --to-session, --to-people, --to-owners or --to-admins.",
     );
   }
   // A session is one session of a position, so it goes with --to alone.
   if (values.to === undefined && values.session !== undefined) {
     return usage("--session names a session of the position --to names.");
+  }
+  if (groups !== undefined) {
+    const group = parseGroupKey(groups[0] ?? "");
+    return groups.length === 1 && group.ok
+      ? ok({ kind: "group", group: group.value })
+      : usage("Give --to-group once with a group key such as app/builders.");
   }
   if (teams !== undefined) {
     const team = parseTeamPath(teams[0] ?? "");

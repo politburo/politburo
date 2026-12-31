@@ -4,7 +4,7 @@ import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import { readLog } from "../event-store/event-store.ts";
-import { openPositions } from "../group-positions/group-positions.ts";
+import { openGroupIds, openPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
@@ -111,13 +111,17 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
   }),
   async expandReads(models, command) {
     const { to, sender } = command;
-    if (to.kind !== "team") return [];
+    if (to.kind !== "team" && to.kind !== "group") return [];
     const { model: topology } = await models.load(Topology, command.topology);
     const positions = new Map<PositionId, Position>();
     if (sender.kind === "position")
       positions.set(sender.position, (await models.load(Position, sender.position)).model);
     const bindings = sender.kind === "person" ? (await models.load(RoleBindings, command.topology)).model : undefined;
     if (!Message.admitsSender(command, { topology, positions, ...(bindings ? { bindings } : {}) })) return [];
+    if (to.kind === "group") {
+      const ids = await models.readIndex((tx) => openGroupIds(tx, command.topology, to.group));
+      return ids.filter((id) => sender.kind === "person" || sender.position !== id).map((id) => Position.stream(id));
+    }
     const current = topology.at(topology.version);
     if (!current) return [];
     const joined = current.document.groups ? await models.readIndex((tx) => openPositions(tx, command.topology)) : [];
@@ -133,7 +137,7 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     for (const id of Message.positionsNamed(command)) positions.set(id, (await models.load(Position, id)).model);
     for (const stream of expanded) {
       const id = positionId(stream.id);
-      if (!id.ok || stream.kind !== Position.streamKind) throw new Error("Invalid team position stream");
+      if (!id.ok || stream.kind !== Position.streamKind) throw new Error("Invalid multicast position stream");
       positions.set(id.value, (await models.load(Position, id.value)).model);
     }
     const { model: message } = await models.load(Message, command.message);

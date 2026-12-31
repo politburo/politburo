@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { eventFixture } from "../../test-support/fixtures/event-fixtures.ts";
 import { type HttpWorld, httpWorld, type PostOptions, resultOf } from "../../test-support/http/http-world.ts";
+import { messageWorld } from "../../test-support/message/message-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
 import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
 import { Message } from "../message/message.ts";
+import { messageId } from "../message-id/message-id.ts";
 import { parseEvent } from "../model/model.ts";
+import type { Storage } from "../storage/storage.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
@@ -80,6 +85,88 @@ function send(commandId: string, to: object, caller: PostOptions = owner, kind =
 
 const pool = { kind: "group", group: "payments/pool" };
 
+it("reopens the group writer's v4 event without looking up its members", async () => {
+  const id = await apply();
+  const lead = await report(id("lead"), "lead");
+  await join("first");
+  await join("second");
+  resultOf(await send("fixture", pool, as(lead.token)));
+  const written = (await world.log()).find((event) => event.type === "MessageStored");
+  if (written?.v !== 4) throw new Error("Missing v4 group send");
+  const fixture = eventFixture(written, "group-writer");
+  expect(fixture).toEqual(written);
+  const { streamVersion: _version, sequence: _sequence, recordedAt, ...event } = fixture;
+  const fresh = messageWorld();
+  try {
+    await fresh.record([event], recordedAt);
+    expect(await fresh.log()).toEqual([{ ...fixture, sequence: 1 }]);
+    expect((await fresh.loadMessage(made(messageId(fixture.stream.id)))).model.state).toEqual({
+      status: "stored",
+      ...fixture.payload,
+    });
+  } finally {
+    fresh.dispose();
+  }
+});
+
+it("reads only this group's ids in the transaction that appends the send and never on retry", async () => {
+  const id = await apply({ ...base, other: base.pool });
+  const lead = await report(id("lead"), "lead");
+  await join("other", "payments/other");
+  const target = await join("target");
+  const queries: string[][] = [];
+  const streams = new Set<string>();
+  const attempt = () =>
+    world.core(async (core, host, context) => {
+      const storage: Storage = {
+        transaction: (work) =>
+          host.storage.transaction(async (tx) => {
+            let queried = false;
+            let appended = false;
+            const result = await work({
+              exec(sql, params) {
+                if (sql.includes("INSERT INTO events")) appended = true;
+                return tx.exec(sql, params);
+              },
+              async query(sql, params) {
+                const rows = await tx.query(sql, params);
+                if (sql.includes("FROM group_positions")) {
+                  queried = true;
+                  expect(params).toEqual([topology, pool.group]);
+                  queries.push(rows.map((row) => String(row.position_id)));
+                }
+                if (sql.includes("FROM events WHERE stream_kind") && params[0] === "position")
+                  streams.add(String(params[1]));
+                return rows;
+              },
+            });
+            if (queried) expect(appended).toBe(true);
+            return result;
+          }),
+      };
+      return core.sendMessage(
+        { ...host, storage },
+        {
+          command: {
+            commandId: command("scoped"),
+            topology: made(core.topologyName(topology)),
+            sender: { kind: "position", position: made(core.positionId(lead.position)), generation: lead.generation },
+            to: { kind: "group", group: made(core.parseGroupKey(pool.group)) },
+            kind: "direct",
+            body: "Ready",
+            readsSessions: true,
+          },
+          context,
+        },
+      );
+    });
+  const first = made(await attempt());
+  expect(first.deliveries).toHaveLength(1);
+  expect(streams).toEqual(new Set([lead.position, target.position]));
+  expect(made(await attempt())).toEqual(first);
+  expect(queries).toEqual([[target.position]]);
+});
+
 it("fixes one group at send even beside another entry with the same role", async () => {
   const id = await apply({ ...base, other: base.pool });
   const lead = await report(id("lead"), "lead");
@@ -117,6 +204,21 @@ it("fixes one group at send even beside another entry with the same role", async
   expect((await world.log()).filter((e) => e.type === "DeliveryCreated").at(-1)).toMatchObject({
     payload: { recipient: { kind: "session", position: later.position, generation: 1 } },
   });
+});
+
+it("uses the sender's limit for the whole group and leaves a person's send independent", async () => {
+  const id = await apply({ ...base, limits: { sender_per_hour: 1 } });
+  const lead = await report(id("lead"), "lead");
+  expect((await send("empty", pool)).body).toEqual({ error: { code: "message_recipient_unknown" } });
+  await join("first");
+  await join("second");
+  const before = await world.log();
+  expect((await send("too-many", pool, as(lead.token))).body).toEqual({
+    error: { code: "message_too_many_recipients", selected: 2, maximum: 1 },
+  });
+  expect((await send("empty", pool)).body).toEqual({ error: { code: "message_recipient_unknown" } });
+  expect(await world.log()).toEqual(before);
+  expect(sentAnswer.parse(resultOf(await send("person", pool))).deliveries).toHaveLength(2);
 });
 
 it("refuses group sends without revealing members or sending partial mail", async () => {
@@ -410,6 +512,8 @@ it("rejects a cross-topology selection as unknown and refuses mixed addresses at
   });
   for (const [index, to] of [
     { ...team, sessions: [session(id("worker"))] },
+    { ...pool, team: team.team },
+    { ...pool, sessions: [session(id("worker"))] },
     list(session(id("worker"), 0)),
     { ...list(session(id("worker"))), team: "payments" },
   ].entries()) {
