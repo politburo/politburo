@@ -1,3 +1,4 @@
+import type { Secret } from "@politburo/core";
 import type { Machine } from "../machine/machine.ts";
 
 /** How a `print` ended: written, or not, with the reason the system gave, such as `EPIPE`. */
@@ -32,6 +33,7 @@ export type PrintingIo = Omit<Io, "stdout">;
  * in-process in tests with no global touched.
  */
 export type Io = {
+  readonly openBrowser?: (link: Secret<string>) => Promise<boolean>;
   /** The arguments after the program's own: the command and its options. */
   readonly argv: readonly string[];
   readonly env: Readonly<Record<string, string | undefined>>;

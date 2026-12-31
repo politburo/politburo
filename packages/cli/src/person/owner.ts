@@ -43,6 +43,13 @@ export async function openOwner(
 ): Promise<Result<Owner, UsageError>> {
   const server = serverFrom({ env: io.env, url: given.url, workspace: given.workspace });
   if (!server.ok) return server;
+  const credential = await personCredential(io);
+  return credential.ok ? ok({ server: server.value, credential: credential.value }) : credential;
+}
+
+export async function personCredential(
+  io: PrintingIo,
+): Promise<Result<Extract<Credential, { kind: "owner" | "person" }>, UsageError>> {
   const missing = `No token: set ${ENV.ownerToken} to the owner token or a person token, or give it on standard input.`;
   const set = io.env[ENV.ownerToken];
   if ((set === undefined || set === "") && io.stdinIsTerminal) return usage(missing);
@@ -56,7 +63,7 @@ export async function openOwner(
     );
   }
   const kind = token.reveal().startsWith(PERSON_TOKEN_START) ? "person" : "owner";
-  return ok({ server: server.value, credential: { kind, token } });
+  return ok({ kind, token });
 }
 
 /** The topology a command names, from `--topology`, else `POLITBURO_TOPOLOGY`. */

@@ -29,6 +29,7 @@ import {
   STANDING_INVITES_OPTIONS,
   standingInvites,
 } from "../person/standing-invite.ts";
+import { WEB_OPTIONS, web } from "../person/web.ts";
 import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
@@ -692,6 +693,14 @@ const PERSON_SECTIONS: readonly Section[] = [
 `,
   },
   {
+    commands: ["web"],
+    text: `  web       Open a five-minute sign-in link in your default browser.
+            Choose Continue to sign in with your owner or person token.
+            This replaces the previous sign-in and clears drafts.
+              --url <origin>    The server origin. Default: POLITBURO_URL.
+`,
+  },
+  {
     commands: ["workspace"],
     text: `  workspace close
             Stop every session in the workspace, for the server's
@@ -982,6 +991,7 @@ const COMMANDS: { readonly [command: string]: Command } = {
     caller: "person",
   },
   "revoke-invite": { calls: "server", run: revokeInvite, options: REVOKE_INVITE_OPTIONS, caller: "person" },
+  web: { calls: "server", run: web, options: WEB_OPTIONS, caller: "person" },
   workspace: { calls: "server", run: workspace, options: WORKSPACE_OPTIONS, caller: "person" },
   hook: { calls: "nothing", run: hook, options: HOOK_OPTIONS, caller: "harness" },
   // init writes an allow rule for each session command, and names the person's it never allows, so it is given both from this table.

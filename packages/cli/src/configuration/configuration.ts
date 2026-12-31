@@ -60,30 +60,15 @@ export function serverFrom(given: {
   readonly workspace: string | undefined;
   readonly kept?: { readonly server: string; readonly workspace: string } | undefined;
 }): Result<Server, UsageError> {
-  const url = nonEmpty(given.url) ?? nonEmpty(given.env[ENV.url]) ?? given.kept?.server;
-  if (url === undefined) return usage(`No server: set ${ENV.url} or pass --url.`);
-  const base = URL.parse(url);
-  if (base === null || (base.protocol !== "http:" && base.protocol !== "https:")) {
-    return usage(`The server's URL must be an http: or https: URL, such as https://politburo.example.org.`);
-  }
-  if (base.username !== "" || base.password !== "" || base.search !== "" || base.hash !== "") {
-    return usage("The server's URL must hold no user name, password, query or fragment.");
-  }
-  // Plain HTTP carries the token in the clear, and a host that redirects it to
-  // HTTPS has been sent the token before the redirect, which the client does not
-  // follow: so it is for a server on this machine alone.
-  if (base.protocol === "http:" && !isLoopback(base.hostname)) {
-    return usage(
-      "The server's URL must be https:, such as https://politburo.example.org; plain http: is for a server on the loopback (localhost, 127.0.0.0/8 or [::1]) only.",
-    );
-  }
+  const base = serverBase(given);
+  if (!base.ok) return base;
   const workspaceText = nonEmpty(given.workspace) ?? nonEmpty(given.env[ENV.workspace]) ?? given.kept?.workspace;
   if (workspaceText === undefined) return usage(`No workspace: set ${ENV.workspace} or pass --workspace.`);
   const workspace = workspaceId(workspaceText);
   if (!workspace.ok) {
     return usage("A workspace is 1 to 64 ASCII letters, digits, '_' and '-', starting with a letter or a digit.");
   }
-  return ok({ base: base.href.replace(/\/+$/, ""), workspace: workspace.value, ...linked(given.env) });
+  return ok({ base: base.value.href.replace(/\/+$/, ""), workspace: workspace.value, ...linked(given.env) });
 }
 
 /** Claude Code's name, in a cloud session, for the session's id, `cse_` and the id its web address ends in. */
@@ -147,4 +132,30 @@ export function stateHome(given: {
 
 function nonEmpty(text: string | undefined): string | undefined {
   return text === undefined || text === "" ? undefined : text;
+}
+
+/** Also used for a deployment-wide sign-in, which has no workspace yet. */
+export function serverBase(given: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly url: string | undefined;
+  readonly kept?: { readonly server: string } | undefined;
+}): Result<URL, UsageError> {
+  const url = nonEmpty(given.url) ?? nonEmpty(given.env[ENV.url]) ?? given.kept?.server;
+  if (url === undefined) return usage(`No server: set ${ENV.url} or pass --url.`);
+  const base = URL.parse(url);
+  if (base === null || (base.protocol !== "http:" && base.protocol !== "https:")) {
+    return usage(`The server's URL must be an http: or https: URL, such as https://politburo.example.org.`);
+  }
+  if (base.username !== "" || base.password !== "" || base.search !== "" || base.hash !== "") {
+    return usage("The server's URL must hold no user name, password, query or fragment.");
+  }
+  // Plain HTTP carries the token in the clear, and a host that redirects it to
+  // HTTPS has been sent the token before the redirect, which the client does not
+  // follow: so it is for a server on this machine alone.
+  if (base.protocol === "http:" && !isLoopback(base.hostname)) {
+    return usage(
+      "The server's URL must be https:, such as https://politburo.example.org; plain http: is for a server on the loopback (localhost, 127.0.0.0/8 or [::1]) only.",
+    );
+  }
+  return ok(base);
 }

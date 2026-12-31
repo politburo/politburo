@@ -96,6 +96,8 @@ let server: LoopbackServer;
 let root: string;
 let tampering: ((operation: string, answer: Tampered) => Tampered) | undefined;
 let ids = 0;
+let webCalls = 0;
+let webRefusal = false;
 
 beforeEach(async () => {
   tampering = undefined;
@@ -122,6 +124,14 @@ type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: st
  * an invite so the walk needs none issued first.
  */
 function deploymentAnswer(path: string): Interception | undefined {
+  if (path === "/sign-in/link") {
+    webCalls++;
+    return {
+      kind: "answer",
+      status: webRefusal ? 401 : 200,
+      body: JSON.stringify(webRefusal ? { error: HOSTILE } : { path: `/sign-in?token=${HOSTILE}` }),
+    };
+  }
   const standing = /^\/w\/acme\/v1\/(?<operation>[a-z_]+)$/.exec(path)?.groups?.operation;
   if (standing !== undefined) {
     const result = STANDING_ANSWERS[standing];
@@ -351,6 +361,13 @@ const KEPT_BY_REPORT_IN = ["position", "charters.topology"];
 const FOUND_BY_KEY = ["positions.key", "positions.id"];
 
 const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = {
+  web: async (under) => {
+    webCalls = 0;
+    webRefusal = under === refusedWhile;
+    const ran = await asAda(["web"]);
+    expect(ran.exit).toBe(webRefusal ? EXIT.refused : EXIT.fault);
+    return { ran, tainted: webCalls };
+  },
   join: async (under) => {
     await enrolled();
     // A second worker's position, which the role invite can take.
@@ -572,6 +589,7 @@ const NO_TEXT_ANSWERED: { readonly [name: string]: string } = {
  * `--json` forms print the answer and are held to showing it.
  */
 const PRINTS_NO_TEXT_PLAINLY: { readonly [name: string]: string } = {
+  web: "A malformed link is rejected without printing any server text.",
   "issue-code":
     "Its prompt names the position by the key it was asked for and the id the list gave, and carries the code, which the invite checks.",
 };

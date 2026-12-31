@@ -25,6 +25,7 @@ import { PERSON_OPTIONS } from "../person/people.ts";
 import { PLAN_OPTIONS } from "../person/plan.ts";
 import { ROLE_OPTIONS } from "../person/role.ts";
 import { REVOKE_INVITE_OPTIONS, STANDING_INVITES_OPTIONS } from "../person/standing-invite.ts";
+import { WEB_OPTIONS } from "../person/web.ts";
 import { WORKSPACE_OPTIONS } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
@@ -103,6 +104,7 @@ const COMMANDS = [
   "end-session",
   "standing-invites",
   "revoke-invite",
+  "web",
   "workspace",
   "version",
   "help",
@@ -161,6 +163,7 @@ describe("help", () => {
     "end-session": END_SESSION_OPTIONS,
     "standing-invites": STANDING_INVITES_OPTIONS,
     "revoke-invite": REVOKE_INVITE_OPTIONS,
+    web: WEB_OPTIONS,
     workspace: WORKSPACE_OPTIONS,
     version: {},
     help: {},
@@ -204,6 +207,7 @@ describe("help", () => {
       "end-session",
       "standing-invites",
       "revoke-invite",
+      "web",
       "workspace",
       "init",
     ]);

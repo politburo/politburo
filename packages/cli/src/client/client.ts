@@ -23,7 +23,7 @@ import {
   SESSION_LINK_HEADER,
   SESSIONS_HEADER,
   SESSIONS_READS,
-  type Secret,
+  Secret,
 } from "@politburo/core";
 import { z } from "zod";
 import type { Server } from "../configuration/configuration.ts";
@@ -301,4 +301,43 @@ function storedNothingIn(result: CallResult<unknown>): boolean {
 
 function retryable(result: CallResult<unknown>): boolean {
   return result.kind === "network" || (result.kind === "fault" && result.status >= 500);
+}
+
+/** This endpoint takes an empty POST and returns only a short-lived path. */
+export async function browserLink(
+  origin: string,
+  credential: Extract<Credential, { kind: "owner" | "person" }>,
+): Promise<Secret<string> | "refused" | "fault"> {
+  try {
+    const response = await fetch(`${origin}/sign-in/link`, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(CALL_TIMEOUT_DEFAULT),
+      headers: { authorization: `${credential.kind === "owner" ? "Owner" : "Person"} ${credential.token.reveal()}` },
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      return response.status === 401 || response.status === 403 ? "refused" : "fault";
+    }
+    const reader = response.body?.getReader();
+    if (!reader) return "fault";
+    const bytes = new Uint8Array(512);
+    let offset = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (offset + chunk.value.length > bytes.length) {
+        await reader.cancel();
+        return "fault";
+      }
+      bytes.set(chunk.value, offset);
+      offset += chunk.value.length;
+    }
+    const data: unknown = JSON.parse(new TextDecoder().decode(bytes.subarray(0, offset)));
+    const answer = z.strictObject({ path: z.string().regex(/^\/sign-in\?token=[A-Za-z0-9]{32}$/) }).safeParse(data);
+    if (!answer.success || answer.data.path.includes(credential.token.reveal())) return "fault";
+    return new Secret(origin + answer.data.path);
+  } catch {
+    return "fault";
+  }
 }
