@@ -123,6 +123,7 @@ it.each(["team", "selection"])("reopens a v4 %s writer fixture with its original
   const fresh = messageWorld();
   try {
     await fresh.record([event], recordedAt);
+    expect(await fresh.log()).toEqual([{ ...fixture, sequence: 1 }]);
     expect((await fresh.loadMessage(made(messageId(fixture.stream.id)))).model.state).toEqual({
       status: "stored",
       ...fixture.payload,
