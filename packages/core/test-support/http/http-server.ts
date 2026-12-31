@@ -8,6 +8,7 @@ import {
   DRAIN_HEADER,
   DRAIN_LEFT_HEADER,
 } from "../../src/http-route/http-route.ts";
+import { COLLECTION_BATCH } from "../../src/inbox/inbox.ts";
 import { personAuthorization } from "../fake-identity.ts";
 import { holdReceive } from "../waiting-receive.ts";
 import { type Answer, type HostileAnswer, type HttpWorld, hostileAnswer, httpWorld, ORIGIN } from "./http-world.ts";
@@ -195,6 +196,7 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
     const { workspace, core } = routed;
     const served = world(workspace);
     const passed = asPerson(headers);
+    const budget = { remaining: COLLECTION_BATCH };
     const ask = (): Promise<Answer> =>
       inTurn(() =>
         served.send(
@@ -205,6 +207,7 @@ export async function loopbackServer(options: LoopbackServerOptions = {}): Promi
               ...(read.method === "GET" || read.method === "HEAD" ? {} : { body: bytes }),
             }),
           options.now?.(),
+          budget,
         ),
       );
     let answer: Answer;

@@ -23,6 +23,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle, type ModelLoader } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import {
+  COLLECTION_BATCH,
   INBOX_PAGE_MAX,
   lastCursor,
   lastReturnCursor,
@@ -534,7 +535,14 @@ export async function receiveMail(
     return ok({ ...read, adding: await addingFact(models, context, { ...request, deliveries, reading }) });
   });
   if (!page.ok) return page;
-  for (const delivery of page.value.expired) await expireCollection(host, { delivery, context });
+  // Reserve before issuing a command. A retry after a lost response may
+  // have no evidence of how many of the commands already committed.
+  const budget = context.receiveBudget ?? { remaining: COLLECTION_BATCH };
+  for (const delivery of page.value.expired) {
+    if (budget.remaining <= 0) break;
+    budget.remaining -= 1;
+    await expireCollection(host, { delivery, context });
+  }
   // One after another: each handover is a command, and a later one must not start before an earlier commits.
   const notices: MailNotice[] = [];
   const given: ReturnNotice[] = [];

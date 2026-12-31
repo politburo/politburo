@@ -18,10 +18,13 @@ import { command, made } from "../../test-support/topology/topology-world.ts";
 import { countDeliveries } from "../delivery/delivery-counts.ts";
 import { DUE_PAGE } from "../due/due.ts";
 import { readForReceive, readUnacked, readUnread } from "../inbox/inbox.ts";
+import { handOverWaiting } from "../mailbox/mailbox.ts";
+import { storeMessageBody } from "../message-body/message-body.ts";
 import { roleInviteId } from "../role-invite-id/role-invite-id.ts";
+import type { Storage } from "../storage/storage.ts";
 import { instant } from "../time/time.ts";
 import { parseGroupKey, parsePositionKey, positionName } from "../topology-document/topology-names.ts";
-import { returnReplacedSessionMail } from "./delivery-return.ts";
+import { expireCollection, returnReplacedSessionMail } from "./delivery-return.ts";
 
 const caller = { kind: "position", position: WORKER, generation: 1 } as const;
 const request = { topology: BUILD, caller, delivery: delivery("one") };
@@ -348,4 +351,95 @@ it("clears several full pages by alarm alone without counting any of the backlog
     expect(await returns()).toHaveLength(count - left);
   }
   expect(new Set((await returns()).map((event) => event.stream.id)).size).toBe(count);
+});
+
+// Run the competing call after the read commits, before the reader
+// resumes. Both sides see the real stored streams and indexes.
+function afterFirst(storage: Storage, between: () => Promise<void>): Storage {
+  let first = true;
+  return {
+    async transaction(work) {
+      const value = await storage.transaction(work);
+      if (first) {
+        first = false;
+        await between();
+      }
+      return value;
+    },
+  };
+}
+
+it("rechecks expiry when a receipt at the deadline commits after discovery", async () => {
+  await limited();
+  await receive(deadline);
+  await world.unopened(async (core, host) => {
+    const storage = afterFirst(host.storage, async () => {
+      expect(await core.ackReceipt(host, { command: receipt, context: sendingAt(deadline) })).toMatchObject({
+        ok: true,
+      });
+    });
+    await expireCollection(
+      { storage, notify: host.notify },
+      { delivery: request.delivery, context: sendingAt(deadline + 1, "expire") },
+    );
+  });
+  expect((await world.loadDelivery(request.delivery)).model.state.status).toBe("receipt_acked");
+  expect(await returns()).toEqual([]);
+  expect(await marks()).toEqual([]);
+});
+
+it("moves an early mark at equality to the very next millisecond", async () => {
+  await limited();
+  await world.exec("UPDATE due SET due_at = ? WHERE kind = 'collection'", [deadline]);
+  await alarm(deadline);
+  expect(await marks()).toEqual([{ stream_id: "one", due_at: deadline + 1 }]);
+  expect(await returns()).toEqual([]);
+  await alarm(deadline + 1);
+  expect(await returns()).toHaveLength(1);
+  expect(await marks()).toEqual([]);
+});
+
+it("keeps a collected position notice visible to a successor after the deadline", async () => {
+  await limited();
+  await receive(deadline);
+  expect(await world.ackReceipt(receipt, sendingAt(deadline))).toMatchObject({ ok: true });
+  await world.given(bound(WORKER, 2));
+  const read = await world.receive(
+    { topology: BUILD, caller: { ...caller, generation: 2 }, after: 0, returns: "given" },
+    sendingAt(deadline + 1, "next"),
+  );
+  expect(read).toMatchObject({ ok: true, value: { notices: [{ delivery: "one" }] } });
+  expect(await returns()).toEqual([]);
+});
+
+it("reports no more waiting mail when the only overflow is overdue", async () => {
+  for (let i = 0; i < 17; i++) await limited(`waiting-${i}`);
+  const mail = await world.unopened((_, host) =>
+    handOverWaiting(host, {
+      request: { topology: BUILD, caller },
+      context: sendingAt(deadline + 1, "report"),
+      returns: "given",
+    }),
+  );
+  expect(mail).toMatchObject({ notices: [], more: false });
+  expect(await returns()).toHaveLength(16);
+  expect(await marks()).toHaveLength(1);
+});
+
+it("refuses the stored body when expiry commits after the fetch checks handover", async () => {
+  await limited();
+  const { payload, occurredAt } = creation("one", deadline, false);
+  await world.inTransaction((_, tx) =>
+    storeMessageBody(tx, { message: payload.message, body: "A real body.", recordedAt: occurredAt }),
+  );
+  await receive(deadline);
+  expect(await world.fetch(request, sendingAt(deadline))).toMatchObject({ ok: true, value: { body: "A real body." } });
+  const fetched = await world.unopened((core, host) => {
+    const storage = afterFirst(host.storage, () =>
+      expireCollection(host, { delivery: request.delivery, context: sendingAt(deadline + 1, "expire") }),
+    );
+    return core.fetchMessage({ storage }, { request, context: sendingAt(deadline) });
+  });
+  expect(fetched).toEqual(expired);
+  expect(await returns()).toHaveLength(1);
 });

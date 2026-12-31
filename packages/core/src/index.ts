@@ -336,6 +336,7 @@ export {
   type PersonStanding,
 } from "./identity/identity.ts";
 export {
+  COLLECTION_BATCH,
   INBOX_PAGE_MAX,
   type InboxEntry,
   type InboxPage,

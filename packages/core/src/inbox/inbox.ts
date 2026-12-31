@@ -228,7 +228,7 @@ export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<Inbo
 // Only mail without a receipt can expire. A later session may still read
 // mail its predecessor collected, even after the deadline.
 const AVAILABLE = " AND (collect_by IS NULL OR collect_by >= ? OR state IN ('receipt_acked', 'done'))";
-const COLLECTION_BATCH = 16;
+export const COLLECTION_BATCH = 16;
 
 /** Read a visible page and bounded expiry candidates together. Expiry ignores the cursor, including
  * mail already offered. Filter the whole mailbox before limiting the page. */

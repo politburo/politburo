@@ -1,4 +1,4 @@
-import type { Notify, Served } from "@politburo/core";
+import { COLLECTION_BATCH, type Notify, type Served } from "@politburo/core";
 import { logNotice } from "../host-answer/host-answer.ts";
 
 /**
@@ -30,6 +30,18 @@ export const HOLDS_PER_POSITION_MAX = 4;
  * it. The core reads no header of that name.
  */
 export const HOLD_HEADER = "politburo-hold";
+
+/** Internal only. A hold's 101 carries its unused allowance back to the
+ * Worker for the final ask. A cut-off without an answer spends the balance. */
+export const COLLECTION_LEFT_HEADER = "politburo-collection-left";
+
+export function collectionLeft(headers: Headers): number {
+  const sent = headers.get(COLLECTION_LEFT_HEADER);
+  if (sent === null) return COLLECTION_BATCH;
+  const left = Number(sent);
+  if (!Number.isSafeInteger(left) || left < 0 || left > COLLECTION_BATCH) throw new Error("Bad receive allowance");
+  return left;
+}
 
 /** The value of {@link HOLD_HEADER} that marks a receive the object may hold. */
 export const HOLD_OVER_SOCKET = "socket";
@@ -251,6 +263,7 @@ export class SocketHolds implements Notify {
  */
 export async function holdReceive(held: {
   readonly ask: () => Promise<Served>;
+  readonly receiveBudget?: { readonly remaining: number };
   readonly holds: SocketHolds;
   /** The host's limit on a hold, read only when the core asks for a wait. */
   readonly limit: () => number;
@@ -297,7 +310,10 @@ export async function holdReceive(held: {
   const remaining = again.wait === undefined || signal.aborted ? 0 : left();
   if (remaining > 0) {
     const limit = Math.min(remaining, hostLimit);
-    return new Response(null, { status: 101, webSocket: worker, headers: { [HOLD_FOR_HEADER]: String(limit) } });
+    const headers = new Headers({ [HOLD_FOR_HEADER]: String(limit) });
+    const allowance = held.receiveBudget?.remaining;
+    if (allowance !== undefined && allowance < COLLECTION_BATCH) headers.set(COLLECTION_LEFT_HEADER, String(allowance));
+    return new Response(null, { status: 101, webSocket: worker, headers });
   }
   closeBoth(worker, object, { code: 1000, reason: "answered without a hold" });
   return again.response;
