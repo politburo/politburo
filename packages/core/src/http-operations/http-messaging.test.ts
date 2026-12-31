@@ -1285,13 +1285,10 @@ it.each(["token", "browser_session"] as const)(
 );
 
 it.each(
-  [
-    { kind: "team", team: "payments" },
-    { kind: "group", group: "payments/builders" },
-    { kind: "selection", sessions: [{ position: "id-2", generation: 1 }] },
-    [{ kind: "session", position: "id-2", generation: 1 }],
-  ].map((to) => ({ to })),
-)("still refuses multicast address %j before writing any message", async ({ to }) => {
+  [{ kind: "group", group: "payments/builders" }, [{ kind: "session", position: "id-2", generation: 1 }]].map((to) => ({
+    to,
+  })),
+)("still refuses unsupported address %j before writing any message", async ({ to }) => {
   const { lead } = await staffed();
   const before = await world.log();
   expect(refusal(await send(as(lead.token), to))).toMatchObject({ error: { code: "request_invalid" } });

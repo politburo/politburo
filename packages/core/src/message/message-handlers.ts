@@ -4,6 +4,7 @@ import { Delivery } from "../delivery/delivery.ts";
 import type { DeliveryId } from "../delivery-id/delivery-id.ts";
 import type { StoredEvent } from "../event/event.ts";
 import { readLog } from "../event-store/event-store.ts";
+import { openPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
@@ -14,7 +15,7 @@ import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageSender, sameSender } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
-import type { PositionId } from "../position-id/position-id.ts";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { readSendCounts } from "../send-counts/send-counts.ts";
@@ -22,6 +23,7 @@ import { keepLimitReached, limitTellDueAt } from "../send-limit-told/send-limit-
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
+import { teamPositions } from "./expansion.ts";
 import {
   type DeliveryEntry,
   Message,
@@ -107,7 +109,21 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     ],
     writes: [Message.stream(command.message)],
   }),
-  async decide(models, command, context) {
+  async expandReads(models, command) {
+    const { to, sender } = command;
+    if (to.kind !== "team") return [];
+    const { model: topology } = await models.load(Topology, command.topology);
+    const positions = new Map<PositionId, Position>();
+    if (sender.kind === "position")
+      positions.set(sender.position, (await models.load(Position, sender.position)).model);
+    const bindings = sender.kind === "person" ? (await models.load(RoleBindings, command.topology)).model : undefined;
+    if (!Message.admitsSender(command, { topology, positions, ...(bindings ? { bindings } : {}) })) return [];
+    const current = topology.at(topology.version);
+    if (!current) return [];
+    const joined = current.document.groups ? await models.readIndex((tx) => openPositions(tx, command.topology)) : [];
+    return teamPositions(to.team, sender, current.positions, joined).map((id) => Position.stream(id));
+  },
+  async decide(models, command, context, expanded) {
     const { model: topology } = await models.load(Topology, command.topology);
     const bindings = Message.namesPerson(command)
       ? (await models.load(RoleBindings, command.topology)).model
@@ -115,6 +131,11 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     const positions = new Map<PositionId, Position>();
     // One after another: calls on one storage transaction are never made together.
     for (const id of Message.positionsNamed(command)) positions.set(id, (await models.load(Position, id)).model);
+    for (const stream of expanded) {
+      const id = positionId(stream.id);
+      if (!id.ok || stream.kind !== Position.streamKind) throw new Error("Invalid team position stream");
+      positions.set(id.value, (await models.load(Position, id.value)).model);
+    }
     const { model: message } = await models.load(Message, command.message);
     // Read in the send's own transaction, so two sends at once cannot both pass a limit (#381, part 3).
     const { sender } = command;
@@ -124,7 +145,7 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
         : await models.readIndex((tx) =>
             readSendCounts(tx, {
               sender: sender.position,
-              recipients: Message.counted(command, bindings),
+              recipients: Message.counted(command, bindings, positions),
               at: context.now,
             }),
           );
@@ -176,7 +197,7 @@ function replyHandler(reply: ReplyMessage): Handler<ReplyMessageAs, ReplyRefusal
       if (!received.ok) return err({ ...received.error, sender: command.sender });
       const addressed = addressedReply(command, received.value);
       if (!addressed.ok) return addressed;
-      return sendMessageHandler.decide(models, addressed.value, context);
+      return sendMessageHandler.decide(models, addressed.value, context, []);
     },
     // A successor may recover position mail, but never an earlier session's private mail.
     async judgeRetry(models, { sender }) {

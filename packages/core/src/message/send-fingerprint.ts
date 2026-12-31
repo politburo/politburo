@@ -23,6 +23,10 @@ export function sendFingerprint(command: SendMessage | ReplyMessage): Promise<st
 
 function recipient(to: SendMessage["to"]): readonly (string | number)[] {
   switch (to.kind) {
+    case "team":
+      return [to.kind, to.team];
+    case "selection":
+      return [to.kind, ...to.sessions.flatMap(({ position, generation }) => [position, generation])];
     case "position":
       return [to.kind, to.position];
     case "session":
