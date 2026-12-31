@@ -304,6 +304,22 @@ politburo ack --as-person 89b8c2f6-f34e-4aad-b182-de454466ed01 --done
 Acked 89b8c2f6-f34e-4aad-b182-de454466ed01 as done.
 ```
 
+### Send one message to several sessions
+
+With a CLI and server that support multicast, choose one address and give `--kind inform` or `--kind direct`. This update goes to all three current sessions on `app`. A session sending to its own team leaves itself out. Child teams are separate.
+
+```bash
+politburo send --as-person --to-team app --kind inform --body "The issue now has a checklist."
+```
+
+For just the two workers, copy each id and generation together from its line in step 6. Repeat `--to-session` for up to 30 positions. If either session has changed, the whole send fails.
+
+```bash
+politburo send --as-person --to-session effee576-01dc-429e-ab7c-17a08c49c315@1 --to-session 49da4e17-4d26-4d86-8254-aa3739fa9b93@1 --kind inform --body "Please use the checklist for both halves."
+```
+
+Each command prints one message id followed by the delivery ids, one per line. Each worker sees `also sent to 2 others` on the first notice and `also sent to 1 other` on the second. The same count appears in `inbox` and `read`. Each session reads and acknowledges its own copy. An older server can refuse the address. The CLI stops there.
+
 **What goes wrong.** `ack --done` before the receipt is acked is refused as `delivery_receipt_not_acked`: read with `--ack` first, or run plain `ack` before `ack --done`. Nothing is kept on disk for you, so pass the cursor yourself with `--after` to list only what is new.
 
 **When several sessions get the same directive.** If the lead tells everyone to push and stop, each session pushes its own work and stops. If the lead names a different issue for each session, each takes its own issue.

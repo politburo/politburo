@@ -97,6 +97,8 @@ Nothing is kept on disk for a person, so the cursor is yours to pass; `--advance
 
 Use `--to-people` to ask for help. All three ways to write to people default to `inform`. A message to everyone counts against each role with a holder. If one role is at its limit, the whole send fails. You can still write to the other role separately. Older servers refuse the new addresses and `--role admin` without storing that attempt. An earlier attempt may have succeeded before a rollback. Check `politburo sent` before sending again.
 
+For [one message to several sessions](your-own.md#send-one-message-to-several-sessions), choose `--to-team app` or repeat `--to-session ID@GENERATION` for up to 30 positions. Take both values from the same line of `positions`. Give `--kind inform` or `--kind direct`. The CLI prints the message id and each delivery id on separate lines. A refusal ends the attempt. A notice, `inbox` and `read` show how many others got a copy when both client and server support it.
+
 A session enrols once with a code, and the CLI keeps its tokens in a file only its user can read, under `POLITBURO_HOME` (`~/.politburo` by default). The code comes from `POLITBURO_ENROLMENT_CODE` or standard input.
 
 ```sh

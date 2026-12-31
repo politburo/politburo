@@ -49,6 +49,7 @@ import {
 import { readMessageBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import type { MessageKind } from "../message-kind/message-kind.ts";
+import { readMessageOthers } from "../message-others/message-others.ts";
 import { type MessageSender, storedMessageSender } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -104,8 +105,31 @@ export type ReceiveMail = {
  */
 export type ReturnsRead = "given" | "passed_over";
 
+async function recipientCount(
+  tx: StorageTransaction,
+  message: MessageId,
+): Promise<{ readonly otherRecipients?: number }> {
+  const others = await readMessageOthers(tx, message);
+  return others === undefined || others === 0 ? {} : { otherRecipients: others };
+}
+
+/** Only after the caller's mail is known. The count is fixed when stored, even if a delivery later comes back. */
+export async function countedNotices(
+  host: MailboxHost,
+  notices: readonly MailNotice[],
+  requested: boolean,
+): Promise<readonly MailNotice[]> {
+  if (!requested || notices.length === 0) return notices;
+  return host.storage.transaction(async (tx) => {
+    const counted: MailNotice[] = [];
+    for (const notice of notices) counted.push({ ...notice, ...(await recipientCount(tx, notice.message)) });
+    return counted;
+  });
+}
+
 /** One delivery a receive returns: thin, so the body comes only through a fetch. */
 export type MailNotice = {
+  readonly otherRecipients?: number;
   readonly delivery: DeliveryId;
   readonly message: MessageId;
   /** The cursor after this delivery: a receive from it returns the deliveries that follow. */
@@ -181,6 +205,7 @@ export type FetchMessage = {
 
 /** A message as its recipient fetches it: what its delivery records, and the body. */
 export type FetchedMessage = {
+  readonly otherRecipients?: number;
   readonly kind: MessageKind;
   readonly sender: MessageSender;
   /** What the send relied on, as the authority check gave it. */
@@ -690,6 +715,7 @@ export async function fetchMessage(
   host: MailboxHost,
   call: {
     readonly request: FetchMessage;
+    readonly readsMulticast?: boolean;
     readonly context: CallContext;
     readonly names?: Names;
     readonly sessions?: Sessions;
@@ -721,6 +747,7 @@ export async function fetchMessage(
         ...(reference === undefined ? {} : { reference }),
         body,
         ...(senderKey === undefined ? {} : { senderKey }),
+        ...(call.readsMulticast ? await recipientCount(tx, state.message) : {}),
         ...(forSession === undefined ? {} : { forSession }),
       };
     }),

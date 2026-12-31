@@ -370,10 +370,8 @@ describe("send", () => {
   });
 
   it("sends one message to a team or selection and shows only the count of other recipients", async () => {
-    const { enrol } = await workspace({
-      ...TEAM,
-      teams: { payments: { ...TEAM.teams.payments, ...{ another: { role: "worker" } } } },
-    });
+    const payments = { ...TEAM.teams.payments, another: { role: "worker" } };
+    const { enrol } = await workspace({ ...TEAM, teams: { payments } });
     const lead = await enrol("payments/lead");
     const worker = await enrol("payments/worker");
     const another = await enrol("payments/another");
@@ -394,6 +392,7 @@ describe("send", () => {
     ]);
     expect([selection.exit, selection.stderr]).toEqual([EXIT.ok, ""]);
     const sent = sentAnswer.parse(JSON.parse(selection.stdout));
+    printedIds.add(sent.message);
     expect(sent.deliveries).toHaveLength(2);
     expect(callsTo("send").map(bodyOf)).toMatchObject([
       { to: { kind: "team", team: "payments" } },
@@ -409,12 +408,14 @@ describe("send", () => {
     ]);
     const inbox = await worker.as(["inbox"]);
     expect(inbox.stdout.match(/also sent to 1 other\b/g)).toHaveLength(2);
-    expect(inbox.stdout).not.toContain(another.position);
+    expect(inbox.stdout.split(/\s+/)).not.toContain(another.position);
     const delivery = inbox.stdout.split(" ")[0] ?? "";
     expect(team.stdout.split("\n")).toContain(delivery);
+    expect((await worker.as(["inbox", "--unread"])).stdout).toContain("also sent to 1 other");
+    await enrol("payments/another", "replacement");
     const read = await worker.as(["read", delivery]);
     expect(read.stdout).toContain("also sent to 1 other");
-    expect(read.stdout).not.toContain(another.position);
+    expect(read.stdout.split(/[^\w-]+/)).not.toContain(another.position);
     expect((await worker.as(["inbox", "--all"])).stdout).toContain("also sent to 1 other");
   });
 

@@ -4,6 +4,7 @@ import {
   ASK_GRANULARITY,
   appliedTopologyAnswer,
   CONTACT_GRANULARITY,
+  fetchedAnswer,
   issuedEnrolmentCodeAnswer,
   type LastHeard,
   lastHeardFrom,
@@ -320,11 +321,29 @@ describe("a waiting receive through the Worker", () => {
     );
     expect(sent.deliveries).toHaveLength(2);
     const old = resultOf(await legacy);
-    const notice = receivedAnswer.parse(old).notices[0];
-    expect(notice?.message).toBe(sent.message);
-    expect(old).toMatchObject({ notices: [{ message: sent.message }] });
-    expect(JSON.stringify(old)).not.toContain("otherRecipients");
-    expect(resultOf(await current)).toMatchObject({ notices: [{ ...notice, otherRecipients: 1 }] });
+    const {
+      notices: [notice],
+      next,
+    } = receivedAnswer.parse(old);
+    if (!notice) throw new Error("Missing held delivery");
+    const entry = { message: sent.message, delivery: notice.delivery, cursor: notice.cursor };
+    expect(old).toEqual({ notices: [entry], next });
+    expect(resultOf(await current)).toEqual({ notices: [{ ...entry, otherRecipients: 1 }], next });
+    const fetchCopy = async (headers: Readonly<Record<string, string>>) =>
+      resultOf(
+        await post(workspace, {
+          operation: "fetch",
+          authorization: `Bearer ${worker.token}`,
+          body: { topology: "build", delivery: notice.delivery },
+          headers,
+        }),
+      );
+    const original = await fetchCopy({});
+    expect(original).not.toHaveProperty("otherRecipients");
+    expect(await fetchCopy({ "politburo-multicast": "reads" })).toEqual({
+      ...fetchedAnswer.parse(original),
+      otherRecipients: 1,
+    });
   });
 
   it("is held, and answered by a message sent from another connection", async () => {

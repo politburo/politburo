@@ -55,6 +55,7 @@ import {
 import {
   ackProcessing,
   ackReceipt,
+  countedNotices,
   type FetchedMessage,
   fetchMessage,
   fetchReturn,
@@ -923,14 +924,25 @@ export type ReportedInAnswer = {
     readonly more: boolean;
   } & (
     | { readonly returns?: never; readonly moreReturns?: never }
-    | { readonly returns: readonly MailNoticeAnswer[]; readonly moreReturns: boolean }
+    | { readonly returns: readonly MailEntryAnswer[]; readonly moreReturns: boolean }
   );
 };
 
-/** A delivery or a return in report-in's mail, by its cursor. */
-type MailNoticeAnswer = { readonly delivery: string; readonly message: string; readonly cursor: number };
+/** A delivery or return by its cursor. Only deliveries can show an audience count. */
+type MailNoticeAnswer = MailEntryAnswer & { readonly otherRecipients?: number };
+type MailEntryAnswer = {
+  readonly delivery: string;
+  readonly message: string;
+  readonly cursor: number;
+};
 
-const mailNoticeAnswer = answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() });
+const mailEntryAnswer = answerObject({
+  delivery: z.string(),
+  message: z.string(),
+  cursor: z.int(),
+});
+
+const mailNoticeAnswer = mailEntryAnswer.extend({ otherRecipients: z.int().positive().exactOptional() });
 
 const mailAnswerBase = {
   notices: z.array(mailNoticeAnswer),
@@ -954,7 +966,7 @@ export const reportedInAnswer: z.ZodType<ReportedInAnswer> = answerObject({
       returns: z.never().exactOptional(),
       moreReturns: z.never().exactOptional(),
     }),
-    answerObject({ ...mailAnswerBase, returns: z.array(mailNoticeAnswer), moreReturns: z.boolean() }),
+    answerObject({ ...mailAnswerBase, returns: z.array(mailEntryAnswer), moreReturns: z.boolean() }),
   ]),
 });
 
@@ -963,7 +975,7 @@ const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
   input: reportInRequest,
   run: async (
     host,
-    { operation, input, context, readsReturns, sessionLink },
+    { operation, input, context, readsReturns, readsMulticast, sessionLink },
   ): Promise<Result<ReportedIn, ReportInError | WorkspaceClosedRefusal>> => {
     // The text is an enrolment code, a role invite or a standing invite, told
     // by which kind it checks as. A text that checks as none stores nothing,
@@ -995,16 +1007,19 @@ const reportInRoute: Route<ReportInError | WorkspaceClosedRefusal> = route({
     // 2, change 3, and the gap after it); this finds that mark, or one kept,
     // and asks wake for it, since a session that never listens is the one a
     // person would want told of.
-    if (reported.ok) {
-      await heardFrom(host, {
-        session: reported.value,
-        now: context.now,
-        kind: "other",
-        marks: "unread_mail",
-        ...(sessionLink === undefined ? {} : { link: sessionLink }),
-      });
-    }
-    return reported;
+    if (!reported.ok) return reported;
+    await heardFrom(host, {
+      session: reported.value,
+      now: context.now,
+      kind: "other",
+      marks: "unread_mail",
+      ...(sessionLink === undefined ? {} : { link: sessionLink }),
+    });
+    const { mail } = reported.value;
+    return ok({
+      ...reported.value,
+      mail: { ...mail, notices: await countedNotices(host, mail.notices, readsMulticast) },
+    });
   },
   answer: (reported: ReportedIn) => ({
     position: reported.position,
@@ -1314,21 +1329,21 @@ export const receiveRequest: z.ZodType<ReceiveRequest> = z.strictObject({
  * no `returns` key.
  */
 export type ReceivedAnswer = {
-  readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
-  readonly returns?: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly notices: readonly MailNoticeAnswer[];
+  readonly returns?: readonly MailEntryAnswer[];
   readonly next: number;
 };
 
 export const receivedAnswer: z.ZodType<ReceivedAnswer> = answerObject({
-  notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
-  returns: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })).exactOptional(),
+  notices: z.array(mailNoticeAnswer),
+  returns: z.array(mailEntryAnswer).exactOptional(),
   next: z.int(),
 });
 
 const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
   caller: RECEIVER,
   input: receiveRequest,
-  run: async (host, { caller, input, context, readsCharter, readsReturns }) => {
+  run: async (host, { caller, input, context, readsCharter, readsReturns, readsMulticast }) => {
     const returns = readsReturns ? "given" : "passed_over";
     const received = await receiveMail(host, {
       request: { topology: input.topology, caller: receiverOf(caller), after: input.after, returns },
@@ -1342,7 +1357,12 @@ const receiveRoute: Route<ReceiverRefusal | ReceiveError> = route({
     const empty = received.value.notices.length === 0 && received.value.returns.length === 0;
     const wait =
       empty && !(told && readsCharter) ? waitFor({ caller, asked: input.wait ?? 0, now: context.now }) : undefined;
-    return ok({ received: received.value, returns, told, ...(wait === undefined ? {} : { wait }) });
+    return ok({
+      received: { ...received.value, notices: await countedNotices(host, received.value.notices, readsMulticast) },
+      returns,
+      told,
+      ...(wait === undefined ? {} : { wait }),
+    });
   },
   answer: ({
     received,
@@ -1454,6 +1474,7 @@ export type StampAnswer =
  * to its sender if that session ends before it is done with it (#360).
  */
 export type FetchedAnswer = {
+  readonly otherRecipients?: number;
   readonly kind: string;
   readonly sender:
     | { readonly kind: "position"; readonly position: string; readonly generation: number; readonly key?: string }
@@ -1465,6 +1486,7 @@ export type FetchedAnswer = {
 };
 
 export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
+  otherRecipients: z.int().positive().exactOptional(),
   kind: z.string(),
   sender: z.discriminatedUnion("kind", [
     answerObject({
@@ -1500,8 +1522,9 @@ export const fetchedAnswer: z.ZodType<FetchedAnswer> = answerObject({
 const fetchRoute: Route<CallerRefusal | HandOverError> = route({
   caller: PERSON_OR_SESSION,
   input: fetchRequest,
-  run: (host, { caller, input, context, readsNames, readsSessions }) =>
+  run: (host, { caller, input, context, readsNames, readsSessions, readsMulticast }) =>
     fetchMessage(host, {
+      readsMulticast,
       request: { ...input, caller: mailboxCallerOf(caller) },
       context,
       names: readsNames ? "given" : "passed_over",
@@ -1596,13 +1619,13 @@ export const listReturnsRequest: z.ZodType<ListReturnsRequest> = z.strictObject(
  * answer has no notices.
  */
 export type ListedReturnsAnswer = {
-  readonly returns: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly returns: readonly MailEntryAnswer[];
   readonly next: number;
   readonly more: boolean;
 };
 
 export const listedReturnsAnswer: z.ZodType<ListedReturnsAnswer> = answerObject({
-  returns: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  returns: z.array(mailEntryAnswer),
   next: z.int(),
   more: z.boolean(),
 });
@@ -1643,13 +1666,13 @@ export const listUnackedRequest: z.ZodType<ListUnackedRequest> = z
  * `through`. Nothing is handed over.
  */
 export type ListedUnackedAnswer = {
-  readonly notices: readonly { readonly delivery: string; readonly message: string; readonly cursor: number }[];
+  readonly notices: readonly MailNoticeAnswer[];
   readonly next: number;
   readonly more: boolean;
 };
 
 export const listedUnackedAnswer: z.ZodType<ListedUnackedAnswer> = answerObject({
-  notices: z.array(answerObject({ delivery: z.string(), message: z.string(), cursor: z.int() })),
+  notices: z.array(mailNoticeAnswer),
   next: z.int(),
   more: z.boolean(),
 });
@@ -1657,10 +1680,13 @@ export const listedUnackedAnswer: z.ZodType<ListedUnackedAnswer> = answerObject(
 const listUnackedRoute: Route<ReceiverRefusal | ReceiveError> = route({
   caller: SESSION_OR_LISTENER,
   input: listUnackedRequest,
-  run: (host, { caller, input }) =>
-    listUnacked(host, {
+  run: async (host, { caller, input, readsMulticast }) => {
+    const page = await listUnacked(host, {
       request: { ...input, caller: { kind: "position", position: caller.position, generation: caller.generation } },
-    }),
+    });
+    if (!page.ok) return page;
+    return ok({ ...page.value, notices: await countedNotices(host, page.value.notices, readsMulticast) });
+  },
   answer: (page: UnackedPage): ListedUnackedAnswer => page,
 });
 
