@@ -25,7 +25,7 @@ export function webApp(host: WebHost): Hono {
   const app = new Hono();
   app.use(async (context, next) => {
     await next();
-    for (const [name, value] of Object.entries(PAGE_HEADERS)) context.res.headers.set(name, value);
+    for (const [name, value] of Object.entries(PAGE_HEADERS)) context.header(name, value);
   });
   app.get("/", (context) => welcomeRoute(context, host.assetPaths));
   app.notFound(() => host.notFound());

@@ -57,6 +57,15 @@ describe("the page anyone may see", () => {
     expect(await response.text()).toBe("the host's own");
   });
 
+  it("adds the page headers to an immutable host response without losing its redirect", async () => {
+    const location = "https://example.invalid/";
+    const app = webApp({ ...HOST, notFound: () => Response.redirect(location, 307) });
+    const response = await app.request("/no-such-page");
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(location);
+    expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+  });
+
   it("answers no write to the page", async () => {
     const response = await webApp(HOST).request("/", { method: "POST" });
     expect(response.status).toBe(404);
