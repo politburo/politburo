@@ -496,7 +496,10 @@ it("shows only the kept session's location and pins this CLI without calling out
     for (const text of [location.server, "sample", "build", "npx -y @politburo/cli@1.2.3", "--cli-version 1.2.3"])
       expect(single).toContain(text);
     expect(single).not.toContain("private-");
-    expect(await topic({ POLITBURO_URL: "https://other.invalid" })).not.toContain(location.server);
+    const mismatched = await topic({ POLITBURO_URL: "https://other.invalid" });
+    expect(mismatched).toContain("Check POLITBURO_URL, POLITBURO_WORKSPACE and POLITBURO_TOPOLOGY.");
+    expect(mismatched).not.toContain("This home keeps a session");
+    expect(mismatched).not.toContain(location.server);
     await save("two", "other-team");
     expect(await topic()).not.toContain(location.server);
     expect(await topic({ POLITBURO_POSITION: "two" })).toContain("other-team");
@@ -527,4 +530,12 @@ it("lists the available topics on an unknown topic without echoing it", async ()
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("Available topics: add-position");
   expect(result.stderr).not.toMatch(/private-value|unknown-id/);
+});
+
+it("lists the topics without echoing input when a session option lacks its value", async () => {
+  const result = await cli(["help", "add-position", "--workspace", "private-workspace", "--position"]);
+  expect(result.exit).toBe(EXIT.usage);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("Available topics: add-position");
+  expect(result.stderr).not.toContain("private-workspace");
 });
