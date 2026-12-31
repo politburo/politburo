@@ -1524,3 +1524,69 @@ describe("replying to one delivery", () => {
     expect(await world.log()).toEqual(before);
   });
 });
+
+describe("a collection limit on a single send", () => {
+  const min = 900_000;
+  const max = 2_592_000_000;
+  const marks = () =>
+    world.core((_, host) =>
+      host.storage.transaction((tx) => tx.query("SELECT stream_id, due_at FROM due WHERE kind = 'collection'", [])),
+    );
+  it.each([min, max])("fixes the deadline once at %i ms and binds the duration", async (collectWithin) => {
+    const { lead, worker } = await staffed();
+    const from = collectWithin === min ? ADA : as(lead.token);
+    const to =
+      collectWithin === min
+        ? toPosition(worker.position)
+        : { kind: "session", position: worker.position, generation: 1 };
+    const collectBy = REPORTED_AT + collectWithin;
+    const sent = await send(from, to, { collectWithin });
+    const delivery = onlyDelivery(sent);
+    expect(resultOf(sent)).toMatchObject({ collectBy });
+    const log = await world.log();
+    expect(log.slice(-2)).toMatchObject([
+      { type: "MessageStored", v: 4, payload: { collectBy } },
+      { type: "DeliveryCreated", v: 4, payload: { collectBy } },
+    ]);
+    expect(await marks()).toEqual([{ stream_id: delivery, due_at: collectBy + 1 }]);
+    expect(resultOf(await send({ ...from, now: REPORTED_AT + 500 }, to, { collectWithin }))).toEqual(resultOf(sent));
+    for (const changed of [{}, { collectWithin: min + 60_000 }])
+      expect(refusal(await send(from, to, changed)).error).toEqual({ code: "send_request_changed" });
+    expect(await world.log()).toEqual(log);
+    expect(await marks()).toEqual([{ stream_id: delivery, due_at: collectBy + 1 }]);
+  });
+  it("rejects invalid durations and other addresses before storing an outcome", async () => {
+    const { worker } = await staffed();
+    const to = toPosition(worker.position);
+    const log = await world.log();
+    const ids = await world.outcomeIds();
+    for (const collectWithin of [min - 60_000, min + 1, max + 60_000, null, "15m", 0])
+      expect(refusal(await send(ADA, to, { collectWithin })).error).toMatchObject({
+        code: "request_invalid",
+        path: ["collectWithin"],
+      });
+    for (const target of [
+      TO_OWNERS,
+      { kind: "people" },
+      { kind: "team", team: "payments" },
+      { kind: "group", group: "payments/builders" },
+      { kind: "selection", sessions: [{ position: worker.position, generation: 1 }] },
+    ])
+      expect(refusal(await send(ADA, target, { collectWithin: min })).error).toMatchObject({
+        code: "request_invalid",
+        path: ["collectWithin"],
+      });
+    expect(await world.log()).toEqual(log);
+    expect(await world.outcomeIds()).toEqual(ids);
+    expect(await marks()).toEqual([]);
+  });
+  it("requires a safe first expiry millisecond", async () => {
+    const { worker } = await staffed();
+    const now = Number.MAX_SAFE_INTEGER - min;
+    const before = await world.outcomeIds();
+    expect(
+      refusal(await send({ ...ADA, now }, toPosition(worker.position), { collectWithin: min })).error,
+    ).toMatchObject({ code: "request_invalid", path: ["collectWithin"] });
+    expect(await world.outcomeIds()).toEqual(before);
+  });
+});
