@@ -33,11 +33,14 @@ import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type DeliveryCreatedV2,
   type DeliveryCreatedV3,
+  type DeliveryHandedOverV1,
+  type DeliveryHandedOverV1Payload,
   type DeliveryReturnedV3,
   RETURN_REASONS_V1,
   upcastDeliveryCreatedV1,
   upcastDeliveryCreatedV2,
   upcastDeliveryCreatedV3,
+  upcastDeliveryHandedOverV1,
   upcastDeliveryReturnedV1,
   upcastDeliveryReturnedV2,
   upcastDeliveryReturnedV3,
@@ -79,14 +82,8 @@ type DeliveryCreatedV4 = NewEvent<"DeliveryCreated", 4, DeliveryCreatedPayload>;
  */
 export type DeliveryCreated = DeliveryCreatedV2 | DeliveryCreatedV3 | DeliveryCreatedV4;
 
-/**
- * How a message was given to its recipient: by a receive, which gives
- * notices, by a fetch, which gives the body, or by report-in, which gives
- * the waiting mail to a session as it starts. Report-in's handover arrives
- * with the mailbox token; the value is part of version 1 so that it needs no
- * new version.
- */
-export type HandoverRoute = "receive" | "fetch" | "report_in";
+/** The operation that handed mail to its recipient. Only the version 1 routes are written until #645. */
+export type HandoverRoute = DeliveryHandedOverV1Payload["route"] | "reply" | "choose" | "mark_received";
 
 export type DeliveryHandedOverPayload = {
   readonly route: HandoverRoute;
@@ -102,7 +99,8 @@ export type DeliveryHandedOverPayload = {
  * position or a person, while the delivery is open), so the events do not
  * count how often a message was given; a log from before records one for every giving.
  */
-export type DeliveryHandedOver = NewEvent<"DeliveryHandedOver", 1, DeliveryHandedOverPayload>;
+export type DeliveryHandedOverV2 = NewEvent<"DeliveryHandedOver", 2, DeliveryHandedOverPayload>;
+export type DeliveryHandedOver = DeliveryHandedOverV1 | DeliveryHandedOverV2;
 
 /** Which session acked: a position's, by the generation of its binding. */
 export type ReceiptAckedPayload = {
@@ -246,11 +244,27 @@ export const GIVEN_RETURN_REASONS: { readonly [Reason in GivenReturnReason]: Rea
 };
 
 // Each route keyed by itself, so the compiler refuses a route missing or misspelled.
-const HANDOVER_ROUTES: { readonly [Route in HandoverRoute]: Route } = {
+const HANDOVER_ROUTES_V1: { readonly [Route in DeliveryHandedOverV1Payload["route"]]: Route } = {
   receive: "receive",
   fetch: "fetch",
   report_in: "report_in",
 };
+
+const HANDOVER_ROUTES: { readonly [Route in HandoverRoute]: Route } = {
+  ...HANDOVER_ROUTES_V1,
+  reply: "reply",
+  choose: "choose",
+  mark_received: "mark_received",
+};
+
+const writtenDeliveryHandedOver = z.strictObject({
+  type: z.literal("DeliveryHandedOver"),
+  v: z.literal(1),
+  payload: z.strictObject({
+    route: z.enum(HANDOVER_ROUTES_V1),
+    generation: z.int().min(1).exactOptional(),
+  }),
+});
 
 const storedMessageId: z.ZodType<MessageId, string> = z.string().transform((input, context) => {
   const made = messageId(input);
@@ -357,14 +371,21 @@ const deliveryEvents = z.discriminatedUnion("type", [
     })),
     z.strictObject({ type: z.literal("DeliveryCreated"), v: z.literal(4), payload: createdV4 }),
   ]),
-  z.strictObject({
-    type: z.literal("DeliveryHandedOver"),
-    v: z.literal(1),
-    payload: z.strictObject({
-      route: z.enum(HANDOVER_ROUTES),
-      generation: z.int().min(1).exactOptional(),
+  z.discriminatedUnion("v", [
+    writtenDeliveryHandedOver.transform((body) => ({
+      type: body.type,
+      v: 2 as const,
+      payload: upcastDeliveryHandedOverV1(body.payload),
+    })),
+    z.strictObject({
+      type: z.literal("DeliveryHandedOver"),
+      v: z.literal(2),
+      payload: z.strictObject({
+        route: z.enum(HANDOVER_ROUTES),
+        generation: z.int().min(1).exactOptional(),
+      }),
     }),
-  }),
+  ]),
   z.strictObject({
     type: z.literal("ReceiptAcked"),
     v: z.literal(1),
@@ -518,7 +539,7 @@ export type HandOverDelivery = Command & {
   readonly delivery: DeliveryId;
   readonly topology: TopologyName;
   readonly caller: MailboxCaller;
-  readonly route: HandoverRoute;
+  readonly route: DeliveryHandedOverV1Payload["route"];
 };
 
 /**
@@ -563,7 +584,7 @@ type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError | R
 
 /** The type and payload of an event a decision of this model decides, each type with its own payload. */
 type RecipientEventBody =
-  | Pick<DeliveryHandedOver, "type" | "v" | "payload">
+  | Pick<DeliveryHandedOverV1, "type" | "v" | "payload">
   | Pick<ReceiptAcked, "type" | "v" | "payload">
   | Pick<ProcessingAcked, "type" | "v" | "payload">
   | Pick<DeliveryReturnedV4, "type" | "v" | "payload">;
@@ -584,7 +605,7 @@ export function checkCollectionTime(event: NewEvent & EventBody<DeliveryCreated>
 export class Delivery {
   static readonly streamKind: string = "delivery";
   static readonly events: z.ZodType<
-    EventBody<Exclude<DeliveryEvent, DeliveryCreatedV2 | DeliveryCreatedV3 | DeliveryReturnedV3>>
+    EventBody<Exclude<DeliveryEvent, DeliveryCreatedV2 | DeliveryCreatedV3 | DeliveryHandedOverV1 | DeliveryReturnedV3>>
   > = deliveryEvents;
 
   readonly state: DeliveryState;
@@ -657,7 +678,7 @@ export class Delivery {
     const adds = this.handOverAddsFact(command, reading);
     if (!adds.ok) return adds;
     if (!adds.value) return ok([]);
-    const payload: DeliveryHandedOverPayload = { route: command.route, ...sessionOf(command.caller) };
+    const payload: DeliveryHandedOverV1Payload = { route: command.route, ...sessionOf(command.caller) };
     return ok([
       this.#decided({
         body: { type: "DeliveryHandedOver", v: 1, payload },
@@ -858,7 +879,10 @@ export class Delivery {
   }): DeliveryEvent {
     const { body, command, context, by } = decided;
     const { type, v, payload } = body;
-    const readBack = Delivery.events.safeParse({ type, v, payload });
+    const readBack =
+      type === "DeliveryHandedOver"
+        ? writtenDeliveryHandedOver.safeParse(body)
+        : Delivery.events.safeParse({ type, v, payload });
     if (!readBack.success) {
       throw new Error(`${type} was decided with a payload its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }

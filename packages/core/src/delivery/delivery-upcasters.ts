@@ -6,6 +6,7 @@ import type { DeliveryRecipient, MessageRecipient, MessageSender } from "../mess
 import type { PositionId } from "../position-id/position-id.ts";
 import type {
   DeliveryCreatedPayload,
+  DeliveryHandedOverPayload,
   DeliveryReturnedPayload,
   ProcessingAckedPayload,
   ProcessingOutcome,
@@ -161,5 +162,18 @@ export type DeliveryReturnedV3 = NewEvent<"DeliveryReturned", 3, DeliveryReturne
 
 /** Version 4 adds cases only. No earlier return names a group's position or an expiry of collection. */
 export function upcastDeliveryReturnedV3(payload: DeliveryReturnedV3Payload): DeliveryReturnedPayload {
+  return payload;
+}
+
+/** Only these operations could hand mail over in version 1. */
+export type DeliveryHandedOverV1Payload = {
+  readonly route: "receive" | "fetch" | "report_in";
+  readonly generation?: number;
+};
+
+export type DeliveryHandedOverV1 = NewEvent<"DeliveryHandedOver", 1, DeliveryHandedOverV1Payload>;
+
+/** Version 2 adds routes. Every earlier route and any session generation keep their meaning. */
+export function upcastDeliveryHandedOverV1(payload: DeliveryHandedOverV1Payload): DeliveryHandedOverPayload {
   return payload;
 }
