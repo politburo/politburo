@@ -36,15 +36,27 @@ for (const enabled of [true, false]) {
         expect(await page.evaluate(() => Boolean(customElements.get("turbo-frame")))).toBe(enabled);
 
         const bodies = page.locator(".body");
+        const digits = "0123456789".repeat(6);
         const hostile = "<script>alert(1)</script>\\u202e";
         await expect(bodies.filter({ hasText: hostile })).toBeVisible();
         expect(await bodies.allTextContents()).toEqual([
           "First line\nSecond\tcolumn",
           hostile,
-          "0123456789".repeat(6),
+          digits,
           "Here are the changes.",
         ]);
         await expect(bodies.first()).toHaveCSS("white-space", "pre-wrap");
+        // The page can fit while the message itself clips the text.
+        const longBody = bodies.filter({ hasText: digits });
+        await expect(longBody).toBeVisible();
+        const size = await longBody.evaluate((body) => ({
+          width: body.clientWidth,
+          height: body.clientHeight,
+          scrollWidth: body.scrollWidth,
+          scrollHeight: body.scrollHeight,
+        }));
+        expect(size.scrollWidth).toBeLessThanOrEqual(size.width);
+        expect(size.scrollHeight).toBeLessThanOrEqual(size.height);
         await expect(page.locator("main script")).toHaveCount(0);
         expect(dialogs).toEqual([]);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
