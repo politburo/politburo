@@ -18,6 +18,7 @@ import {
   ackedAnswer,
   appliedTopologyAnswer,
   drainEndedAnswer,
+  exportedTopologyAnswer,
   fetchedAnswer,
   fetchedCharterAnswer,
   fetchedReturnAnswer,
@@ -299,6 +300,7 @@ export function httpWorld(): HttpWorld {
 // schema does not read.
 const ANSWERS: { readonly [Name in OperationName]: z.ZodType } = {
   apply_topology: appliedTopologyAnswer,
+  export_topology: exportedTopologyAnswer,
   plan_topology: topologyPlanAnswer,
   issue_enrolment_code: issuedEnrolmentCodeAnswer,
   issue_role_invite: issuedRoleInviteAnswer,

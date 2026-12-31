@@ -61,6 +61,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   heartbeat: "recordContact",
   fetch_charter: "fetchCharter",
   list_positions: "listPositions",
+  export_topology: "exportTopology",
   plan_topology: "planTopology",
   hand_over: "handOver",
   end_drain: "endDrain",

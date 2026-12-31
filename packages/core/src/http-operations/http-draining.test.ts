@@ -43,6 +43,7 @@ afterEach(() => world.dispose());
  */
 const EXPECTED: { readonly [Name in OperationName]: DrainingSessionCall } = {
   apply_topology: "refused",
+  export_topology: "refused",
   plan_topology: "refused",
   issue_enrolment_code: "refused",
   issue_role_invite: "refused",
