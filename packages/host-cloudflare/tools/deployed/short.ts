@@ -59,7 +59,7 @@ export const session: Check = async (team) => {
   await ok(a("read", find(done), "--ack"));
   await ok(a("ack", find(done), "--done"));
   await refused(to("2", "early"));
-  const next = await joinAs("t/a");
+  const next = await joinAs("t/a", 2);
   const returns = async () => (await inbox(lead)).filter((line) => line.includes("returned"));
   await until(team, 120_000, async () => (await returns()).length === 2, "two returns");
   for (const message of [taken, unread]) {

@@ -35,7 +35,7 @@ export async function together(tasks: Partial<Record<Name, Task>>, print: (line:
 }
 
 export async function checks(server: Server, print: (line: string) => void): Promise<boolean> {
-  const signal = AbortSignal.timeout(CHECK_MS);
+  const signal = AbortSignal.any([AbortSignal.timeout(CHECK_MS), server.stopping]);
   const task =
     (workspace: Name, test: Check): Task =>
     async () => {
@@ -83,7 +83,7 @@ export async function acrossUpdate(server: Server, update: () => Promise<void>):
   const failure = await exercise({
     server,
     workspace: "update",
-    signal: AbortSignal.timeout(UPDATE_MS),
+    signal: AbortSignal.any([AbortSignal.timeout(UPDATE_MS), server.stopping]),
     test: async ({ owner, file, joinAs }) => {
       await ok(owner("apply", file("a")));
       const lead = await joinAs("t/lead");

@@ -1,17 +1,22 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { runProgram } from "../suite/clis.ts";
 
-export type Server = { readonly baseUrl: string; readonly ownerToken: string; readonly cli: string };
+export type Server = {
+  readonly stopping: AbortSignal;
+  readonly folder: string;
+  readonly baseUrl: string;
+  readonly ownerToken: string;
+  readonly cli: string;
+};
 type Answer = Awaited<ReturnType<typeof runProgram>>;
 export type Command = (...args: readonly string[]) => Promise<Answer>;
 export type Listener = { readonly text: string; readonly code: number | undefined };
 export interface Team {
   readonly owner: Command;
   readonly file: (workers: string, extra?: string) => string;
-  readonly joinAs: (key: string) => Promise<Command>;
+  readonly joinAs: (key: string, generation?: number) => Promise<Command>;
   readonly listen: (who: Command) => Listener;
   readonly pause: (ms: number) => Promise<void>;
 }
@@ -82,10 +87,11 @@ export async function exercise({
   readonly test: Check;
   readonly signal: AbortSignal;
 }): Promise<string | undefined> {
-  const folder = mkdtempSync(join(tmpdir(), "host-check-"));
+  const folder = mkdtempSync(join(server.folder, "host-check-"));
   const stop = new AbortController();
   const lifetime = AbortSignal.any([signal, stop.signal]);
   const listeners: Promise<void>[] = [];
+  let shutdownFailed = false;
   const homes = new Map<Command, string>();
   let step = "setup";
   const run = (
@@ -97,6 +103,7 @@ export async function exercise({
     step = args[0] ?? "command";
     return runProgram({
       command: process.execPath,
+      graceMs: 1000,
       args: [server.cli, ...args],
       cwd: home,
       env: {
@@ -131,14 +138,14 @@ ${Array.from(workers, (key) => `    ${key}: { role: worker }\n`).join("")}${extr
       );
       return path;
     },
-    joinAs: async (key) => {
+    joinAs: async (key, generation) => {
       const issued = await ok(owner("issue-code", key, "--cli-version", "0.26.0"));
       const home = mkdtempSync(join(folder, "holder-"));
       const joined = await ok(run(home, ["join", "-"], { input: `${match(issued, /(pb1\.[\w.-]+)/)}\n` }));
-      check(
-        joined.split("\n").some((line) => line.includes("It is position") && line.includes(key)),
-        "joined by key",
-      );
+      const position = joined.split("\n").find((line) => line.includes("It is position") && line.includes(key));
+      check(position !== undefined, "joined by key");
+      if (generation !== undefined)
+        check(position?.includes(`generation ${generation}.`) === true, "displayed generation");
       const who: Command = (...args) => run(home, args);
       homes.set(who, home);
       return who;
@@ -158,6 +165,7 @@ ${Array.from(workers, (key) => `    ${key}: { role: worker }\n`).join("")}${extr
           },
           () => {
             state.code = -1;
+            shutdownFailed = true;
           },
         ),
       );
@@ -167,15 +175,16 @@ ${Array.from(workers, (key) => `    ${key}: { role: worker }\n`).join("")}${extr
       await setTimeout(ms, undefined, { signal: lifetime });
     },
   };
+  let failure: string | undefined;
   try {
     await test(team);
     lifetime.throwIfAborted();
-    return undefined;
   } catch (error) {
-    return `${step}: ${error instanceof Failure ? error.message : "could not complete"}`;
+    failure = `${step}: ${error instanceof Failure ? error.message : "could not complete"}`;
   } finally {
     stop.abort();
     await Promise.all(listeners);
     rmSync(folder, { recursive: true, force: true });
   }
+  return shutdownFailed ? "listener shutdown failed" : failure;
 }

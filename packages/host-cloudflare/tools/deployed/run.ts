@@ -7,6 +7,7 @@ import {
   type Deploy,
   kept,
   type Platform,
+  processInterrupts,
   removeServers,
   SERVER_PREFIX,
   serving,
@@ -36,22 +37,58 @@ export async function runChecks(settings: Run): Promise<boolean> {
   const config = join(folder, "config");
   const remove = (names: readonly string[]) => removeServers({ platform, names, pause, out: () => {} });
   let started = false;
+  const stopping = new AbortController();
+  const { signal } = stopping;
+  let interrupted: number | undefined;
+  let uploading: ReturnType<Deploy> | undefined;
+  // Let the CLIs save their cursors or reach their one-second kill timer.
+  // A stuck check must not hold up deletion. The final timer keeps Node
+  // alive for cleanup, inside the runner's initial interrupt window.
+  const cancelled = new Promise<boolean>((resolve) => {
+    signal.addEventListener("abort", () => setTimeout(() => resolve(false), 2000), { once: true });
+  });
+  const stopListening = processInterrupts(async (code) => {
+    if (interrupted !== undefined) return;
+    interrupted = code;
+    setTimeout(() => {
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } finally {
+        process.exit(code);
+      }
+    }, 6500);
+    stopping.abort();
+  });
   let passed = false;
   let stage = "remove earlier servers";
-  try {
+  const attempt = async (): Promise<boolean> => {
     const stale = (await platform.workers()).filter((worker) => worker.startsWith(SERVER_PREFIX));
     if (!(await remove(stale))) return false;
     const upload = async (which: "target" | "earlier"): Promise<Server> => {
+      signal.throwIfAborted();
       stage = `deploy ${which}`;
       print(stage);
       started = true;
       const installed = join(root, which, "packages", "host-cloudflare", "built");
-      const result = await settings.deploy({ installed, config, name, signal: AbortSignal.timeout(DEPLOY_LIMIT_MS) });
+      uploading = settings.deploy({
+        installed,
+        config,
+        name,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(DEPLOY_LIMIT_MS)]),
+      });
+      const result = await uploading;
+      signal.throwIfAborted();
       if (result.code !== 0) throw new Error("deployment failed");
       const server = kept(config, name);
       stage = `settle ${which}`;
       await serving({ server, version: which === "target" ? "0.0.2" : "0.0.1", pause, told });
-      return { ...server, cli: join(root, "target", "packages", "cli", "built", "dist", "main.js") };
+      signal.throwIfAborted();
+      return {
+        ...server,
+        folder,
+        stopping: signal,
+        cli: join(root, "target", "packages", "cli", "built", "dist", "main.js"),
+      };
     };
     const server = await upload(settings.from === "earlier" ? "earlier" : "target");
     if (settings.from === "earlier") {
@@ -69,17 +106,29 @@ export async function runChecks(settings: Run): Promise<boolean> {
       print("update passed");
     }
     stage = "checks";
-    passed = await settings.checks(server, print);
+    signal.throwIfAborted();
+    return settings.checks(server, print);
+  };
+  try {
+    passed = await Promise.race([attempt(), cancelled]);
   } catch {
     print(`Failed to ${stage}.`);
   } finally {
     try {
+      // The deploy ends its whole process group on abort. Wait for
+      // closing pipes too, so an upload cannot follow the delete.
+      if (uploading !== undefined) await Promise.allSettled([uploading]);
       if (started && !(await remove([name]))) {
         print("Could not confirm deletion.");
         passed = false;
       }
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } finally {
+        stopListening();
+        if (interrupted !== undefined) process.exit(interrupted);
+      }
     }
   }
   return passed;
