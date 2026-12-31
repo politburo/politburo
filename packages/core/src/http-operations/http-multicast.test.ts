@@ -67,11 +67,9 @@ async function report(position: string, id: string) {
   return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
 }
 
-async function join(id: string) {
+async function join(id: string, group = "payments/pool") {
   const { code } = issuedRoleInviteAnswer.parse(
-    resultOf(
-      await world.post("issue_role_invite", { topology, commandId: `issue-${id}`, group: "payments/pool" }, owner),
-    ),
+    resultOf(await world.post("issue_role_invite", { topology, commandId: `issue-${id}`, group }, owner)),
   );
   return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
 }
@@ -79,6 +77,75 @@ async function join(id: string) {
 function send(commandId: string, to: object, caller: PostOptions = owner, kind = "direct") {
   return world.post("send", { topology, commandId, to, kind, body: "Check the build." }, { headers, ...caller });
 }
+
+const pool = { kind: "group", group: "payments/pool" };
+
+it("fixes one group at send even beside another entry with the same role", async () => {
+  const id = await apply({ ...base, other: base.pool });
+  const lead = await report(id("lead"), "lead");
+  const from = as(lead.token);
+  await report(id("worker"), "numbered");
+  await join("other", "payments/other");
+  const first = await join("first");
+  const second = await join("second");
+  const sent = sentAnswer.parse(resultOf(await send("group", pool, from)));
+  expect(sent.deliveries).toHaveLength(2);
+  const event = (await world.log()).find((e) => e.type === "MessageStored");
+  if (!event) throw new Error("No group send");
+  const { payload } = parseEvent(Message, event);
+  if (payload.stamp !== undefined) throw new Error("Shared group stamp");
+  expect(payload.to).toEqual(pool);
+  expect(payload.deliveries.map((d) => d.recipient)).toEqual(
+    [first.position, second.position].sort().map((position) => ({ kind: "session", position, generation: 1 })),
+  );
+  for (const entry of payload.deliveries)
+    expect(entry.stamp).toMatchObject({
+      actedAs: "position",
+      membership: { role: "boss", team: "payments" },
+      grantKind: "direct",
+    });
+  expect((await world.post("hand_over", { commandId: "leave" }, as(first.token))).status).toBe(200);
+  const later = await join("later");
+  const before = await world.log();
+  expect(resultOf(await send("group", pool, from))).toEqual(sent);
+  for (const changed of [{ ...pool, group: "payments/other" }, team]) {
+    expect((await send("group", changed, from)).body).toEqual({ error: { code: "send_request_changed" } });
+  }
+  expect(await world.log()).toEqual(before);
+  const fresh = sentAnswer.parse(resultOf(await send("fresh", pool, as(second.token), "inform")));
+  expect(fresh.deliveries).toHaveLength(1);
+  expect((await world.log()).filter((e) => e.type === "DeliveryCreated").at(-1)).toMatchObject({
+    payload: { recipient: { kind: "session", position: later.position, generation: 1 } },
+  });
+});
+
+it("refuses group sends without revealing members or sending partial mail", async () => {
+  const id = await apply({ ...base, peers: { role: "peer", up_to: 2 } });
+  const lead = await report(id("lead"), "lead");
+  const first = await join("first");
+  await join("peer", "payments/peers");
+  const before = await world.log();
+  expect((await send("no-grant", { ...pool, group: "payments/peers" }, as(lead.token))).body).toEqual({
+    error: { code: "send_not_authorised", grantKind: "direct" },
+  });
+  expect((await send("only-self", pool, as(first.token), "inform")).body).toEqual({
+    error: { code: "message_recipient_unknown" },
+  });
+  expect((await send("missing", { ...pool, group: "payments/missing" })).body).toEqual({
+    error: { code: "message_recipient_unknown" },
+  });
+  expect((await send("old", pool, { ...owner, headers: {} })).body).toEqual({
+    error: { code: "client_too_old_for_group" },
+  });
+  expect((await send("malformed", { ...pool, group: "pool" })).body).toMatchObject({
+    error: { code: "request_invalid" },
+  });
+  expect(await world.log()).toEqual(before);
+  await join("second");
+  expect((await send("only-self", pool, as(first.token), "inform")).body).toEqual({
+    error: { code: "message_recipient_unknown" },
+  });
+});
 
 it("fixes team membership in one send and replays it after a join and a replacement", async () => {
   const id = await apply();
