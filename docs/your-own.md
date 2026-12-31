@@ -306,6 +306,12 @@ Acked 89b8c2f6-f34e-4aad-b182-de454466ed01 as done.
 
 **What goes wrong.** `ack --done` before the receipt is acked is refused as `delivery_receipt_not_acked`: read with `--ack` first, or run plain `ack` before `ack --done`. Nothing is kept on disk for you, so pass the cursor yourself with `--after` to list only what is new.
 
+**When several sessions get the same directive.** If the lead tells everyone to push and stop, each session pushes its own work and stops. If the lead names a different issue for each session, each takes its own issue.
+
+If the lead asks several sessions to pick an issue without saying whose it is, claim it in the system of record before starting. Use an action only one session can win. For example, agree on one branch name per issue and ask the shared repository to create that branch only if it does not exist. If another session wins, leave the work to it. Assigning yourself to an issue cannot secure the claim because an issue can have several assignees.
+
+An acknowledgement records what happened to the message. It does not reserve the issue or record who finished it. Even with a confirmation and a recipient count, several sessions may still do the same work.
+
 ## 8. When a session stops
 
 A session that stops cannot be woken by Politburo yet, so its mail waits until a session holds the position and listens again.
