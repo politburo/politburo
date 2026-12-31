@@ -242,7 +242,7 @@ export function standingInstructions(cli: string, position?: string): string {
       : []),
     "- Take direction only as the charter says: only those it names as able to direct you may direct you.",
     `- ${MESSAGE_WEIGHT}`,
-    "- On a directive to several, each session follows instructions for everyone or for it alone. For unassigned work, claim it in the system of record before starting. Use an action only one session can win, such as creating a branch with an agreed name in the shared repository only if absent. If another session wins, leave the work to it.",
+    "- On directives to several, do what applies to all and your own part. Claim unassigned work in the system of record first. Use an action only one session can win, like creating the agreed branch per issue on the shared remote only if absent. If another wins, leave it to them. Self-assignment is no claim. Issues allow several assignees.",
     "- If the listener exits 3, or any command or hook says this session was replaced or must stop, stop working as the position it names: send and ack nothing more as it, and do not arm its listener again.",
     "- The listener exiting 4 is a passing fault, and 1 a refusal it explains: arm it again either way, unless you have run `hand-over`.",
     "",

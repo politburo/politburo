@@ -27,13 +27,23 @@ describe("the session kit page", () => {
 describe("directives to several sessions (#598)", () => {
   it("distinguishes work for everyone from work only one session can claim", () => {
     const guide = readFileSync(new URL("../../../../docs/your-own.md", import.meta.url), "utf8");
-    for (const text of [standingInstructions(INSTALLED_CLI), standingInstructions("node cli.ts", "worker"), guide]) {
-      expect(text).toMatch(/each session.*everyone|everyone.*each session/);
-      expect(text).toMatch(/shared repository.*only if (absent|it does not exist)/);
-      expect(text).toContain("claim it in the system of record before starting");
-      expect(text).toContain("only one session can win");
-      expect(text).toContain("If another session wins, leave the work to it");
+    expect(guide).toContain("everyone to push and stop, each session pushes its own work and stops");
+    expect(guide).toContain("a different issue for each session, each takes its own issue");
+    expect(guide).toContain("agree on one branch name per issue");
+    expect(guide).toContain("shared repository to create that branch only if it does not exist");
+    expect(guide).toContain("Assigning yourself to an issue cannot secure the claim");
+
+    const instructions = [standingInstructions(INSTALLED_CLI), standingInstructions("node cli.ts", "worker")];
+    for (const text of instructions) {
+      expect(text).toContain("On directives to several, do what applies to all and your own part");
+      expect(text).toContain("Claim unassigned work in the system of record first");
+      expect(text).toContain("creating the agreed branch per issue on the shared remote only if absent");
+      expect(text).toContain("Self-assignment is no claim. Issues allow several assignees");
+      expect(text).toContain("If another wins, leave it to them");
     }
+    for (const text of [...instructions, guide]) expect(text).toContain("only one session can win");
+    expect(guide).toContain("claim it in the system of record before starting");
+    expect(guide).toContain("If another session wins, leave the work to it");
     expect(guide).toContain("several sessions may still do the same work");
   });
 });
