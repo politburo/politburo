@@ -271,7 +271,21 @@ describe("a person's inbox without handover", () => {
       expect(await read({ ...scope, ...changed, before })).toEqual({ ok: false, error: { code: "mailbox_unknown" } });
     }
     resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
-    expect((await page()).unread).toBe(4);
+    // The role in the other topology keeps the whole personal mailbox readable.
+    // The stamp still names the original topology, even on the unfiltered page.
+    expect(await page()).toMatchObject({
+      unread: 4,
+      entries: [
+        { topology: "build", body: "arrival" },
+        { topology: "build", body: "latest" },
+        { topology: "other", body: "middle" },
+        { topology: "build", body: "old" },
+      ],
+    });
+    expect(await page({ ...scope, topology: build })).toMatchObject({
+      unread: 3,
+      entries: [{ body: "arrival" }, { body: "latest" }, { body: "old" }],
+    });
   });
   it("caps each page at fifty and only loads displayed bodies", async () => {
     const { send } = await team();

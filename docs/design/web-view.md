@@ -170,6 +170,8 @@ Integrate the [tested Better Auth flow](../decisions/569-browser-sign-in-better-
 
 ## What a page reads
 
+**Reading and acting on personal mail.** A role in another topology of the same workspace keeps a person’s own mail readable, even when filtered to a topology where they lost their last role. A receipt follows that same mailbox rule. Each row’s `topology` comes from its creation stamp. Pass it unchanged as `expectedTopology` when choosing the delivery, separately from the topology where the viewer holds a current role. A reply still requires authority in the stamped topology.
+
 Each new read takes the authenticated person, workspace and scope. Check current access before selecting, counting or loading bodies. Use the same unknown answer for a missing or forbidden id. A tree node is a filter, never proof of access. Page by a stable sequence cursor scoped to the query, with at most 50 results and an explicit Older link. A refresh starts at the newest end. A changed filter starts a new cursor.
 
 | View | Existing source | Proposed operation and missing data |
