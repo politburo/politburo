@@ -91,6 +91,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "isPersonName",
   "measureBody",
   "messageId",
+  "parseGroupKey",
   "parsePlainJson",
   "parsePlainJsonObject",
   "parsePositionKey",

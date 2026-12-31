@@ -5,8 +5,10 @@ import {
   appliedTopologyAnswer,
   fetchedAnswer,
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   REFUSALS,
   receivedAnswer,
+  reportedInAnswer,
   sentAnswer,
 } from "@politburo/core";
 import {
@@ -419,16 +421,45 @@ describe("send", () => {
     expect((await worker.as(["inbox", "--all"])).stdout).toContain("also sent to 1 other");
   });
 
+  it("sends to one group with the same output as a team", async () => {
+    const payments = { ...TEAM.teams.payments, pool: { role: "worker", up_to: 2 } };
+    const { world, enrol } = await workspace({ ...TEAM, teams: { payments } });
+    const lead = await enrol("payments/lead");
+    const group = "payments/pool";
+    for (const id of ["first", "second"]) {
+      const { code } = issuedRoleInviteAnswer.parse(
+        resultOf(await world.post("issue_role_invite", { commandId: nextId("issue"), topology: "build", group }, ADA)),
+      );
+      secrets.add(code);
+      const joined = reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
+      secrets.add(joined.token);
+    }
+    const result = await lead.as(["send", "--to-group", group, "--kind", "inform", "--body", "Update"]);
+    expect([result.exit, result.stderr]).toEqual([EXIT.ok, ""]);
+    expect(result.stdout.trim().split("\n")).toHaveLength(3);
+    expect(callsTo("send").map(bodyOf)).toMatchObject([{ to: { kind: "group", group }, kind: "inform" }]);
+  });
+
   it("requires one multicast address and explicit kind before reading stdin", async () => {
     const { enrol } = await workspace();
     const lead = await enrol("payments/lead");
     const team = ["--to-team", "payments"];
     const selection = ["--to-session", "id@1"];
+    const group = ["--to-group", "payments/pool"];
     for (const options of [
       team,
       selection,
+      group,
       ...[
         [...team, ...selection],
+        [...group, ...team],
+        [...group, ...selection],
+        [...group, ...group],
+        [...group, "--session", "1"],
+        [...group, "--to", "id"],
+        [...group, "--to-people"],
+        ["--to-group", "pool"],
+        ["--to-group", "payments/pool.member"],
         [...team, ...team],
         [...team, "--to", "id"],
         [...selection, "--to-owners"],
@@ -468,12 +499,13 @@ describe("send", () => {
     }));
     for (const options of [
       ["--to-team", "payments"],
+      ["--to-group", "payments/pool"],
       ["--to-session", "a@1", "--to-session", "b@2"],
     ]) {
       const ran = await lead.as(["send", ...options, "--kind", "inform", "--body", "Update"]);
       expect(ran.stderr).toContain("request_invalid");
     }
-    expect(callsTo("send")).toHaveLength(2);
+    expect(callsTo("send")).toHaveLength(3);
   });
 
   it("explains the older server's refusal without retrying to a different audience", async () => {

@@ -1341,14 +1341,14 @@ it.each(["token", "browser_session"] as const)(
   },
 );
 
-it.each(
-  [{ kind: "group", group: "payments/builders" }, [{ kind: "session", position: "id-2", generation: 1 }]].map((to) => ({
-    to,
-  })),
-)("still refuses unsupported address %j before writing any message", async ({ to }) => {
+it.each([
+  { to: { kind: "group", group: "payments/builders" }, code: "client_too_old_for_group" },
+  { to: { kind: "group", group: "payments/builders.member" }, code: "request_invalid" },
+  { to: [{ kind: "session", position: "id-2", generation: 1 }], code: "request_invalid" },
+])("refuses %j from a client without session returns before writing any message", async ({ to, code }) => {
   const { lead } = await staffed();
   const before = await world.log();
-  expect(refusal(await send(as(lead.token), to))).toMatchObject({ error: { code: "request_invalid" } });
+  expect(refusal(await send(as(lead.token), to))).toMatchObject({ error: { code } });
   expect(await world.log()).toEqual(before);
 });
 

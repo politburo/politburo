@@ -454,7 +454,7 @@ type Decision = Result<readonly MessageStoredV4[], SendRefusal>;
 
 export class Message {
   static readonly streamKind: string = "message";
-  /** Check the sender before discovering team members, and again in the decision. */
+  /** Check the sender before discovering team or group members, and again in the decision. */
   static admitsSender(command: SendMessageAs, reading: SendReading): boolean {
     return senderParty(command, reading).ok;
   }
@@ -496,6 +496,7 @@ export class Message {
     if (command.sender.kind === "person") return [];
     const { to } = command;
     switch (to.kind) {
+      case "group":
       case "team":
       case "selection": {
         if (!positions) throw new Error("Counting multicast requires the loaded positions");
@@ -558,7 +559,7 @@ export class Message {
     const from = senderParty(command, reading);
     if (!from.ok) return refuse(from.error);
     const addressed =
-      command.to.kind === "team" || command.to.kind === "selection"
+      command.to.kind === "team" || command.to.kind === "group" || command.to.kind === "selection"
         ? addressSessions(command, command.to, reading, from.value)
         : addressSingle(command, reading, from.value);
     if (!addressed.ok) return refuse(addressed.error);
@@ -663,6 +664,19 @@ function addressSingle(command: SendMessageAs, reading: SendReading, from: Side<
   });
 }
 
+function recordedAddress(to: MulticastAddress): Multicast["to"] {
+  switch (to.kind) {
+    case "team":
+      return { kind: "team", team: to.team };
+    case "group":
+      return { kind: "group", group: to.group };
+    case "selection":
+      return { kind: "selection" };
+    default:
+      return unreachable(to);
+  }
+}
+
 /** Check every grant before reporting stale bindings or the number selected. */
 function addressSessions(
   command: SendMessageAs,
@@ -714,7 +728,7 @@ function addressSessions(
     return err({ code: "message_too_many_recipients", selected: sessions.length, maximum });
   return ok({
     record: (context) => ({
-      to: to.kind === "team" ? { kind: "team", team: to.team } : { kind: "selection" },
+      to: recordedAddress(to),
       deliveries: entries.map((entry) => ({ ...entry, delivery: newDeliveryId(context) })),
     }),
     directing: (position) => {
@@ -872,6 +886,7 @@ function recipientParty(
 > {
   const { to } = command;
   switch (to.kind) {
+    case "group":
     case "team":
     case "selection":
       throw new Error("Multicast requires per-session authority");

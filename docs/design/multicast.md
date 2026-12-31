@@ -1,6 +1,6 @@
 # One message to a team or group
 
-For [#571](https://github.com/politburo/politburo/issues/571), [the owners’ answers](https://github.com/politburo/politburo/pull/572#issuecomment-8211493702) on 30 Dec 2026 and [the maintainer’s answer](https://github.com/politburo/politburo/pull/572#issuecomment-8211800034) to question 3 settle all eight questions. The [message reader](#6-what-does-the-log-keep) is built. The HTTP boundary accepts team and selection sends ([#594](../decisions/594-team-reads.md)). The [CLI](#8-how-does-a-client-see-it) sends both and shows recipient counts. A group address and the sender’s view are still to come.
+For [#571](https://github.com/politburo/politburo/issues/571), [the owners’ answers](https://github.com/politburo/politburo/pull/572#issuecomment-8211493702) on 30 Dec 2026 and [the maintainer’s answer](https://github.com/politburo/politburo/pull/572#issuecomment-8211800034) to question 3 settle all eight questions. The [message reader](#6-what-does-the-log-keep) is built. The HTTP boundary and [CLI](#8-how-does-a-client-see-it) accept a team, a group or a selection of sessions. Recipients see how many others got a copy. The sender’s view is still to come.
 
 A lead tells a team when a review starts. Two builders are there. One reads the message and finishes with it. The other leaves before reading. A third joins later. The lead sees one message with two deliveries, one done and one returned untaken. The third builder has no delivery. If the second builder had read and acknowledged receipt before leaving, the return would say it was taken.
 
@@ -10,7 +10,7 @@ A lead tells a team when a review starts. Two builders are there. One reads the 
 
 Use the current topology's positions, including those opened by joins. A position removed and draining is outside that set. Skip vacant positions and refuse an empty result. A sender wanting mail to wait for a replacement can still name one position. A multicast always addresses a generation, so unfinished mail comes back on replacement even at a numbered position. A group still has no address for the next join.
 
-For a team address, the command [declares the positions it reads](../decisions/594-team-reads.md) inside the send transaction. Load the topology and its groups' open ids from the write side, then load the positions through the command's declared streams. Use the binding each position holds then. Never infer a binding from a presence report or the inbox. Order recipients by position id. A join committed first counts. One committed afterwards cannot change the list. The web view always submits the explicit list in section 7, even when the person selects everyone. A retry with the same command id and request returns the stored outcome after the usual caller checks, without expanding the address again.
+For a team or group address, the command [declares the positions it reads](../decisions/594-team-reads.md) inside the send transaction. A team uses its numbered positions and open group members. A [group send](../decisions/595-group-send.md) reads only that entry’s open ids from `group_positions`, by topology and group key. The command loads the positions through its declared streams. Use the binding each position holds then. Never infer a binding from a presence report or the inbox. Order recipients by position id. A join committed first counts. One committed afterwards cannot change the list. The web view always submits the explicit list in section 7, even when the person selects everyone. A retry with the same command id and request returns the stored outcome after the usual caller checks, without expanding the address again.
 
 ## 2. What if one grant is missing?
 
@@ -56,7 +56,7 @@ Use the current writer of `DeliveryCreated` for each multicast delivery. Version
 
 A person's message may also record in version 4 how the host verified them, a browser session or a token, in an optional `sentWith`; the reader refuses it on a session's message and in every earlier version, which upcasts without it ([#614](../decisions/614-how-a-person-sent.md)). The message model reads versions 1 to 4. The [version 4 writer](../decisions/593-message-writer.md) keeps the address, single stamp and list of deliveries from version 3 for each earlier address. A person’s message takes `sentWith` from the verified identity. A host that supplies no method leaves the field absent. No request field can set it. Deliveries keep the version 4 writer from [#628](../decisions/628-delivery-writers.md). The writer supplies no collection deadline.
 
-**Rollback after the first version 4 message.** The oldest target must read version 4 including `sentWith` and open the workspace’s schema, even if nobody has sent a multicast. A retry by a person checks the topology on every stamp. Under the [rollback rule](../decisions/591-multicast-rollback.md), a rollback after multicast also requires the [count rebuild](../decisions/592-multicast-counts.md). Each delivery now copies its own entry’s stamp. The [team](../../packages/core/test-support/fixtures/events/MessageStored-v4-team-writer.json) and [selection](../../packages/core/test-support/fixtures/events/MessageStored-v4-selection-writer.json) writer fixtures reopen with the original recipients.
+**Rollback after the first version 4 message.** The oldest target must read version 4 including `sentWith` and open the workspace’s schema, even if nobody has sent a multicast. A retry by a person checks the topology on every stamp. Under the [rollback rule](../decisions/591-multicast-rollback.md), a rollback after multicast also requires the [count rebuild](../decisions/592-multicast-counts.md). Each delivery now copies its own entry’s stamp. The [team](../../packages/core/test-support/fixtures/events/MessageStored-v4-team-writer.json), [group](../../packages/core/test-support/fixtures/events/MessageStored-v4-group-writer.json) and [selection](../../packages/core/test-support/fixtures/events/MessageStored-v4-selection-writer.json) writer fixtures reopen with the original recipients.
 
 Separately, delivery creation refuses `collectBy` until #297 can preserve it.
 
@@ -64,21 +64,25 @@ Separately, delivery creation refuses `collectBy` until #297 can preserve it.
 
 **Use the same send for an explicit list of sessions in one topology.** The web view can show teams below the level open in the tree. It always sends the selected list of position ids with their observed generations, including those from child teams when selected. It never sends a team or group address. A later join cannot add an unseen recipient. Require one to 30 entries. Refuse duplicates, the sender's own session, a draining or missing position or a stale generation, without substituting its successor. For a stale selection, identify every stale id and generation supplied by the sender, without disclosing a replacement. The page refreshes the list and asks the person to confirm again. A grant refusal still names no one. Do not mix a list with a team, group or person role. This lets a person choose a few across teams without introducing a saved group.
 
-For a team or selection, post to `/v1/send` with `politburo-sessions: reads` and the usual command id, topology, kind, body and optional reference. Use one of these values for `to`.
+For a team, group or selection, post to `/v1/send` with `politburo-sessions: reads` and the usual command id, topology, kind, body and optional reference. Use one of these values for `to`.
 
 ```json
 {"kind":"team","team":"app/tools"}
 ```
 
 ```json
+{"kind":"group","group":"app/builders"}
+```
+
+```json
 {"kind":"selection","sessions":[{"position":"p-2","generation":3},{"position":"p-7","generation":1}]}
 ```
 
-A list outside one to 30 entries fails request validation. A repeated position or the sender’s own session gives `message_selection_invalid`. After the grant checks, `message_selection_stale` gives the supplied stale entries in `stale`. An empty team gives `message_recipient_unknown`. A set too large to fit even with empty counters gives `message_too_many_recipients` with `selected` and `maximum`. The client must choose fewer recipients. Changing the address, list order or generations needs a new command id.
+A list outside one to 30 entries fails request validation. A repeated position or the sender’s own session gives `message_selection_invalid`. After the grant checks, `message_selection_stale` gives the supplied stale entries in `stale`. An empty team or group gives `message_recipient_unknown`. A set too large to fit even with empty counters gives `message_too_many_recipients` with `selected` and `maximum`. The client must choose fewer recipients. Changing the address, list order or generations needs a new command id.
 
 ## 8. How does a client see it?
 
-**The CLI sends one request per audience** ([#596](../decisions/596-recipient-counts.md)). Use `send --to` for one position key or id, with `--session` still requiring the id. Alternatively give `--to-team app` once or `--to-session ID@GENERATION` for each of up to 30 positions. Both multicast forms require an explicit `--kind inform` or `--kind direct`. The CLI declares the [session-aware return capability](groups.md#older-clis-and-servers-and-a-rollback). An old server's refusal ends the attempt. There is no fallback to separate sends. A future step adds `--to-group app/builders`.
+**The CLI sends one request per audience** ([#596](../decisions/596-recipient-counts.md)). Use `send --to` for one position key or id, with `--session` still requiring the id. Alternatively give `--to-team app` or `--to-group app/builders` once, or `--to-session ID@GENERATION` for each of up to 30 positions. All multicast forms require an explicit `--kind inform` or `--kind direct`. The CLI declares the [session-aware return capability](groups.md#older-clis-and-servers-and-a-rollback). An old server's refusal ends the attempt. There is no fallback to separate sends.
 
 The notice, `inbox` and `read` show “also sent to 2 others” for three deliveries or “also sent to 1 other” for two. The [count](../decisions/592-multicast-counts.md) uses the original entries in the message’s `deliveries` less one. A return or a later join cannot change it. Recipients learn no other names.
 

@@ -4,7 +4,7 @@ import { readLog } from "../event-store/event-store.ts";
 import type { IndexReader } from "../handler/handler.ts";
 import { parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
-import { positionId } from "../position-id/position-id.ts";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { recordName } from "../position-name/position-name.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
@@ -21,6 +21,25 @@ export async function groupCount(tx: IndexReader, topology: TopologyName, group:
   return z.int().min(0).parse(row?.n);
 }
 
+/** A group send declares only this entry's open streams, in position id order. */
+export async function openGroupIds(
+  tx: IndexReader,
+  topology: TopologyName,
+  group: GroupKey,
+): Promise<readonly PositionId[]> {
+  const rows = await tx.query(
+    "SELECT position_id FROM group_positions WHERE topology = ? AND group_key = ? ORDER BY position_id",
+    [topology, group],
+  );
+  return rows.map((row) => readPositionId(row.position_id));
+}
+
+function readPositionId(value: unknown): PositionId {
+  const id = positionId(z.string().parse(value));
+  if (!id.ok) throw new Error("Invalid id in group_positions");
+  return id.value;
+}
+
 /** The v7 event requires all group keys together in binary order. */
 export async function openPositions(tx: IndexReader, topology: TopologyName): Promise<readonly PositionIdEntry[]> {
   const rows = await tx.query(
@@ -28,9 +47,7 @@ export async function openPositions(tx: IndexReader, topology: TopologyName): Pr
     [topology],
   );
   return rows.map((row) => {
-    const id = positionId(z.string().parse(row.position_id));
-    if (!id.ok) throw new Error("Invalid id in group_positions");
-    return { key: storedPositionKey.parse(row.position_key), id: id.value };
+    return { key: storedPositionKey.parse(row.position_key), id: readPositionId(row.position_id) };
   });
 }
 

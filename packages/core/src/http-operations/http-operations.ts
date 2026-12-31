@@ -1202,6 +1202,7 @@ export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
   ...messageFields,
   to: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("team"), team: storedTeamPath }),
+    z.strictObject({ kind: z.literal("group"), group: storedGroupKey }),
     z.strictObject({
       kind: z.literal("selection"),
       sessions: z
