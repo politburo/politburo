@@ -378,13 +378,13 @@ const deliveryEvents = z.discriminatedUnion("type", [
       payload: upcastDeliveryHandedOverV1(body.payload),
     })),
     z.strictObject({
-    type: z.literal("DeliveryHandedOver"),
-    v: z.literal(2),
-    payload: z.strictObject({
-      route: z.enum(HANDOVER_ROUTES),
-      generation: z.int().min(1).exactOptional(),
+      type: z.literal("DeliveryHandedOver"),
+      v: z.literal(2),
+      payload: z.strictObject({
+        route: z.enum(HANDOVER_ROUTES),
+        generation: z.int().min(1).exactOptional(),
+      }),
     }),
-  }),
   ]),
   z.strictObject({
     type: z.literal("ReceiptAcked"),

@@ -153,6 +153,24 @@ function handOver(overrides: Partial<HandOverDelivery> = {}): HandOverDelivery {
 }
 
 describe("handing a delivery over", () => {
+  it.each(["receive", "fetch", "report_in"] as const)(
+    "writes %s only at version 1 and reads the same route at version 2",
+    (route) => {
+      const result = deliveryOf(createdEvent()).handOver(handOver({ caller: ADA, route }), ADA_READING, CONTEXT);
+      if (!result.ok || !result.value[0]) throw new Error("Expected a handover");
+      const event = stored(result.value[0], 2);
+      expect(event).toMatchObject({ type: "DeliveryHandedOver", v: 1, payload: { route } });
+      const current = parseEvent(Delivery, event);
+      expect(current).toStrictEqual({ ...event, v: 2 });
+      expect(Object.hasOwn(current.payload, "generation")).toBe(false);
+      expect(parseEvent(Delivery, current)).toStrictEqual(current);
+    },
+  );
+
+  it.each(["reply", "choose", "mark_received"])("rejects %s in version 1", (route) => {
+    expect(Delivery.events.safeParse({ type: "DeliveryHandedOver", v: 1, payload: { route } }).success).toBe(false);
+  });
+
   it("records DeliveryHandedOver with the route and the session's generation, asserted by the control plane", () => {
     const decided = deliveryOf(createdEvent(TO_WORKER)).handOver(handOver(), WORKER_READING, CONTEXT);
 
