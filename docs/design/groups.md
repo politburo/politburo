@@ -108,6 +108,19 @@ A session that lost its home and joined by a role invite has no way back by itse
 
 **In step 8, removing the group drains every position in it,** since its role and grants go with the entry. The plan names each, by key, with its session, its open and uncollected mail and when it was last heard, as it names a removed key today, and `--terminate politburo/builders.maple-otter` cuts one off at once. A drain whose limit runs out retires its position, as it does today. The plan's hash covers the group's open positions and how each would end, as it covers each removed key's ending since #259, so a session that joins between the plan and the apply makes the plan stale, and the apply is refused.
 
+## A local run of step 7b
+
+On 31 Dec 2026 the [CLI test](../../packages/cli/src/mail/sent.test.ts) ran both endings against a local server. Run `pnpm exec vitest run packages/cli/src/mail/sent.test.ts -t "leaving a group"` to repeat it. A worker enrolled with a role invite to a one-place group and sent an inform to the lead. The lead sent four directives, three to the new key and one to generation 1 by position id. The worker acknowledged receipt of two, finished one other and left one unread.
+
+After `hand-over`, the lead's `inbox --all` showed three returns. The lead checked each with `fetch-return` and `sent`. Running the same scenario with the owner’s `end-session` gave the same three returns with reason `owner_ended` in place of `hand_over`.
+
+| Address and progress | Return kind | Generation | `taken` |
+| --- | --- | --- | --- |
+| Position, receipt acknowledged | `group_position` | 1 | true |
+| Position, unread | `group_position` | 1 | false |
+| Session, receipt acknowledged | `session` | 1 | true |
+| Position, done | No return | — | — |
+
 ## Moving a running team
 
 Take a team with a lead and five builders, `builders-1` to `builders-5`, each with a session at work and mail open: the lead has sent each a directive, two builders have reported to the lead, and `builders-2` has taken a directive it has not finished. Nothing has to stop. The team moves side by side, as builders-1 proposed on #332: one apply adds the group, and then one apply for each builder, or each batch of builders that have finished, removes numbered positions from the top down, the last by deleting the entry.

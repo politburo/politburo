@@ -1830,13 +1830,17 @@ export class Position {
    * Why the mail no session of this retired position collected goes back to
    * its senders: how its drain ended, or `no_session` for a position an
    * apply retired with no session bound (24 Dec 2026, #259). Absent while it
-   * has not retired. A direct group session end has no numbered-position
-   * return reason. Groups step 4 introduces its DeliveryReturned v4 reader.
+   * has not retired. A group returns even mail its session collected.
+   * A direct session end only has that meaning on a position opened by a join.
    * Earlier generations still return as session_replaced through lastBound.
    */
-  returnReason(): ReturnReason | undefined {
+  returnReason(): ReturnReason | "replaced" | undefined {
     const { state } = this;
-    if (state.status !== "retired" || state.retiredBy === "session_end") return undefined;
+    if (state.status !== "retired") return undefined;
+    if (state.retiredBy === "session_end") {
+      if (state.origin.kind !== "join") return undefined;
+      return state.sessionEndedBy === "replaced" ? "replaced" : RETURN_REASONS[state.sessionEndedBy];
+    }
     return state.retiredBy === "apply" ? "no_session" : RETURN_REASONS[state.drainEndedBy];
   }
 

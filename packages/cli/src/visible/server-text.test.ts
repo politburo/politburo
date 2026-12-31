@@ -5,6 +5,7 @@ import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
   issuedRoleInviteAnswer,
+  reportedInAnswer,
   Secret,
   topologyName,
 } from "@politburo/core";
@@ -474,6 +475,20 @@ const SCENARIOS: { readonly [name: string]: (under: Under) => Promise<Seen> } = 
     await mailToWorker(world);
     await drained(world);
     return under(() => asSession(world.worker, ["hand-over"]));
+  },
+  "end-session": async (under) => {
+    const world = server.world("acme");
+    const topology = "build";
+    const owner = { person: ADA_TOKEN, now: NOW };
+    const document = { topology, teams: { payments: { pool: { role: "worker", up_to: 1 } } } };
+    resultOf(await world.post("apply_topology", { commandId: "apply", topology, baseVersion: 0, document }, owner));
+    const { code } = issuedRoleInviteAnswer.parse(
+      resultOf(await world.post("issue_role_invite", { commandId: "issue", topology, group: "payments/pool" }, owner)),
+    );
+    const { key } = reportedInAnswer.parse(
+      resultOf(await world.post("report_in", { commandId: "join", code }, { now: NOW })),
+    );
+    return under(() => asAda(["end-session", key]), ...FOUND_BY_KEY);
   },
   "end-drain": async (under) => {
     const world = await enrolled();

@@ -620,7 +620,7 @@ describe("dropping a count over a running workspace, while nothing holds the key
       ...[...ids].filter(([key]) => key !== "politburo/builders-3").map(([, id]) => ["PositionVersionApplied", id]),
       ["PositionRetired", third],
     ]);
-    expect(command.at(-1)?.payload).toEqual({ topologyVersion: 2 });
+    expect(command.at(-1)).toMatchObject({ v: 2, payload: { topologyVersion: 2, ended: { by: "apply" } } });
     expect((await world.log()).filter((event) => event.stream.kind === "role-bindings")).toEqual(bindingsBefore);
   });
 

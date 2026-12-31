@@ -16,7 +16,9 @@ import type { StorageTransaction } from "../storage/storage.ts";
 import { addDuration, type Instant } from "../time/time.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
-// Once a position's drain ends, the position's mail no session of it acked
+// A group session retiring its position leaves no successor. All unfinished
+// mail goes back, including deliveries it took but did not finish (#586).
+// Once a numbered position's drain ends, the position's mail no session of it acked
 // receipt of goes back to its senders (23 Dec 2026, #259): a delivery handed
 // over and not acked is returned too, since nobody said they had it. A
 // position's mail a session acked receipt of stays where it is, its sender's
@@ -30,7 +32,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 const returnError: z.ZodType<ReturnError> = z.strictObject({ code: z.literal("delivery_already_returned") });
 
 /** A return as the operation asks for it: the reason is the handler's to read. */
-type ReturnUncollected = Omit<ReturnDelivery, "reason">;
+type ReturnUncollected = Omit<ReturnDelivery, "reason" | "groupGeneration">;
 
 // The reason is read from the position in the command's own transaction, so a
 // return finished by an owner's end after a hand-over gives the hand-over's,
@@ -51,7 +53,12 @@ const returnHandler: Handler<ReturnUncollected, ReturnError> = {
     const { model: position } = await models.load(Position, command.position);
     const { model: delivery } = await models.load(Delivery, command.delivery);
     const reason = endedBy({ position, delivery, command });
-    return delivery.returnToSender({ ...command, reason }, context);
+    const { state } = position;
+    const group =
+      state.status === "retired" && state.origin.kind === "join" && state.retiredBy !== "apply"
+        ? { groupGeneration: state.lastGeneration }
+        : {};
+    return delivery.returnToSender({ ...command, reason, ...group }, context);
   },
   // A return frees the place the delivery took among its pair's mail not taken.
   async writeIndexes(tx, { events }) {
@@ -105,10 +112,8 @@ function endedBy(read: {
 }
 
 /**
- * Return to their senders the deliveries in `position`'s mailbox that no
- * session acked receipt of, and those to one of its sessions that the session
- * is not done with, a receipt included, once it has retired, by its drain's end or by
- * an apply with no session bound; before then it returns nothing. The mailbox is read in a
+ * At retirement return all unfinished mail for a group or a named session,
+ * and all uncollected mail for a numbered position. The mailbox is read in a
  * transaction of its own, then each delivery is returned by a command of its
  * own with an id from the call context.
  *
@@ -174,14 +179,21 @@ function senderOf(stored: readonly StoredEvent[]): MessageSender {
   return event.payload.sender;
 }
 
+/** A group has no successor to finish the mail its session took. */
+async function retirement(tx: StorageTransaction, position: PositionId): Promise<GoingBack | undefined> {
+  const { model } = await load(tx, Position, position);
+  if (model.state.status !== "retired" || model.returnReason() === undefined) return undefined;
+  return { kind: model.state.origin.kind === "join" ? "group_ended" : "position_ended", position };
+}
+
 /**
  * How many deliveries a retired position still holds uncollected: those a
  * return of its mail has yet to give back. None for a position not retired,
  * whose mail is not returned.
  */
 export async function uncollectedAt(tx: StorageTransaction, position: PositionId): Promise<number> {
-  if ((await load(tx, Position, position)).model.returnReason() === undefined) return 0;
-  return countGoingBack(tx, { kind: "position_ended", position });
+  const from = await retirement(tx, position);
+  return from === undefined ? 0 : countGoingBack(tx, from);
 }
 
 /**
@@ -190,8 +202,8 @@ export async function uncollectedAt(tx: StorageTransaction, position: PositionId
  * position not retired.
  */
 async function readUncollected(tx: StorageTransaction, position: PositionId): Promise<readonly DeliveryId[]> {
-  if ((await load(tx, Position, position)).model.returnReason() === undefined) return [];
-  return readAllGoingBack(tx, { kind: "position_ended", position });
+  const from = await retirement(tx, position);
+  return from === undefined ? [] : readAllGoingBack(tx, from);
 }
 
 // Every page of what goes back at the end `from` names, in one transaction.

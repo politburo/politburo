@@ -163,7 +163,8 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
     "A later session has reported in for this position, so this one must stop working as it; no charter was handed over.",
   hand_over_session_not_current:
     "A later session has reported in for this position, so this one must stop working as it; nothing was handed over, which is that session's to do.",
-  position_not_in_group: "Use end-session only for an active group position listed by positions --as-person.",
+  position_not_in_group:
+    "Use politburo end-session only for an active group position listed by politburo positions --as-person.",
   position_not_draining:
     "That position is not draining, so there is no drain to hand over or end: a session carries on working as it, and a topology owner or admin finds the positions that drain with politburo positions --as-person.",
   drain_end_not_owner:

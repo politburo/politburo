@@ -98,6 +98,7 @@ const VALUES = [
   "duration",
   "endDrain",
   "endDrainRequest",
+  "endSession",
   "enrolmentCodeId",
   "err",
   "fetchCharter",

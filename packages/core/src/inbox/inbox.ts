@@ -383,10 +383,14 @@ const SESSION_GOING_BACK = `recipient_generation IS NOT NULL AND state NOT IN ($
  */
 export type GoingBack =
   | { readonly kind: "position_ended"; readonly position: PositionId }
+  | { readonly kind: "group_ended"; readonly position: PositionId }
   | { readonly kind: "sessions_before"; readonly position: PositionId; readonly generation: number };
 
 function goingBackCondition(from: GoingBack): { readonly sql: string; readonly params: readonly SqlValue[] } {
   switch (from.kind) {
+    case "group_ended":
+      // The same states go back for mail addressed to the group position and to one generation.
+      return { sql: `${OPEN} AND state NOT IN (${staying("session")})`, params: [] };
     case "position_ended":
       return { sql: `${OPEN} AND ((${POSITION_GOING_BACK}) OR (${SESSION_GOING_BACK}))`, params: [] };
     case "sessions_before":

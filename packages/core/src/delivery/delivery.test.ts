@@ -1474,6 +1474,21 @@ function returnTo(overrides: Partial<ReturnDelivery> = {}): ReturnDelivery {
 }
 
 describe("returning a delivery", () => {
+  it("returns a group's position mail against the last generation, including an earlier receipt", () => {
+    const before = [createdEvent(TO_WORKER), handedOverIn(2), workerReceipt(2)];
+    const model = deliveryOf(...before);
+    const decision = model.returnToSender(returnTo({ groupGeneration: 3, reason: "owner_ended" }), CONTEXT);
+    if (!decision.ok) throw new Error("Expected the group's return");
+    const returned = { kind: "group_position", position: WORKER, generation: 3, taken: true, reason: "owner_ended" };
+    expect(deliveryOf(...before, ...decision.value).state).toMatchObject({ status: "returned", returned });
+    expect(() => model.returnToSender(returnTo({ groupGeneration: 1 }), CONTEXT)).toThrow("later session");
+    for (const reason of ["session_replaced", "no_session"] as const)
+      expect(() => model.returnToSender(returnTo({ groupGeneration: 2, reason }), CONTEXT)).toThrow(
+        "cannot leave a group",
+      );
+    expect(() => model.returnToSender(returnTo({ reason: "replaced" }), CONTEXT)).toThrow("no group generation");
+  });
+
   it.each(REASONS)("returns one no session collected, created or handed over, with the reason %s", (reason) => {
     for (const before of [[createdEvent(TO_WORKER)], [createdEvent(TO_WORKER), handedOverIn(1), handedOverIn(2)]]) {
       const decided = deliveryOf(...before).returnToSender(returnTo({ reason }), CONTEXT);
