@@ -606,44 +606,60 @@ it("keeps the named events probe and migration summary lookup independent of oth
   });
 });
 
-it("charges the same for a warm migration and probe after another step, table or index", async () => {
-  const workspace = "open-growth";
-  const stub = env.WORKSPACE.getByName(workspace);
-  const counts = await countRows(workspace);
-  const at = instant(1000);
-  if (!at.ok) throw new Error(at.error.code);
-  const steps = [...SCHEMA_STEPS];
-  const open = () =>
-    runInDurableObject(stub, async ({ storage }) => {
-      await migrate(storage, { steps, at: at.value });
-    });
-  const probe = () => runInDurableObject(stub, ({ storage }) => topologyApplied(storage));
-  const cost = async (work: () => Promise<unknown>) => {
-    const reads = counts.read();
-    const writes = counts.written();
-    await work();
-    return [counts.read() - reads, counts.written() - writes];
-  };
-  expect(await probe()).toBe(false);
-  await open();
-  const warm = await cost(open);
-  const unapplied = await cost(probe);
-  expect(warm).toEqual([1, 0]);
-  expect(unapplied).toEqual([0, 0]);
-  const complete = () => runInDurableObject(stub, ({ storage }) => openWorkspace(storage, { at: at.value }));
-  await complete();
-  const current = await cost(complete);
-  expect(current).toEqual([12, 0]);
-  for (const statement of ["CREATE TABLE extra (v INTEGER)", "CREATE INDEX extra_key ON extra (v)"]) {
-    await runInDurableObject(stub, ({ storage }) => storage.transaction((tx) => tx.exec(statement, [])));
-    expect(await cost(complete)).toEqual(current);
+it.each([false, true])(
+  "charges the same for a warm migration and probe after another step, table or index (applied: %s)",
+  async (applied) => {
+    const workspace = applied ? "open-growth-applied" : "open-growth";
+    const stub = env.WORKSPACE.getByName(workspace);
+    const counts = await countRows(workspace);
+    const at = instant(1000);
+    if (!at.ok) throw new Error(at.error.code);
+    const steps = [...SCHEMA_STEPS];
+    const open = () =>
+      runInDurableObject(stub, async ({ storage }) => {
+        await migrate(storage, { steps, at: at.value });
+      });
+    const probe = () => runInDurableObject(stub, ({ storage }) => topologyApplied(storage));
+    const cost = async (work: () => Promise<unknown>) => {
+      const reads = counts.read();
+      const writes = counts.written();
+      await work();
+      return [counts.read() - reads, counts.written() - writes];
+    };
+    expect(await probe()).toBe(false);
+    await open();
+    const warm = await cost(open);
+    if (applied) {
+      resultOf(
+        await poster(workspace)(AS_OWNER, "apply_topology", {
+          commandId: "apply",
+          topology: "build",
+          baseVersion: 0,
+          document: TEAM,
+        }),
+      );
+    }
+    const checkProbe = async () => {
+      expect(await probe()).toBe(applied);
+    };
+    const probeCost = await cost(checkProbe);
+    expect(warm).toEqual([1, 0]);
+    expect(probeCost).toEqual([applied ? 1 : 0, 0]);
+    const complete = () => runInDurableObject(stub, ({ storage }) => openWorkspace(storage, { at: at.value }));
+    await complete();
+    const current = await cost(complete);
+    expect(current).toEqual([12, 0]);
+    for (const statement of ["CREATE TABLE extra (v INTEGER)", "CREATE INDEX extra_key ON extra (v)"]) {
+      await runInDurableObject(stub, ({ storage }) => storage.transaction((tx) => tx.exec(statement, [])));
+      expect(await cost(complete)).toEqual(current);
+      expect(await cost(open)).toEqual(warm);
+      expect(await cost(checkProbe)).toEqual(probeCost);
+    }
+    // The test step goes beyond the release that openWorkspace knows.
+    // Measure its migration component and the topology probe independently.
+    steps.push({ step: steps.length + 1, name: "extra", statements: [] });
+    await open();
     expect(await cost(open)).toEqual(warm);
-    expect(await cost(probe)).toEqual(unapplied);
-  }
-  // The test step goes beyond the release that openWorkspace knows.
-  // Measure its migration component and the topology probe independently.
-  steps.push({ step: steps.length + 1, name: "extra", statements: [] });
-  await open();
-  expect(await cost(open)).toEqual(warm);
-  expect(await cost(probe)).toEqual(unapplied);
-});
+    expect(await cost(checkProbe)).toEqual(probeCost);
+  },
+);

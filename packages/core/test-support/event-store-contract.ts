@@ -247,7 +247,11 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       await expect(openEventStore(storage, { at: LATER })).rejects.toThrow(`Migration step ${NEXT_STEP - 1} (`);
     });
 
-    it("rolls back a suffix and the summary together when publishing the new summary fails", async () => {
+    it.each([
+      ["edited ledger", /step 1 \(events\) differs/],
+      ["short ledger", /Incomplete migration history/],
+      ["interrupted refresh", /Interrupted refresh/],
+    ] as const)("rolls back a suffix and the summary together on %s", async (failure, expected) => {
       const storage = await opened(open);
       const summary = "SELECT * FROM migration_summary";
       const original = await rows(storage, summary);
@@ -258,14 +262,20 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
             work({
               query: (sql, args) => tx.query(sql, args),
               exec: async (sql, args) => {
+                if (sql.startsWith("INSERT INTO schema_migrations")) {
+                  if (failure === "short ledger") return;
+                  if (failure === "edited ledger")
+                    await tx.exec("UPDATE schema_migrations SET name = ? WHERE step = ?", ["changed", 1]);
+                }
                 await tx.exec(sql, args);
-                if (sql.startsWith("INSERT INTO migration_summary")) throw new Error("Interrupted refresh");
+                if (failure === "interrupted refresh" && sql.startsWith("INSERT INTO migration_summary"))
+                  throw new Error("Interrupted refresh");
               },
             }),
           ),
       };
       const options = { steps: [...SCHEMA_STEPS, NOTE_STEP], at: LATER };
-      await expect(migrate(broken, options)).rejects.toThrow("Interrupted refresh");
+      await expect(migrate(broken, options)).rejects.toThrow(expected);
       expect(await rows(storage, summary)).toEqual(original);
       expect(await rows(storage, RECORDED_SQL)).toEqual(ledger);
       expect(await rows(storage, "SELECT name FROM sqlite_schema WHERE name = 'note'")).toEqual([]);
