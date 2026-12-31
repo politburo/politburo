@@ -113,6 +113,13 @@ export async function redeem(directory: Directory, request: Request): Promise<Se
 
 /** A browser proves a person id alone. No standing or owner powers follow from the cookie. */
 export async function viewer(directory: Directory, request: Request): Promise<string | undefined> {
+  return (await browserSession(directory, request))?.person;
+}
+
+export async function browserSession(
+  directory: Directory,
+  request: Request,
+): Promise<{ readonly id: string; readonly person: string } | undefined> {
   const cookie = request.headers.get("cookie");
   if (!cookie) return undefined;
   const id = await sessionId(await store(directory, request), new Secret(cookie));
@@ -120,5 +127,6 @@ export async function viewer(directory: Directory, request: Request): Promise<st
   const binding = directory.sql
     .exec<Binding>("SELECT subject, fingerprint FROM browser_session WHERE id = ?", id)
     .toArray()[0];
-  return binding && admitted(directory, binding);
+  const person = binding && (await admitted(directory, binding));
+  return person ? { id, person } : undefined;
 }

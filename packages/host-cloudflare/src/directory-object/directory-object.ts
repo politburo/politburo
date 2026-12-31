@@ -8,6 +8,7 @@ import {
   type StorageTransaction,
   unreachable,
 } from "@politburo/core";
+import { discover, type Progress } from "../browser-sign-in/discovery.ts";
 import { BROWSER_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
@@ -244,7 +245,7 @@ export class DirectoryObject extends DurableObject {
   // eagerly made unrelated requests pay for its initialization.
   // Internal RPC only. Keep the library's SQL calls inside the same storage
   // transaction as the directory checks, including the link consumption and
-  // session insert. No browser route calls these methods yet.
+  // session insert.
   async issueBrowserLink(request: Request): Promise<Response> {
     const { issue } = await import("../browser-sign-in/directory-sign-in.ts");
     return this.#open(async () => {
@@ -261,6 +262,33 @@ export class DirectoryObject extends DurableObject {
         ? new Response(null, { headers: { "set-cookie": cookie.reveal() } })
         : new Response(null, { status: 401 });
     });
+  }
+
+  // Only a scheduling hint. Eviction starts discovery over. Bound the number of
+  // interrupted searches, and never trust a cached admission on the next call.
+  readonly #searches = new Map<string, Progress>();
+
+  async browserWorkspaces(
+    request: Request,
+  ): Promise<{ readonly person: string; readonly workspaces: readonly string[]; readonly retry: boolean } | undefined> {
+    const { browserSession } = await import("../browser-sign-in/directory-sign-in.ts");
+    const current = () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request));
+    const session = await current();
+    if (!session) return undefined;
+    const previous = new URL(request.url).search === "?retry=1" && this.#searches.get(session.id);
+    const start = previous || { admitted: [], untried: await this.notedWorkspaces(), failed: [] };
+    const progress = await discover(start, async (name) =>
+      this.env.WORKSPACE.getByName(name).admitsViewer(session.person),
+    );
+    if ((await current())?.id !== session.id) return undefined;
+    const retry = progress.failed.length + progress.untried.length > 0;
+    this.#searches.delete(session.id);
+    if (retry) {
+      const oldest = this.#searches.keys().next();
+      if (this.#searches.size >= 64 && !oldest.done) this.#searches.delete(oldest.value);
+      this.#searches.set(session.id, progress);
+    }
+    return { person: session.person, workspaces: progress.admitted, retry };
   }
 
   async browserViewer(request: Request): Promise<string | undefined> {

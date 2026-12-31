@@ -160,7 +160,7 @@ Capture the gallery at phone width in light and dark themes. Run screenshots and
 
 The same access check covers a direct URL, a frame and a count. The web package never reads workspace tables.
 
-The [directory records](../decisions/631-browser-records.md) are built (#631 part 1, 31 Dec 2026). The host can issue and redeem links inside the directory. Public routes stay closed until the next step. When another person signs in on this browser, first end the previous session, including any live connection, and clear their drafts.
+The [directory records](../decisions/631-browser-records.md) are built (#631 part 1, 31 Dec 2026). The [HTTP flow](../decisions/631-sign-in-http.md) and [workspace checks](../decisions/631-workspace-checks.md) are built (#631 part 2). A successful Continue [replaces the previous session](../decisions/631-browser-switch.md). The CLI command follows in part 3. When another person signs in on this browser, first end the previous session, including any live connection, and clear their drafts.
 
 Run `politburo web` with an existing person or owner credential. The CLI opens a single-use link valid for five minutes. Keep the original credential out of the browser. A landing GET shows a Continue form so link previews cannot consume it. Submit by POST, redeem once atomically through the host and redirect to a clean URL. Set `Referrer-Policy: strict-origin` on every form page, including Continue. This keeps the path and query out of the referrer and preserves the POST’s Origin for validation. Exclude secrets from request logs and disable caching on this path. A replay or expiry asks for a new link.
 

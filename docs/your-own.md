@@ -47,6 +47,8 @@ Keep the owner token out of every session's environment and out of any file a se
 
 ## 1. Deploy the server
 
+**Before enabling browser sign-in**, serve Politburo on a dedicated HTTPS origin. Deploy [directory step 7](decisions/631-directory-schema.md) separately first. A [sign-in link](decisions/631-sign-in-http.md) has a one-use secret in its query. Exclude the sign-in paths or redact the query, request and response bodies, cookies and authorization headers at every layer, including proxy and platform access logs, traces and error reports. Check with a dummy value before rollout. If you cannot keep it out of those records, hold the rollout.
+
 **Upgrading from 0.2.0.** An update goes forward only. Once the server has run 0.3.0, do not deploy 0.2.0 again. [The older version cannot read what the newer one writes](design/runtime-and-deployment.md#deploying-the-cloudflare-host). If something goes wrong, deploy a newer version with the fix.
 
 The server is the npm package `@politburo/host-cloudflare`, and its `deploy` command puts it in your account. This page was checked with version 0.3.0, so run that one. Try it first with a dry run, which builds the Worker and needs no account:

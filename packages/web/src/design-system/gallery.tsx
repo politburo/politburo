@@ -1,7 +1,11 @@
+import { Secret } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
 import type { AssetPaths } from "../app/web-app.ts";
+import { ContinueForm } from "./continue-form.tsx";
 import { Document } from "./document.tsx";
 import { ExternalLink } from "./external-link.tsx";
+import { RetryLink } from "./retry-link.tsx";
+import { SignInCard } from "./sign-in-card.tsx";
 import { Body, Code, Heading, Paragraph } from "./text.tsx";
 
 /** Fixed examples only. The theme links load whole documents even without script. */
@@ -27,6 +31,11 @@ export function Gallery({
             </a>
           </nav>
         </header>
+        <SignInCard>
+          <Heading level={2} text="Sign in to Politburo" />
+          <ContinueForm token={new Secret("gallery-example")} />
+          <RetryLink />
+        </SignInCard>
         <section>
           <Heading level={2} text="Paragraph and code" />
           <Paragraph text="The review is complete." />
