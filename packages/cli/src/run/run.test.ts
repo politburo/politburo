@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import type { Options } from "../arguments/arguments.ts";
 import { CHARTER_OPTIONS } from "../charter/charter.ts";
 import { ENROL_OPTIONS } from "../enrol/enrol.ts";
@@ -28,6 +31,8 @@ import { REVOKE_INVITE_OPTIONS, STANDING_INVITES_OPTIONS } from "../person/stand
 import { WEB_OPTIONS } from "../person/web.ts";
 import { WORKSPACE_OPTIONS } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS } from "../positions/positions.ts";
+import { writeJoined } from "../state/kept-join.ts";
+import { parseState, writeState } from "../state/state.ts";
 import { STATUS_OPTIONS } from "../status/status.ts";
 import { type Command, commandNames, describesPosition, personCommandNames, run, sessionCommandNames } from "./run.ts";
 
@@ -38,12 +43,12 @@ import { type Command, commandNames, describesPosition, personCommandNames, run,
 
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 
-async function cli(argv: readonly string[]): Promise<Ran> {
+async function cli(argv: readonly string[], env: Record<string, string> = {}, version = "0.0.0-test"): Promise<Ran> {
   let stdout = "";
   let stderr = "";
   const io: Io = {
     argv,
-    env: {},
+    env,
     stdinIsTerminal: true,
     stdin: () => {
       throw new Error("Help reads no standard input");
@@ -72,7 +77,7 @@ async function cli(argv: readonly string[]): Promise<Ran> {
       throw new Error("Help makes no command id");
     },
   };
-  const exit = await run(io, "0.0.0-test");
+  const exit = await run(io, version);
   return { exit, stdout, stderr };
 }
 
@@ -427,4 +432,77 @@ describe("the mark of a command that calls the server", () => {
 
     expect([server.calls, nothing.calls]).toEqual(["server", "nothing"]);
   });
+});
+
+it("teaches the change offline, even without a home or published version", async () => {
+  expect((await cli(["help"])).stdout).toContain("help add-position");
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected call"));
+  try {
+    const help = await cli(["help", "add-position"], {}, "0.0.0");
+    expect(help.exit).toBe(0);
+    for (const line of [
+      "owner or admin",
+      "POLITBURO_OWNER_TOKEN",
+      "npx -y @politburo/cli@<version>",
+      "issue-code --group",
+      "count: 3",
+      "Leaving a key out removes",
+      "plan <file>",
+      "apply <file> --base-version <n> --plan-hash <hash>",
+      "issue-code <key> --cli-version",
+      "listen --once",
+      "positions --as-person",
+      "grants",
+      "printed",
+      "privately",
+      "one hour",
+    ])
+      expect(help.stdout.replace(/\s+/g, " ")).toContain(line);
+    expect(help.stdout).not.toContain("@0.0.0");
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+it("shows only the kept session's location and pins this CLI without calling out", async () => {
+  const home = mkdtempSync(join(tmpdir(), "add-position-"));
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected call"));
+  try {
+    const env = { POLITBURO_HOME: home, POLITBURO_OWNER_TOKEN: "private-owner" };
+    const location = { format: 1, server: "https://example.invalid", workspace: "sample", topology: "build" } as const;
+    await writeJoined(home, location);
+    const save = async (position: string, topology: string) => {
+      const parsed = parseState({
+        ...location,
+        topology,
+        position,
+        key: "app/lead",
+        team: "app",
+        role: "lead",
+        generation: 1,
+        cursor: 0,
+        sessionToken: "private-session",
+        mailboxToken: { text: "private-mail", validUntil: 1 },
+      });
+      if (!parsed.ok) throw new Error("Bad fixture");
+      await writeState(home, parsed.value);
+    };
+    const topic = async (extra: Record<string, string> = {}) =>
+      (await cli(["help", "add-position"], { ...env, ...extra }, "1.2.3")).stdout;
+    expect(await topic()).not.toContain(location.server);
+    await save("one", "build");
+    const single = await topic();
+    for (const text of [location.server, "sample", "build", "npx -y @politburo/cli@1.2.3", "--cli-version 1.2.3"])
+      expect(single).toContain(text);
+    expect(single).not.toContain("private-");
+    expect(await topic({ POLITBURO_URL: "https://other.invalid" })).not.toContain(location.server);
+    await save("two", "other-team");
+    expect(await topic()).not.toContain(location.server);
+    expect(await topic({ POLITBURO_POSITION: "two" })).toContain("other-team");
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+    rmSync(home, { recursive: true, force: true });
+  }
 });

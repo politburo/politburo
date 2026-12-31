@@ -33,6 +33,7 @@ import { WEB_OPTIONS, web } from "../person/web.ts";
 import { WORKSPACE_OPTIONS, workspace } from "../person/workspace.ts";
 import { POSITIONS_OPTIONS, positions } from "../positions/positions.ts";
 import { STATUS_OPTIONS, status } from "../status/status.ts";
+import { addPosition } from "./add-position.ts";
 
 // The command line's dispatch: the first argument names the command, and the
 // rest are its options. The entry point gives the process's own streams and
@@ -792,6 +793,7 @@ const OTHER_SECTIONS: readonly Section[] = [
     commands: ["help"],
     text: `  help      Print this text. <command> --help, or -h, prints the part
             about that command.
+  help add-position  How to add a worker to a running team, offline.
 `,
   },
 ];
@@ -1060,6 +1062,12 @@ export async function run(io: Io, version: string): Promise<ExitCode> {
       io.stdout(`politburo ${version}\n`);
       return EXIT.ok;
     case "help":
+      if (args.length === 1 && args[0] === "add-position") {
+        io.stdout(await addPosition(io, version));
+        return EXIT.ok;
+      }
+      io.stdout(USAGE);
+      return EXIT.ok;
     case "--help":
     case "-h":
       io.stdout(USAGE);

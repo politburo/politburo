@@ -47,3 +47,12 @@ describe("directives to several sessions (#598)", () => {
     expect(guide).toContain("several sessions may still do the same work");
   });
 });
+
+it("points to offline team help using this CLI without a position flag", () => {
+  const lines = standingInstructions(INSTALLED_CLI, "id-1")
+    .split("\n")
+    .filter((line) => line.includes("help add-position"));
+  expect(lines).toEqual([
+    `- When your person asks how to change the team, see \`${INSTALLED_CLI} help add-position\`.`,
+  ]);
+});
