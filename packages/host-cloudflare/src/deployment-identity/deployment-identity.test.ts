@@ -423,6 +423,7 @@ const OWNER_ASKS: Readonly<Record<OperationName, "asks_and_notes" | "asks" | "as
   bind_role: "asks_and_notes",
   unbind_role: "asks_and_notes",
   send: "asks_nothing",
+  reply: "asks_nothing",
   receive: "asks_nothing",
   fetch: "asks_nothing",
   fetch_return: "asks_nothing",

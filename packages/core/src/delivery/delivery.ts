@@ -82,7 +82,7 @@ type DeliveryCreatedV4 = NewEvent<"DeliveryCreated", 4, DeliveryCreatedPayload>;
  */
 export type DeliveryCreated = DeliveryCreatedV2 | DeliveryCreatedV3 | DeliveryCreatedV4;
 
-/** The operation that handed mail to its recipient. Only the version 1 routes are written until #645. */
+/** The operation that handed mail to its recipient. */
 export type HandoverRoute = DeliveryHandedOverV1Payload["route"] | "reply" | "choose" | "mark_received";
 
 export type DeliveryHandedOverPayload = {
@@ -257,7 +257,7 @@ const HANDOVER_ROUTES: { readonly [Route in HandoverRoute]: Route } = {
   mark_received: "mark_received",
 };
 
-const writtenDeliveryHandedOver = z.strictObject({
+const deliveryHandedOverV1 = z.strictObject({
   type: z.literal("DeliveryHandedOver"),
   v: z.literal(1),
   payload: z.strictObject({
@@ -372,7 +372,7 @@ const deliveryEvents = z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("DeliveryCreated"), v: z.literal(4), payload: createdV4 }),
   ]),
   z.discriminatedUnion("v", [
-    writtenDeliveryHandedOver.transform((body) => ({
+    deliveryHandedOverV1.transform((body) => ({
       type: body.type,
       v: 2 as const,
       payload: upcastDeliveryHandedOverV1(body.payload),
@@ -539,7 +539,7 @@ export type HandOverDelivery = Command & {
   readonly delivery: DeliveryId;
   readonly topology: TopologyName;
   readonly caller: MailboxCaller;
-  readonly route: DeliveryHandedOverV1Payload["route"];
+  readonly route: HandoverRoute;
 };
 
 /**
@@ -586,7 +586,7 @@ type Decision<E extends DeliveryError | ReceiptAckError | ProcessingAckError | R
 
 /** The type and payload of an event a decision of this model decides, each type with its own payload. */
 type RecipientEventBody =
-  | Pick<DeliveryHandedOverV1, "type" | "v" | "payload">
+  | Pick<DeliveryHandedOverV2, "type" | "v" | "payload">
   | Pick<ReceiptAcked, "type" | "v" | "payload">
   | Pick<ProcessingAcked, "type" | "v" | "payload">
   | Pick<DeliveryReturnedV4, "type" | "v" | "payload">;
@@ -680,10 +680,10 @@ export class Delivery {
     const adds = this.handOverAddsFact(command, reading);
     if (!adds.ok) return adds;
     if (!adds.value) return ok([]);
-    const payload: DeliveryHandedOverV1Payload = { route: command.route, ...sessionOf(command.caller) };
+    const payload: DeliveryHandedOverPayload = { route: command.route, ...sessionOf(command.caller) };
     return ok([
       this.#decided({
-        body: { type: "DeliveryHandedOver", v: 1, payload },
+        body: { type: "DeliveryHandedOver", v: 2, payload },
         command,
         context,
         by: { kind: "control_plane" },
@@ -751,6 +751,29 @@ export class Delivery {
     return ok([
       this.#decided({ body: { type: "ReceiptAcked", v: 1, payload }, command, context, by: asserter(command.caller) }),
     ]);
+  }
+
+  /** Decide both facts before a reply commits. Fold a new handover exactly as a load will. */
+  receiveForReply(command: HandOverDelivery, reading: CallerReading, context: CallContext): Decision<HandOverError> {
+    const handed = this.handOver(command, reading, context);
+    if (!handed.ok) return handed;
+    const [event] = handed.value;
+    let next: Delivery = this;
+    if (event !== undefined) {
+      if (event.type !== "DeliveryHandedOver" || this.state.status === "absent" || this.state.status === "returned")
+        throw new Error("A handover must name an open delivery");
+      next = this.#afterHandover(this.state, event.payload);
+    }
+    const receipt = next.ackReceipt(command, reading, context);
+    if (receipt.ok) return ok([...handed.value, ...receipt.value]);
+    if (
+      receipt.error.code === "delivery_receipt_already_acked" ||
+      receipt.error.code === "delivery_processing_already_acked"
+    )
+      return ok([]);
+    if (receipt.error.code === "delivery_not_handed_over")
+      throw new Error("Reply handover did not reach the recipient");
+    return err(receipt.error);
   }
 
   /**
@@ -882,10 +905,7 @@ export class Delivery {
   }): DeliveryEvent {
     const { body, command, context, by } = decided;
     const { type, v, payload } = body;
-    const readBack =
-      type === "DeliveryHandedOver"
-        ? writtenDeliveryHandedOver.safeParse(body)
-        : Delivery.events.safeParse({ type, v, payload });
+    const readBack = Delivery.events.safeParse({ type, v, payload });
     if (!readBack.success) {
       throw new Error(`${type} was decided with a payload its own schema refuses:\n${z.prettifyError(readBack.error)}`);
     }
@@ -896,6 +916,29 @@ export class Delivery {
       occurredAt: context.now,
       commandId: command.commandId,
     };
+  }
+
+  #afterHandover(
+    state: Exclude<CreatedState, { readonly status: "returned" }>,
+    payload: DeliveryHandedOverPayload,
+  ): Delivery {
+    // A later handover, and one after a receipt, leave the delivery's
+    // status as it is, and move the session it was handed over to on.
+    // Only the latest counts, and a log never holds an earlier one after
+    // it, since a replaced session is refused; the fold keeps the later of
+    // the two all the same, as it never refuses an event.
+    const handedOverTo = latestHandedOverTo(state, payload);
+    switch (state.status) {
+      case "created":
+      case "handed_over":
+        return new Delivery({ status: "handed_over", ...createdOf(state), handedOverTo });
+      case "receipt_acked":
+        return new Delivery({ ...state, handedOverTo });
+      case "processing_acked":
+        return this;
+      default:
+        return unreachable(state);
+    }
   }
 
   // Never refuses an event: the decisions above already did. An event that
@@ -909,23 +952,7 @@ export class Delivery {
       case "DeliveryHandedOver": {
         const state = this.#created(event);
         if (state.status === "returned") throw cannotFollow(event, state);
-        // A later handover, and one after a receipt, leave the delivery's
-        // status as it is, and move the session it was handed over to on.
-        // Only the latest counts, and a log never holds an earlier one after
-        // it, since a replaced session is refused; the fold keeps the later of
-        // the two all the same, as it never refuses an event.
-        const handedOverTo = latestHandedOverTo(state, event.payload);
-        switch (state.status) {
-          case "created":
-          case "handed_over":
-            return new Delivery({ status: "handed_over", ...createdOf(state), handedOverTo });
-          case "receipt_acked":
-            return new Delivery({ ...state, handedOverTo });
-          case "processing_acked":
-            return this;
-          default:
-            return unreachable(state);
-        }
+        return this.#afterHandover(state, event.payload);
       }
       case "ReceiptAcked": {
         const state = this.#created(event);

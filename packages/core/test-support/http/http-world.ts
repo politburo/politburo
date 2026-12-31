@@ -294,6 +294,7 @@ const ANSWERS: { readonly [Name in OperationName]: z.ZodType } = {
   report_in: reportedInAnswer,
   bind_role: roleBindingAnswer,
   unbind_role: roleBindingAnswer,
+  reply: sentAnswer,
   send: sentAnswer,
   receive: receivedAnswer,
   fetch: fetchedAnswer,

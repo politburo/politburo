@@ -153,19 +153,16 @@ function handOver(overrides: Partial<HandOverDelivery> = {}): HandOverDelivery {
 }
 
 describe("handing a delivery over", () => {
-  it.each(["receive", "fetch", "report_in"] as const)(
-    "writes %s only at version 1 and reads the same route at version 2",
-    (route) => {
-      const result = deliveryOf(createdEvent()).handOver(handOver({ caller: ADA, route }), ADA_READING, CONTEXT);
-      if (!result.ok || !result.value[0]) throw new Error("Expected a handover");
-      const event = stored(result.value[0], 2);
-      expect(event).toMatchObject({ type: "DeliveryHandedOver", v: 1, payload: { route } });
-      const current = parseEvent(Delivery, event);
-      expect(current).toStrictEqual({ ...event, v: 2 });
-      expect(Object.hasOwn(current.payload, "generation")).toBe(false);
-      expect(parseEvent(Delivery, current)).toStrictEqual(current);
-    },
-  );
+  it.each(["receive", "fetch", "report_in"] as const)("writes and reads %s at version 2", (route) => {
+    const result = deliveryOf(createdEvent()).handOver(handOver({ caller: ADA, route }), ADA_READING, CONTEXT);
+    if (!result.ok || !result.value[0]) throw new Error("Expected a handover");
+    const event = stored(result.value[0], 2);
+    expect(event).toMatchObject({ type: "DeliveryHandedOver", v: 2, payload: { route } });
+    const current = parseEvent(Delivery, { ...event, v: 1 });
+    expect(current).toStrictEqual(event);
+    expect(Object.hasOwn(current.payload, "generation")).toBe(false);
+    expect(parseEvent(Delivery, current)).toStrictEqual(current);
+  });
 
   it.each(["reply", "choose", "mark_received"])("rejects %s in version 1", (route) => {
     expect(Delivery.events.safeParse({ type: "DeliveryHandedOver", v: 1, payload: { route } }).success).toBe(false);
@@ -186,7 +183,7 @@ describe("handing a delivery over", () => {
       value: [
         {
           type: "DeliveryHandedOver",
-          v: 1,
+          v: 2,
           stream: { kind: "delivery", id: "delivery-1" },
           assertedBy: { kind: "control_plane" },
           occurredAt: 5_000,
@@ -933,7 +930,7 @@ function lifeOf(to: "position" | "person", steps: readonly Step[]) {
           events.push({
             ...envelope,
             type: "DeliveryHandedOver",
-            v: 1,
+            v: 2,
             assertedBy: { kind: "control_plane" },
             payload: { route: "fetch", ...session() },
           });

@@ -47,6 +47,7 @@ const ROUTED: Readonly<Record<OperationName, CoreValue>> = {
   report_in: "reportIn",
   bind_role: "bindRole",
   unbind_role: "unbindRole",
+  reply: "replyMessage",
   send: "sendMessage",
   receive: "receiveMail",
   fetch: "fetchMessage",

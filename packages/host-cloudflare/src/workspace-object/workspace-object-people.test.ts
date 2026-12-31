@@ -35,6 +35,7 @@ const TAKES_PERSON: Readonly<Record<OperationName, "takes_person" | "takes_no_pe
   bind_role: "takes_person",
   unbind_role: "takes_person",
   send: "takes_person",
+  reply: "takes_person",
   receive: "takes_person",
   fetch: "takes_person",
   fetch_return: "takes_person",

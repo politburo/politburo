@@ -260,6 +260,7 @@ export {
   RECEIVE_WAIT_MAX,
   type ReceivedAnswer,
   type ReceiveRequest,
+  type ReplyRequest,
   type ReportedInAnswer,
   type ReportInRequest,
   type RevokedStandingInviteAnswer,
@@ -269,6 +270,7 @@ export {
   type RoleBindingRequest,
   receivedAnswer,
   receiveRequest,
+  replyRequest,
   reportedInAnswer,
   reportInRequest,
   revokedStandingInviteAnswer,
@@ -423,7 +425,8 @@ export {
   type SendReading,
   type SendRefusal,
 } from "./message/message.ts";
-export { type SendHost, type SentMessage, sendMessage } from "./message/message-handlers.ts";
+export { replyMessage, type SendHost, type SentMessage, sendMessage } from "./message/message-handlers.ts";
+export type { ReplyError, ReplyMessage } from "./message/reply.ts";
 export {
   MESSAGE_BODY_MAX_BYTES,
   type MessageBodyError,
