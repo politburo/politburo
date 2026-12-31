@@ -1,8 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Secret } from "@politburo/core";
-import { expect, it } from "vitest";
-import type { DirectoryObject } from "../directory-object/directory-object.ts";
+import { afterEach, expect, it, vi } from "vitest";
+import { type DirectoryObject, openDirectorySchema } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { redeem, viewer } from "./directory-sign-in.ts";
 
@@ -83,4 +83,109 @@ it("checks the current owner credential even for records written under the old o
     expect(await viewer(directory, withCookie(opened))).toBeUndefined();
     expect(await redeem(directory, request(spare.reveal()))).toBeUndefined();
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("accepts a link at five minutes and refuses it a millisecond later", async () => {
+  const stub = directory();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const start = Date.now();
+  const onTime = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+  const late = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+  vi.setSystemTime(start + 300_000);
+  const opened = await stub.redeemBrowserLink(request(onTime.reveal()));
+  expect(opened.status).toBe(200);
+  vi.setSystemTime(start + 300_001);
+  expect((await stub.redeemBrowserLink(request(late.reveal()))).status).toBe(401);
+  vi.setSystemTime(start + 365 * 86_400_000);
+  expect(await stub.browserViewer(withCookie(opened))).toBeUndefined();
+});
+
+it("upgrades step six with active, renewed and removed people, keeping existing tokens", async () => {
+  const stub = directory();
+  const kept = await stub.addPerson({ name: "Same", workspaces: 1 });
+  const gone = await stub.addPerson({ name: "Same", workspaces: 1 });
+  await stub.renewPerson({ person: kept.id, commandId: "renew" });
+  await stub.removePerson(gone.id);
+  const current = await personRequest(kept.id, 2);
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    sql.exec("DROP TABLE browser_session");
+    sql.exec("DROP TABLE browser_link");
+    sql.exec("DROP TABLE browser_account");
+    sql.exec("DROP TABLE browser_user");
+    sql.exec("DELETE FROM directory_schema_steps WHERE step = 7");
+    expect(sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(6);
+  });
+  const issued = await link(stub, current);
+  const opened = await stub.redeemBrowserLink(request(issued.reveal()));
+  expect(await stub.browserViewer(withCookie(opened))).toBe(kept.id);
+  expect((await stub.issueBrowserLink(await personRequest(kept.id, 1))).status).toBe(401);
+  expect((await stub.issueBrowserLink(await personRequest(gone.id, 2))).status).toBe(401);
+  await runInDurableObject(stub, (_instance, state) => {
+    expect(state.storage.sql.exec("SELECT id FROM browser_user").toArray()).toEqual([{ id: kept.id }]);
+    expect(state.storage.sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(7);
+  });
+  await runInDurableObject(stub, async (instance: DirectoryObject) => {
+    await instance.storage.transaction(async (tx) => {
+      const previous = await tx.query(
+        "SELECT statements FROM directory_schema_steps WHERE step <= 6 ORDER BY step",
+        [],
+      );
+      const steps = previous.map((row) => JSON.parse(String(row.statements)));
+      expect(steps).toHaveLength(6);
+      await expect(openDirectorySchema(tx, steps)).rejects.toThrow("schema steps this code does not have");
+    });
+  });
+});
+
+it.each(["renew", "remove"])("refuses writes that finish after %s, even with a user present", async (action) => {
+  const stub = directory();
+  const added = await stub.addPerson({ name: "Same", workspaces: 0 });
+  const used = await link(stub, await personRequest(added.id, 1));
+  const spare = await link(stub, await personRequest(added.id, 1));
+  const opened = await stub.redeemBrowserLink(request(used.reveal()));
+  // Save the exact values the in-flight calls had computed before invalidation.
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    sql.exec("CREATE TABLE old_links AS SELECT * FROM browser_link");
+    sql.exec("CREATE TABLE old_sessions AS SELECT * FROM browser_session");
+    sql.exec("CREATE TABLE old_users AS SELECT * FROM browser_user");
+  });
+  if (action === "renew") await stub.renewPerson({ person: added.id, commandId: "renew" });
+  else {
+    await stub.removePerson(added.id);
+    const next = await stub.addPerson({ name: "Same", workspaces: 0 });
+    expect(next.id).not.toBe(added.id);
+  }
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    // Even restoring the same id at its next generation must not revive either record.
+    if (action === "remove") {
+      sql.exec("UPDATE people SET removed = 0 WHERE id = ?", added.id);
+      sql.exec("INSERT INTO browser_user SELECT * FROM old_users");
+    }
+    sql.exec("INSERT INTO browser_link SELECT * FROM old_links");
+    sql.exec("INSERT INTO browser_session SELECT * FROM old_sessions");
+  });
+  expect(await stub.browserViewer(withCookie(opened))).toBeUndefined();
+  expect((await stub.redeemBrowserLink(request(spare.reveal()))).status).toBe(401);
+});
+
+it("rolls back consumption if inserting the session fails", async () => {
+  const stub = directory();
+  const token = await link(stub, request(`Owner ${env.OWNER_TOKEN}`));
+  await runInDurableObject(stub, async (instance: DirectoryObject, state) => {
+    const sql = state.storage.sql;
+    sql.exec(
+      "CREATE TRIGGER refuse_session BEFORE INSERT ON browser_session BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
+    await expect(instance.redeemBrowserLink(request(token.reveal()))).rejects.toThrow();
+    expect(sql.exec("SELECT count(*) AS n FROM browser_link").one().n).toBe(1);
+    sql.exec("DROP TRIGGER refuse_session");
+  });
+  expect((await stub.redeemBrowserLink(request(token.reveal()))).ok).toBe(true);
 });

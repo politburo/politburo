@@ -29,3 +29,17 @@ it("binds a hashed one-use link and its signed session to the same credential", 
     expect(await sessionId(store, cookie)).toBeUndefined();
   });
 });
+
+it("refuses an address with no directory user instead of signing it up", async () => {
+  if (!env.DIRECTORY) throw new Error("Expected a directory");
+  const stub = env.DIRECTORY.get(env.DIRECTORY.newUniqueId());
+  await stub.person("missing");
+  await runInDurableObject(stub, async (_instance, state) => {
+    const sql = state.storage.sql;
+    const store = { sql, origin: "https://example.invalid", secret: new Secret(crypto.randomUUID()) };
+    const binding = { subject: "missing", fingerprint: "original" };
+    const token = await issueLink(store, { ...binding, email: "missing@people.invalid" });
+    expect(await redeemLink(store, { ...binding, token })).toBeUndefined();
+    expect(sql.exec("SELECT count(*) AS n FROM browser_user").one().n).toBe(0);
+  });
+});

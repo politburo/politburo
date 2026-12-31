@@ -90,6 +90,9 @@ describe("the Worker's routing", () => {
     const paths = [
       "/",
       "/v1/apply_topology",
+      "/api/auth/sign-in/magic-link",
+      "/api/auth/magic-link/verify",
+      "/api/auth/get-session",
       "/w/routing-gamma",
       "/w/routing-gamma/v1",
       "/w/routing-gamma/v2/apply_topology",

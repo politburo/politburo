@@ -1,7 +1,8 @@
+import { kyselyAdapter } from "@better-auth/kysely-adapter";
 import { Secret } from "@politburo/core";
-import { betterAuth } from "better-auth";
-import { magicLink } from "better-auth/plugins";
-import { SqliteDialect } from "kysely";
+import { betterAuth } from "better-auth/minimal";
+import { magicLink } from "better-auth/plugins/magic-link";
+import { Kysely, SqliteDialect } from "kysely";
 import { objectDatabase } from "./store.ts";
 
 /** One directory call. The library never receives a public route or a caller's headers. */
@@ -43,11 +44,12 @@ function auth(store: BrowserStore, binding?: Binding, receive?: (token: Secret<s
   return betterAuth({
     baseURL: store.origin,
     secret: store.secret.reveal(),
-    database: {
-      dialect: new SqliteDialect({ database: objectDatabase(store.sql) }),
+    // Give the minimal entry point our dialect directly. Detecting a
+    // database automatically would bundle a dynamic import of Node SQLite.
+    database: kyselyAdapter(new Kysely({ dialect: new SqliteDialect({ database: objectDatabase(store.sql) }) }), {
       type: "sqlite",
       transaction: false,
-    },
+    }),
     telemetry: { enabled: false },
     logger: { disabled: true },
     emailAndPassword: { enabled: false },

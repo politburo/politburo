@@ -732,26 +732,34 @@ export class DirectoryObject extends DurableObject {
   // Brings the schema up to date in the same transaction as the work.
   async #open<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
     return this.storage.transaction(async (tx) => {
-      await tx.exec(
-        "CREATE TABLE IF NOT EXISTS directory_schema_steps (step INTEGER PRIMARY KEY, statements TEXT NOT NULL) STRICT",
-        [],
-      );
-      const recorded = await tx.query("SELECT step, statements FROM directory_schema_steps ORDER BY step", []);
-      if (recorded.length > SCHEMA_STEPS.length) {
-        throw new Error("The directory records schema steps this code does not have");
-      }
-      for (const [index, statements] of SCHEMA_STEPS.entries()) {
-        const text = JSON.stringify(statements);
-        const row = recorded[index];
-        if (row === undefined) {
-          for (const statement of statements) await tx.exec(statement, []);
-          await tx.exec("INSERT INTO directory_schema_steps (step, statements) VALUES (?, ?)", [index + 1, text]);
-        } else if (row.step !== index + 1 || row.statements !== text) {
-          throw new Error(`The directory's schema step ${index + 1} differs from the step recorded`);
-        }
-      }
+      await openDirectorySchema(tx, SCHEMA_STEPS);
       return work(tx);
     });
+  }
+}
+
+/** Apply the steps this server knows, refusing a directory from a later release. */
+export async function openDirectorySchema(
+  tx: StorageTransaction,
+  steps: readonly (readonly string[])[],
+): Promise<void> {
+  await tx.exec(
+    "CREATE TABLE IF NOT EXISTS directory_schema_steps (step INTEGER PRIMARY KEY, statements TEXT NOT NULL) STRICT",
+    [],
+  );
+  const recorded = await tx.query("SELECT step, statements FROM directory_schema_steps ORDER BY step", []);
+  if (recorded.length > steps.length) {
+    throw new Error("The directory records schema steps this code does not have");
+  }
+  for (const [index, statements] of steps.entries()) {
+    const text = JSON.stringify(statements);
+    const row = recorded[index];
+    if (row === undefined) {
+      for (const statement of statements) await tx.exec(statement, []);
+      await tx.exec("INSERT INTO directory_schema_steps (step, statements) VALUES (?, ?)", [index + 1, text]);
+    } else if (row.step !== index + 1 || row.statements !== text) {
+      throw new Error(`The directory's schema step ${index + 1} differs from the step recorded`);
+    }
   }
 }
 

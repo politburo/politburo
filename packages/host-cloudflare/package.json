@@ -21,6 +21,7 @@
     "suite": "node tools/suite/suite.ts"
   },
   "dependencies": {
+    "@better-auth/kysely-adapter": "1.7.32",
     "@politburo/core": "workspace:*",
     "@politburo/web": "workspace:*",
     "better-auth": "1.7.32",
@@ -32,6 +33,7 @@
     "@hotwired/stimulus": "3.2.2",
     "@hotwired/turbo": "8.0.23",
     "@types/node": "22.20.7",
+    "es-module-lexer": "2.3.2",
     "esbuild": "0.28.2",
     "npm": "11.21.3",
     "vitest": "5.1.2",

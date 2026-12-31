@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { build } from "esbuild";
+import { ImportType, initSync, parse } from "es-module-lexer";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { experimental_readRawConfig, unstable_startWorker } from "wrangler";
 import { BUNDLED_ASSET_NOTICES } from "../../src/web-view/bundled-assets.ts";
@@ -290,51 +290,37 @@ describe("the host's package", () => {
   });
 });
 
-// Parse the finished JS. Kysely's examples and SQL strings contain both
-// "import" and "from". Keep every path external so even a relative import
-// shows up here instead of getting bundled into the test.
-async function workerImports(worker: string): Promise<string[]> {
-  const paths: string[] = [];
-  const result = await build({
-    stdin: { contents: worker, loader: "js" },
-    bundle: true,
-    treeShaking: false,
-    platform: "neutral",
-    format: "esm",
-    write: false,
-    plugins: [
-      {
-        name: "record-imports",
-        setup(builder) {
-          builder.onResolve({ filter: /.*/ }, ({ path }) => {
-            paths.push(path);
-            return { path, external: true };
-          });
-        },
-      },
-    ],
-  });
-  expect(result.warnings).toEqual([]);
-  return paths;
+// Scan the finished module without eliminating unused code. SQL and
+// examples inside comments can look like imports to a text search.
+function onlyWorkerImports(worker: string): boolean {
+  initSync();
+  const [imports] = parse(worker);
+  const paths = imports.filter((entry) => entry.t !== ImportType.ImportMeta);
+  return paths.length > 0 && paths.every((entry) => entry.n === "cloudflare:workers") && !/\brequire\s*\(/.test(worker);
 }
 
 describe("the built Worker", () => {
-  it("counts static and dynamic imports and re-exports, ignoring SQL and comments", async () => {
-    const imports = await workerImports(`
-      // import "comment"
-      console.log('select * from "person"');
-      import "node:crypto";
-      export { value } from "./other.js";
-      await import("package");
-    `);
-    expect(imports.sort()).toEqual(["./other.js", "node:crypto", "package"]);
+  const permitted = `import "cloudflare:workers";
+    // import "comment"
+    console.log('select * from "person"');`;
+
+  it("ignores apparent imports in SQL and comments", () => {
+    expect(onlyWorkerImports(permitted)).toBe(true);
   });
 
-  it("is one module that imports only the platform's own, and no TypeScript", async () => {
-    const worker = readFileSync(join(out, BUILT_WORKER), "utf8");
-    const imported = await workerImports(worker);
-    expect(new Set(imported)).toEqual(new Set(["cloudflare:workers"]));
-    expect(worker).not.toMatch(/\brequire\s*\(/);
+  it.each([
+    'import { unused } from "other";',
+    'import "other";',
+    'export { unused } from "./other.js";',
+    'function unused() { return import("other"); }',
+    'if (false) import("other");',
+    'function unused() { return require("other"); }',
+  ])("rejects even unused code with %s", (source) => {
+    expect(onlyWorkerImports(permitted + source)).toBe(false);
+  });
+
+  it("is one module that imports only the platform's own, and no TypeScript", () => {
+    expect(onlyWorkerImports(readFileSync(join(out, BUILT_WORKER), "utf8"))).toBe(true);
   });
 
   it("has the settings of wrangler.jsonc, but the name and the entry point, which are a deployment's", () => {
