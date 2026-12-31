@@ -43,6 +43,7 @@ import {
   judgeCaller,
   type MailboxCaller,
   type ReceiveCaller,
+  readCaller,
   receivingAs,
 } from "../mailbox-caller/mailbox-caller.ts";
 import { readMessageBody } from "../message-body/message-body.ts";
@@ -53,7 +54,6 @@ import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
@@ -1173,22 +1173,6 @@ function ackedByAnother(command: Command & AckSubject): Error {
       ? `position ${caller.position} in generation ${caller.generation}`
       : `person ${caller.person}`;
   return new Error(`Command id ${command.commandId} was handled for another ack, and sent again by ${who}`);
-}
-
-/** The caller's standing, read from the one stream `callerStream` names. */
-async function readCaller(
-  models: ModelLoader,
-  judged: { readonly caller: MailboxCaller; readonly topology: TopologyName },
-): Promise<CallerReading> {
-  const { caller, topology } = judged;
-  switch (caller.kind) {
-    case "position":
-      return { kind: "position", position: (await models.load(Position, caller.position)).model };
-    case "person":
-      return { kind: "person", bindings: (await models.load(RoleBindings, topology)).model };
-    default:
-      return unreachable(caller);
-  }
 }
 
 function mailboxOf(caller: MailboxCaller): Mailbox {

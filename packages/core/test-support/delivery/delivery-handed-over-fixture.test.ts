@@ -69,16 +69,14 @@ async function writtenByThisVersion(): Promise<StoredEvent> {
 }
 
 describe("the stored DeliveryHandedOver", () => {
-  // While v1 is the version the code writes. When #645 writes v2, this test moves
-  // to the v2 fixture, and this one is only reopened.
   it("is what the code writes now, field for field", async () => {
     const written = await writtenByThisVersion();
 
-    expect(written.v).toBe(1);
+    expect(written.v).toBe(2);
     expect(eventFixture(written)).toEqual(written);
   });
 
-  it("keeps the upcast handover as the version 2 fixture until the writer ships", () => {
+  it("reads the version 1 handover as the version 2 fixture", () => {
     const current = parseEvent(Delivery, readEventFixture("DeliveryHandedOver", 1));
     expect(current.v).toBe(2);
     expect(eventFixture(current)).toStrictEqual(current);
