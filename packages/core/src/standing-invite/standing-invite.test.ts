@@ -27,8 +27,8 @@ import {
   StandingInvite,
   standingInviteText,
 } from "./standing-invite.ts";
+import type { StandingInviteIssued } from "./standing-invite-events.ts";
 import { type StandingInviteEvent, standingInviteEvents } from "./standing-invite-events.ts";
-import type { StandingInviteIssuedV1 } from "./standing-invite-upcasters.ts";
 
 // Given the applied topology of the role invite world, when an owner issues
 // or revokes a standing invite, then its event or the refusal. The decisions
@@ -92,7 +92,7 @@ function issued(overrides: Partial<IssueStandingInviteAs> = {}): StandingInvite 
   return invite({ ...readIssue(event), recordedAt: event.occurredAt });
 }
 
-function readIssue(event: StandingInviteIssuedV1): StandingInviteEvent {
+function readIssue(event: StandingInviteIssued): StandingInviteEvent {
   const { type, v, payload } = event;
   return { ...event, ...standingInviteEvents.parse({ type, v, payload }) };
 }
@@ -165,7 +165,7 @@ describe("issuing a standing invite", () => {
       value: [
         {
           type: "StandingInviteIssued",
-          v: 1,
+          v: 2,
           stream: { kind: "standing-invite", id: "standing-1" },
           assertedBy: { kind: "person", id: "ada" },
           occurredAt: NOW,
