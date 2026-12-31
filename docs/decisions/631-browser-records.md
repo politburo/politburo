@@ -4,6 +4,6 @@ Keep the subject and a SHA-256 fingerprint of the issuing token on every link. C
 
 [Renewal and removal](../design/mcp-tool-surface.md#peoples-mailboxes) delete the affected records. The directory keeps a removed person's id and raises their generation. Adding the same display name gets a new id. The owner has no directory row, so rotating the owner token invalidates records at use. Never restore a leaked token.
 
-Use the [trial's](../../trials/passkey/README.md) magic link plugin privately. Give it a reserved address for an existing user, disable sign-up and store only a hash of the link token. Only the signed, secure, HTTP-only session cookie leaves the redemption call. Each lookup reads the session table. Derive the signing key separately from the deployment secret. The library has no public handler here.
+The [host bundle](631-host-bundle.md) uses the [trial's](../../trials/passkey/README.md) magic link plugin privately. Give it a reserved address for an existing user, disable sign-up and store only a hash of the link token. Only the signed, secure, HTTP-only session cookie leaves the redemption call. Each lookup reads the session table. Derive the signing key separately from the deployment secret. The library has no public handler here.
 
 Decided for the first part of #631, 31 Dec 2026.

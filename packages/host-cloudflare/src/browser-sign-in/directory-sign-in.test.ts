@@ -4,7 +4,7 @@ import { Secret } from "@politburo/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { type DirectoryObject, openDirectorySchema } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
-import { redeem, viewer } from "./directory-sign-in.ts";
+import { issue, redeem, viewer } from "./directory-sign-in.ts";
 
 type Directory = DurableObjectStub<DirectoryObject>;
 function directory(): Directory {
@@ -188,4 +188,34 @@ it("rolls back consumption if inserting the session fails", async () => {
     sql.exec("DROP TRIGGER refuse_session");
   });
   expect((await stub.redeemBrowserLink(request(token.reveal()))).ok).toBe(true);
+});
+
+it("removes links before user deletion and again after the person loses access", async () => {
+  const stub = directory();
+  const { id } = await stub.addPerson({ name: "Recipient", workspaces: 0 });
+  await link(stub, await personRequest(id, 1));
+  await runInDurableObject(stub, (_instance, state) => {
+    // Verify the first pass and simulate a link arriving between passes.
+    state.storage.sql.exec(`CREATE TRIGGER check_cleanup BEFORE DELETE ON browser_user BEGIN
+      SELECT RAISE(ABORT, 'link still present') WHERE EXISTS (SELECT 1 FROM browser_link WHERE subject = OLD.id);
+      INSERT INTO browser_link VALUES ('late', 'late', '{}', 'later', 'now', 'now', OLD.id, 'old');
+    END`);
+  });
+  expect(await stub.removePerson(id.toUpperCase())).toBeUndefined();
+  expect((await stub.removePerson(id))?.removed).toBe(true);
+  await runInDurableObject(stub, (_instance, state) => {
+    expect(state.storage.sql.exec("SELECT count(*) AS n FROM browser_link").one().n).toBe(0);
+  });
+});
+
+it("refuses an absent, empty or short owner credential and an unknown person", async () => {
+  const stub = directory();
+  expect((await stub.issueBrowserLink(request("Person unknown"))).status).toBe(401);
+  await runInDurableObject(stub, async (_instance, state) => {
+    const { OWNER_TOKEN: _token, ...unset } = env;
+    for (const settings of [unset, { ...env, OWNER_TOKEN: "" }, { ...env, OWNER_TOKEN: "short" }]) {
+      expect(await issue({ sql: state.storage.sql, env: settings }, request("Owner short"))).toBeUndefined();
+    }
+    expect(state.storage.sql.exec("SELECT count(*) AS n FROM browser_user").one().n).toBe(0);
+  });
 });
