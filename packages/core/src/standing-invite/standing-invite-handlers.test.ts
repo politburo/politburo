@@ -16,9 +16,16 @@ import { PRESENCE_WINDOW, presenceEnds } from "../last-heard/last-heard.ts";
 import { Position } from "../position/position.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { ok } from "../result/result.ts";
+import { runDue } from "../run-due/run-due.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { instant } from "../time/time.ts";
-import { parsePositionKey, parseTeamPath, roleName, topologyName } from "../topology-document/topology-names.ts";
+import {
+  parseGroupKey,
+  parsePositionKey,
+  parseTeamPath,
+  roleName,
+  topologyName,
+} from "../topology-document/topology-names.ts";
 import { type IssueStandingInvite, readStandingInviteText, StandingInvite } from "./standing-invite.ts";
 import { revokeReplacedInvite } from "./standing-invite-policies.ts";
 
@@ -909,4 +916,101 @@ it.each([
   const before = await world.everyValue();
   await expect(world.join(next, at(4000))).rejects.toThrow("JoinStandingInvite stored");
   expect(await world.everyValue()).toEqual(before);
+});
+
+describe("standing group seats", () => {
+  const group = made(parseGroupKey("payments/builders"));
+  const document = (up_to: number) => ({
+    ...TEAM,
+    teams: { payments: { ...TEAM.teams.payments, builders: { role: "worker", up_to } } },
+  });
+  const invite = made(standingInviteId("builders-1"));
+  const harness = { variable: "CLAUDE_CODE_SESSION_ID", id: "first" } as const;
+  const join = (id: string, time: number, own = false) =>
+    world.join({ commandId: command(id), invite, ...(own ? { harness } : {}) }, counting(time, id));
+  beforeEach(async () => {
+    expect((await world.apply(document(2), 1)).ok).toBe(true);
+    const result = await world.issue(
+      { ...issueCommand(), covers: { kind: "group", group, seats: 2 } },
+      counting(1000, "builders"),
+    );
+    expect(result.ok && result.value.id).toBe(invite);
+  });
+
+  it("returns to a silent seat before opening another, then replaces the longest silent seat even above a lowered ceiling", async () => {
+    const first = await join("first", 2000, true);
+    expect(first).toMatchObject({ ok: true, value: { position: "first-1", generation: 1 } });
+    const later = presenceEnds(made(instant(2000)));
+    expect(await join("own", later, true)).toMatchObject({ ok: true, value: { position: "first-1", generation: 2 } });
+    expect(await join("second", later + 1)).toMatchObject({ ok: true, value: { position: "second-1", generation: 1 } });
+    expect(await join("busy", later + 2)).toMatchObject({ ok: false, error: { code: "standing_invite_no_position" } });
+    expect((await world.apply(document(1), 2)).ok).toBe(true);
+    const now = presenceEnds(made(instant(later + 1)));
+    const third = await join("third", now);
+    expect(third).toMatchObject({ ok: true, value: { position: "third-1", generation: 1 } });
+    expect((await world.log()).slice(-4)).toMatchObject([
+      { type: "StandingInviteRedeemed" },
+      { type: "PositionRetired", stream: { id: "first-1" }, payload: { ended: { by: "replaced", generation: 2 } } },
+      { type: "PositionCreated" },
+      { type: "SessionBound" },
+    ]);
+    const log = await world.log();
+    expect(await join("third", now + 1)).toEqual(third);
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("rechecks permission to direct on each join even when a silent seat could return", async () => {
+    expect((await join("first", 2000, true)).ok).toBe(true);
+    const directs = {
+      ...document(2),
+      roles: { worker: { grants: [{ may: "direct", over: "team", to: ["worker"] }] } },
+    };
+    expect((await world.apply(directs, 2)).ok).toBe(true);
+    expect(await join("again", presenceEnds(made(instant(2000))), true)).toEqual({
+      ok: false,
+      error: { code: "standing_invite_direct_not_allowed" },
+    });
+  });
+
+  it("tells once per committed generation, retrying failed notices without exposing the harness or invite text", async () => {
+    const first = await join("first", 2000, true);
+    expect(await join("first", 2100, true)).toEqual(first);
+    const later = presenceEnds(made(instant(2000)));
+    expect((await join("again", later, true)).ok).toBe(true);
+    await world.within(async (host) => {
+      host.tellPeople.failNext();
+      const failures: string[] = [];
+      const run = (now: number) => runDue(host, { context: at(now), passedOver: (mark) => failures.push(mark.kind) });
+      await run(later + 1);
+      expect(failures).toEqual(["standing_join"]);
+      expect(host.tellPeople.told).toHaveLength(1);
+      await run(later + MINUTE + 2);
+      await run(later + 2 * MINUTE + 2);
+      expect(host.tellPeople.told).toHaveLength(2);
+      for (const told of host.tellPeople.told)
+        expect(told).toEqual({
+          kind: "standing_join",
+          topology: BUILD,
+          text: expect.stringMatching(
+            /^A session joined group payments\/builders as payments\/builders\.[a-z-]+ with standing invite builders-1\.$/,
+          ),
+        });
+    });
+  });
+
+  it("bounds issuance by the ceiling and counts seats across a replacement chain", async () => {
+    const request = { ...issueCommand("next"), covers: { kind: "group", group, seats: 1 }, replaces: invite } as const;
+    expect(
+      await world.issue(
+        { ...request, commandId: command("too-many"), covers: { ...request.covers, seats: 3 } },
+        counting(1200, "big"),
+      ),
+    ).toMatchObject({ ok: false, error: { code: "standing_invite_seats_out_of_range" } });
+    expect((await join("first", 2000)).ok).toBe(true);
+    expect((await join("second", 3000)).ok).toBe(true);
+    expect(await world.issue(request, counting(4000, "next"))).toMatchObject({
+      ok: false,
+      error: { code: "standing_invite_seats_held" },
+    });
+  });
 });

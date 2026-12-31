@@ -8,6 +8,7 @@ import type { Notify } from "../notify/notify.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { WAKE_ANSWER_WAIT } from "../providers/providers.ts";
 import { tellLimitsReached } from "../send-limit-told/send-limit-told.ts";
+import { tellStandingJoin } from "../standing-invite/tell-standing-join.ts";
 import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { tellLapsed } from "../tell-lapse/tell-lapse.ts";
 import { addDuration, type Instant } from "../time/time.ts";
@@ -230,6 +231,9 @@ async function run(
       return;
     case "session_returns":
       await returnReplacedSessionMail(host, { position: work.position, context });
+      return;
+    case "standing_join":
+      await tellStandingJoin(host, work.position);
       return;
     case "limit_tell":
       await tellLimitsReached(host, {

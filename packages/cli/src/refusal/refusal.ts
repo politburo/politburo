@@ -303,9 +303,9 @@ export const REFUSAL_SENTENCES: Readonly<Record<RefusalCode, string>> = {
   standing_invite_positions_left_out:
     "The replacement leaves out positions the invite it replaces covered that are not retired, which its positions field names: such a position is in practice draining, an apply having taken it out of the role, and stops counting once its drain ends, when its session runs politburo hand-over, a topology owner or admin runs politburo end-drain or the drain's limit passes. Issue the replacement then.",
   standing_invite_seats_held:
-    "The sessions that joined by the invites this one replaces hold more seats now than it allows, at the positions its positions field names, present or silent, and a replacement ends none of them: give --seats at least that many, or first give each position to be freed an enrolment code of its own with politburo issue-code <position>, whose session then takes it, or revoke the invite and issue one afresh without --replaces.",
+    "The sessions that joined by the invites this one replaces hold more seats now than it allows, at the positions its positions field names, present or silent, and a replacement ends none of them: give --seats at least that many, or end a group session with end-session. For numbered positions, give each position to be freed an enrolment code of its own with politburo issue-code <position>, whose session then takes it, or revoke the invite and issue one afresh without --replaces.",
   standing_invite_seats_out_of_range:
-    "A standing invite to a role takes from one seat to as many as the role has positions in the team, and one seat when its sessions may direct: give --seats in that range.",
+    "Give --seats from one to the group ceiling or the number of positions in the role. Use one seat when the invite allows directing.",
   standing_invite_lifetime_out_of_range: "A standing invite lasts from 1 to 365 days: give --days in that range.",
   standing_invite_revoked: "The standing invite was revoked: ask an owner or admin of the topology for a new one.",
   standing_invite_unknown:

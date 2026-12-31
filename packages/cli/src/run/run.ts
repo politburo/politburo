@@ -556,6 +556,7 @@ const PERSON_SECTIONS: readonly Section[] = [
   {
     commands: ["issue-code"],
     text: `  issue-code --standing <position> | --standing --team <team> --role <role>
+  issue-code --standing --group <team/name> [--seats <n>]
             Issue a standing invite instead, for an environment whose
             sessions join at the start of each conversation: it counts
             no uses, can give a session its old position back, and
@@ -566,12 +567,13 @@ const PERSON_SECTIONS: readonly Section[] = [
               --seats <n>          With --team and --role, and needed
                                    there: how many of the role's
                                    positions its sessions may hold at
-                                   once.
+                                   once. For a group, defaults to one
+                                   and cannot exceed its ceiling.
               --days <n>           Its lifetime, 1 to 365. Default 90.
               --replaces <id>      Renew that standing invite: the new
                                    one revokes it and keeps the seats
                                    its sessions hold. It covers the
-                                   same position or team and role, and
+                                   same position, group or team and role, and
                                    may name a revoked or expired invite.
               --allow-direct       Allow a role that may direct, which
                                    then holds one seat.

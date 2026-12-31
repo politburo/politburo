@@ -1,6 +1,7 @@
 import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { CredentialKey } from "../credential/credential.ts";
-import { markReplacedSessionMail } from "../delivery-return/delivery-return.ts";
+import { markReplacedSessionMail, returnUncollected } from "../delivery-return/delivery-return.ts";
+import { markDue, returnsDueAt } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
 import { indexGroupPositions, openPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
@@ -111,7 +112,7 @@ export type StandingInviteHost = Pick<Host, "storage" | "secrets">;
 export type StandingInviteRevokeHost = Pick<Host, "storage">;
 
 /** What joining by one needs of the host: its storage, and its identity, which says whether the issuer still signs in. */
-export type StandingInviteJoinHost = Pick<Host, "storage" | "identity">;
+export type StandingInviteJoinHost = Pick<Host, "storage" | "identity" | "wake" | "notify">;
 
 /** A standing invite as issued: its id, which names its stream, what it covers, its expiry, and its text. */
 export type IssuedStandingInvite = {
@@ -364,6 +365,7 @@ type JoinStandingInviteIn = JoinStandingInvite & {
  * once they are loaded.
  */
 function joinStandingInviteHandler(): Handler<JoinStandingInviteIn, JoinStandingInviteRefusal> {
+  let groupJoin = false;
   let opening: { readonly creation: CreatePosition; readonly retire?: PositionId } | undefined;
   return {
     name: "JoinStandingInvite",
@@ -414,6 +416,7 @@ function joinStandingInviteHandler(): Handler<JoinStandingInviteIn, JoinStanding
       const state = invite.state;
       if (count === undefined || state.status !== "issued" || state.covers.kind !== "group")
         return invite.join(command, reads, context);
+      groupJoin = true;
       const position = positionId(context.newId());
       if (!position.ok) throw new Error("Invalid new group position id");
       const name = await models.readIndex((tx) => drawName(tx, context));
@@ -446,6 +449,15 @@ function joinStandingInviteHandler(): Handler<JoinStandingInviteIn, JoinStanding
     // sent back, as for any binding that replaces another.
     writeIndexes: async (tx, { context, events }) => {
       await indexGroupPositions(tx, events);
+      if (groupJoin) {
+        const first = events[0];
+        if (first?.type !== "StandingInviteRedeemed") throw new Error("Missing group redemption");
+        const key = positionId(String(first.sequence));
+        if (!key.ok) throw new Error("Invalid redemption sequence");
+        await markDue(tx, { kind: "standing_join", position: key.value, at: context.now });
+        if (opening?.retire)
+          await markDue(tx, { kind: "returns", position: opening.retire, at: returnsDueAt(context.now) });
+      }
       await markBoundMail(tx, { events, now: context.now });
       await markReplacedSessionMail(tx, { events, now: context.now });
     },
@@ -501,6 +513,8 @@ export async function joinStandingInvite(
     read === undefined || read.refused || earlier !== undefined
       ? "never_held"
       : await host.identity.canSignIn(read.issuer);
+  const groupJoin = model.state.status === "issued" && model.state.covers.kind === "group" && earlier === undefined;
+  if (groupJoin) await host.wake.callAt(returnsDueAt(context.now));
   const handled = await withSeats(read?.positions ?? [], (positions) =>
     handle(host.storage, {
       handler: joinStandingInviteHandler(),
@@ -520,6 +534,7 @@ export async function joinStandingInvite(
     return err(error);
   }
   const joined = joinOutcome(handled.value, model);
+  if (groupJoin) await host.wake.callAt(context.now);
   if (joined.invite !== command.invite) throw joinedForAnother(command.commandId, joined.invite, command.invite);
   // A join was stored, so the invite was issued, which nothing undoes: the read before the command saw it.
   if (read === undefined)
@@ -563,6 +578,12 @@ export async function joinStandingInvite(
     // The retry names the topology the join was judged in, the invite's own, as report-in names none.
     return invite.retryStands({ topology: read.topology, joined: joined.redeemed, position }, context);
   });
+  if (joined.retired) {
+    const old = positionId(joined.retired);
+    if (!old.ok) throw new Error("Invalid retired position");
+    await host.notify.mailWaiting(old.value);
+    await returnUncollected(host, { position: old.value, context });
+  }
   if (!stands.ok) {
     const { invite: _invite, ...error } = stands.error;
     return err(error);
