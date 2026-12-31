@@ -16,7 +16,10 @@ import { WebhookRefused } from "../webhook-tell-people/webhook-tell-people.ts";
  * address, a secret. Every other mark passed over is logged as a fault.
  */
 export function logPassedOver(mark: PassedOver): void {
-  if ((mark.kind === "tell" || mark.kind === "limit_tell") && mark.error instanceof WebhookRefused) {
+  if (
+    (mark.kind === "standing_join" || mark.kind === "tell" || mark.kind === "limit_tell") &&
+    mark.error instanceof WebhookRefused
+  ) {
     console.error(
       `Politburo: the webhook did not take a telling, at the alarm's work due of kind ${mark.kind} for ${mark.position}: ${mark.error.message}.`,
       "The telling's marks are moved a minute on, and the alarm's next run tells again what is still to be told then; other work due still runs.",

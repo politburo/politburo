@@ -42,6 +42,7 @@ const KINDS: { readonly [Kind in DueKind]: Kind } = {
   unasked: "unasked",
   tell: "tell",
   session_returns: "session_returns",
+  standing_join: "standing_join",
   limit_tell: "limit_tell",
   wake: "wake",
   wake_answer: "wake_answer",

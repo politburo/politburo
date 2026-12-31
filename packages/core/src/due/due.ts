@@ -59,6 +59,8 @@ export type DueKind =
   | "unasked"
   | "tell"
   | "session_returns"
+  // One per committed standing group join. The stream slot holds its redemption sequence.
+  | "standing_join"
   | "limit_tell"
   | "wake"
   | "wake_answer";
@@ -121,6 +123,7 @@ const DUE_KINDS: { readonly [Kind in DueKind]: Kind } = {
   unasked: "unasked",
   tell: "tell",
   session_returns: "session_returns",
+  standing_join: "standing_join",
   limit_tell: "limit_tell",
   wake: "wake",
   wake_answer: "wake_answer",

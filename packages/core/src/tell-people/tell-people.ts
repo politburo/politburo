@@ -109,7 +109,14 @@ export type SendLimitTelling = {
 };
 
 /** Everything a person is told, each with its line of text, which is all a host must pass on. */
-export type Telling = LapseTelling | SendLimitTelling;
+export type Telling =
+  | LapseTelling
+  | SendLimitTelling
+  | {
+      readonly kind: "standing_join";
+      readonly topology: TopologyName;
+      readonly text: string;
+    };
 
 /**
  * How a host tells a person what needs them: that sessions stopped asking

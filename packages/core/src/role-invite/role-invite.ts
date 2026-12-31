@@ -16,7 +16,7 @@ import { type DomainError, err, ok, type Result } from "../result/result.ts";
 import type { RoleBindings } from "../role-bindings/role-bindings.ts";
 import { type RoleInviteId, roleInviteId } from "../role-invite-id/role-invite-id.ts";
 import { addDuration, type Duration, type Instant, storedInstant } from "../time/time.ts";
-import type { Topology } from "../topology/topology.ts";
+import { currentGroup, type Topology } from "../topology/topology.ts";
 import {
   storedGroupKey,
   storedRoleName,
@@ -479,19 +479,6 @@ export class RoleInvite {
         return unreachable(event);
     }
   }
-}
-
-/** A group survives a ceiling edit, but neither removal nor a different role, even if later undone. */
-function currentGroup(topology: Topology, key: GroupKey) {
-  const group = topology.at(topology.version)?.document.groups?.find((each) => each.key === key);
-  if (group === undefined) return undefined;
-  let appliedIn = topology.version;
-  while (
-    appliedIn > 1 &&
-    topology.at(appliedIn - 1)?.document.groups?.some((each) => each.key === key && each.role === group.role)
-  )
-    appliedIn--;
-  return { ...group, appliedIn };
 }
 
 /** The ids of the positions of `role` in `team` in the applied topology, in the topology's order; none if it was never applied. */

@@ -1,23 +1,26 @@
 import { markBoundMail } from "../ask-lapse/ask-lapse.ts";
 import { CredentialKey } from "../credential/credential.ts";
-import { markReplacedSessionMail } from "../delivery-return/delivery-return.ts";
+import { markReplacedSessionMail, returnUncollected } from "../delivery-return/delivery-return.ts";
+import { markDue, returnsDueAt } from "../due/due.ts";
 import type { StoredEvent } from "../event/event.ts";
+import { indexGroupPositions, openPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
-import { type Handler, handle } from "../handler/handler.ts";
+import { type Handler, handle, type ModelLoader } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
 import type { PersonSignIn } from "../identity/identity.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { load, parseEvent } from "../model/model.ts";
-import { Position } from "../position/position.ts";
-import type { PositionId } from "../position-id/position-id.ts";
+import { type CreatePosition, Position } from "../position/position.ts";
+import { type PositionId, positionId } from "../position-id/position-id.ts";
+import { drawName } from "../position-name/position-name.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { Secret } from "../secret/secret.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import type { Instant } from "../time/time.ts";
-import { Topology } from "../topology/topology.ts";
-import type { TopologyName } from "../topology-document/topology-names.ts";
+import { currentGroup, Topology } from "../topology/topology.ts";
+import { groupPositionKey, type TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   coveredPositions,
@@ -39,7 +42,7 @@ import {
   standingInviteText,
 } from "./standing-invite.ts";
 import type { StandingInviteRedeemedPayload, StandingInviteTarget } from "./standing-invite-events.ts";
-import { bindStandingSession, revokeReplacedInvite } from "./standing-invite-policies.ts";
+import { bindStandingSession, openStandingSeat, revokeReplacedInvite } from "./standing-invite-policies.ts";
 
 // Issuing, revoking and joining are commands through `handle`. Issuing then
 // computes the invite's text from what the command stored, under the host's
@@ -49,6 +52,59 @@ import { bindStandingSession, revokeReplacedInvite } from "./standing-invite-pol
 // the host's identity answered it, which is no storage and so is read before
 // the command.
 
+// Stream declarations are hints. Re-read open membership inside handle, and
+// abort before any decision or stored outcome if another join changed it.
+class ChangedSeats extends Error {
+  readonly ids: readonly PositionId[];
+  constructor(ids: readonly PositionId[]) {
+    super("Standing group seats changed");
+    this.ids = ids;
+  }
+}
+
+async function withSeats<T>(
+  initial: readonly PositionId[],
+  run: (ids: readonly PositionId[]) => Promise<T>,
+): Promise<T> {
+  let ids = initial;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run(ids);
+    } catch (error) {
+      if (!(error instanceof ChangedSeats) || attempt >= 3) throw error;
+      ids = error.ids;
+    }
+  }
+}
+
+async function checkSeats(
+  models: ModelLoader,
+  invite: StandingInvite,
+  chain: readonly StandingInvite[],
+  declared: readonly PositionId[],
+) {
+  const state = invite.state;
+  if (state.status !== "issued" || state.covers.kind !== "group") return undefined;
+  const group = state.covers.group;
+  const members = (await models.readIndex((tx) => openPositions(tx, state.topology))).filter((entry) =>
+    entry.key.startsWith(`${group}.`),
+  );
+  const ids = members
+    .filter(({ id }) =>
+      [invite, ...chain].some((each) => each.state.status === "issued" && Object.hasOwn(each.state.lastJoins, id)),
+    )
+    .map((entry) => entry.id);
+  if (ids.length !== declared.length || ids.some((id, i) => declared[i] !== id)) throw new ChangedSeats(ids);
+  return members.length;
+}
+
+function initialSeats(invite: StandingInvite): readonly PositionId[] {
+  if (invite.state.status !== "issued") return [];
+  return invite.state.covers.kind === "group"
+    ? Object.values(invite.state.lastJoins).flatMap((join) => (join ? [join.position] : []))
+    : coveredPositions(invite.state.covers);
+}
+
 /** What issuing a standing invite needs of the host: its storage, and the secrets that hold the credential key. */
 export type StandingInviteHost = Pick<Host, "storage" | "secrets">;
 
@@ -56,7 +112,7 @@ export type StandingInviteHost = Pick<Host, "storage" | "secrets">;
 export type StandingInviteRevokeHost = Pick<Host, "storage">;
 
 /** What joining by one needs of the host: its storage, and its identity, which says whether the issuer still signs in. */
-export type StandingInviteJoinHost = Pick<Host, "storage" | "identity">;
+export type StandingInviteJoinHost = Pick<Host, "storage" | "identity" | "wake" | "notify">;
 
 /** A standing invite as issued: its id, which names its stream, what it covers, its expiry, and its text. */
 export type IssuedStandingInvite = {
@@ -106,6 +162,7 @@ const issueStandingInviteHandler: Handler<IssueStandingInviteAs, IssueStandingIn
     // One after another: calls on one storage transaction are never made together.
     const chain: StandingInvite[] = [];
     for (const id of command.replacing?.chain ?? []) chain.push((await models.load(StandingInvite, id)).model);
+    await checkSeats(models, old, chain, command.replacing?.positions ?? []);
     const positions: Position[] = [];
     for (const id of command.replacing?.positions ?? []) positions.push((await models.load(Position, id)).model);
     return invite.issue(command, { bindings, topology, replaced: { invite: old, chain, positions } }, context);
@@ -151,11 +208,17 @@ export async function issueStandingInvite(
     replaces === undefined
       ? undefined
       : replacingReads(await host.storage.transaction(async (tx) => (await load(tx, StandingInvite, replaces)).model));
-  const handled = await handle(host.storage, {
-    handler: issueStandingInviteHandler,
-    command: { ...call.command, invite: invite.value, ...(replacing === undefined ? {} : { replacing }) },
-    context,
-  });
+  const handled = await withSeats(replacing?.positions ?? [], (positions) =>
+    handle(host.storage, {
+      handler: issueStandingInviteHandler,
+      command: {
+        ...call.command,
+        invite: invite.value,
+        ...(replacing === undefined ? {} : { replacing: { ...replacing, positions } }),
+      },
+      context,
+    }),
+  );
   if (!handled.ok) {
     const { issuer, ...error } = handled.error;
     if (issuer !== call.command.issuedBy.id) throw handledForAnother(call.command.commandId, issuer, call.command);
@@ -206,7 +269,7 @@ function replacingReads(invite: StandingInvite): NonNullable<IssueStandingInvite
     case "absent":
       return { chain: [], positions: [] };
     case "issued":
-      return { chain: invite.state.replaces, positions: coveredPositions(invite.state.covers) };
+      return { chain: invite.state.replaces, positions: initialSeats(invite) };
     default:
       return unreachable(invite.state);
   }
@@ -301,58 +364,105 @@ type JoinStandingInviteIn = JoinStandingInvite & {
  * invite recorded is declared, since which one a join takes is known only
  * once they are loaded.
  */
-const joinStandingInviteHandler: Handler<JoinStandingInviteIn, JoinStandingInviteRefusal> = {
-  name: "JoinStandingInvite",
-  error: joinStandingInviteRefusal,
-  streams: (command) => {
-    const positions = command.positions.map((position) => Position.stream(position));
-    const chain = command.chain.map((id) => StandingInvite.stream(id));
-    const topology =
-      command.topology === undefined ? [] : [RoleBindings.stream(command.topology), Topology.stream(command.topology)];
-    return {
-      reads: [StandingInvite.stream(command.invite), ...chain, ...topology, ...positions],
-      writes: [StandingInvite.stream(command.invite), ...positions],
-    };
-  },
-  async decide(models, command, context) {
-    const { model: invite } = await models.load(StandingInvite, command.invite);
-    const topologyName = command.topology;
-    if (topologyName === undefined) {
-      // Never issued: the invite refuses it before it would read the topology.
-      return invite.join(
+function joinStandingInviteHandler(): Handler<JoinStandingInviteIn, JoinStandingInviteRefusal> {
+  let groupJoin = false;
+  let opening: { readonly creation: CreatePosition; readonly retire?: PositionId } | undefined;
+  return {
+    name: "JoinStandingInvite",
+    error: joinStandingInviteRefusal,
+    streams: (command) => {
+      const positions = command.positions.map((position) => Position.stream(position));
+      const chain = command.chain.map((id) => StandingInvite.stream(id));
+      const topology =
+        command.topology === undefined
+          ? []
+          : [RoleBindings.stream(command.topology), Topology.stream(command.topology)];
+      return {
+        reads: [StandingInvite.stream(command.invite), ...chain, ...topology, ...positions],
+        writes: [StandingInvite.stream(command.invite), ...positions],
+      };
+    },
+    async decide(models, command, context) {
+      const { model: invite } = await models.load(StandingInvite, command.invite);
+      const topologyName = command.topology;
+      if (topologyName === undefined) {
+        // Never issued: the invite refuses it before it would read the topology.
+        return invite.join(
+          command,
+          {
+            seats: [],
+            chain: [],
+            bindings: RoleBindings.fromEvents([]),
+            issuer: command.issuer,
+            topology: Topology.fromEvents([]),
+          },
+          context,
+        );
+      }
+      const chain: StandingInvite[] = [];
+      // One after another: calls on one storage transaction are never made together.
+      for (const id of command.chain) chain.push((await models.load(StandingInvite, id)).model);
+      const { model: bindings } = await models.load(RoleBindings, topologyName);
+      const { model: topology } = await models.load(Topology, topologyName);
+      const count = await checkSeats(models, invite, chain, command.positions);
+      const seats: StandingSeat[] = [];
+      // One after another: calls on one storage transaction are never made together.
+      for (const id of command.positions) {
+        const { model: position } = await models.load(Position, id);
+        const heard = await models.readIndex((tx) => lastHeardFrom(tx, id));
+        seats.push({ position, heard });
+      }
+      const reads = { seats, chain, bindings, issuer: command.issuer, topology };
+      const state = invite.state;
+      if (count === undefined || state.status !== "issued" || state.covers.kind !== "group")
+        return invite.join(command, reads, context);
+      groupJoin = true;
+      const position = positionId(context.newId());
+      if (!position.ok) throw new Error("Invalid new group position id");
+      const name = await models.readIndex((tx) => drawName(tx, context));
+      const joined = invite.join(
         command,
-        {
-          seats: [],
-          chain: [],
-          bindings: RoleBindings.fromEvents([]),
-          issuer: command.issuer,
-          topology: Topology.fromEvents([]),
-        },
+        { ...reads, opening: { count, position: position.value, named: name !== undefined } },
         context,
       );
-    }
-    const chain: StandingInvite[] = [];
-    // One after another: calls on one storage transaction are never made together.
-    for (const id of command.chain) chain.push((await models.load(StandingInvite, id)).model);
-    const { model: bindings } = await models.load(RoleBindings, topologyName);
-    const { model: topology } = await models.load(Topology, topologyName);
-    const seats: StandingSeat[] = [];
-    // One after another: calls on one storage transaction are never made together.
-    for (const id of command.positions) {
-      const { model: position } = await models.load(Position, id);
-      const heard = await models.readIndex((tx) => lastHeardFrom(tx, id));
-      seats.push({ position, heard });
-    }
-    return invite.join(command, { seats, chain, bindings, issuer: command.issuer, topology }, context);
-  },
-  policies: [bindStandingSession],
-  // The mail the binding holds is marked in its own transaction, and a session a join replaced has its own mail
-  // sent back, as for any binding that replaces another.
-  writeIndexes: async (tx, { context, events }) => {
-    await markBoundMail(tx, { events, now: context.now });
-    await markReplacedSessionMail(tx, { events, now: context.now });
-  },
-};
+      if (joined.ok && joined.value[0]?.payload.position === position.value) {
+        const group = currentGroup(topology, state.covers.group);
+        if (!group || !name) throw new Error("Group creation without group or name");
+        opening = {
+          creation: {
+            commandId: command.commandId,
+            position: position.value,
+            topology: state.topology,
+            topologyVersion: topology.version,
+            key: groupPositionKey(group.key, name),
+            team: group.team,
+            role: group.role,
+            origin: { kind: "join", group: group.key, name, credential: { kind: "standing_invite", id: state.id } },
+          },
+          ...(joined.retire ? { retire: joined.retire } : {}),
+        };
+      }
+      return joined;
+    },
+    policies: [openStandingSeat(() => opening), bindStandingSession],
+    // The mail the binding holds is marked in its own transaction, and a session a join replaced has its own mail
+    // sent back, as for any binding that replaces another.
+    writeIndexes: async (tx, { context, events }) => {
+      await indexGroupPositions(tx, events);
+      if (groupJoin) {
+        const first = events[0];
+        if (first?.type !== "StandingInviteRedeemed") throw new Error("Missing group redemption");
+        const key = positionId(String(first.sequence));
+        if (!key.ok) throw new Error("Invalid redemption sequence");
+        await markDue(tx, { kind: "standing_join", position: key.value, at: context.now });
+        if (opening?.retire)
+          await markDue(tx, { kind: "returns", position: opening.retire, at: returnsDueAt(context.now) });
+      }
+      await markBoundMail(tx, { events, now: context.now });
+      await markReplacedSessionMail(tx, { events, now: context.now });
+    },
+  };
+}
 
 /**
  * What a join gives: the position it took, the generation of the session
@@ -403,23 +513,28 @@ export async function joinStandingInvite(
     read === undefined || read.refused || earlier !== undefined
       ? "never_held"
       : await host.identity.canSignIn(read.issuer);
-  const handled = await handle(host.storage, {
-    handler: joinStandingInviteHandler,
-    command: {
-      ...command,
-      positions: read?.positions ?? [],
-      chain: read?.chain ?? [],
-      issuer,
-      ...(read === undefined ? {} : { topology: read.topology }),
-    },
-    context,
-  });
+  const groupJoin = model.state.status === "issued" && model.state.covers.kind === "group" && earlier === undefined;
+  if (groupJoin) await host.wake.callAt(returnsDueAt(context.now));
+  const handled = await withSeats(read?.positions ?? [], (positions) =>
+    handle(host.storage, {
+      handler: joinStandingInviteHandler(),
+      command: {
+        ...command,
+        positions,
+        chain: read?.chain ?? [],
+        issuer,
+        ...(read === undefined ? {} : { topology: read.topology }),
+      },
+      context,
+    }),
+  );
   if (!handled.ok) {
     const { invite, ...error } = handled.error;
     if (invite !== command.invite) throw joinedForAnother(command.commandId, invite, command.invite);
     return err(error);
   }
   const joined = joinOutcome(handled.value, model);
+  if (groupJoin) await host.wake.callAt(context.now);
   if (joined.invite !== command.invite) throw joinedForAnother(command.commandId, joined.invite, command.invite);
   // A join was stored, so the invite was issued, which nothing undoes: the read before the command saw it.
   if (read === undefined)
@@ -463,6 +578,12 @@ export async function joinStandingInvite(
     // The retry names the topology the join was judged in, the invite's own, as report-in names none.
     return invite.retryStands({ topology: read.topology, joined: joined.redeemed, position }, context);
   });
+  if (joined.retired) {
+    const old = positionId(joined.retired);
+    if (!old.ok) throw new Error("Invalid retired position");
+    await host.notify.mailWaiting(old.value);
+    await returnUncollected(host, { position: old.value, context });
+  }
   if (!stands.ok) {
     const { invite: _invite, ...error } = stands.error;
     return err(error);
@@ -490,7 +611,7 @@ function joinReads(
       return undefined;
     case "issued":
       return {
-        positions: coveredPositions(invite.state.covers),
+        positions: initialSeats(invite),
         chain: invite.state.replaces,
         topology: invite.state.topology,
         issuer: invite.state.issuedBy.id,

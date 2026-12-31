@@ -184,8 +184,6 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
   if (standing === undefined && STANDING_ONLY.some((name) => values[name] !== undefined)) {
     return failUsage(io, { json, message: "--seats, --days, --replaces and --allow-direct go with --standing." });
   }
-  if (standing !== undefined && values.group !== undefined)
-    return failUsage(io, { json, message: "A group takes a role invite. Leave out --standing and its options." });
   if (standing !== undefined && values.uses !== undefined) {
     return failUsage(io, {
       json,
@@ -195,7 +193,11 @@ export async function issueCode(io: PrintingIo, args: readonly string[], version
   const target = targetFrom({ argument, group: values.group, team: values.team, role: values.role, uses: values.uses });
   if (!target.ok) return failUsage(io, { json, message: target.message });
   if (standing !== undefined) {
-    const usage = standingUsage({ ...standing, forRole: target.value.kind === "role" });
+    const usage = standingUsage({
+      ...standing,
+      forRole: target.value.kind === "role",
+      forGroup: target.value.kind === "group",
+    });
     if (usage !== undefined) return failUsage(io, { json, message: usage });
   }
   const topology = topologyFrom(io, values.topology);
@@ -287,7 +289,8 @@ async function standingPlace(
 > {
   const { io, json, topology } = call;
   const target = given.target;
-  if (target.kind === "group") throw new Error("A group passed standing invite validation");
+  if (target.kind === "group")
+    return { kind: "place", place: { kind: "group", group: target.group, seats: Number(given.seats ?? 1) } };
   if (target.kind === "role") {
     const seats = given.seats === undefined ? undefined : Number(given.seats);
     return { kind: "place", place: { kind: "role", team: target.team, role: target.role, seats } };

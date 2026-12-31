@@ -1464,3 +1464,19 @@ export function changedGroupRole(
   }
   return undefined;
 }
+
+/** A group survives a ceiling edit, but neither removal nor a different role, even if later undone. */
+export function currentGroup(
+  topology: Topology,
+  key: GroupKey,
+): (NonNullable<GroupDocument["groups"]>[number] & { readonly appliedIn: number }) | undefined {
+  const group = topology.at(topology.version)?.document.groups?.find((each) => each.key === key);
+  if (group === undefined) return undefined;
+  let appliedIn = topology.version;
+  while (
+    appliedIn > 1 &&
+    topology.at(appliedIn - 1)?.document.groups?.some((each) => each.key === key && each.role === group.role)
+  )
+    appliedIn--;
+  return { ...group, appliedIn };
+}

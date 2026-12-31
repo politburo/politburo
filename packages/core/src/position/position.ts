@@ -1399,6 +1399,17 @@ export class Position {
     ]);
   }
 
+  /** The invite chose this silent group seat for replacement in this transaction. */
+  replaceSession(command: Command & { readonly position: PositionId }, context: CallContext): PositionRetired {
+    if (
+      this.state.status !== "bound" ||
+      this.state.origin.kind !== "join" ||
+      this.state.session.boundBy.kind !== "standing_invite"
+    )
+      throw new Error("Standing replacement requires a bound group seat");
+    return endOfSession(command, this.state, "replaced", { kind: "control_plane" }, context);
+  }
+
   /** Only a live group session may be ended outside a drain. */
   endSession(command: EndDrain, context: CallContext): Decision {
     if (this.state.status === "retired") return err({ code: "position_retired" });
@@ -2189,9 +2200,9 @@ function nextGeneration(state: Exclude<PositionState, { readonly status: "absent
 
 /** A group session ends at the version it holds, even when its charter is older. */
 function endOfSession(
-  command: DeclareHandOver | EndDrain,
+  command: Command & { readonly position: PositionId },
   state: Extract<PositionState, { status: "bound" }>,
-  by: "hand_over" | "owner",
+  by: SessionEnd,
   assertedBy: PositionRetired["assertedBy"],
   context: CallContext,
 ): PositionRetired {

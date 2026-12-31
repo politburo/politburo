@@ -541,6 +541,12 @@ export const issueStandingInviteRequest: z.ZodType<IssueStandingInviteRequest> =
   commandId: givenCommandId,
   topology: idOf(topologyName),
   covers: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("group"),
+      group: storedGroupKey,
+      seats: z.int().exactOptional(),
+      direct: ownersWord,
+    }),
     z.strictObject({ kind: z.literal("position"), position: parsedBy(parsePositionKey), direct: ownersWord }),
     z.strictObject({
       kind: z.literal("role"),

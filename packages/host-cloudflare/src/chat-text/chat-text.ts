@@ -55,6 +55,8 @@ function linesOf(telling: Telling, now: number): readonly string[] {
   switch (telling.kind) {
     case "lapse":
       return lapseLines(telling, now);
+    case "standing_join":
+      return [escaped(telling.text)];
     case "send_limit":
       return limitLines(telling);
     default:

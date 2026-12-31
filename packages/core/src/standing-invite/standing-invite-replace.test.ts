@@ -175,7 +175,7 @@ describe("issuing a replacement", () => {
       value: [
         {
           type: "StandingInviteIssued",
-          v: 1,
+          v: 2,
           stream: { kind: "standing-invite", id: "standing-2" },
           assertedBy: ADA,
           occurredAt: NOW,

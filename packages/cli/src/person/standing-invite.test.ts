@@ -647,7 +647,7 @@ describe("revoke-invite", () => {
       { commandId: "cli-3", topology: "build", invite: id },
     ]);
     expect(ran.stdout).toBe(
-      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. \`politburo issue-code --standing <position> --replaces ${id} --topology build\`, with --team <team> --role <role> --seats <n> in place of the position for an invite to a role, issues one for the same position or team and role that keeps their seats; one issued without --replaces cannot take them, and an enrolment code from \`politburo issue-code <position> --topology build\` takes one position's seat.\n`,
+      `Revoked standing invite ${id}: it admits no new session, and the sessions that joined by it stay until they leave. \`politburo issue-code --standing <position> --replaces ${id} --topology build\` keeps their seats. For a role, replace <position> with --team <team> --role <role> --seats <n>. For a group, use --group <team/name> --seats <n>. A new invite without --replaces cannot take those seats. For a numbered position only, an enrolment code from \`politburo issue-code <position> --topology build\` takes that seat.\n`,
     );
     expect(again.exit).toBe(EXIT.refused);
     expect(again.stderr).toContain("standing_invite_already_revoked");
@@ -673,7 +673,9 @@ describe("revoke-invite", () => {
     const ranCode = await cli(fill(code, ["payments/worker-1"]));
 
     expect(commands(revoked.stdout)).toHaveLength(2);
-    expect(roleRevoked.stdout).toContain("--team <team> --role <role> --seats <n> in place of the position");
+    expect(roleRevoked.stdout).toContain("replace <position> with --team <team> --role <role> --seats <n>");
+    expect(roleRevoked.stdout).toContain("For a group, use --group <team/name> --seats <n>");
+    expect(roleRevoked.stdout).toContain("For a numbered position only, an enrolment code");
     expect(
       [ranReplacement, ranRole, ranCode].map((each) => [each.exit, each.stderr.includes("usage")]),
       ranReplacement.stderr + ranRole.stderr + ranCode.stderr,

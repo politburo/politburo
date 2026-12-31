@@ -17,13 +17,14 @@ import { Secret } from "../secret/secret.ts";
 import { type StandingInviteId, standingInviteId } from "../standing-invite-id/standing-invite-id.ts";
 import { STANDING_INVITE_MARK } from "../standing-invite-text/standing-invite-text.ts";
 import { addDuration, type Duration, duration, type Instant, instant, storedInstant } from "../time/time.ts";
-import type { Topology } from "../topology/topology.ts";
+import { currentGroup, type Topology } from "../topology/topology.ts";
 import { storedPositionKey } from "../topology-document/topology-document.ts";
-import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
+import type { GroupKey, PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   type StandingInviteCovers,
   type StandingInviteEvent,
+  type StandingInviteIssued,
   type StandingInviteIssuedPayload,
   type StandingInviteRedeemed,
   type StandingInviteRedeemedPayload,
@@ -32,7 +33,6 @@ import {
   type StandingJoinHarness,
   standingInviteEvents,
 } from "./standing-invite-events.ts";
-import type { StandingInviteIssuedV1, StandingInviteIssuedV1Payload } from "./standing-invite-upcasters.ts";
 
 // An invitation that lasts, for a harness whose machine may be wiped between
 // turns (docs/design/standing-invites.md). An owner or admin issues it for one
@@ -125,6 +125,7 @@ export type StandingInviteRevoke =
 
 /** What an owner asks an invite to cover: one position by its key, or a role in a team for some seats. */
 export type StandingInviteAsked =
+  | { readonly kind: "group"; readonly group: GroupKey; readonly seats?: number; readonly direct?: "allowed" }
   | {
       readonly kind: "position";
       readonly position: PositionKey;
@@ -218,6 +219,7 @@ export type StandingInviteIssueError =
    */
   | { readonly code: "standing_invite_already_revoked" }
   /** The topology was never applied, or holds no position of the role in the team. */
+  | { readonly code: "group_unknown" }
   | { readonly code: "role_unknown" }
   /** The topology was never applied, or holds no position by the key asked for. */
   | { readonly code: "position_unknown" }
@@ -261,6 +263,7 @@ export const issueStandingInviteRefusal: z.ZodType<IssueStandingInviteRefusal> =
   // No longer decided (#493), and still read back from an outcome stored before.
   z.strictObject({ code: z.literal("standing_invite_replacement_not_built"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_already_revoked"), issuer: refusedIssuer }),
+  z.strictObject({ code: z.literal("group_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("role_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("position_unknown"), issuer: refusedIssuer }),
   z.strictObject({ code: z.literal("standing_invite_seats_out_of_range"), issuer: refusedIssuer }),
@@ -338,6 +341,7 @@ export type StandingSeat = { readonly position: Position; readonly heard: LastHe
 
 /** What a join reads besides the invite: its seats in the order the issue recorded, its chain, and what judges the issuer and the role. */
 export type StandingJoinReads = {
+  readonly opening?: { readonly position: PositionId; readonly count: number; readonly named: boolean };
   readonly seats: readonly StandingSeat[];
   /** The invites of its chain, in the order the command names them: whose joins count as this invite's own. */
   readonly chain: readonly StandingInvite[];
@@ -350,6 +354,7 @@ export type StandingJoinReads = {
 };
 
 export type JoinStandingInviteError =
+  | { readonly code: "position_names_exhausted" }
   /** No invite of that id was issued, or the invite is another topology's, which the answer does not tell apart. */
   | { readonly code: "standing_invite_invalid" }
   /** An owner revoked the invite, or a replacement did: it admits nobody new. */
@@ -400,6 +405,7 @@ export const joinStandingInviteRefusal: z.ZodType<JoinStandingInviteRefusal> = z
     reason: z.enum(["chain_draining", "held_by_another_credential", "invite_expires_first"]),
   }),
   z.discriminatedUnion("code", [
+    z.strictObject({ code: z.literal("position_names_exhausted"), invite: refusedInvite }),
     z.strictObject({ code: z.literal("standing_invite_invalid"), invite: refusedInvite }),
     z.strictObject({ code: z.literal("standing_invite_revoked"), invite: refusedInvite }),
     z.strictObject({ code: z.literal("standing_invite_expired"), invite: refusedInvite }),
@@ -417,7 +423,7 @@ export const joinStandingInviteRefusal: z.ZodType<JoinStandingInviteRefusal> = z
 ]);
 
 type Decision<
-  V extends StandingInviteIssuedV1 | StandingInviteRedeemed | StandingInviteRevoked,
+  V extends StandingInviteIssued | StandingInviteRedeemed | StandingInviteRevoked,
   E extends DomainError,
 > = Result<readonly V[], E>;
 
@@ -436,7 +442,15 @@ export class StandingInvite {
   }
 
   static fromEvents(events: readonly StoredEvent<StandingInviteEvent>[]): StandingInvite {
-    return events.reduce((invite, event) => invite.#evolve(event), new StandingInvite({ status: "absent" }));
+    // Only this fold owns the index until it returns. A group may have
+    // opened many more positions over its lifetime than it has seats.
+    const lastJoins: Partial<Record<PositionId, StandingJoin>> = {};
+    const folded = events.reduce(
+      (invite, event) => invite.#evolve(event, lastJoins),
+      new StandingInvite({ status: "absent" }),
+    );
+    Object.freeze(lastJoins);
+    return folded;
   }
 
   /**
@@ -464,7 +478,7 @@ export class StandingInvite {
       replaced,
     }: { readonly bindings: RoleBindings; readonly topology: Topology; readonly replaced?: StandingReplaced },
     context: CallContext,
-  ): Decision<StandingInviteIssuedV1, IssueStandingInviteRefusal> {
+  ): Decision<StandingInviteIssued, IssueStandingInviteRefusal> {
     switch (this.state.status) {
       case "absent":
         break;
@@ -500,7 +514,9 @@ export class StandingInvite {
       if (!samePlaces(old.value.covers, covers)) return err({ code: "standing_invite_replacement_elsewhere", issuer });
       const asked = coveredPositions(covers);
       const left = seats.flatMap((seat) =>
-        seat.kind === "gone" || asked.includes(seat.id) ? [] : [positionKeyOf(seat.position)],
+        covers.kind === "group" || seat.kind === "gone" || asked.includes(seat.id)
+          ? []
+          : [positionKeyOf(seat.position)],
       );
       if (left.length > 0) return err({ code: "standing_invite_positions_left_out", issuer, positions: left });
       // Every seat a session of the chain holds. A draining one would count as a join counts it, but none is left
@@ -508,7 +524,7 @@ export class StandingInvite {
       const held = seats.flatMap((seat) => (seat.kind === "ours" ? [positionKeyOf(seat.position)] : []));
       if (held.length > seatLimit(covers)) return err({ code: "standing_invite_seats_held", issuer, positions: held });
     }
-    const payload: StandingInviteIssuedV1Payload = {
+    const payload: StandingInviteIssuedPayload = {
       topology: command.topology,
       covers,
       expiresAt: addDuration(context.now, lifetime),
@@ -517,10 +533,10 @@ export class StandingInvite {
       issuedBy: { kind: "person", id: issuer },
       replaces: old === undefined ? [] : [old.value.id, ...old.value.chain],
     };
-    readBack({ type: "StandingInviteIssued", v: 1, payload }, "IssueStandingInvite");
-    const issued: StandingInviteIssuedV1 = {
+    readBack({ type: "StandingInviteIssued", v: 2, payload }, "IssueStandingInvite");
+    const issued: StandingInviteIssued = {
       type: "StandingInviteIssued",
-      v: 1,
+      v: 2,
       stream: StandingInvite.stream(command.invite),
       assertedBy: { kind: "person", id: issuer },
       occurredAt: context.now,
@@ -620,7 +636,7 @@ export class StandingInvite {
     if (state.id !== command.replaces) {
       throw new Error(`IssueStandingInvite names ${command.replaces} to replace and read invite ${state.id}`);
     }
-    const recorded = coveredPositions(state.covers);
+    const recorded = state.covers.kind === "group" ? reading.positions : coveredPositions(state.covers);
     if (
       !sameIds(reading.chain, state.replaces) ||
       !sameIds(
@@ -735,7 +751,7 @@ export class StandingInvite {
     command: JoinStandingInvite,
     reads: StandingJoinReads,
     context: CallContext,
-  ): Decision<StandingInviteRedeemed, JoinStandingInviteRefusal> {
+  ): Decision<StandingInviteRedeemed, JoinStandingInviteRefusal> & { readonly retire?: PositionId } {
     const invite = command.invite;
     switch (this.state.status) {
       case "absent":
@@ -752,7 +768,7 @@ export class StandingInvite {
     // Judged by another topology's bindings and grants, the join could admit
     // what this one's would refuse; the answer does not say the invite exists.
     if (state.topology !== command.topology) return err({ code: "standing_invite_invalid", invite });
-    const recorded = coveredPositions(state.covers);
+    const recorded = state.covers.kind === "group" ? command.positions : coveredPositions(state.covers);
     if (
       command.positions.length !== recorded.length ||
       reads.seats.length !== recorded.length ||
@@ -774,8 +790,14 @@ export class StandingInvite {
     if (!reads.bindings.mayManage(state.issuedBy.id) || reads.issuer !== "signs_in") {
       return err({ code: "standing_invite_issuer_gone", invite });
     }
-    // Until the standing group writer, no join can open a group position.
-    if (state.covers.kind === "group") return err({ code: "standing_invite_outdated", invite });
+    const group = state.covers.kind === "group" ? currentGroup(reads.topology, state.covers.group) : undefined;
+    if (
+      state.covers.kind === "group" &&
+      (!group || group.role !== state.covers.role || group.appliedIn !== state.covers.appliedIn)
+    )
+      return err({ code: "standing_invite_outdated", invite });
+    if (group && mayDirect(reads.topology, group) && !directAllowed(state.covers))
+      return err({ code: "standing_invite_direct_not_allowed", invite });
     const seats = reads.seats.map((seat, index) => this.#seat(seat, recorded[index], context.now, reads.chain));
     const kept = command.kept;
     if (kept !== undefined) {
@@ -797,11 +819,18 @@ export class StandingInvite {
         });
       }
     }
-    if (seats.every((seat) => seat.kind === "gone")) return err({ code: "standing_invite_outdated", invite });
-    if (mayDirect(reads.topology, coveredRole(state.covers, reads.seats)) && !directAllowed(state.covers)) {
+    if (!group && seats.every((seat) => seat.kind === "gone")) return err({ code: "standing_invite_outdated", invite });
+    if (
+      state.covers.kind !== "group" &&
+      mayDirect(reads.topology, coveredRole(state.covers, reads.seats)) &&
+      !directAllowed(state.covers)
+    ) {
       return err({ code: "standing_invite_direct_not_allowed", invite });
     }
-    const taken = this.#choose(seats, command.harness, seatLimit(state.covers));
+    const opening = reads.opening;
+    if (group && !opening) throw new Error("Missing group opening");
+    const available = group && opening && opening.count < group.up_to ? opening.position : undefined;
+    const taken = this.#choose(seats, command.harness, seatLimit(state.covers), available);
     if (taken === undefined) {
       // A present seat comes free when its session falls silent. A drain's
       // end retires its position, so it frees only a seat in the count, which
@@ -833,35 +862,40 @@ export class StandingInvite {
         reason: draining ? "chain_draining" : "held_by_another_credential",
       });
     }
+    // Only a returning harness may inherit a group seat. Replacing a different
+    // session retires its position and binds generation one on a fresh stream.
+    const retire =
+      group && taken.kind === "ours" && !sameHarness(taken.harness, command.harness) ? taken.id : undefined;
+    const returning = taken.kind === "ours" && retire === undefined ? taken : undefined;
+    if (group && !returning && !opening?.named) return err({ code: "position_names_exhausted", invite });
     const payload: StandingInviteRedeemedPayload = {
-      position: taken.id,
-      generation: taken.kind === "free" ? 1 : taken.generation + 1,
+      position: retire && opening ? opening.position : taken.id,
+      generation: returning ? returning.generation + 1 : 1,
       // Field by field: the event's schema is strict.
       ...(command.harness === undefined
         ? {}
         : { harness: { variable: command.harness.variable, id: command.harness.id } }),
-      ...(taken.kind === "free"
+      ...(returning === undefined
         ? {}
         : {
             replaced: {
-              generation: taken.generation,
+              generation: returning.generation,
               // Only a contact is recorded: a session never heard from has none.
-              ...(taken.heardAt === undefined ? {} : { lastHeardAt: taken.heardAt }),
+              ...(returning.heardAt === undefined ? {} : { lastHeardAt: returning.heardAt }),
             },
           }),
     };
     readBack({ type: "StandingInviteRedeemed", v: 1, payload }, "JoinStandingInvite");
-    return ok([
-      {
-        type: "StandingInviteRedeemed",
-        v: 1,
-        stream: StandingInvite.stream(invite),
-        assertedBy: { kind: "control_plane" },
-        occurredAt: context.now,
-        commandId: command.commandId,
-        payload,
-      },
-    ]);
+    const redeemed: StandingInviteRedeemed = {
+      type: "StandingInviteRedeemed",
+      v: 1,
+      stream: StandingInvite.stream(invite),
+      assertedBy: { kind: "control_plane" },
+      occurredAt: context.now,
+      commandId: command.commandId,
+      payload,
+    };
+    return { ...ok([redeemed]), ...(retire === undefined ? {} : { retire }) };
   }
 
   /**
@@ -1011,7 +1045,12 @@ export class StandingInvite {
   // The seat the rules give, or none. A free position is taken only while
   // the invite's sessions hold fewer than `limit`; at the limit a join may
   // still take back a silent seat of its own.
-  #choose(seats: readonly Seat[], harness: StandingJoinHarness | undefined, limit: number): Taken | undefined {
+  #choose(
+    seats: readonly Seat[],
+    harness: StandingJoinHarness | undefined,
+    limit: number,
+    available?: PositionId,
+  ): Taken | undefined {
     const silent = seats.flatMap((seat) => (seat.kind === "ours" && !seat.present ? [seat] : []));
     if (harness !== undefined) {
       const own = silent
@@ -1023,6 +1062,7 @@ export class StandingInvite {
       if (own !== undefined) return own;
     }
     const held = seats.filter((seat) => seat.kind === "ours" || seat.kind === "draining").length;
+    if (available && held < limit) return { kind: "new", id: available };
     const free = seats.find((seat): seat is Free => seat.kind === "free");
     if (free !== undefined && held < limit) return free;
     return silent.reduce<Ours | undefined>(
@@ -1033,7 +1073,10 @@ export class StandingInvite {
 
   // Never refuses an event: the decisions above already did. An event that
   // cannot follow the state is a bug or corruption, so it throws.
-  #evolve(event: StoredEvent<StandingInviteEvent>): StandingInvite {
+  #evolve(
+    event: StoredEvent<StandingInviteEvent>,
+    lastJoins: Partial<Record<PositionId, StandingJoin>>,
+  ): StandingInvite {
     const at = `in standing-invite/${event.stream.id} at stream version ${event.streamVersion}`;
     switch (event.type) {
       case "StandingInviteIssued":
@@ -1044,7 +1087,7 @@ export class StandingInvite {
           const id = standingInviteId(event.stream.id);
           if (!id.ok)
             throw new Error(`StandingInviteIssued is in a stream whose id does not parse: ${id.error.code}, ${at}`);
-          return new StandingInvite({ status: "issued", ...event.payload, id: id.value, lastJoins: {} });
+          return new StandingInvite({ status: "issued", ...event.payload, id: id.value, lastJoins });
         }
       case "StandingInviteRedeemed": {
         if (this.state.status === "absent") {
@@ -1060,16 +1103,14 @@ export class StandingInvite {
         if (this.state.revoked !== undefined || event.occurredAt >= this.state.expiresAt) {
           throw new Error(`StandingInviteRedeemed follows an invite that admits nobody new, ${at}`);
         }
-        const earlier = this.state.lastJoins[position];
+        const earlier = Object.hasOwn(lastJoins, position) ? lastJoins[position] : undefined;
         if (earlier !== undefined && generation <= earlier.generation) {
           throw new Error(
             `StandingInviteRedeemed binds generation ${generation} of ${position}, not past its join of ${earlier.generation}, ${at}`,
           );
         }
-        return new StandingInvite({
-          ...this.state,
-          lastJoins: { ...this.state.lastJoins, [position]: { ...event.payload, at: event.occurredAt } },
-        });
+        lastJoins[position] = { ...event.payload, at: event.occurredAt };
+        return this;
       }
       case "StandingInviteRevoked":
         if (this.state.status === "absent") {
@@ -1111,18 +1152,28 @@ type Seat =
       readonly harness?: StandingJoinHarness;
     }
   | { readonly kind: "gone"; readonly id: PositionId; readonly position: Position };
-type Taken = Free | Ours;
+type Taken = Free | Ours | { readonly kind: "new"; readonly id: PositionId };
 
 /** What an issue covers, as its event records it, with the team and role it is of; or why the topology has none. */
 function coveredBy(
   topology: Topology,
   asked: StandingInviteAsked,
 ): Result<
-  { readonly covers: StandingInviteCovers; readonly team: TeamPath; readonly role: RoleName },
-  { readonly code: "role_unknown" | "position_unknown" | "standing_invite_seats_out_of_range" }
+  { readonly covers: StandingInviteTarget; readonly team: TeamPath; readonly role: RoleName },
+  { readonly code: "group_unknown" | "role_unknown" | "position_unknown" | "standing_invite_seats_out_of_range" }
 > {
   const entries = appliedPositions(topology);
   switch (asked.kind) {
+    case "group": {
+      const group = currentGroup(topology, asked.group);
+      if (group === undefined) return err({ code: "group_unknown" });
+      const seats = asked.seats ?? 1;
+      const direct = asked.direct ?? "not_allowed";
+      if (!Number.isSafeInteger(seats) || seats < 1 || seats > group.up_to || (direct === "allowed" && seats > 1))
+        return err({ code: "standing_invite_seats_out_of_range" });
+      const { team, role, appliedIn } = group;
+      return ok({ covers: { kind: "group", group: asked.group, role, appliedIn, seats, direct }, team, role });
+    }
     case "position": {
       const found = entries.find((each) => each.key === asked.position);
       if (found === undefined) return err({ code: "position_unknown" });
@@ -1192,7 +1243,7 @@ function coveredRole(
 }
 
 /** Whether the issuer gave their word that the invite may cover a role that directs, which a role cover carries only with one seat. */
-function directAllowed(covers: StandingInviteCovers): boolean {
+function directAllowed(covers: StandingInviteTarget): boolean {
   return covers.direct === "allowed";
 }
 
@@ -1202,8 +1253,8 @@ function directAllowed(covers: StandingInviteCovers): boolean {
  * holds it, so the limit of one never decides a join; it is written out so
  * the rule reads the same for both covers.
  */
-function seatLimit(covers: StandingInviteCovers): number {
-  return covers.kind === "role" ? covers.seats : 1;
+function seatLimit(covers: StandingInviteTarget): number {
+  return covers.kind === "position" ? 1 : covers.seats;
 }
 
 /** Whether `role` in `team` holds a `direct` grant in the topology as applied. */
@@ -1218,10 +1269,15 @@ export function mayDirect(
 }
 
 /** Whether a replacement covers the same places as the invite it replaces: the same position, or the same team and role. */
-function samePlaces(old: StandingInviteTarget, asked: StandingInviteCovers): boolean {
+function samePlaces(old: StandingInviteTarget, asked: StandingInviteTarget): boolean {
   switch (old.kind) {
     case "group":
-      return false;
+      return (
+        asked.kind === "group" &&
+        asked.group === old.group &&
+        asked.role === old.role &&
+        asked.appliedIn === old.appliedIn
+      );
     case "position":
       return asked.kind === "position" && asked.position === old.position;
     case "role":

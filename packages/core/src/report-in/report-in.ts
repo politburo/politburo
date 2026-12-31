@@ -313,7 +313,7 @@ export async function reportInWithRoleInvite(
  * signs in.
  */
 export async function reportInWithStandingInvite(
-  host: ReportInHost & Pick<Host, "identity">,
+  host: ReportInHost & Pick<Host, "identity" | "wake" | "notify">,
   call: {
     readonly command: ReportInWithStandingInvite;
     readonly context: CallContext;
