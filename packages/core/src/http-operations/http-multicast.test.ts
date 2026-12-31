@@ -625,6 +625,60 @@ describe("the original sender's whole message", () => {
     expect((await open(sent.message, other)).body).toEqual({ error: { code: "mailbox_unknown" } });
   });
 
+  it("returns an unoccupied numbered position's delivery untaken when an apply removes it", async () => {
+    const id = await apply();
+    const lead = await report(id("lead"), "lead");
+    const to = { kind: "position", position: id("worker") };
+    const sent = sentAnswer.parse(resultOf(await send("numbered", to, as(lead.token))));
+    const { worker: _removed, ...remaining } = base;
+    await apply(remaining, 1);
+    expect(resultOf(await open(sent.message, as(lead.token)))).toEqual({
+      message: sent.message,
+      kind: "direct",
+      to,
+      deliveries: [
+        { delivery: sent.deliveries[0], recipient: to, state: "returned", reason: "no_session", taken: false },
+      ],
+    });
+  });
+
+  it("keeps the reference and original recipients after another session joins the group", async () => {
+    const id = await apply();
+    const lead = await report(id("lead"), "lead");
+    const first = await join("first");
+    const reference = "urn:sample";
+    const sent = sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          {
+            topology,
+            commandId: "reference",
+            to: pool,
+            kind: "direct",
+            body: "Check the build.",
+            reference,
+          },
+          { headers, ...as(lead.token) },
+        ),
+      ),
+    );
+    await join("later");
+    expect(resultOf(await open(sent.message, as(lead.token)))).toEqual({
+      message: sent.message,
+      kind: "direct",
+      reference,
+      to: pool,
+      deliveries: [
+        {
+          delivery: sent.deliveries[0],
+          recipient: { kind: "position", position: first.position, generation: 1 },
+          state: "created",
+        },
+      ],
+    });
+  });
+
   it("shows a person by role alone", async () => {
     const id = await apply();
     const lead = await report(id("lead"), "lead");
