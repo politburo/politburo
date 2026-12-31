@@ -72,9 +72,9 @@ async function report(position: string, id: string) {
   return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
 }
 
-async function join(id: string, group = "payments/pool") {
+async function join(id: string, group = "payments/pool", inTopology = topology) {
   const { code } = issuedRoleInviteAnswer.parse(
-    resultOf(await world.post("issue_role_invite", { topology, commandId: `issue-${id}`, group }, owner)),
+    resultOf(await world.post("issue_role_invite", { topology: inTopology, commandId: `issue-${id}`, group }, owner)),
   );
   return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
 }
@@ -111,12 +111,28 @@ it("reopens the group writer's v4 event without looking up its members", async (
 
 it("reads only this group's ids in the transaction that appends the send and never on retry", async () => {
   const id = await apply({ ...base, other: base.pool });
+  const previous = await report(id("lead"), "previous");
   const lead = await report(id("lead"), "lead");
   await join("other", "payments/other");
+  // An identical group key in a different topology must not add even a candidate stream.
+  const other = "parallel";
+  resultOf(
+    await world.post(
+      "apply_topology",
+      {
+        topology: other,
+        baseVersion: 0,
+        commandId: "apply-parallel",
+        document: { topology: other, roles, teams: { payments: base } },
+      },
+      owner,
+    ),
+  );
+  await join("parallel-member", pool.group, other);
   const target = await join("target");
   const queries: string[][] = [];
   const streams = new Set<string>();
-  const attempt = () =>
+  const attempt = (generation = lead.generation) =>
     world.core(async (core, host, context) => {
       const storage: Storage = {
         transaction: (work) =>
@@ -148,9 +164,9 @@ it("reads only this group's ids in the transaction that appends the send and nev
         { ...host, storage },
         {
           command: {
-            commandId: command("scoped"),
+            commandId: command(`scoped-${generation}`),
             topology: made(core.topologyName(topology)),
-            sender: { kind: "position", position: made(core.positionId(lead.position)), generation: lead.generation },
+            sender: { kind: "position", position: made(core.positionId(lead.position)), generation },
             to: { kind: "group", group: made(core.parseGroupKey(pool.group)) },
             kind: "direct",
             body: "Ready",
@@ -160,6 +176,10 @@ it("reads only this group's ids in the transaction that appends the send and nev
         },
       );
     });
+  expect(await attempt(previous.generation)).toEqual({ ok: false, error: { code: "message_sender_not_current" } });
+  expect(queries).toEqual([]);
+  expect(streams).toEqual(new Set([lead.position]));
+  streams.clear();
   const first = made(await attempt());
   expect(first.deliveries).toHaveLength(1);
   expect(streams).toEqual(new Set([lead.position, target.position]));
