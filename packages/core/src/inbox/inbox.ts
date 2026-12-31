@@ -228,9 +228,9 @@ export function readInbox(tx: StorageTransaction, read: InboxRead): Promise<Inbo
 // Only mail without a receipt can expire. A later session may still read
 // mail its predecessor collected, even after the deadline.
 const AVAILABLE = " AND (collect_by IS NULL OR collect_by >= ? OR state IN ('receipt_acked', 'done'))";
-export const COLLECTION_BATCH = 16;
+const COLLECTION_BATCH = 16;
 
-/** Two bounded index scans in one read. Expiry ignores the cursor, including
+/** Read a visible page and bounded expiry candidates together. Expiry ignores the cursor, including
  * mail already offered. Filter the whole mailbox before limiting the page. */
 export async function readForReceive(
   tx: StorageTransaction,
@@ -246,14 +246,25 @@ export async function readForReceive(
   const params = [mailboxKey(mailbox), ...session.params];
   const open = read.openOnly ? " AND state <> 'done'" : "";
   const select = `SELECT ${COLUMNS.join(", ")} FROM inbox WHERE mailbox = ?${session.sql}`;
+  // Seek by equality in each recipient's deadline index. The unary plus
+  // in the partial index and here prevents SQLite turning IS NOT NULL into
+  // a range seek, which costs a row even on an empty index. Test the time
+  // outside the limit: once a deadline is in the future, so is every later
+  // one. This also avoids walking another session's private mail.
+  const generations =
+    mailbox.kind !== "position" ? [] : mailbox.session === undefined ? [null] : [null, mailbox.session];
+  const expiredPart = `UNION ALL SELECT * FROM (
+    SELECT ${COLUMNS.join(", ")} FROM inbox INDEXED BY inbox_collection
+    WHERE mailbox = ? AND recipient_generation IS ? AND +collect_by IS NOT NULL AND ${UNRECEIPTED}
+    ORDER BY collect_by, sequence LIMIT ${COLLECTION_BATCH}
+  ) WHERE collect_by < ?`;
   const rows = await tx.query(
     `SELECT * FROM (${select} AND sequence > ?${open}${NOT_RETURNED}${AVAILABLE} ORDER BY sequence LIMIT ?)
-     UNION ALL SELECT * FROM (${select} AND collect_by IS NOT NULL AND ${UNRECEIPTED} AND collect_by < ? ORDER BY collect_by, sequence LIMIT ?)
-     ORDER BY sequence`,
-    [...params, after, now, limit, ...params, now, COLLECTION_BATCH],
+     ${generations.map(() => expiredPart).join(" ")}`,
+    [...params, after, now, limit, ...generations.flatMap((generation) => [mailboxKey(mailbox), generation, now])],
   );
   const entries: InboxEntry[] = [];
-  const expired: DeliveryId[] = [];
+  const expired: InboxEntry[] = [];
   for (const row of rows) {
     const entry = parseRow(row);
     if (
@@ -261,10 +272,18 @@ export async function readForReceive(
       entry.collectBy < now &&
       (entry.state === "created" || entry.state === "handed_over")
     )
-      expired.push(entry.delivery);
+      expired.push(entry);
     else entries.push(entry);
   }
-  return { entries, expired, next: entries.at(-1)?.cursor ?? after };
+  // UNION ALL promises no order. Sort just the bounded results here so
+  // the SQL engine need not materialize another sorted table on every ask.
+  entries.sort((a, b) => a.cursor - b.cursor);
+  expired.sort((a, b) => a.cursor - b.cursor);
+  return {
+    entries,
+    expired: expired.slice(0, COLLECTION_BATCH).map((entry) => entry.delivery),
+    next: entries.at(-1)?.cursor ?? after,
+  };
 }
 
 const NOT_RETURNED = ` AND state <> '${"returned" satisfies StoredState}'`;

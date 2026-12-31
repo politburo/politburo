@@ -142,7 +142,7 @@ it.each(["fetch", "receipt", "reply", "alarm"])(
 );
 
 it.each([16, 17])("finishes at most sixteen of %i expired behind the cursor and offers later mail", async (count) => {
-  for (let i = 0; i < count; i++) await limited(`old-${i}`, 5000);
+  for (let i = 0; i < count; i++) await limited(`old-${i}`, 5000, i % 2 === 1);
   const before = await receive(5000);
   if (!before.ok) throw new Error(before.error.code);
   expect(before.value.notices).toHaveLength(count);
@@ -155,7 +155,7 @@ it.each([16, 17])("finishes at most sixteen of %i expired behind the cursor and 
     ok: true,
     value: { notices: [{ delivery: "waiting" }] },
   });
-  expect(await returns()).toHaveLength(16);
+  expect((await returns()).map((event) => event.stream.id)).toEqual(Array.from({ length: 16 }, (_, i) => `old-${i}`));
   expect(await marks()).toHaveLength(count - 16 + 1);
   expect(await receive(5002)).toMatchObject({ ok: true, value: { notices: [{ delivery: "waiting" }] } });
   expect(await returns()).toHaveLength(count);
@@ -277,4 +277,34 @@ it("hides expired overflow before paging and from unacked listings without an al
   );
   expect(unacked.entries.map((e) => e.delivery)).toEqual(["waiting"]);
   expect(await returns()).toEqual([]);
+});
+
+it("finishes both queues in order while fresh mail arrives, without skipping visible cursors", async () => {
+  for (let i = 0; i < 17; i++) {
+    await limited(`position-${i}`, 5000);
+    await limited(`session-${i}`, 5000, true);
+    if (i === 4) await limited("first-live", deadline, true);
+  }
+  await limited("second-live");
+  const now = made(instant(5001));
+  const page = (after: number) =>
+    world.inTransaction((_, tx) =>
+      readForReceive(tx, { mailbox: { kind: "position", position: WORKER, session: 1 }, after, limit: 1, now }),
+    );
+  const first = await page(0);
+  expect(first.entries.map((entry) => entry.delivery)).toEqual(["first-live"]);
+  expect((await page(first.next)).entries.map((entry) => entry.delivery)).toEqual(["second-live"]);
+  for (const [i, n] of [16, 32, 34].entries()) {
+    await limited(`fresh-${i}`, deadline, true);
+    const read = await receive(5001 + i);
+    if (!read.ok) throw new Error(read.error.code);
+    expect(read.value.notices.map((each) => each.delivery)).toEqual([
+      "first-live",
+      "second-live",
+      ...Array.from({ length: i + 1 }, (_, j) => `fresh-${j}`),
+    ]);
+    expect((await returns()).map((event) => event.stream.id)).toEqual(
+      Array.from({ length: n }, (_, j) => `${j % 2 === 0 ? "position" : "session"}-${Math.floor(j / 2)}`),
+    );
+  }
 });

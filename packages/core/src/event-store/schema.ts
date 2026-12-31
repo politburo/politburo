@@ -595,7 +595,7 @@ END`,
     name: "inbox_collection",
     statements: [
       "ALTER TABLE inbox ADD COLUMN collect_by INTEGER",
-      "CREATE INDEX inbox_collection ON inbox (mailbox, collect_by, sequence) WHERE collect_by IS NOT NULL AND state IN ('created', 'handed_over')",
+      "CREATE INDEX inbox_collection ON inbox (mailbox, recipient_generation, collect_by, sequence) WHERE +collect_by IS NOT NULL AND state IN ('created', 'handed_over')",
     ],
   },
 ];

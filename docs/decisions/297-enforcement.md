@@ -6,4 +6,6 @@ The existing [version 4 events](297-collection-limit.md) carry the deadline and 
 
 A receive may finish at most 16 expired deliveries in one call, including those behind the cursor. This bounds the number of return commands even for a large backlog. Remaining marks stay due. Exclude all expired uncollected mail from offers, counts and bodies, including mail beyond the cap. Test at 16 and 17. Keep the normal mailbox page size and include no additional query for unlimited mail.
 
-Decided under the owners’ ruling, 31 Dec 2026.
+The owners accept two extra metadata rows read on each normal workspace request, including every listener wake. The topology check reads one more row in `sqlite_schema` for the partial index and each open reads migration 32. An alarm that spends a wake adds only the migration read. An idle alarm skips opening. Unlimited operations add no other reads, writes, statements or host calls.
+
+Decided by the owners, 31 Dec 2026.
