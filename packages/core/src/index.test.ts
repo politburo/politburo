@@ -200,6 +200,8 @@ const VALUES = [
   "removePersonRequest",
   "renewPersonRequest",
   "renewedPersonAnswer",
+  "replyMessage",
+  "replyRequest",
   "reportIn",
   "reportInRequest",
   "reportedInAnswer",

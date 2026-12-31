@@ -754,7 +754,7 @@ export class Delivery {
   }
 
   /** Decide both facts before a reply commits. Fold a new handover exactly as a load will. */
-  receiveForReply(command: HandOverDelivery, reading: CallerReading, context: CallContext): Decision<ReceiptAckError> {
+  receiveForReply(command: HandOverDelivery, reading: CallerReading, context: CallContext): Decision<HandOverError> {
     const handed = this.handOver(command, reading, context);
     if (!handed.ok) return handed;
     const [event] = handed.value;
@@ -771,7 +771,9 @@ export class Delivery {
       receipt.error.code === "delivery_processing_already_acked"
     )
       return ok([]);
-    return receipt;
+    if (receipt.error.code === "delivery_not_handed_over")
+      throw new Error("Reply handover did not reach the recipient");
+    return err(receipt.error);
   }
 
   /**

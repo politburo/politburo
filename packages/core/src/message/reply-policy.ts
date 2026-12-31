@@ -1,5 +1,5 @@
 import type { AuthorityStamp } from "../authority/authority.ts";
-import { type AckReceipt, Delivery, type DeliveryEvent, type ReceiptAckError } from "../delivery/delivery.ts";
+import { type AckReceipt, Delivery, type DeliveryEvent, type HandOverError } from "../delivery/delivery.ts";
 import type { StreamRef } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import type { ModelLoader, Policy } from "../handler/handler.ts";
@@ -22,7 +22,7 @@ export async function replySource(
 ): Promise<
   Result<
     { readonly events: readonly DeliveryEvent[]; readonly sender: MessageSender; readonly stamp: AuthorityStamp },
-    ReceiptAckError
+    HandOverError
   >
 > {
   const reading = await readCaller(models, source);

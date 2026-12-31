@@ -45,6 +45,7 @@ const FIELDS = new Set([
   "replaces",
   "role",
   "session",
+  "source",
   "subject",
   "team",
   "terminate",

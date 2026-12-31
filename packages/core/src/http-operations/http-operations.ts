@@ -74,10 +74,11 @@ import {
 } from "../mailbox/mailbox.ts";
 import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { type MailboxToken, mailboxTokenFor } from "../mailbox-token/mailbox-token.ts";
-import type { SendError } from "../message/message.ts";
-import { type SentMessage, sendMessage } from "../message/message-handlers.ts";
+import type { SendError, SendMessage } from "../message/message.ts";
+import { replyMessage, type SentMessage, sendMessage } from "../message/message-handlers.ts";
+import type { ReplyError, ReplyMessage } from "../message/reply.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
-import type { Addressee, MessageSender } from "../message-party/message-party.ts";
+import { type Addressee, type MessageSender, storedSessionRecipient } from "../message-party/message-party.ts";
 import { parseEvent } from "../model/model.ts";
 import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
@@ -1170,9 +1171,19 @@ export type SendRequest = {
   readonly reference?: string;
 };
 
-export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
+const messageFields = {
   commandId: givenCommandId,
   topology: idOf(topologyName),
+  kind: storedMessageKind,
+  // Any text, the empty text too: its size and form are the send's to judge, as
+  // `message_body_empty`, `message_body_too_large` and `message_body_invalid`.
+  body: z.string(),
+  // Any text: whether it is a reference is the send's to judge, as `message_reference_invalid`.
+  reference: z.string().exactOptional(),
+};
+
+export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
+  ...messageFields,
   to: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("position"), position: idOf(positionId) }),
     // One session of a position, which a server from before #360 part 5 refuses as `request_invalid`.
@@ -1180,12 +1191,14 @@ export const sendRequest: z.ZodType<SendRequest> = z.strictObject({
     z.strictObject({ kind: z.literal("person_role"), role: storedPersonRoleWithAdmin }),
     z.strictObject({ kind: z.literal("people") }),
   ]),
-  kind: storedMessageKind,
-  // Any text, the empty text too: its size and form are the send's to judge, as
-  // `message_body_empty`, `message_body_too_large` and `message_body_invalid`.
-  body: z.string(),
-  // Any text: whether it is a reference is the send's to judge, as `message_reference_invalid`.
-  reference: z.string().exactOptional(),
+});
+
+/** The target is the caller's claim about the source sender, checked before receipt. */
+export type ReplyRequest = Omit<SendRequest, "to"> & Pick<ReplyMessage, "source" | "to">;
+export const replyRequest: z.ZodType<ReplyRequest> = z.strictObject({
+  ...messageFields,
+  source: idOf(deliveryId),
+  to: z.union([storedSessionRecipient, z.strictObject({ kind: z.literal("person") })]),
 });
 
 /** A message stored: its id, and the id of each of its deliveries. Who the recipients are is left out. */
@@ -1204,34 +1217,48 @@ export const sentAnswer: z.ZodType<SentAnswer> = answerObject({
  */
 export type MessageSenderEarlierSession = { readonly code: "message_sender_earlier_session" };
 
-const sendRoute: Route<CallerRefusal | SendError | MessageSenderEarlierSession> = route({
-  caller: PERSON_OR_SESSION,
-  input: sendRequest,
-  // A position without its generation, so a later session’s identical retry returns the first answer.
-  command: byOwner,
-  run: async (host, call): Promise<Result<SentMessage, SendError | MessageSenderEarlierSession>> => {
-    const { caller, input, context } = call;
-    const { commandId: _given, reference, ...named } = input;
-    const stored = await byOwner(call);
-    const command = {
-      commandId: stored,
-      ...named,
-      readsSessions: call.readsSessions,
-      sender: senderOf(caller),
-      ...(caller.kind === "person" && caller.verifiedWith !== undefined ? { sentWith: caller.verifiedWith } : {}),
-    };
-    const sent = await sendMessage(host, {
-      command: reference === undefined ? command : { ...command, reference },
-      context,
-    });
-    if (sent.ok || sent.error.code !== "message_sender_not_current" || caller.kind !== "position") return sent;
-    // Refused for this session only if a later binding came after its token
-    // was checked, and bindings never go back, so a session still current
-    // was given an earlier session's stored refusal: it must not be told to stop.
-    return (await standingOf(host, caller)) === "current" ? err({ code: "message_sender_earlier_session" }) : sent;
-  },
-  answer: (sent: SentMessage) => ({ message: sent.message, deliveries: sent.deliveries }),
-});
+const sendRoute = messageRoute<SendRequest, SendError>(sendRequest, sendMessage);
+const replyRoute = messageRoute<ReplyRequest, ReplyError>(replyRequest, replyMessage);
+
+/** Send and reply have the same caller, command scope, session checks and answer. */
+function messageRoute<I extends SendRequest | ReplyRequest, E extends ReplyError>(
+  input: z.ZodType<I>,
+  operation: (
+    host: Host,
+    call: {
+      readonly command: I & Pick<SendMessage, "sender" | "sentWith" | "readsSessions">;
+      readonly context: CallContext;
+    },
+  ) => Promise<Result<SentMessage, E>>,
+): Route<CallerRefusal | E | MessageSenderEarlierSession> {
+  return route({
+    caller: PERSON_OR_SESSION,
+    input,
+    command: byOwner,
+    run: async (host, call): Promise<Result<SentMessage, E | MessageSenderEarlierSession>> => {
+      const { caller, context } = call;
+      const command = {
+        ...call.input,
+        commandId: await byOwner(call),
+        readsSessions: call.readsSessions,
+        sender: senderOf(caller),
+        ...(caller.kind === "person" && caller.verifiedWith !== undefined ? { sentWith: caller.verifiedWith } : {}),
+      };
+      const sent = await operation(host, { command, context });
+      if (
+        sent.ok ||
+        (sent.error.code !== "message_sender_not_current" && sent.error.code !== "mailbox_session_not_current") ||
+        caller.kind !== "position"
+      )
+        return sent;
+      // Refused for this session only if a later binding came after its token
+      // was checked, and bindings never go back, so a session still current
+      // was given an earlier session's stored refusal: it must not be told to stop.
+      return (await standingOf(host, caller)) === "current" ? err({ code: "message_sender_earlier_session" }) : sent;
+    },
+    answer: (sent: SentMessage) => ({ message: sent.message, deliveries: sent.deliveries }),
+  });
+}
 
 function senderOf(caller: PersonCaller | SessionCaller): MessageSender {
   switch (caller.kind) {
@@ -2650,6 +2677,7 @@ export type Operations = {
   readonly report_in: Route<ReportInError | WorkspaceClosedRefusal>;
   readonly bind_role: Route<CallerRefusal | RoleBindingsError>;
   readonly unbind_role: Route<CallerRefusal | RoleBindingsError>;
+  readonly reply: Route<CallerRefusal | ReplyError | MessageSenderEarlierSession>;
   readonly send: Route<CallerRefusal | SendError | MessageSenderEarlierSession>;
   readonly receive: Route<ReceiverRefusal | ReceiveError>;
   readonly fetch: Route<CallerRefusal | HandOverError>;
@@ -2685,6 +2713,7 @@ export const OPERATIONS: Operations = {
   bind_role: bindRoleRoute,
   unbind_role: unbindRoleRoute,
   send: sendRoute,
+  reply: replyRoute,
   receive: receiveRoute,
   fetch: fetchRoute,
   fetch_return: fetchReturnRoute,
@@ -2733,6 +2762,7 @@ export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: Drainin
   bind_role: "refused",
   unbind_role: "refused",
   send: "allowed",
+  reply: "allowed",
   receive: "allowed",
   fetch: "allowed",
   fetch_return: "allowed",

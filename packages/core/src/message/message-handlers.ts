@@ -8,6 +8,7 @@ import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
 import type { Host } from "../host/host.ts";
+import { isRecipient, judgeCaller, readCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { storeMessageBody } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageSender, sameSender } from "../message-party/message-party.ts";
@@ -32,6 +33,15 @@ import {
 } from "./message.ts";
 import { countSending } from "./message-counts.ts";
 import { createDeliveries } from "./message-policies.ts";
+import {
+  addressedReply,
+  type ReplyError,
+  type ReplyMessage,
+  type ReplyMessageAs,
+  type ReplyRefusal,
+  replyRefusal,
+} from "./reply.ts";
+import { receiveSource, replySource, sourceStreams } from "./reply-policy.ts";
 import { sendFingerprint } from "./send-fingerprint.ts";
 
 // Sending is a command through `handle`, then a notice to each position the
@@ -54,6 +64,26 @@ export type SendHost = Pick<Host, "storage" | "notify" | "wake">;
  * hold it.
  */
 export type SentMessage = { readonly message: MessageId; readonly deliveries: readonly DeliveryId[] };
+
+type Outgoing = SendMessage | ReplyMessage;
+
+const writes = {
+  storeContent: (tx, command, context) =>
+    storeMessageBody(tx, { message: command.message, body: command.body, recordedAt: context.now }),
+  // One after another: calls on one storage transaction are never made together.
+  async writeIndexes(tx, { context, events }) {
+    for (const position of recipientPositions(events)) await markUnasked(tx, { position, now: context.now });
+    await countSending(tx, events);
+  },
+  // A refusal at a limit keeps its first moment of the day, for a person to be told (#381, step 2).
+  async writeRefusalIndexes(tx, { context, error }) {
+    if (error.code !== "send_limit_reached" || error.sender.kind === "person") return;
+    await keepLimitReached(tx, { sender: error.sender.position, refusal: error, now: context.now });
+  },
+} satisfies Pick<
+  Handler<SendMessageAs | ReplyMessageAs, ReplyRefusal>,
+  "storeContent" | "writeIndexes" | "writeRefusalIndexes"
+>;
 
 /**
  * Thin: the topology, its role bindings where a person is a party, each
@@ -126,19 +156,44 @@ const sendMessageHandler: Handler<SendMessageAs, SendRefusal> = {
     return err({ code: "send_not_authorised", grantKind: grantKindFor(command.kind), sender });
   },
   policies: [createDeliveries],
-  storeContent: (tx, command, context) =>
-    storeMessageBody(tx, { message: command.message, body: command.body, recordedAt: context.now }),
-  // One after another: calls on one storage transaction are never made together.
-  async writeIndexes(tx, { context, events }) {
-    for (const position of recipientPositions(events)) await markUnasked(tx, { position, now: context.now });
-    await countSending(tx, events);
-  },
-  // A refusal at a limit keeps its first moment of the day, for a person to be told (#381, step 2).
-  async writeRefusalIndexes(tx, { context, error }) {
-    if (error.code !== "send_limit_reached" || error.sender.kind === "person") return;
-    await keepLimitReached(tx, { sender: error.sender.position, refusal: error, now: context.now });
-  },
+  ...writes,
 };
+
+/** Capture the source for this command alone. Both policies follow MessageStored directly. */
+function replyHandler(reply: ReplyMessage): Handler<ReplyMessageAs, ReplyRefusal> {
+  const source = { caller: reply.sender, topology: reply.topology, delivery: reply.source, commandId: reply.commandId };
+  return {
+    name: "ReplyMessage",
+    error: replyRefusal,
+    request: { fingerprint: sendFingerprint, changed: ({ sender }) => ({ code: "send_request_changed", sender }) },
+    streams(command) {
+      const reads =
+        command.to.kind === "session" ? sendMessageHandler.streams({ ...command, to: command.to }).reads : [];
+      return { reads: [...sourceStreams(source), ...reads], writes: [Message.stream(command.message)] };
+    },
+    async decide(models, command, context) {
+      const received = await replySource(models, source, context);
+      if (!received.ok) return err({ ...received.error, sender: command.sender });
+      const addressed = addressedReply(command, received.value);
+      if (!addressed.ok) return addressed;
+      return sendMessageHandler.decide(models, addressed.value, context);
+    },
+    // A successor may recover position mail, but never an earlier session's private mail.
+    async judgeRetry(models, { sender }) {
+      const reading = await readCaller(models, source);
+      const judged = judgeCaller({ ...source, reading });
+      if (!judged.ok) return err({ ...judged.error, sender });
+      const {
+        model: { state },
+      } = await models.load(Delivery, source.delivery);
+      if (state.status !== "absent" && !isRecipient(sender, state.recipient))
+        return err({ code: "delivery_unknown", sender });
+      return ok(undefined);
+    },
+    policies: [createDeliveries, receiveSource(source)],
+    ...writes,
+  };
+}
 
 /** The positions a send's events created deliveries for, each once, in their order; a person's mailbox is never marked. */
 function recipientPositions(events: readonly StoredEvent[]): readonly PositionId[] {
@@ -193,23 +248,59 @@ export async function sendMessage(
     context,
   });
   if (!handled.ok) {
-    const { sender, ...error } = handled.error;
-    if (error.code === "send_request_changed") return err(error);
-    if (!sameSender(sender, command.sender)) throw sentByAnother(command);
-    // A retry refused once the person lost their role gets nothing of the first
-    // send's outcome, but that send's marks are still due: a first call cut off
-    // after its commit and before it asked wake has its alarm asked for here,
-    // as a retry that is given the outcome asks below.
-    const due = await host.storage.transaction((tx) => earliestUnaskedStored(tx, command));
-    if (due !== undefined) await host.wake.callAt(due);
-    // A refusal at a limit kept its telling's mark with its outcome; a retry asks again, as a lost first ask needs.
-    if (error.code === "send_limit_reached" && sender.kind === "position") {
-      const tell = await host.storage.transaction((tx) => limitTellDueAt(tx, sender.position));
-      if (tell !== undefined) await host.wake.callAt(tell);
-    }
+    await wakeRefused(host, { command, refusal: handled.error });
+    const { sender: _sender, ...error } = handled.error;
     return err(error);
   }
-  const sent = outcome(handled.value);
+  return notifySent(host, { command, events: handled.value });
+}
+
+/** Receive the source and send to its exact sender in one command, with the same wake and notify as a send. */
+export async function replyMessage(
+  host: SendHost,
+  call: { readonly command: ReplyMessage; readonly context: CallContext },
+): Promise<Result<SentMessage, ReplyError>> {
+  const { command, context } = call;
+  const message = messageId(context.newId());
+  if (!message.ok) throw new Error(`The call context gave a new id that does not parse: ${message.error.code}`);
+  const handled = await handle(host.storage, {
+    handler: replyHandler(command),
+    command: { ...command, message: message.value },
+    context,
+  });
+  if (!handled.ok) {
+    await wakeRefused(host, { command, refusal: handled.error });
+    const { sender: _sender, ...error } = handled.error;
+    return err(error);
+  }
+  return notifySent(host, { command, events: handled.value });
+}
+
+async function wakeRefused(
+  host: SendHost,
+  { command, refusal }: { readonly command: Outgoing; readonly refusal: ReplyRefusal },
+): Promise<void> {
+  const { sender, ...error } = refusal;
+  if (error.code === "send_request_changed") return;
+  if (!sameSender(sender, command.sender)) throw sentByAnother(command);
+  // A retry refused once the person lost their role gets nothing of the first
+  // send's outcome, but that send's marks are still due: a first call cut off
+  // after its commit and before it asked wake has its alarm asked for here,
+  // as a retry that is given the outcome asks below.
+  const due = await host.storage.transaction((tx) => earliestUnaskedStored(tx, command));
+  if (due !== undefined) await host.wake.callAt(due);
+  // A refusal at a limit kept its telling's mark with its outcome; a retry asks again, as a lost first ask needs.
+  if (error.code === "send_limit_reached" && sender.kind === "position") {
+    const tell = await host.storage.transaction((tx) => limitTellDueAt(tx, sender.position));
+    if (tell !== undefined) await host.wake.callAt(tell);
+  }
+}
+
+async function notifySent(
+  host: SendHost,
+  { command, events }: { readonly command: Outgoing; readonly events: readonly StoredEvent[] },
+): Promise<Result<SentMessage, never>> {
+  const sent = outcome(events, "source" in command ? command.source : undefined);
   if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command);
   // Read in a transaction of its own, after the commit, so a retry asks again
   // for the mark its first call wrote, which a lost first ask would otherwise
@@ -235,7 +326,7 @@ export async function sendMessage(
  * whose stored outcome is a refusal, which created no delivery. Read for every
  * refused send, since only a retry refused after a stored send finds one.
  */
-async function earliestUnaskedStored(tx: StorageTransaction, command: SendMessage): Promise<Instant | undefined> {
+async function earliestUnaskedStored(tx: StorageTransaction, command: Outgoing): Promise<Instant | undefined> {
   const earlier = await readOutcome(tx, command.commandId);
   if (earlier?.outcome.kind !== "events") return undefined;
   const { first, last } = earlier.outcome;
@@ -248,7 +339,7 @@ async function earliestUnaskedStored(tx: StorageTransaction, command: SendMessag
  * sender: a bug in the caller, or a reuse of another's command. The message
  * names only the caller, so it tells no one who the first sender was.
  */
-function sentByAnother(command: SendMessage): Error {
+function sentByAnother(command: Outgoing): Error {
   const caller =
     command.sender.kind === "position" ? `position ${command.sender.position}` : `person ${command.sender.person}`;
   return new Error(`Command id ${command.commandId} was handled for another sender, and sent again by ${caller}`);
@@ -256,10 +347,14 @@ function sentByAnother(command: SendMessage): Error {
 
 /**
  * What a send's stored outcome records: one MessageStored, then one
- * DeliveryCreated for each delivery it names, in its order. Anything else is
+ * DeliveryCreated for each delivery it names, in its order. A reply may also hand over and
+ * acknowledge its source in that delivery’s stream. Anything else is
  * a bug.
  */
-function outcome(stored: readonly StoredEvent[]): {
+function outcome(
+  stored: readonly StoredEvent[],
+  source: DeliveryId | undefined,
+): {
   readonly message: MessageId;
   readonly sender: MessageSender;
   readonly deliveries: readonly DeliveryEntry[];
@@ -269,12 +364,22 @@ function outcome(stored: readonly StoredEvent[]): {
     throw new Error("SendMessage stored an outcome that does not begin with MessageStored");
   const event = parseEvent(Message, first);
   const { deliveries } = event.payload;
-  const created = rest.map((each) => parseEvent(Delivery, each));
+  const created = rest
+    .map((each) => parseEvent(Delivery, each))
+    .filter(
+      (each) =>
+        !(
+          each.stream.kind === Delivery.streamKind &&
+          each.stream.id === source &&
+          (each.type === "DeliveryHandedOver" || each.type === "ReceiptAcked")
+        ),
+    );
   const matches =
     created.length === deliveries.length &&
     created.every(
       (each, index) =>
         each.stream.kind === Delivery.streamKind &&
+        each.type === "DeliveryCreated" &&
         each.stream.id === deliveries[index]?.delivery &&
         each.payload.message === first.stream.id,
     );

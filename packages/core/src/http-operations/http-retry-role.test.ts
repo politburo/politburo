@@ -62,6 +62,7 @@ const RETRY_CLASSES = {
   report_in: "not_person",
   bind_role: "replays_person_command",
   unbind_role: "replays_person_command",
+  reply: "replays_person_command",
   send: "replays_person_command",
   receive: "judges_afresh",
   fetch: "judges_afresh",
@@ -150,6 +151,17 @@ const SCENARIOS: { readonly [Name in Replaying]: Scenario } = {
     before: async () => ownerBinding("bind_role", "cy", "bind-cy"),
     body: async () => ({ commandId: "unbind-cy", topology: "build", person: "cy", role: "owner" }),
     refused: { status: 403, code: "role_binding_not_owner" },
+  },
+  reply: {
+    body: async () => ({
+      commandId: "reply",
+      topology: "build",
+      source: await deliveryToBea(),
+      to: { kind: "session", position: lead.position, generation: 1 },
+      kind: "direct",
+      body: "Take issue 12.",
+    }),
+    refused: { status: 404, code: "mailbox_unknown" },
   },
   send: {
     body: async () => ({

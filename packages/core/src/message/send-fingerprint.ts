@@ -1,6 +1,7 @@
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { SendMessage } from "./message.ts";
+import type { ReplyMessage } from "./reply.ts";
 
 /**
  * The position keeps a send across handover, but addressing a particular
@@ -8,10 +9,16 @@ import type { SendMessage } from "./message.ts";
  * a role resolved to or the new ids the handler allocated. Tuples fix the
  * order independently of JSON key order and escape even refused text.
  */
-export function sendFingerprint(command: SendMessage): Promise<string> {
+export function sendFingerprint(command: SendMessage | ReplyMessage): Promise<string> {
   const { topology, sender, to, kind, reference, body } = command;
   const owner = sender.kind === "person" ? ["person", sender.person] : ["position", sender.position];
-  return sha256Hex(JSON.stringify(["send", topology, owner, [recipient(to)], kind, reference ?? null, body]));
+  if ("source" in command) {
+    const target = to.kind === "person" ? ["person"] : recipient(to);
+    return sha256Hex(
+      JSON.stringify(["reply", topology, owner, [target], kind, reference ?? null, body, command.source]),
+    );
+  }
+  return sha256Hex(JSON.stringify(["send", topology, owner, [recipient(command.to)], kind, reference ?? null, body]));
 }
 
 function recipient(to: SendMessage["to"]): readonly (string | number)[] {

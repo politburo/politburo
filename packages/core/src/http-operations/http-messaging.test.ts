@@ -1362,3 +1362,84 @@ it("keeps an admin's stamp and a delivery to an admin readable by CLI 0.26.0", a
   ]);
   expect(resultOf(await fetchMail(BEA, reply))).toMatchObject({ body: BODY });
 });
+
+describe("replying to one delivery", () => {
+  it("receives the source once and recovers only the reply delivery on retry", async () => {
+    const { lead, worker } = await staffed();
+    const source = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const to = { kind: "session", position: lead.position, generation: 1 };
+    const request = { topology: "build", commandId: "reply", kind: "inform", body: "Done.", source, to };
+    const from = as(worker.token);
+    const first = await world.post("reply", request, from);
+    const delivery = onlyDelivery(first);
+    expect(delivery).not.toBe(source);
+    const log = await world.log();
+    expect(log.slice(-4)).toMatchObject([
+      { type: "MessageStored", payload: { to } },
+      { type: "DeliveryCreated", stream: { id: delivery } },
+      { type: "DeliveryHandedOver", stream: { id: source }, payload: { route: "reply" } },
+      { type: "ReceiptAcked", stream: { id: source } },
+    ]);
+    expect(resultOf(await world.post("reply", request, from))).toEqual(resultOf(first));
+    expect(refusal(await world.post("reply", { ...request, source: delivery }, from))).toEqual({
+      status: 409,
+      error: { code: "send_request_changed" },
+    });
+    expect(await world.log()).toEqual(log);
+  });
+
+  it("rejects substitution, missing authority and a stale sender without acknowledging the source", async () => {
+    const { lead, worker } = await staffed();
+    const source = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const to = { kind: "session", position: lead.position, generation: 1 };
+    const request = { topology: "build", kind: "inform", body: "Done.", source, to };
+    const post = (commandId: string, fields: object) =>
+      world.post("reply", { ...request, commandId, ...fields }, as(worker.token));
+    const before = await world.log();
+    expect(refusal(await post("changed", { to: { ...to, generation: 2 } }))).toEqual({
+      status: 409,
+      error: { code: "reply_target_mismatch" },
+    });
+    expect(refusal(await post("direct", { kind: "direct" }))).toMatchObject({
+      status: 403,
+      error: { code: "send_not_authorised" },
+    });
+    expect(refusal(await post("role", { to: TO_OWNERS }))).toMatchObject({
+      status: 400,
+      error: { code: "request_invalid" },
+    });
+    expect(await world.log()).toEqual(before);
+    await reportIn(lead.position, "lead-2");
+    const rebound = await world.log();
+    expect(refusal(await post("stale", {}))).toEqual({
+      status: 409,
+      error: { code: "message_recipient_session_not_current" },
+    });
+    expect(await world.log()).toEqual(rebound);
+  });
+
+  it("explains the wider audience of a reply to an owner only to the recipient", async () => {
+    const { lead, worker } = await staffed();
+    const source = onlyDelivery(await send(ADA, toPosition(worker.position)));
+    const request = {
+      topology: "build",
+      commandId: "reply",
+      kind: "inform",
+      body: "Done.",
+      source,
+      to: { kind: "person" },
+    };
+    const before = await world.log();
+    expect(refusal(await world.post("reply", request, as(lead.token)))).toEqual({
+      status: 404,
+      error: { code: "delivery_unknown" },
+    });
+    const refused = {
+      status: 403,
+      error: { code: "reply_to_person", message: "send --to-owners writes to all owners." },
+    };
+    expect(refusal(await world.post("reply", request, as(worker.token)))).toEqual(refused);
+    expect(refusal(await world.post("reply", request, as(worker.token)))).toEqual(refused);
+    expect(await world.log()).toEqual(before);
+  });
+});
