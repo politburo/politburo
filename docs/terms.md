@@ -23,7 +23,7 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | Team | One node in a topology's tree. | topology |
 | Role | A named set of permissions, such as reviewer. Several positions can have the same role. | position |
 | Grant | A rule saying whom a role may message or direct, or whose threads it may read. | role |
-| Group | In the [groups design](design/groups.md), a role in a team with a ceiling and no numbered positions. A join opens a position in it, and the position retires when its session ends. | pool, place, person role, mailing list |
+| Group | A role in a team with a [limit on open positions](your-own.md#run-a-group) set by `up_to`. Each new member gets a named position that retires when the session ends. | pool, place, person role, mailing list |
 | Person role | A role a person holds in a topology, such as `owner` or `admin`. Mail to that role goes to its holders. | group |
 | Agent | The program doing the work. | position |
 | Position | A lasting address in a team, with a role and a mailbox. Use position when naming the place a session fills. | agent, place |
@@ -49,7 +49,7 @@ Use **owner** alone only after saying which one. A person can be both. A cloud p
 | --- | --- | --- |
 | Enrolment code | A credential issued for one position. The session can use it directly with `enrol`. | position id |
 | Invite | What a session uses to join. An ordinary position invite packages the enrolment code with the connection details. | code alone |
-| Role invite | An invite with a limited number of uses. Each join takes a free position of the named role in the team. | standing invite |
+| Role invite | An invite with a limited number of uses. A join takes a free position of the named role in the team or opens a position in the named group. | standing invite |
 | Standing invite | A reusable credential kept in the environment. It limits how many positions its sessions can hold at once. | role invite |
 | Seat | Capacity for one position under a standing invite. A two-seat invite can cover five positions but hold only two at once. | place, lifetime use |
 | Listener | The process that waits for mail and reports notices. | monitor |
