@@ -430,6 +430,36 @@ export async function joinStandingInvite(
   const stands = await host.storage.transaction(async (tx) => {
     const { model: invite } = await load(tx, StandingInvite, command.invite);
     const { model: position } = await load(tx, Position, joined.redeemed.position);
+    if (invite.state.status === "issued" && invite.state.covers.kind === "group") {
+      const { covers, topology, replaces, id } = invite.state;
+      // Origin survives later bindings, applies and retirement. Leave current
+      // possession to retryStands so a valid but displaced join still lapses.
+      const checkSeat = ({ state }: Position) => {
+        if (
+          state.status === "absent" ||
+          state.topology !== topology ||
+          state.role !== covers.role ||
+          state.origin.kind !== "join" ||
+          state.origin.group !== covers.group ||
+          state.origin.credential.kind !== "standing_invite" ||
+          (state.origin.credential.id !== id && !replaces.includes(state.origin.credential.id))
+        )
+          throw new Error("JoinStandingInvite stored a position outside its group or chain");
+      };
+      checkSeat(position);
+      if (joined.retired !== undefined) {
+        // Retirement is terminal. The fold checks the generation and version
+        // against the binding immediately before the retirement, not today's topology.
+        const { model: old } = await load(tx, Position, joined.retired);
+        checkSeat(old);
+        if (
+          old.state.status !== "retired" ||
+          old.state.retiredBy !== "session_end" ||
+          old.state.sessionEndedBy !== "replaced"
+        )
+          throw new Error("JoinStandingInvite stored a replacement without retiring its predecessor");
+      }
+    }
     // The retry names the topology the join was judged in, the invite's own, as report-in names none.
     return invite.retryStands({ topology: read.topology, joined: joined.redeemed, position }, context);
   });
@@ -483,6 +513,7 @@ function joinOutcome(
 ): {
   readonly invite: string;
   readonly redeemed: StandingInviteRedeemedPayload;
+  readonly retired?: string;
   readonly charterVersion: number;
 } {
   const redeemedEvent = stored[0];
@@ -542,6 +573,7 @@ function joinOutcome(
         retired.payload.topologyVersion !== charterVersion
       )
         throw new Error("JoinStandingInvite stored an invalid replacement retirement");
+      return { invite: redeemed.stream.id, redeemed: redeemed.payload, charterVersion, retired: retired.stream.id };
     }
   } else if (state.status === "issued" && state.covers.kind === "group" && redeemed.payload.replaced === undefined) {
     throw new Error("JoinStandingInvite stored a new group binding without a creation");
