@@ -23,6 +23,7 @@ const choice: ChooseDelivery = {
   caller: viewer,
   commandId: command("choose"),
   topology: BUILD,
+  expectedTopology: BUILD,
   delivery: delivery("id-2"),
   route: "choose",
 };
@@ -118,25 +119,44 @@ it("refuses another recipient, an absent delivery and the wrong topology even wi
   await world.given(firstOwnerBound("other"), firstOwnerBound(viewer.person, PROD));
   expect(await choose({ caller: { kind: "person", person: "other" } })).toEqual(unknown);
   expect(await choose({ commandId: command("absent"), delivery: delivery("missing") })).toEqual(unknown);
-  expect(await choose({ commandId: command("wrong"), topology: PROD })).toEqual(unknown);
+  expect(await choose({ commandId: command("wrong"), expectedTopology: PROD })).toEqual(unknown);
   expect(await facts()).toEqual([]);
   expect(await choose({ commandId: command("mine") })).toEqual(success);
-  expect(await choose({ commandId: command("wrong-again"), topology: PROD })).toEqual(unknown);
+  expect(await choose({ commandId: command("wrong-again"), expectedTopology: PROD })).toEqual(unknown);
   expect(await choose({ commandId: command("theirs"), caller: { kind: "person", person: "other" } })).toEqual(unknown);
+});
+
+function removed(topology: ChooseDelivery["topology"]): RoleUnbound {
+  return {
+    type: "RoleUnbound",
+    v: 1,
+    stream: { kind: "role-bindings", id: topology },
+    assertedBy: { kind: "person", id: "other" },
+    occurredAt: made(instant(6000)),
+    commandId: command(`remove-${topology}`),
+    payload: { person: viewer.person, role: "owner", unboundBy: { kind: "person", id: "other" } },
+  };
+}
+
+it("receives and reopens mail from a lost topology through a remaining role", async () => {
+  await world.given(firstOwnerBound(viewer.person, PROD), firstOwnerBound("other"), removed(BUILD));
+  expect(await choose()).toEqual(denied);
+  const elsewhere = { commandId: command("elsewhere"), topology: PROD };
+  expect(await choose({ ...elsewhere, commandId: command("wrong"), expectedTopology: PROD })).toEqual(unknown);
+  expect(await facts()).toEqual([]);
+  expect(await choose(elsewhere)).toEqual(success);
+  expect(await choose(elsewhere)).toEqual(success);
+  expect(await choose({ ...elsewhere, commandId: command("reopen") })).toEqual(success);
+  expect((await facts()).map((e) => e.type)).toEqual(["DeliveryHandedOver", "ReceiptAcked"]);
+  await world.given(firstOwnerBound("other", PROD), removed(PROD));
+  expect(await choose(elsewhere)).toEqual(denied);
+  expect(await choose({ ...elsewhere, commandId: command("fresh") })).toEqual(denied);
+  expect(await facts()).toHaveLength(2);
 });
 
 it("checks roles again on retry, preserving success and refusal across removal and restoration", async () => {
   expect(await choose()).toEqual(success);
-  const removed: RoleUnbound = {
-    type: "RoleUnbound",
-    v: 1,
-    stream: { kind: "role-bindings", id: BUILD },
-    assertedBy: { kind: "person", id: "other" },
-    occurredAt: made(instant(8000)),
-    commandId: command("remove"),
-    payload: { person: viewer.person, role: "owner", unboundBy: { kind: "person", id: "other" } },
-  };
-  await world.given(firstOwnerBound("other"), removed);
+  await world.given(firstOwnerBound("other"), removed(BUILD));
   expect(await choose()).toEqual(denied);
   const refused = { commandId: command("refused") };
   expect(await choose(refused)).toEqual(denied);
@@ -157,6 +177,7 @@ it("binds even a no-event outcome and a refusal to the exact request", async () 
   for (const original of [choice, reopen, missing]) {
     expect(await choose({ ...original, route: "mark_received" })).toEqual(changed);
     expect(await choose({ ...original, topology: PROD })).toEqual(changed);
+    expect(await choose({ ...original, expectedTopology: PROD })).toEqual(changed);
     expect(await choose({ ...original, caller: { kind: "person", person: "other" } })).toEqual(changed);
     expect(await choose({ ...original, delivery: delivery("different") })).toEqual(changed);
   }
@@ -178,6 +199,7 @@ it("rolls back handover and outcome if receipt cannot be appended", async () => 
 // Interleave at the transaction boundary. The harness uses one SQLite file
 // and two simultaneous connections would test a database lock instead.
 it("another tab can mark the same copy received just before the choice commits", async () => {
+  await world.given(firstOwnerBound(viewer.person, PROD));
   await world.unopened(async (core, host) => {
     const context = sendingAt(8000);
     await core.openWorkspace(host.storage, { at: context.now });
@@ -186,7 +208,12 @@ it("another tab can mark the same copy received just before the choice commits",
       async transaction(work) {
         transactions++;
         if (transactions === 1) {
-          const other: ChooseDelivery = { ...choice, commandId: command("other-tab"), route: "mark_received" };
+          const other: ChooseDelivery = {
+            ...choice,
+            topology: PROD,
+            commandId: command("other-tab"),
+            route: "mark_received",
+          };
           expect(await core.chooseDelivery(host, { command: other, context: sendingAt(7000) })).toEqual(success);
         }
         return host.storage.transaction(work);
@@ -200,4 +227,23 @@ it("another tab can mark the same copy received just before the choice commits",
     { type: "DeliveryHandedOver", commandId: "other-tab", payload: { route: "mark_received" } },
     { type: "ReceiptAcked", commandId: "other-tab" },
   ]);
+});
+
+it("refuses a role lost just before the receipt transaction even with access through another", async () => {
+  await world.given(firstOwnerBound(viewer.person, PROD), firstOwnerBound("other"));
+  await world.unopened(async (core, host) => {
+    const context = sendingAt(7000);
+    await core.openWorkspace(host.storage, { at: context.now });
+    let transactions = 0;
+    const storage: Storage = {
+      async transaction(work) {
+        if (++transactions === 1) await world.given(removed(BUILD));
+        return host.storage.transaction(work);
+      },
+    };
+    expect(await core.chooseDelivery({ storage }, { command: choice, context })).toEqual(denied);
+    expect(transactions).toBe(1);
+  });
+  expect(await facts()).toEqual([]);
+  expect(await choose({ commandId: command("fresh"), topology: PROD })).toEqual(success);
 });

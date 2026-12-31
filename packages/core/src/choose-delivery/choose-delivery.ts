@@ -11,6 +11,8 @@ import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 /** One deliberate action by a person, including one displayed copy in a bulk receipt. */
 export type ChooseDelivery = HandOverDelivery & {
   readonly caller: { readonly kind: "person"; readonly person: string };
+  /** The displayed stamp. The inherited topology names a current role for mailbox access. */
+  readonly expectedTopology: HandOverDelivery["topology"];
   readonly route: "choose" | "mark_received";
 };
 
@@ -30,8 +32,8 @@ const handler: Handler<ChooseDelivery, ChooseDeliveryError> = {
   error: z.strictObject({ code: z.enum(codes) }),
   // Reopening mail can succeed with no event. Bind the outcome even then.
   request: {
-    fingerprint: ({ caller, topology, delivery, route }) =>
-      sha256Hex(JSON.stringify(["chooseDelivery", caller.person, topology, delivery, route])),
+    fingerprint: ({ caller, topology, expectedTopology, delivery, route }) =>
+      sha256Hex(JSON.stringify(["chooseDelivery", caller.person, topology, expectedTopology, delivery, route])),
     changed: () => ({ code: "choose_request_changed" }),
   },
   streams: ({ caller, topology, delivery }) => ({
@@ -43,8 +45,8 @@ const handler: Handler<ChooseDelivery, ChooseDeliveryError> = {
     const access = judgeCaller({ ...command, reading });
     if (!access.ok) return access;
     const { model } = await models.load(Delivery, command.delivery);
-    // A person's mailbox spans topologies. A role in another cannot admit this action.
-    if (model.state.status === "absent" || model.state.stamp.topology !== command.topology)
+    // A current role admits the whole mailbox. Check the displayed row independently.
+    if (model.state.status === "absent" || model.state.stamp.topology !== command.expectedTopology)
       return err({ code: "delivery_unknown" });
     // As for a reply, decide the handover and receipt together, preserving a prior receipt or processing ack.
     return model.receiveForReply(command, reading, context);
