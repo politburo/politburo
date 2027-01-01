@@ -83,7 +83,7 @@ test("reply corrections survive a delayed script and a pending attempt", async (
         const form = page.locator(".composer");
         const body = form.locator("textarea");
         const reference = form.locator('[name="reference"]');
-        for (const id of ["", "pending"]) {
+        for (const id of ["", "pending", "full"]) {
           scripts = new Promise<void>((resolve) => {
             release = resolve;
           });
@@ -106,7 +106,14 @@ test("reply corrections survive a delayed script and a pending attempt", async (
           await reference.press("Control+a");
           await page.keyboard.type("urn:corrected");
           await expect(reference).toHaveValue("urn:corrected");
-          await capture(id ? "new" : "typed");
+          if (id === "full") {
+            await form.locator('[value="inform"]').check();
+            await page.evaluate(() => {
+              Storage.prototype.setItem = () => {
+                throw new DOMException("Full", "QuotaExceededError");
+              };
+            });
+          } else await capture(id ? "new" : "typed");
           release();
           await expect(body).toHaveAttribute("rows", "1");
           if (!id) {
@@ -117,6 +124,12 @@ test("reply corrections survive a delayed script and a pending attempt", async (
           } else {
             const check = page.getByRole("button", { name: "Check result" });
             await expect(check).toBeFocused();
+            if (id === "full") {
+              await expect(form.locator(".reply-warning")).toContainText("Use the corrected cover.");
+              await expect(form.locator(".reply-warning")).toContainText("urn:corrected");
+              await capture("full");
+              continue;
+            }
             await capture("pending");
             await check.press("Enter");
             await expect(form).toHaveAttribute("data-state", "sent");

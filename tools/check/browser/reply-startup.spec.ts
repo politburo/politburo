@@ -159,3 +159,57 @@ for (const outcome of ["confirmed", "rejected"]) {
     await expect(reference).toHaveValue("urn:new");
   });
 }
+
+for (const freeSpace of [false, true]) {
+  test(`a full tab keeps startup edits beside the pending reply, space returns: ${freeSpace}`, async ({ page }) => {
+    const { form, body, reference, connect } = await delay(page, "pending", "direct");
+    await body.fill("Unsaved line\nSecond line");
+    await reference.fill("urn:copy");
+    await form.locator('[value="inform"]').check();
+    await page.evaluate(() => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (name, value) {
+        if (document.documentElement.dataset.full === "yes") throw new DOMException("Full", "QuotaExceededError");
+        write.call(this, name, value);
+      };
+      document.documentElement.dataset.full = "yes";
+    });
+    await connect();
+    const warning = form.locator(".reply-warning");
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText("Copy");
+    await expect(warning).toContainText("Inform");
+    await expect(warning).toContainText("urn:copy");
+    expect(await warning.textContent()).toContain("Unsaved line\nSecond line");
+    await expect(form.locator(".reply-edit")).toBeHidden();
+    await expect(form.locator(".reply-pending .body")).toHaveText(draft.body);
+    expect(await page.evaluate((k) => JSON.parse(sessionStorage.getItem(k) ?? "null"), key)).toEqual({
+      ...draft,
+      id: "pending",
+      kind: "direct",
+    });
+    if (freeSpace)
+      await page.evaluate(() => {
+        delete document.documentElement.dataset.full;
+      });
+    const result = (await (await page.request.get("/gallery/reply/sent")).text())
+      .replace('data-draft="sent"', 'data-draft="reference"')
+      .replace('data-previous=""', 'data-previous="pending"');
+    await page.route("**/workspaces?reply=1", (route) => route.fulfill({ contentType: "text/html", body: result }));
+    const posted = page.waitForRequest("**/workspaces?reply=1");
+    await page.getByRole("button", { name: "Check result" }).press("Enter");
+    expect(Object.fromEntries(new URLSearchParams((await posted).postData() ?? ""))).toMatchObject({
+      action: "recover",
+      attempt: "pending",
+      body: draft.body,
+      reference: draft.reference,
+      kind: "direct",
+    });
+    await expect(form).toHaveAttribute("data-state", "sent");
+    if (freeSpace) {
+      await expect(body).toHaveValue("Unsaved line\nSecond line");
+      await expect(reference).toHaveValue("urn:copy");
+      await expect(form.locator('[value="inform"]')).toBeChecked();
+    }
+  });
+}

@@ -181,7 +181,18 @@ class ReplyController extends Controller {
       form.querySelector(".reply-edit").hidden = true;
       form.querySelector(".reply-pending").hidden = false;
       form.querySelector(".bubble .body").textContent = saved.body;
-      if (changed) sessionStorage.setItem(this.key, JSON.stringify({ ...saved, draft: next }));
+      if (changed) {
+        try {
+          sessionStorage.setItem(this.key, JSON.stringify({ ...saved, draft: next }));
+        } catch {
+          // The old attempt still owns the form. These edits are for copying only.
+          this.unsaved = next;
+          const warning = form.querySelector(".reply-warning");
+          warning.style.whiteSpace = "pre-wrap";
+          const label = next.kind === "direct" ? "Ask for work" : "Inform";
+          warning.textContent = `This tab can’t save your draft. Copy it before checking the result.\n${label}\n${next.reference}\n${next.body}`;
+        }
+      }
       return;
     }
     if (draft?.discarded) {
@@ -261,7 +272,19 @@ class ReplyController extends Controller {
         return;
       }
     }
-    if (!this.save(true)) {
+    if (this.unsaved) {
+      try {
+        // Space may be available again. Never replace a newer attempt.
+        const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+        if (saved?.id === this.fields.attempt.value) {
+          sessionStorage.setItem(this.key, JSON.stringify({ ...saved, draft: this.unsaved }));
+          this.unsaved = undefined;
+        }
+      } catch {
+        // Keep the copy visible while checking the original attempt.
+      }
+    }
+    if (!this.unsaved && !this.save(true)) {
       event.preventDefault();
       this.warn(
         "Nothing was sent this time. Copy your message before leaving. Try again when this tab can save drafts.",
@@ -272,8 +295,9 @@ class ReplyController extends Controller {
     // even when the browser stops navigation before receiving the response.
     this.submitting = true;
     for (const group of form.querySelectorAll(".reply-edit, .reply-pending")) group.hidden = true;
-    form.querySelector(".reply-warning").textContent =
-      "Waiting for a response. If the page stops responding, reopen this conversation and choose Check result.";
+    if (!this.unsaved)
+      form.querySelector(".reply-warning").textContent =
+        "Waiting for a response. If the page stops responding, reopen this conversation and choose Check result.";
   }
   discard() {
     if (this.submitting || this.fields.attempt.value) return;
