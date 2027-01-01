@@ -1,0 +1,27 @@
+import { instant, type PersonalCursor, type TopologyName, topologyName } from "@politburo/core";
+import type { Boundaries } from "./combined.ts";
+
+export type Scope = { readonly workspace?: string; readonly topology?: TopologyName; readonly before: Boundaries };
+export function readScope(params: URLSearchParams): Scope | undefined {
+  const workspace = params.get("workspace");
+  const topology = params.get("topology");
+  const parsed = topology ? topologyName(topology) : undefined;
+  if (parsed && !parsed.ok) return undefined;
+  const before = new Map<string, PersonalCursor>();
+  for (const value of params.getAll("before")) {
+    const parts = /^([A-Za-z0-9][A-Za-z0-9_-]{0,63}):([a-f0-9]{64}):(-?\d+):(\d+)$/.exec(value);
+    if (!parts?.[1] || !parts[2] || before.has(parts[1])) return undefined;
+    const at = instant(Number(parts[3])),
+      sequence = Number(parts[4]);
+    if (!at.ok || !Number.isSafeInteger(sequence) || sequence < 1) return undefined;
+    before.set(parts[1], { scope: parts[2], at: at.value, sequence });
+  }
+  return { before, ...(workspace ? { workspace } : {}), ...(parsed ? { topology: parsed.value } : {}) };
+}
+export function inboxPath(scope: Scope, extra: Record<string, string> = {}): string {
+  const params = new URLSearchParams(extra);
+  if (scope.workspace) params.set("workspace", scope.workspace);
+  if (scope.topology) params.set("topology", scope.topology);
+  for (const [name, c] of scope.before) params.append("before", [name, c.scope, c.at, c.sequence].join(":"));
+  return params.size ? `/workspaces?${params.toString()}` : "/workspaces";
+}

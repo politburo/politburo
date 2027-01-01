@@ -1,0 +1,145 @@
+import { expect, test } from "@playwright/test";
+import { webCommand } from "./web-command.ts";
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+const origin = "http://127.0.0.1:4174";
+const owner = "Owner browser-test-only-synthetic-owner-12345";
+
+async function fixture(workspace: string) {
+  async function call<T>(operation: string, body: Record<string, unknown>, authorization = owner) {
+    const response = await fetch(`${origin}/w/${workspace}/v1/${operation}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) },
+      body: JSON.stringify(body),
+    });
+    if (response.status !== 200) throw new Error(`Example ${operation} refused (${response.status})`);
+    const answer: { result: T } = await response.json();
+    return answer.result;
+  }
+  const topology = "build";
+  const applied = await call<{ positions: { id: string }[] }>("apply_topology", {
+    commandId: "apply",
+    topology,
+    baseVersion: 0,
+    document: { topology, teams: { app: { lead: { role: "lead" } } } },
+  });
+  const position = applied.positions[0]?.id;
+  const issued = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
+  const session = await call<{ token: string }>("report_in", { code: issued.code, commandId: "join" }, "");
+  for (const body of ["First copy", "Second copy"]) {
+    await call(
+      "send",
+      {
+        commandId: body.split(" ")[0],
+        topology,
+        kind: "inform",
+        to: { kind: "person_role", role: "owner" },
+        body,
+        reference: "urn:sample",
+      },
+      `Bearer ${session.token}`,
+    );
+  }
+}
+
+for (const enabled of [true, false]) {
+  test.describe(enabled ? "with script" : "without script", () => {
+    test.use({ javaScriptEnabled: enabled });
+    test("only choosing one row records a receipt across GET, prefetch, resize and Back", async ({ page }) => {
+      const workspace = `sample-${crypto.randomUUID()}`;
+      await fixture(workspace);
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Example sign-in failed");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
+      await page.getByRole("button", { name: "Filter" }).click();
+      await expect(page.getByRole("status")).toContainText("2 unread in workspaces that answered");
+      const list = page.url();
+      const open = page.getByRole("button", { name: /Open and receive/ }).first();
+      const action = await open.locator("..").getAttribute("action");
+      if (!action) throw new Error("Missing action");
+      const preview = await page.request.get(origin + action, { headers: { Purpose: "prefetch" } });
+      expect(preview.status()).toBe(200);
+      await page.reload();
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await expect(page.getByRole("heading", { name: "Message", exact: true })).toHaveCount(0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByRole("status")).toContainText("2 unread in workspaces that answered");
+      await page.waitForLoadState("load");
+      await open.focus();
+      await page.keyboard.press("Enter");
+      const detail = page.getByRole("heading", { name: "Message", exact: true });
+      await expect(detail).toBeFocused();
+      await expect(page.locator(".mail-detail")).toContainText("Second copy");
+      await expect(page.locator(".mail-detail")).toContainText("Received");
+      await page.goBack();
+      await expect(page).toHaveURL(list);
+      await expect(page.getByRole("status")).toContainText("1 unread in workspaces that answered");
+      await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
+      if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
+    });
+  });
+}
+
+test("repeated Retry fetches fresh answers and keeps the visible row on recovery", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 660 });
+  const filled = await (await request.get("/gallery/inbox/recovered")).text();
+  let reads = 0;
+  await page.route("**/workspaces?*", (route) => {
+    reads++;
+    return route.fulfill({ contentType: "text/html", body: filled });
+  });
+  await page.goto("/gallery/inbox/partial");
+  for (let i = 1; i <= 2; i++) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const first = page.locator(".mail-row .mail-action").first();
+    const action = page.locator(`#${await first.getAttribute("id")}`);
+    const top = () => action.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+    const start = await top();
+    await page.getByRole("link", { name: "Retry" }).click();
+    await expect.poll(() => reads).toBe(i);
+    await expect(page.locator(".mail-row")).toHaveCount(2);
+    await expect(action).toBeFocused();
+    await expect.poll(top).toBe(start);
+  }
+});
+
+for (const lost of [false, true]) {
+  test(`keyboard Back from a scrolled lower row restores ${lost ? "the heading after lost access" : "row focus and scroll"}`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 440 });
+    const sample = async (name: string) => (await request.get(`/gallery/inbox/${name}`)).text();
+    const [filled, detail, error] = await Promise.all([sample("filled"), sample("returned"), sample("error")]);
+    const list = `/workspaces?topology=orders&before=shop:${"a".repeat(64)}:1798795900000:9`;
+    let opened = false;
+    await page.route("**/workspaces?*", (route) => {
+      const selected = new URL(route.request().url()).searchParams.has("delivery");
+      if (selected) opened = true;
+      return route.fulfill({ contentType: "text/html", body: selected ? detail : opened && lost ? error : filled });
+    });
+    await page.goto(list);
+    const row = page
+      .locator(".mail-row")
+      .last()
+      .getByRole("link", { name: /Open ·/ });
+    await row.focus();
+    const offset = await page.evaluate(() => window.scrollY);
+    expect(offset).toBeGreaterThan(0);
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#message")).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL((url) => url.pathname + url.search === list);
+    if (lost) {
+      await expect(page.locator("#inbox")).toBeFocused();
+      await expect(page.locator(".mail-row")).toHaveCount(0);
+    } else {
+      await expect(row).toBeFocused();
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
+    }
+  });
+}

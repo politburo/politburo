@@ -235,3 +235,21 @@ it("reuses one key after concurrent previews and trims surplus keys", async () =
   expect(changes[0]?.split(";")[0] === forms[0]?.cookie).toBe(true);
   expect(changes.slice(1).every((value) => value.includes("Max-Age=0"))).toBe(true);
 });
+
+it("opens an incomplete inbox and rejects a forged choice", async () => {
+  const signed = await submit(await preview(await issue()), { origin });
+  const cookie = signed.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("Expected a session");
+  const html = await (await send("/workspaces", { headers: { cookie } })).text();
+  expect(html.includes("Inbox coverage incomplete")).toBe(true);
+  expect(html.includes("unread in workspaces that answered")).toBe(false);
+  expect(html.includes("Couldn’t load mail")).toBe(true);
+  const post = (source: string) =>
+    send("/workspaces", {
+      method: "POST",
+      headers: { cookie, origin: source, "content-type": "application/x-www-form-urlencoded" },
+      body: "csrf=wrong",
+    });
+  expect((await post("https://wrong.invalid")).status).toBe(403);
+  expect((await post(origin)).status).toBe(403);
+});
