@@ -15,7 +15,7 @@ import { isRecipient, judgeCaller, readCaller } from "../mailbox-caller/mailbox-
 import { storeMessageBody } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageSender, sameSender } from "../message-party/message-party.ts";
-import { parseEvent } from "../model/model.ts";
+import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
@@ -25,6 +25,7 @@ import { keepLimitReached, limitTellDueAt } from "../send-limit-told/send-limit-
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
+import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
 import { teamPositions } from "./expansion.ts";
 import {
   type DeliveryEntry,
@@ -68,6 +69,8 @@ export type SendHost = Pick<Host, "storage" | "notify" | "wake">;
  * hold it.
  */
 export type SentMessage = {
+  /** A person's reply waits for reopening. This describes the current answer, not the stored outcome. */
+  readonly closedAt?: Instant;
   readonly collectBy?: Instant;
   readonly message: MessageId;
   readonly deliveries: readonly DeliveryId[];
@@ -320,7 +323,11 @@ async function wakeRefused(
   // send's outcome, but that send's marks are still due: a first call cut off
   // after its commit and before it asked wake has its alarm asked for here,
   // as a retry that is given the outcome asks below.
-  const due = await host.storage.transaction((tx) => earliestStoredMark(tx, command));
+  const due = await host.storage.transaction(async (tx) => {
+    if ("source" in command && sender.kind === "person" && (await readWorkspaceClosed(tx)) !== undefined)
+      return undefined;
+    return earliestStoredMark(tx, command);
+  });
   if (due !== undefined) await host.wake.callAt(due);
   // A refusal at a limit kept its telling's mark with its outcome; a retry asks again, as a lost first ask needs.
   if (error.code === "send_limit_reached" && sender.kind === "position") {
@@ -343,18 +350,31 @@ async function notifySent(
   const positions = sent.deliveries.flatMap(({ recipient }) =>
     recipient.kind === "person" ? [] : [recipient.position],
   );
-  const due =
-    positions.length === 0 ? undefined : await host.storage.transaction((tx) => earliestForSend(tx, positions, sent));
+  const answer = {
+    ...(sent.collectBy === undefined ? {} : { collectBy: sent.collectBy }),
+    message: sent.message,
+    deliveries: sent.deliveries.map(({ delivery }) => delivery),
+  };
+  if (positions.length === 0) return ok(answer);
+  const pending = await host.storage.transaction(async (tx) => {
+    // Closing can overtake the commit. Reopening wakes the retained marks.
+    // Check the role again before disclosing a later closure to the sender.
+    if ("source" in command && command.sender.kind === "person") {
+      const { model } = await load(tx, RoleBindings, command.topology);
+      const admitted = model.rolesOf(command.sender.person).length > 0;
+      const closed = await readWorkspaceClosed(tx);
+      if (closed !== undefined) return { waiting: true, ...(admitted ? closed : {}) } as const;
+    }
+    return { waiting: false, due: await earliestForSend(tx, positions, sent) } as const;
+  });
+  if (pending.waiting) return ok(pending.closedAt === undefined ? answer : { ...answer, closedAt: pending.closedAt });
+  const { due } = pending;
   if (due !== undefined) await host.wake.callAt(due);
   // One after another, after the commit, so a listener that acts on a notice finds the mail.
   for (const { recipient } of sent.deliveries) {
     if (recipient.kind !== "person") await host.notify.mailWaiting(recipient.position);
   }
-  return ok({
-    ...(sent.collectBy === undefined ? {} : { collectBy: sent.collectBy }),
-    message: sent.message,
-    deliveries: sent.deliveries.map(({ delivery }) => delivery),
-  });
+  return ok(answer);
 }
 
 /**

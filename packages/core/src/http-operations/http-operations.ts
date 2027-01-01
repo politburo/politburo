@@ -1256,12 +1256,14 @@ export const replyRequest: z.ZodType<ReplyRequest> = z.strictObject({
 
 /** A message stored: its id, and the id of each of its deliveries. Who the recipients are is left out. */
 export type SentAnswer = {
+  readonly closedAt?: number;
   readonly collectBy?: number;
   readonly message: string;
   readonly deliveries: readonly string[];
 };
 
 export const sentAnswer: z.ZodType<SentAnswer> = answerObject({
+  closedAt: z.int().exactOptional(),
   collectBy: z.int().exactOptional(),
   message: z.string(),
   deliveries: z.array(z.string()),
@@ -1326,6 +1328,7 @@ function messageRoute<I extends SendRequest | ReplyRequest, E extends ReplyError
       return (await standingOf(host, caller)) === "current" ? err({ code: "message_sender_earlier_session" }) : sent;
     },
     answer: (sent: SentMessage) => ({
+      ...(sent.closedAt === undefined ? {} : { closedAt: sent.closedAt }),
       message: sent.message,
       deliveries: sent.deliveries,
       ...(sent.collectBy === undefined ? {} : { collectBy: sent.collectBy }),

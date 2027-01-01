@@ -7,7 +7,7 @@ import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
-import { holdsARoleHere } from "../role-bindings/role-holder.ts";
+import { admissionTopology } from "../role-bindings/role-holder.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { Instant } from "../time/time.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
@@ -42,6 +42,8 @@ export type PersonalMail = {
 );
 
 export type PersonalInbox = {
+  readonly admissionTopology: TopologyName;
+  readonly closedAt?: Instant;
   readonly entries: readonly PersonalMail[];
   readonly more: boolean;
   readonly unread: number;
@@ -61,9 +63,9 @@ export async function readPersonalInbox(
   const scope = await sha256Hex(JSON.stringify(["personal", workspace, caller.id, topology]));
   const limit = Math.min(50, request.limit ?? 50);
   return host.storage.transaction(async (tx) => {
+    const admitted = await admissionTopology(tx, caller.id);
     if (
-      (await readWorkspaceClosed(tx)) !== undefined ||
-      !(await holdsARoleHere(tx, caller.id)) ||
+      admitted === undefined ||
       !Number.isSafeInteger(limit) ||
       limit < 1 ||
       (before !== undefined &&
@@ -73,6 +75,7 @@ export async function readPersonalInbox(
           before.sequence < 1))
     )
       return err({ code: "mailbox_unknown" });
+    const closed = await readWorkspaceClosed(tx);
     const { rows, unread } = await personalRows(tx, {
       person: caller.id,
       ...(topology === undefined ? {} : { topology }),
@@ -121,6 +124,6 @@ export async function readPersonalInbox(
         });
       }
     }
-    return ok({ entries, more: rows.length > limit, unread });
+    return ok({ admissionTopology: admitted, ...closed, entries, more: rows.length > limit, unread });
   });
 }

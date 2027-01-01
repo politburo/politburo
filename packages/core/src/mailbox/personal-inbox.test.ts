@@ -197,6 +197,67 @@ describe("a person's inbox without handover", () => {
     expect(await reply()).toEqual({ message: answer.message, deliveries: answer.deliveries });
     expect(resultOf(await world.post("fetch", mail, session))).toMatchObject({ body: "answer" });
   });
+  it.each([false, true])("checks closure after commit and hides it after role loss (%s)", async (remove) => {
+    const { send, lead } = await team();
+    await bind();
+    const sent = await send("source");
+    const asked = world.host.wake.asked.length;
+    const notices = world.host.notify.sent;
+    await world.core(async (core, host, context) => {
+      const topology = made(topologyName("build"));
+      const by = { kind: "person", id: "owner" } as const;
+      const request = {
+        context,
+        command: {
+          commandId: command("reply"),
+          topology,
+          source: made(core.deliveryId(sent.deliveries[0] ?? "")),
+          sender: { kind: "person", person: viewer.id },
+          to: { kind: "session", position: made(core.positionId(lead)), generation: 1 },
+          kind: "inform",
+          body: "answer",
+        },
+      } as const;
+      let committed = false;
+      const storage: Storage = {
+        async transaction(work) {
+          const result = await host.storage.transaction(work);
+          if (!committed) {
+            committed = true;
+            if (remove)
+              expect(
+                await core.handle(host.storage, {
+                  handler: core.unbindRole,
+                  context,
+                  command: {
+                    commandId: command("remove"),
+                    topology,
+                    role: "admin",
+                    person: viewer.id,
+                    unboundBy: by,
+                    counting: [by.id],
+                  },
+                }),
+              ).toMatchObject({ ok: true });
+            expect(
+              await core.closeTheWorkspace(host, { context, command: { commandId: command("close"), closedBy: by } }),
+            ).toMatchObject({ ok: true });
+          }
+          return result;
+        },
+      };
+      const answer = await core.replyMessage({ ...host, storage }, request);
+      expect(answer).toMatchObject({ ok: true });
+      if (remove) expect(answer).not.toHaveProperty("value.closedAt");
+      else expect(answer).toMatchObject({ value: { closedAt: 10000 } });
+      expect(await core.replyMessage(host, request)).toEqual(
+        remove ? { ok: false, error: { code: "mailbox_unknown" } } : answer,
+      );
+    });
+    expect(world.host.wake.asked).toHaveLength(asked);
+    expect(world.host.notify.sent).toEqual(notices);
+    expect((await world.log()).filter((event) => event.type === "MessageStored")).toHaveLength(2);
+  });
   it("reads New, handed over, received and done with the original sender after replacement", async () => {
     const { lead, send, report } = await team();
     await bind();
