@@ -394,11 +394,12 @@ it("accepts a full page and a pinned New copy at 8192 bytes and refuses another 
   const { read, post, inboxFor, chooseMail } = fixture(["known"]);
   const data = withThread();
   const entries = Array.from({ length: 50 }, (_, i) => incoming(`item-${i}`, i + 20));
-  inboxFor.mockResolvedValue({
+  const full = {
     ...data,
     selection: { ...data.selection, entry },
     conversation: { ...data.conversation, entries },
-  });
+  };
+  inboxFor.mockResolvedValue(full);
   const form = threadForm(await read(selectedPath), "Mark new messages received");
   const body = form.body.toString().padEnd(8192, "&");
   expect(body.length).toBe(8192);
