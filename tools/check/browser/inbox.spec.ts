@@ -181,6 +181,9 @@ for (const enabled of [true, false]) {
         await send.press("Enter");
         await expect(reference).toHaveAttribute("aria-invalid", "true");
         await expect(reference).toHaveValue("different");
+        // The server renders this error before the controller restores the
+        // draft. Edit only once the new document can save the correction.
+        await expect(write).toHaveAttribute("rows", "1");
         await reference.fill("urn:print:17");
       }
       let posts = 0;
@@ -242,9 +245,20 @@ for (const enabled of [true, false]) {
         await send.press("Enter");
         await expect(page.getByText("Connection lost"), "The simulated disconnect did not reach the page.")
           .toBeVisible()
-          .catch(() => {
+          .catch(async () => {
+            const elapsed = Math.round(performance.now() - started);
+            const focus = await page
+              .evaluate(() => {
+                const active = document.activeElement;
+                // Row ids can carry delivery details. Only report fixed page ids.
+                return {
+                  tag: active?.tagName ?? "",
+                  id: active?.matches("#message, #inbox, #selected-copy, #thread-title") ? active.id : "",
+                };
+              })
+              .catch(() => ({ tag: "", id: "" }));
             throw new Error(
-              `Disconnect missing after ${Math.round(performance.now() - started)} ms. Reply events: ${JSON.stringify(events)}`,
+              `Disconnect missing after ${elapsed} ms. Focus: ${JSON.stringify(focus)}. Reply events: ${JSON.stringify(events)}`,
             );
           });
         if (commit) {
@@ -600,6 +614,83 @@ test("With me opens at the chosen message below a long exchange", async ({ page 
   await expect(page.getByRole("link", { name: "Selected message" })).toHaveCount(0);
   await expect(chosen.locator("details")).toContainText("Session generation 2");
   await expect(chosen.locator("header")).not.toContainText("generation");
+});
+
+test.describe("delayed inbox frame", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-01T12:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-12-01T12:01:00Z"));
+  });
+  test("Enter sends once after focus moves to Send", async ({ page }) => {
+    const actions: string[] = [];
+    await page.route("**/workspaces?reply=1", async (route) => {
+      actions.push(new URLSearchParams(route.request().postData() ?? "").get("action") ?? "");
+      await route.fulfill({ contentType: "text/html", body: "Submitted" });
+    });
+    await page.goto("/gallery/reply/write");
+    const text = page.locator(".composer textarea");
+    await expect(text).toHaveAttribute("rows", "1");
+    await text.fill("Use matte paper.");
+    await page.keyboard.press("Tab");
+    const send = page.getByRole("button", { name: "Send reply", exact: true });
+    await expect(send).toBeFocused();
+    await page.clock.runFor(32);
+    const focused = await send.evaluate((el) => document.activeElement === el);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => ({ focused, actions })).toEqual({ focused: true, actions: ["send"] });
+    await expect(page.getByText("Submitted")).toBeVisible();
+  });
+  test("reference field keeps focus", async ({ page }) => {
+    await page.goto("/gallery/reply/write");
+    const summary = page.getByText("Add a reference");
+    await summary.press("Enter");
+    await page.keyboard.press("Tab");
+    const reference = page.locator("input[name=reference]");
+    await expect(reference).toBeFocused();
+    await page.clock.runFor(32);
+    await expect(reference).toBeFocused();
+  });
+  test("the untouched conversation still focuses its heading", async ({ page }) => {
+    await page.goto("/gallery/reply/write");
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.clock.runFor(32);
+    await expect(page.locator("#message")).toBeFocused();
+  });
+  for (const [choice, savedIndex, targetIndex] of [
+    ["none", 18, 18],
+    ["nearby", 18, 19],
+    ["first", 18, 0],
+    ["below", 1, 18],
+    ["filter", 18, null],
+  ] as const) {
+    test(`keeps focus visible when restoring a saved row, choice: ${choice}`, async ({ page }) => {
+      await page.goto("/gallery/inbox/many");
+      const rows = page.locator(".mail-row .mail-action");
+      const saved = rows.nth(savedIndex);
+      await saved.evaluate((el) => history.replaceState({ inboxFocus: el.id, inboxTop: 156 }, ""));
+      const filter = page.locator("input[name=topology]");
+      const target = targetIndex === null ? filter : rows.nth(targetIndex);
+      if (choice === "filter") {
+        await page.getByText("Filters", { exact: true }).press("Enter");
+        await filter.fill("orders");
+      } else if (choice !== "none") await target.focus();
+      await page.clock.runFor(32);
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      if (choice === "none" || choice === "nearby") {
+        expect(Math.abs((await saved.evaluate((el) => el.getBoundingClientRect().top)) - 156)).toBeLessThan(2);
+      } else {
+        await page.route("**/workspaces**", (route) => route.fulfill({ contentType: "text/html", body: "Opened" }));
+        await page.keyboard.press("Enter");
+        await expect(page.getByText("Opened")).toBeVisible();
+        const params = new URL(page.url()).searchParams;
+        if (choice === "filter") expect(params.get("topology")).toBe("orders");
+        else expect(params.get("delivery")).toBe(`copy-${targetIndex}`);
+      }
+    });
+  }
 });
 
 test("reply focus restoration respects a keyboard move to Retry before the next frame", async ({ page }) => {
