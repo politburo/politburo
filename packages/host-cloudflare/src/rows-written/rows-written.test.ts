@@ -312,16 +312,16 @@ describe("the rows a call writes", () => {
     // granularity, keep them from writing.
     // SQL statements, opening metadata reads and all other reads. The named probe reads
     // zero rows and the summary one, even after wake storage appears.
-    // Reconciliation adds one statement and eight reads for this single-role workspace.
+    // Reconciliation adds one statement and nine reads with the single role and a pending mark.
     expect(reads).toMatchObject({
-      "report in": [41, 1, 49],
-      "an empty receive with no wait": [24, 1, 35],
-      "a send to one position": [45, 1, 49],
-      "a receive that hands over a notice": [32, 1, 48],
-      "a fetch": [20, 1, 35],
-      "a receive again from the cursor before the notice": [24, 1, 39],
-      "an ack of receipt": [26, 1, 41],
-      "an ack of processing": [24, 1, 37],
+      "report in": [41, 1, 50],
+      "an empty receive with no wait": [24, 1, 36],
+      "a send to one position": [45, 1, 50],
+      "a receive that hands over a notice": [32, 1, 49],
+      "a fetch": [20, 1, 36],
+      "a receive again from the cursor before the notice": [24, 1, 40],
+      "an ack of receipt": [26, 1, 42],
+      "an ack of processing": [24, 1, 38],
     });
     expect(measured).toEqual({
       // First owner schedules one singleton and one due row with its two indexes.
@@ -553,14 +553,14 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
     const second = await readBy(`Bearer ${(await reportIn("second")).token}`);
 
     expect({ before, after, second }).toEqual({
-      // Includes the fixed opening cost after #670.
-      before: { rows: 37, listed: 1 },
+      // Includes a pending membership mark on each open.
+      before: { rows: 38, listed: 1 },
       // Four more, the seeks that find the receipts' generation and step past it, whatever the
       // run's length.
-      after: { rows: 41, listed: 1 },
+      after: { rows: 42, listed: 1 },
       // The first session's receipts are listed to the second as not acked by it: a row read for
       // each, at most a page of them for each earlier session that left receipts open.
-      second: { rows: 104, listed: RUN + 1 },
+      second: { rows: 105, listed: RUN + 1 },
     });
   });
 });
@@ -752,18 +752,25 @@ it("reconciles on every warm open at a fixed cost per role stream, regardless of
       expect(sql.exec("SELECT scheduled_revision FROM membership_report").one().scheduled_revision).toBe(
         1 + 100 * (streams - 1) + versions,
       );
-      const reads = counts.read(),
-        writes = counts.written(),
-        statements = counts.statements();
-      await openWorkspace(storage, { at: at.value });
-      await reconcileMembership(storage, workspace.value, at.value, false);
-      costs.push([counts.statements() - statements, counts.read() - reads, counts.written() - writes]);
+      for (const pending of [true, false]) {
+        if (!pending) sql.exec("DELETE FROM due WHERE kind='membership'");
+        const reads = counts.read(),
+          writes = counts.written(),
+          statements = counts.statements();
+        await openWorkspace(storage, { at: at.value });
+        await reconcileMembership(storage, workspace.value, at.value, false);
+        costs.push([counts.statements() - statements, counts.read() - reads, counts.written() - writes]);
+      }
     });
   }
   expect(costs).toEqual([
+    [11, 21, 0],
     [11, 20, 0],
+    [11, 21, 0],
     [11, 20, 0],
+    [11, 21, 0],
     [11, 20, 0],
+    [11, 33, 0],
     [11, 32, 0],
   ]);
 });

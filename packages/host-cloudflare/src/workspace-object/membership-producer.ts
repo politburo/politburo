@@ -9,7 +9,7 @@ import {
   Topology,
 } from "@politburo/core";
 import type { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
-import { askInTransaction } from "../object-wake/object-wake.ts";
+import { askInTransaction, WAKE_RETRY_KEY } from "../object-wake/object-wake.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 import { type MembershipReport, readMembership } from "./membership-report.ts";
 
@@ -86,7 +86,12 @@ export async function reconcileMembership(
     if (typeof row.scheduled === "number" && row.scheduled >= row.revision) {
       // A previous binary may have spent the wake without knowing this
       // kind of work. Preserve any backoff and leave settled opens alone.
-      if (!alarm && row.due_at !== null) await askInTransaction(native, dueTime(row.due_at));
+      if (!alarm && row.due_at !== null) {
+        // During delivery, spend has already armed a safety retry. Asking
+        // for the old time here would survive settle, even after success.
+        if ((await native.get(WAKE_RETRY_KEY)) === undefined || (await native.getAlarm()) === null)
+          await askInTransaction(native, dueTime(row.due_at));
+      }
       return;
     }
     await schedule(tx, workspace, row.revision, now);

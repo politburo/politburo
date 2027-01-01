@@ -388,3 +388,48 @@ it("times out the directory, runs overdue returns and ignores a late answer afte
     expect(state.storage.sql.exec(mark).toArray()).toHaveLength(1);
   });
 });
+
+it("runs first membership and overdue returns together without advancing a later return", async () => {
+  const name = "membership-simultaneous";
+  await apply(name);
+  const later = Date.now() + 30_000;
+  await runInDurableObject(object(name), async (_, state) => {
+    const sql = state.storage.sql;
+    expect(sql.exec(mark).toArray()).toHaveLength(1);
+    sql.exec("INSERT INTO due VALUES ('returns','overdue',1),('returns','future',?)", later);
+    expect(await state.storage.getAlarm()).toBeLessThan(later);
+  });
+  expect(await runDurableObjectAlarm(object(name))).toBe(true);
+  await runInDurableObject(object(name), async (_, state) => {
+    expect(state.storage.sql.exec(mark).toArray()).toEqual([]);
+    expect(state.storage.sql.exec("SELECT stream_id,due_at FROM due WHERE kind='returns'").toArray()).toEqual([
+      { stream_id: "future", due_at: later },
+    ]);
+    expect(await state.storage.get(WAKE_AT_KEY)).toBe(later);
+    expect(await state.storage.getAlarm()).toBe(later);
+  });
+});
+
+for (const matches of [true, false]) {
+  it(`does not rearm an in-flight closed report on a named read (matched: ${matches})`, async () => {
+    const name = matches ? "membership-covered" : "membership-covered-retry";
+    await apply(name);
+    expect(await post(name, "close_workspace", { commandId: "close" })).toBe(200);
+    await runInDurableObject(object(name), async (instance, state) => {
+      let opened = false;
+      receiver(instance, async (report) => {
+        await instance.admitsViewer(OWNER_ID);
+        opened = true;
+        return matches ? report.revision : report.revision - 1;
+      });
+      await instance.alarm();
+      expect(opened).toBe(true);
+      const next = await state.storage.getAlarm();
+      if (matches) expect(next).toBeNull();
+      else {
+        expect(next).toBeGreaterThan(Date.now());
+        expect(next).toBe(state.storage.sql.exec(mark).one().due_at);
+      }
+    });
+  });
+}
