@@ -1,7 +1,13 @@
+import type { Secret } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
-import type { Passkeys } from "../passkeys/passkeys-presenter.ts";
 
-export function PasskeySettings({ model }: { readonly model: Passkeys }): JSX.Element {
+export type PasskeySettingsProps = {
+  readonly csrf: Secret<string>;
+  readonly person: string;
+  readonly keys: readonly { readonly id: string; readonly name: string }[];
+};
+
+export function PasskeySettings({ model }: { readonly model: PasskeySettingsProps }): JSX.Element {
   return (
     <div class="passkeys" data-controller="passkeys">
       <a href="/workspaces">← Inbox</a>
