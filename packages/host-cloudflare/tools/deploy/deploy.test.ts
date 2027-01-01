@@ -256,6 +256,51 @@ describe("the deploy command's first run", () => {
     expect(result.out.join("\n")).not.toContain("workers.dev address");
   });
 
+  it("keeps both addresses and checks the API on upgrade", async () => {
+    const at = folders();
+    const args = ["deploy", "--name", "my-team"];
+    const first = await run({ at, args: [...args, "--domain", "api.example.org", "--web-domain", "app.example.org"] });
+    expect(first.code, first.err.join("\n")).toBe(0);
+    const config = {
+      vars: { WEB_ORIGIN: "https://app.example.org" },
+      workers_dev: false,
+      routes: [
+        { pattern: "api.example.org", custom_domain: true },
+        { pattern: "app.example.org", custom_domain: true },
+      ],
+    };
+    expect(first.config()).toMatchObject(config);
+    const asked: string[] = [];
+    const upgrade = await run({
+      at,
+      args,
+      version: "1.3.0",
+      answer: (call) =>
+        call[1] === "list" ? { code: 0, out: '[{"name":"DEPLOYMENT_SECRET"},{"name":"OWNER_TOKEN"}]' } : DEPLOYED,
+      fetch: async (url) => {
+        asked.push(url);
+        return new Response(null, { status: 404, headers: { "politburo-host-version": "1.2.0" } });
+      },
+    });
+    expect(upgrade.code, upgrade.err.join("\n")).toBe(0);
+    expect(asked).toEqual(["https://api.example.org/d/"]);
+    expect(upgrade.config()).toMatchObject(config);
+    expect(upgrade.kept).toMatchObject({ address: "https://api.example.org", webDomain: "app.example.org" });
+    const collision = await run({ at, args: [...args, "--domain", "app.example.org"], version: "1.4.0" });
+    expect(collision.code).toBe(1);
+    expect(collision.calls).toEqual([]);
+  });
+
+  it("allows a separate web domain alongside workers.dev", async () => {
+    const result = await run({ args: ["deploy", "--name", "my-team", "--web-domain", "app.example.org"] });
+    expect(result.code).toBe(0);
+    expect(result.config()).toMatchObject({
+      workers_dev: true,
+      routes: [{ pattern: "app.example.org", custom_domain: true }],
+      vars: { WEB_ORIGIN: "https://app.example.org" },
+    });
+  });
+
   it("runs Wrangler on settings of its own, in a folder of its own, never the one it was started in", async () => {
     // Wrangler reads a configuration and .env files from the folder it runs in, which could name another account.
     const result = await run({ args: ["deploy", "--name", "my-team"] });
@@ -807,6 +852,7 @@ describe("a run that fails midway", () => {
       { holdLimitMs: 1.5e3 + 0.5 },
       { ownerPersonId: "" },
       { domain: "https://politburo.example.org" },
+      { webDomain: "bad/path" },
       { address: "politburo.example.org" },
       { name: "another-team" },
     ]) {
@@ -1255,6 +1301,7 @@ describe("the command line", () => {
     [["deploy", "--name", "My_Team"], "--name is not a Worker's name"],
     [["deploy", "--name", "team-"], "--name is not a Worker's name"],
     [["deploy", "--name", "my-team", "--domain", "https://x.example.org"], "--domain is not a host name"],
+    [["deploy", "--name", "my-team", "--web-domain", "https://app.example.org"], "--web-domain is not a host name"],
     // The Worker's own bounds, which the command keeps as numbers of its own so that its bundle holds no core.
     [["deploy", "--name", "my-team", "--hold-limit-ms", String(HOLD_LIMIT_MIN - 1)], "--hold-limit-ms"],
     [["deploy", "--name", "my-team", "--hold-limit-ms", String(HOLD_LIMIT_MAX + 1)], "--hold-limit-ms"],
@@ -1298,6 +1345,7 @@ describe("help", () => {
   const OPTIONS = [
     "--name <worker>",
     "--domain <host>",
+    "--web-domain <host>",
     "--owner-person-id <id>",
     "--hold-limit-ms <ms>",
     "--owner-token-file <path>",

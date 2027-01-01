@@ -164,6 +164,10 @@ Capture the gallery at phone width in light and dark themes. Run screenshots and
 
 ## Pages and identity
 
+By default the API and the browser share an address. A deployment may [give pages their own origin](../decisions/692-web-origin.md). Set `WEB_ORIGIN` to an HTTPS origin without credentials, path, query or fragment. Local tests can use HTTP at `localhost` or `127.0.0.1`. An invalid setting faults on the first request. The [packaged command](../your-own.md) keeps both domains on upgrade.
+
+With this setting the Worker serves pages, forms and bundled assets only at the web origin. It serves `/w/`, `/d/` and link issuance at `/sign-in/link` only at its other addresses. There it redirects a page GET or HEAD to the configured origin with the original path and query. The redirect is private, forbids storage and sends no referrer. It refuses form submissions and asset requests there. Use the configured origin for Better Auth, exact form Origin checks and the passkey relying party's hostname. Cookies remain host-only.
+
 The same access check covers a direct URL, a frame and a count. The web package never reads workspace tables.
 
 The [directory records](../decisions/631-browser-records.md) are built (#631 part 1, 31 Dec 2026). The [HTTP flow](../decisions/631-sign-in-http.md) and [workspace checks](../decisions/631-workspace-checks.md) are built (#631 part 2). A successful Continue [replaces the previous session](../decisions/631-browser-switch.md). The [CLI command](../decisions/631-web-command.md) opens the link through the [desktop launcher](../decisions/631-launcher.md) (#631 part 3). When another person signs in on this browser, first end the previous session, including any live connection, and clear their drafts.
