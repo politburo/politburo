@@ -38,6 +38,17 @@ const example = {
   reference: "urn:proof-17",
   cursor: { scope: "a".repeat(64), at, sequence: 2 },
 } satisfies PersonalMail;
+const press = {
+  ...example,
+  key: checked(parsePositionKey("print/press")),
+  sender: { kind: "position", position: checked(positionId("b914c701-03ad-401a-945d-8cdb1b3d6307")), generation: 1 },
+  delivery: checked(deliveryId("run")),
+  message: checked(messageId("run")),
+  createdAt: checked(instant(at + 60000)),
+  cursor: { ...example.cursor, sequence: 4, at: checked(instant(at + 60000)) },
+  body: "The print run starts at noon.",
+  bodyBytes: 29,
+} satisfies PersonalMail;
 const returned: PersonalMail = {
   key,
   workspace: "studio",
@@ -78,6 +89,9 @@ export const inboxSamples: readonly string[] = [
   "thread-done",
   "thread-retry",
   "thread-older",
+  "wide-inbox",
+  "thread-wide",
+  "thread-wide-older",
   "thread-returned",
   "thread-long",
   "thread-missing",
@@ -118,7 +132,9 @@ export function sampleInbox(state: string): InboxView {
               cursor: { ...entry.cursor, sequence: 40 - i, at: checked(instant(at - i * 3600000)) },
               state: i < 3 ? ("created" as const) : ("receipt_acked" as const),
             }))
-          : [entry],
+          : state === "wide-inbox"
+            ? [press, { ...entry, state: "done" }]
+            : [entry],
       admissionTopology: topology,
       unread: many ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
       more: state === "filtered",
@@ -171,9 +187,10 @@ function sampleConversation(state: string): InboxView {
   const view = sampleInbox(returnedPage ? "returned" : "selected");
   const selection = view.selection;
   if (!selection || typeof selection === "string") throw new Error("Missing gallery selection");
-  const done = state === "thread-done";
+  const everything = state.startsWith("thread-wide");
+  const done = everything || state === "thread-done";
   const marked = done || state === "thread-marked";
-  const older = state === "thread-older";
+  const older = state.endsWith("-older");
   const failed = state === "thread-retry";
   const long = state === "thread-long";
   const blank = { command: "", csrf: new Secret("") };
@@ -185,6 +202,7 @@ function sampleConversation(state: string): InboxView {
     {
       ...example,
       direction: "incoming",
+      sender: { ...example.sender, generation: 1 },
       delivery: first,
       message: checked(messageId("proof")),
       sequence: 1,
@@ -219,6 +237,7 @@ function sampleConversation(state: string): InboxView {
     },
     { ...example, direction: "incoming", sequence: 3, otherRecipients: 0, state: done ? "done" : "receipt_acked" },
   ];
+  if (everything) history.push({ ...press, direction: "incoming", sequence: 4, otherRecipients: 0 });
   const outgoing: BrowserEntry = {
     direction: "outgoing",
     key,
@@ -251,27 +270,30 @@ function sampleConversation(state: string): InboxView {
   if (!returnedPage && !done) completed.set(example.delivery, blank);
   return {
     ...view,
-    page: { ...view.page, unread: showFirst && !marked ? 1 : 0 },
+    page: { ...view.page, unread: everything || (showFirst && !marked) ? 1 : 0 },
     exchange: {
       selection,
+      ...(everything ? { everything: true } : {}),
       conversation: {
         admissionTopology: topology,
         entries: returnedPage ? [outgoing] : older ? [] : history,
         ...(returnedPage ? { closedAt: at } : { older: before }),
       },
       ...(older ? { history: before } : {}),
-      ...(showFirst && !marked ? { receive: blank } : {}),
+      ...(showFirst && (!marked || everything) ? { receive: blank } : {}),
       done: completed,
       retries: failed ? new Map([[first, blank]]) : new Map(),
       ...(failed
         ? { notice: "We don't know if 1 message was marked received." }
         : state === "thread-missing"
           ? { notice: "Result unconfirmed. Check the current message states before trying again." }
-          : done
-            ? { notice: "Marked done with the message." }
-            : marked
-              ? { notice: "1 message marked received." }
-              : {}),
+          : everything
+            ? {}
+            : done
+              ? { notice: "Marked done with the message." }
+              : marked
+                ? { notice: "1 message marked received." }
+                : {}),
     },
   };
 }

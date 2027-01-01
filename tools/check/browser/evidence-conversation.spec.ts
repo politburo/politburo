@@ -13,9 +13,11 @@ const states = [
   "thread-done",
   "thread-returned",
   "thread-older",
+  "thread-wide",
+  "thread-wide-older",
   "thread-missing",
   "thread-long",
-  "received",
+  "wide-inbox",
 ];
 
 test("With me shows the bulk action, individual retry and separate Done without script", async ({
@@ -81,7 +83,13 @@ test("With me shows the bulk action, individual retry and separate Done without 
             if (post && route.request().postData() !== "command=&csrf=") return route.abort();
             if (post && steps.length === 0)
               return route.fulfill({ status: 401, contentType: "text/html", body: signedOut });
-            const state = post ? steps.shift() : "received";
+            const state = post
+              ? steps.shift()
+              : url.searchParams.get("everything") === "1"
+                ? url.searchParams.has("history")
+                  ? "thread-wide-older"
+                  : "thread-wide"
+                : "wide-inbox";
             return state
               ? route.fulfill({ status: 303, headers: { location: `/gallery/inbox/${state}` } })
               : route.abort();
@@ -92,7 +100,9 @@ test("With me shows the bulk action, individual retry and separate Done without 
             : route.abort();
         });
         async function capture(state: string) {
-          await expect(page.getByRole("heading", { name: "dispatch" })).toBeVisible();
+          await expect(
+            page.getByRole("heading", { name: state.startsWith("thread-wide") ? "With me" : "dispatch" }),
+          ).toBeVisible();
           await expect(page.locator("body")).toHaveCSS(
             "font-size",
             viewport.width === 320 ? "32px" : phone ? "16px" : "15px",
@@ -123,8 +133,27 @@ test("With me shows the bulk action, individual retry and separate Done without 
             if (record) await page.waitForTimeout(2400);
           }
           await expect(page.locator("#selected-copy strong")).toHaveText("Done with message");
+          const wider = page.getByRole("link", { name: "Everything with me in orders" });
+          await wider.focus();
+          if (record) await page.waitForTimeout(1200);
+          await wider.press("Enter");
+          await expect(page.locator(".thread-item").filter({ hasText: "The print run starts at noon." })).toContainText(
+            "New",
+          );
+          await expect(page.locator(".thread-item").last().locator("header")).toHaveText("print/press → you");
+          await expect(page.locator(".thread-item").last().locator(".mail-avatar")).toHaveText("P");
+          await capture("thread-wide");
+          if (record) await page.waitForTimeout(2400);
+          await page.getByRole("link", { name: "Older messages" }).press("Enter");
+          await expect(page.getByRole("link", { name: "Latest messages" })).toBeVisible();
+          await capture("thread-wide-older");
+          if (record) await page.waitForTimeout(2000);
+          await page.getByRole("link", { name: "Latest messages" }).press("Enter");
+          await expect(page.locator(".thread-item")).toHaveCount(4);
+          if (record) await page.waitForTimeout(1600);
           await page.getByRole("link", { name: "Back to inbox" }).press("Enter");
-          await expect(page.locator(".coverage")).toContainText("0 unread");
+          await expect(page.locator(".coverage")).toContainText("1 unread");
+          await expect(page.getByText("The print run starts at noon.").first()).toBeVisible();
           if (record) await page.waitForTimeout(1600);
           await page.goto("/thread");
           await page.getByRole("button", { name: /Mark new/ }).focus();
@@ -156,6 +185,11 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await capture("thread");
           await page.getByRole("button", { name: /Mark new/ }).focus();
           await expect(page.getByRole("button", { name: /Mark new/ })).toBeFocused();
+          const wider = page.getByRole("link", { name: "Everything with me in orders" });
+          await wider.focus();
+          await expect(wider).toBeFocused();
+          await wider.press("Enter");
+          await expect(page.locator(".thread-item")).toHaveCount(4);
           await page.goto("/thread-long");
           expect(await page.locator(".mail-detail").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
           await expect(page.getByRole("article", { name: /Chosen message/ })).toBeFocused();

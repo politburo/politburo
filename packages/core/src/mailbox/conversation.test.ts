@@ -257,12 +257,31 @@ it("retains the sending topology and position address after retirement and a rol
       owner,
     ),
   );
+  const reapplied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          topology: "build",
+          commandId: "restore",
+          baseVersion: 2,
+          document: { topology: "build", teams: { app: { lead: { role: "lead" }, spare: { role: "worker" } } } },
+        },
+        owner,
+      ),
+    ),
+  );
+  const replacement = reapplied.positions.find((p) => p.key === "app/spare")?.id;
+  if (!replacement) throw new Error("Missing replacement");
+  expect(replacement).not.toBe(spare);
+  await outgoing("new", { kind: "position", position: replacement });
+  expect((await page({ ...scope, position: made(positionId(replacement)) })).entries).toMatchObject([{ body: "new" }]);
   const other = await team("other");
   await other.outgoing("elsewhere");
   resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
   world.host.identity.ownDeployment(owner.person);
   resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
-  const request = { ...scope, topology: made(topologyName("build")), limit: 1 };
+  const request = { ...scope, topology: made(topologyName("build")), position: made(positionId(spare)), limit: 1 };
   const answer = await page(request);
   expect(answer).toMatchObject({
     closedAt: 10000,
