@@ -32,6 +32,7 @@ export function galleryApp(host: WebHost): Hono {
     );
   }
   app.get("/gallery/sample/landing", () => landingPage("landing", host.assetPaths));
+  app.get("/gallery/sample/signed-out", () => landingPage("signed-out", host.assetPaths));
   app.get("/gallery/sample/expired", () => landingPage("again", host.assetPaths));
   app.get("/gallery/sample/recovery", () => landingPage("again", host.assetPaths));
   for (const theme of ["light", "dark"] as const) {

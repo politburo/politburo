@@ -1,5 +1,7 @@
+import type { DeliveryId } from "@politburo/core";
 import { deliveryId, instant, messageId, type PersonalMail, positionId, Secret, topologyName } from "@politburo/core";
 import { CombinedInbox } from "../inbox/combined.ts";
+import type { BrowserEntry } from "../inbox/conversation.ts";
 import type { InboxView } from "../inbox/inbox-presenter.ts";
 
 function checked<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false }): T {
@@ -59,8 +61,17 @@ export const inboxSamples: readonly string[] = [
   "long",
   "many",
   "many-selected",
+  "thread",
+  "thread-marked",
+  "thread-done",
+  "thread-retry",
+  "thread-older",
+  "thread-returned",
+  "thread-long",
+  "thread-missing",
 ];
 export function sampleInbox(state: string): InboxView {
+  if (state.startsWith("thread")) return sampleConversation(state);
   const many = state === "many" || state === "many-selected";
   const empty = state === "empty";
   const received = state === "selected" || state === "received";
@@ -140,5 +151,111 @@ export function sampleInbox(state: string): InboxView {
     ),
     unconfirmed: state === "partial" ? ["studio"] : [],
     ...(selection ? { selection } : {}),
+  };
+}
+
+function sampleConversation(state: string): InboxView {
+  const returnedPage = state === "thread-returned";
+  const view = sampleInbox(returnedPage ? "returned" : "selected");
+  const selection = view.selection;
+  if (!selection || typeof selection === "string") throw new Error("Missing gallery selection");
+  const done = state === "thread-done";
+  const marked = done || state === "thread-marked";
+  const older = state === "thread-older";
+  const failed = state === "thread-retry";
+  const long = state === "thread-long";
+  const blank = { command: "", csrf: new Secret("") };
+  const first = checked(deliveryId("draft"));
+  const before = { scope: "d".repeat(64), incoming: 1, outgoing: 0 };
+  const earlier = checked(instant(at - 3600000));
+  const recipient = { kind: "session" as const, position: sender, generation: returnedPage ? 1 : 2 };
+  const history: BrowserEntry[] = [
+    {
+      ...example,
+      direction: "incoming",
+      delivery: first,
+      message: checked(messageId("proof")),
+      sequence: 1,
+      otherRecipients: 1,
+      createdAt: earlier,
+      state: marked ? "receipt_acked" : "created",
+      kind: "direct",
+      body: long ? "W".repeat(16000) : "Please confirm the paper size.",
+    },
+    {
+      direction: "outgoing",
+      sender: { kind: "person", person: "viewer" },
+      kind: "inform",
+      createdAt: checked(instant(at - 1800000)),
+      sequence: 2,
+      topology,
+      to: recipient,
+      body: "Use A4 for this run.",
+      message: checked(messageId("size")),
+      deliveries: [
+        {
+          recipient,
+          delivery: checked(deliveryId("answer")),
+          cursor: 2,
+          message: checked(messageId("size")),
+          kind: "inform",
+          state: "receipt_acked",
+        },
+      ],
+    },
+    { ...example, direction: "incoming", sequence: 3, otherRecipients: 0, state: done ? "done" : "receipt_acked" },
+  ];
+  const outgoing: BrowserEntry = {
+    direction: "outgoing",
+    sender: returned.sender,
+    kind: returned.kind,
+    createdAt: at,
+    sequence: 3,
+    topology,
+    to: recipient,
+    body: returned.body,
+    message: returned.message,
+    deliveries: [
+      {
+        recipient,
+        delivery: returned.delivery,
+        cursor: 3,
+        message: returned.message,
+        kind: returned.kind,
+        state: "returned",
+        reason: "session_replaced",
+        taken: false,
+        returnedGeneration: 1,
+      },
+    ],
+  };
+  const showFirst = !returnedPage && !older;
+  const completed = new Map<DeliveryId, typeof blank>();
+  if (showFirst && marked) completed.set(first, blank);
+  if (!returnedPage && !done) completed.set(example.delivery, blank);
+  return {
+    ...view,
+    page: { ...view.page, unread: showFirst && !marked ? 1 : 0 },
+    exchange: {
+      selection,
+      conversation: {
+        admissionTopology: topology,
+        entries: returnedPage ? [outgoing] : older ? [] : history,
+        ...(returnedPage ? { closedAt: at } : { older: before }),
+      },
+      ...(older ? { history: before } : {}),
+      ...(showFirst && !marked ? { receive: blank } : {}),
+      done: completed,
+      retries: failed ? new Map([[first, blank]]) : new Map(),
+      ...(failed
+        ? { notice: "We don't know if 1 message was marked received." }
+        : state === "thread-missing"
+          ? { notice: "Result unconfirmed. Check the current message states before trying again." }
+          : done
+            ? { notice: "Marked done with the message." }
+            : marked
+              ? { notice: "1 message marked received." }
+              : {}),
+    },
   };
 }

@@ -1,5 +1,6 @@
 import { type Secret, visibleLine } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
+import { Thread, type ThreadProps } from "./conversation.tsx";
 import { type MailProps, Message, Preview } from "./mail.tsx";
 
 type Row = {
@@ -21,6 +22,7 @@ export type InboxProps = {
   readonly empty?: string;
   readonly unconfirmed: readonly string[];
   readonly rows: readonly Row[];
+  readonly thread?: ThreadProps;
   readonly selected?: MailProps | string;
 };
 function Open({ item }: { readonly item: Row }): JSX.Element {
@@ -132,15 +134,21 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
           )}
         </section>
         {selected !== undefined ? (
-          <section class="mail-detail" aria-labelledby="message">
+          <section class="mail-detail" aria-labelledby={m.thread ? "thread-title" : "message"}>
             <div class="message-inner">
-              <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
-                Back to inbox
-              </a>
-              <h1 tabindex={-1} autofocus id="message">
-                Message
-              </h1>
-              {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
+              {m.thread && typeof selected === "object" ? (
+                <Thread model={m.thread} back={`${m.back}#${selected.id}`} />
+              ) : (
+                <>
+                  <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
+                    Back to inbox
+                  </a>
+                  <h1 tabindex={-1} autofocus id="message">
+                    Message
+                  </h1>
+                  {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
+                </>
+              )}
             </div>
           </section>
         ) : (

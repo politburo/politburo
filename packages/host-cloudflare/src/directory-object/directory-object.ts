@@ -9,6 +9,7 @@ import {
   type StorageTransaction,
   unreachable,
 } from "@politburo/core";
+import { InboxReports } from "../browser-inbox/reports.ts";
 import { discover, type Progress } from "../browser-sign-in/discovery.ts";
 import { BROWSER_TABLES, PASSKEY_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
@@ -241,6 +242,7 @@ export class DirectoryObject extends DurableObject {
 
   // Only scheduling hints survive between requests. No mail, counts or access decisions.
   readonly #inboxes = new Map<string, { readonly progress: Progress | undefined }>();
+  readonly #reports = new InboxReports();
 
   async browserInbox(request: Request): Promise<Response> {
     const { browserSession } = await import("../browser-sign-in/directory-sign-in.ts");
@@ -249,6 +251,7 @@ export class DirectoryObject extends DurableObject {
       session: () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request)),
       candidates: () => this.notedWorkspaces(),
       turns: this.#inboxes,
+      reports: this.#reports,
       workspaces: this.env.WORKSPACE,
     });
   }

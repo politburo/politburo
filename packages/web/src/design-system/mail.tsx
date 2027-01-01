@@ -16,6 +16,9 @@ export type MailProps = {
   readonly closed: boolean;
   readonly text: string;
   readonly reference?: string;
+  readonly outgoing?: boolean;
+  readonly others?: number;
+  readonly outcomes?: readonly string[];
   readonly reason?: string;
   readonly role?: string;
 };
@@ -67,17 +70,33 @@ export function Preview({ mail }: Props): JSX.Element {
   );
 }
 
-export function Message({ mail }: Props): JSX.Element {
+export function Message({
+  mail,
+  thread,
+}: Props & {
+  readonly thread?: {
+    readonly current: boolean;
+    readonly done: JSX.Element | undefined;
+    readonly retry: JSX.Element | undefined;
+  };
+}): JSX.Element {
+  const outgoing = mail.reason || mail.outgoing;
   return (
-    <article class={mail.reason ? "outgoing" : "incoming"}>
+    <article
+      class={outgoing ? "outgoing" : "incoming"}
+      id={thread?.current ? "message" : undefined}
+      aria-label={thread?.current ? `Chosen message · ${mail.from}` : undefined}
+      tabindex={thread?.current ? -1 : undefined}
+      autofocus={thread?.current}
+    >
       <header>
         {mail.from}
         {mail.directive && " · Directive"}
         {mail.closed && " · Closed"}
       </header>
       <div class="mail-content">
-        <Avatar mail={mail} />
-        <div class={mail.reason ? "bubble own-message" : "bubble"}>
+        {!(thread && outgoing) && <Avatar mail={mail} />}
+        <div class={outgoing ? "bubble own-message" : "bubble"}>
           <Body text={mail.text} />
           {mail.reference && (
             <p>
@@ -95,13 +114,25 @@ export function Message({ mail }: Props): JSX.Element {
             Replies wait until then.{mail.reason && " This returned delivery won’t resume."}
           </p>
         )}
+        {thread && <span aria-hidden="true">·</span>}
         <details>
           <summary>Details</summary>
           <div>{mail.where}</div>
+          {mail.others !== undefined && mail.others > 0 && <div>Other recipients: {mail.others}</div>}
+          {mail.outcomes && (
+            <ul>
+              {mail.outcomes.map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          )}
           {mail.generation !== undefined && <div>Session generation {mail.generation}</div>}
           {mail.role && <div>Received as {visibleLine(mail.role)}</div>}
           <Time mail={mail} full />
+          {thread && !thread.current && thread.done}
         </details>
+        {thread?.current && thread.done}
+        {thread?.retry}
       </footer>
     </article>
   );

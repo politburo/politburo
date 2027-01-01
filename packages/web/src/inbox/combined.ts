@@ -1,5 +1,9 @@
 import type { PersonalCursor, PersonalDelivery, PersonalInbox, PersonalMail } from "@politburo/core";
-export type Contribution = PersonalInbox & { readonly selection?: PersonalDelivery };
+import type { BrowserConversation } from "./conversation.ts";
+export type Contribution = PersonalInbox & {
+  readonly selection?: PersonalDelivery;
+  readonly conversation?: BrowserConversation;
+};
 export type Boundaries = ReadonlyMap<string, PersonalCursor>;
 export type InboxPage = {
   readonly entries: readonly PersonalMail[];

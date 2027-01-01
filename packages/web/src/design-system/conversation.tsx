@@ -1,0 +1,119 @@
+import type { Secret } from "@politburo/core";
+import type { JSX } from "hono/jsx/jsx-runtime";
+import { type MailProps, Message } from "./mail.tsx";
+
+type Choice = { readonly command: string; readonly csrf: Secret<string> };
+export type ThreadItem = {
+  readonly mail: MailProps;
+  readonly current: boolean;
+  readonly done?: Choice;
+  readonly retry?: Choice;
+};
+export type ThreadProps = {
+  readonly action: string;
+  readonly where: string;
+  readonly closed: boolean;
+  readonly receive?: Choice;
+  readonly notice?: string;
+  readonly retries: readonly { readonly delivery: string; readonly choice: Choice }[];
+  readonly pinned?: ThreadItem;
+  readonly entries: readonly ThreadItem[];
+  readonly older?: string;
+  readonly latest?: string;
+};
+
+function Action({
+  path,
+  choice,
+  label,
+  context,
+}: {
+  readonly path: string;
+  readonly choice: Choice;
+  readonly label: string;
+  readonly context?: string;
+}): JSX.Element {
+  return (
+    <form method="post" action={path}>
+      <input type="hidden" name="command" value={choice.command} />
+      <input type="hidden" name="csrf" value={choice.csrf.reveal()} />
+      <button type="submit" aria-label={context ? `${label} · ${context}` : label}>
+        {label}
+      </button>
+    </form>
+  );
+}
+
+function Copy({
+  item,
+  path,
+  position,
+}: {
+  readonly item: ThreadItem;
+  readonly path: string;
+  readonly position: string;
+}): JSX.Element {
+  const context = `${position} · ${item.mail.from}`;
+  const done = item.done && <Action path={path} choice={item.done} label="Done with this message" context={context} />;
+  const retry = item.retry && <Action path={path} choice={item.retry} label="Try again" context={context} />;
+  return (
+    <div class="thread-item" id={item.current ? "selected-copy" : undefined}>
+      <Message mail={item.mail} thread={{ current: item.current, done, retry }} />
+    </div>
+  );
+}
+
+export function Thread({ model: m, back }: { readonly model: ThreadProps; readonly back: string }): JSX.Element {
+  return (
+    <div class="thread">
+      <header class="thread-bar">
+        <a class="mail-back" href={back} aria-label="Back to inbox">
+          Back
+        </a>
+        <div>
+          <h1 id="thread-title">With me</h1>
+          <div class="thread-scope">
+            {m.where}
+            {m.closed && " · Closed"}
+          </div>
+        </div>
+        {m.receive && <Action path={m.action} choice={m.receive} label="Mark new messages received" />}
+      </header>
+      {m.closed && (
+        <p>
+          People can still acknowledge mail. Sessions can collect it when the workspace reopens. Returned copies won’t
+          resume.
+        </p>
+      )}
+      {m.notice && <p role="status">{m.notice}</p>}
+      {m.retries.map(({ delivery, choice }) => (
+        <Action key={delivery} path={m.action} choice={choice} label={`Try again for delivery ${delivery}`} />
+      ))}
+      {m.pinned && <Copy item={m.pinned} path={m.action} position="Chosen message outside this page" />}
+      {m.older && (
+        <a class="thread-page" href={m.older}>
+          Older messages
+        </a>
+      )}
+      {!m.entries.length && <p>No messages on this page.</p>}
+      {m.entries.map((item, i) => (
+        <Copy
+          key={item.mail.id}
+          item={item}
+          path={m.action}
+          position={item.current ? "Chosen message" : `Message ${i + 1}`}
+        />
+      ))}
+      {m.latest && (
+        <a class="thread-page" href={m.latest}>
+          Latest messages
+        </a>
+      )}
+      {m.pinned && (
+        <a class="thread-page" href="#message">
+          Back to chosen message
+        </a>
+      )}
+    </div>
+  );
+}
