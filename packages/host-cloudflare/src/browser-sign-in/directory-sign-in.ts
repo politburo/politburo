@@ -35,7 +35,7 @@ function deploymentSecret(env: Cloudflare.Env): Secret<string> {
 
 // A separate signing secret. Neither a workspace id nor the message for
 // person tokens can equal this label.
-async function store(directory: Directory, request: Request): Promise<BrowserStore> {
+export async function store(directory: Directory, request: Request): Promise<BrowserStore> {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -49,7 +49,7 @@ async function store(directory: Directory, request: Request): Promise<BrowserSto
   return { sql: directory.sql, origin: new URL(request.url).origin, secret };
 }
 
-async function admitted(directory: Directory, binding: Binding): Promise<string | undefined> {
+export async function admitted(directory: Directory, binding: Binding): Promise<string | undefined> {
   const { sql, env } = directory;
   const { subject, fingerprint } = binding;
   if (subject.startsWith("owner:")) {

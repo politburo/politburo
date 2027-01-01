@@ -1,33 +1,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { REQUEST_BODY_MAX_BYTES, Secret } from "@politburo/core";
+import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
 import { expect, it } from "vitest";
-import type { DirectoryObject } from "../directory-object/directory-object.ts";
-import { PersonTokenKey } from "../person-token/person-token.ts";
+import { directory, origin, post, signIn } from "./passkey-test-support.ts";
 import { listPasskeys, registrationBody, registrationOptions, removePasskey } from "./passkeys.ts";
-
-const origin = "https://example.invalid";
-
-function directory(): DurableObjectStub<DirectoryObject> {
-  if (!env.DIRECTORY) throw new Error("Expected a directory");
-  return env.DIRECTORY.get(env.DIRECTORY.newUniqueId());
-}
-
-async function signIn(stub: DurableObjectStub<DirectoryObject>, person: string, generation = 1): Promise<string> {
-  const key = await PersonTokenKey.derive(new Secret(env.DEPLOYMENT_SECRET ?? ""));
-  const token = await key.sign({ person, generation });
-  const link = await stub.issueBrowserLink(
-    new Request(origin, { headers: { authorization: `Person ${token.reveal()}` } }),
-  );
-  const opened = await stub.redeemBrowserLink(new Request(origin, { headers: { authorization: await link.text() } }));
-  const cookie = opened.headers.get("set-cookie")?.split(";")[0];
-  if (!cookie) throw new Error("Expected a session");
-  return cookie;
-}
-
-function post(cookie: string, body?: string): Request {
-  return new Request(origin, { method: "POST", headers: { cookie, origin }, ...(body === undefined ? {} : { body }) });
-}
 
 it("keeps registration challenges separate from links and bound to an authenticated same-origin POST", async () => {
   const stub = directory();

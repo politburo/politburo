@@ -118,6 +118,10 @@ export async function redeemLink(
     asResponse: true,
   });
   if (!response.ok) return undefined;
+  return sessionCookie(response);
+}
+
+export function sessionCookie(response: Response): Secret<string> {
   const cookie = response.headers
     .getSetCookie()
     .find((value) => value.startsWith("__Secure-better-auth.session_token="));
