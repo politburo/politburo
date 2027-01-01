@@ -1,5 +1,6 @@
 import { type Secret, visibleLine } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
+import { Thread, type ThreadProps } from "./conversation.tsx";
 import { type MailProps, Message, Preview } from "./mail.tsx";
 
 type Row = {
@@ -21,6 +22,7 @@ export type InboxProps = {
   readonly empty?: string;
   readonly unconfirmed: readonly string[];
   readonly rows: readonly Row[];
+  readonly thread?: ThreadProps;
   readonly selected?: MailProps | string;
 };
 function Open({ item }: { readonly item: Row }): JSX.Element {
@@ -138,9 +140,15 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
                 Back to inbox
               </a>
               <h1 tabindex={-1} autofocus id="message">
-                Message
+                {m.thread ? "With me" : "Message"}
               </h1>
-              {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
+              {m.thread ? (
+                <Thread model={m.thread} />
+              ) : typeof selected === "string" ? (
+                <p role="alert">{selected}</p>
+              ) : (
+                <Message mail={selected} />
+              )}
             </div>
           </section>
         ) : (

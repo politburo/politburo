@@ -1,4 +1,10 @@
-import { instant, type PersonalCursor, type TopologyName, topologyName } from "@politburo/core";
+import {
+  type ConversationCursor,
+  instant,
+  type PersonalCursor,
+  type TopologyName,
+  topologyName,
+} from "@politburo/core";
 import type { Boundaries } from "./combined.ts";
 
 export type Scope = { readonly workspace?: string; readonly topology?: TopologyName; readonly before: Boundaries };
@@ -24,4 +30,20 @@ export function inboxPath(scope: Scope, extra: Record<string, string> = {}): str
   if (scope.topology) params.set("topology", scope.topology);
   for (const [name, c] of scope.before) params.append("before", [name, c.scope, c.at, c.sequence].join(":"));
   return params.size ? `/workspaces?${params.toString()}` : "/workspaces";
+}
+
+export function readHistory(params: URLSearchParams): ConversationCursor | undefined {
+  const values = params.getAll("history");
+  if (values.length !== 1) return undefined;
+  const parts = /^([a-f0-9]{64}):(\d+):(\d+)$/.exec(values[0] ?? "");
+  if (!parts?.[1]) return undefined;
+  const incoming = Number(parts[2]);
+  const outgoing = Number(parts[3]);
+  return Number.isSafeInteger(incoming) && Number.isSafeInteger(outgoing)
+    ? { scope: parts[1], incoming, outgoing }
+    : undefined;
+}
+
+export function historyValue(cursor: ConversationCursor): string {
+  return [cursor.scope, cursor.incoming, cursor.outgoing].join(":");
 }

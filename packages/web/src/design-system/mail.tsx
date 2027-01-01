@@ -16,6 +16,9 @@ export type MailProps = {
   readonly closed: boolean;
   readonly text: string;
   readonly reference?: string;
+  readonly outgoing?: boolean;
+  readonly others?: number;
+  readonly outcomes?: readonly string[];
   readonly reason?: string;
   readonly role?: string;
 };
@@ -67,17 +70,19 @@ export function Preview({ mail }: Props): JSX.Element {
   );
 }
 
-export function Message({ mail }: Props): JSX.Element {
+export function Message({ mail, conversation }: Props & { readonly conversation?: boolean }): JSX.Element {
+  const outgoing = mail.reason || mail.outgoing;
   return (
-    <article class={mail.reason ? "outgoing" : "incoming"}>
+    <article class={outgoing ? "outgoing" : "incoming"}>
       <header>
         {mail.from}
+        {conversation && mail.generation !== undefined && ` · Generation ${mail.generation}`}
         {mail.directive && " · Directive"}
         {mail.closed && " · Closed"}
       </header>
       <div class="mail-content">
         <Avatar mail={mail} />
-        <div class={mail.reason ? "bubble own-message" : "bubble"}>
+        <div class={outgoing ? "bubble own-message" : "bubble"}>
           <Body text={mail.text} />
           {mail.reference && (
             <p>
@@ -98,7 +103,15 @@ export function Message({ mail }: Props): JSX.Element {
         <details>
           <summary>Details</summary>
           <div>{mail.where}</div>
-          {mail.generation !== undefined && <div>Session generation {mail.generation}</div>}
+          {mail.others !== undefined && mail.others > 0 && <div>Other recipients: {mail.others}</div>}
+          {mail.outcomes && (
+            <ul>
+              {mail.outcomes.map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          )}
+          {!conversation && mail.generation !== undefined && <div>Session generation {mail.generation}</div>}
           {mail.role && <div>Received as {visibleLine(mail.role)}</div>}
           <Time mail={mail} full />
         </details>

@@ -1,6 +1,7 @@
 import { deliveryId, instant, messageId, type PersonalInbox, positionId, topologyName } from "@politburo/core";
 import { expect, it, vi } from "vitest";
 import { serveInbox } from "./browser-inbox.ts";
+import { InboxReports } from "./reports.ts";
 
 function checked<T>(answer: { ok: true; value: T } | { ok: false }): T {
   if (!answer.ok) throw new Error("Invalid example");
@@ -37,6 +38,7 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
   const session = vi.fn<() => Promise<{ id: string; person: string } | undefined>>();
   session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
   const inboxFor = vi.fn<() => Promise<PersonalInbox | undefined>>().mockResolvedValue(answer);
+  const finishMail = vi.fn(async () => true);
   const chooseMail = vi.fn(async () => true);
   const refused = vi.fn(async () => undefined);
   const offline = vi.fn(async (): Promise<undefined> => {
@@ -45,11 +47,13 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
   const directory = {
     session,
     turns: new Map(),
+    reports: new InboxReports(),
     candidates: async () => names,
     workspaces: {
       getByName: (name: string) => ({
         inboxFor: name === "known" ? inboxFor : name === "private-name" ? refused : offline,
         chooseMail,
+        finishMail,
       }),
     },
   };
@@ -64,7 +68,18 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
       }),
       directory,
     );
-  return { read, post, turns: directory.turns, session, inboxFor, refused, offline, chooseMail };
+  return {
+    read,
+    post,
+    turns: directory.turns,
+    session,
+    inboxFor,
+    refused,
+    offline,
+    chooseMail,
+    finishMail,
+    reports: directory.reports,
+  };
 }
 
 it("drops an unbound name and never discloses unchecked names or their submitted cursors", async () => {

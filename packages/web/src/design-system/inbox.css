@@ -330,3 +330,45 @@
     }
   }
 }
+.thread-scope,
+.mail-detail .thread > p {
+  margin: 6px 0;
+  color: var(--text-quiet);
+}
+.thread-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.thread-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.thread button {
+  min-height: 44px;
+  max-width: 100%;
+  border: 1px solid var(--rule);
+  background: var(--card);
+  color: var(--link);
+  padding: 6px 12px;
+  font: inherit;
+  overflow-wrap: anywhere;
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+.thread-item {
+  margin-block: 24px;
+  scroll-margin: 12px;
+}
+.thread-item h2 {
+  font-size: 1em;
+  margin: 0 13px 8px;
+}
+.thread-item form {
+  margin: 4px 13px;
+  font-size: var(--small);
+}
+.thread-item ul {
+  padding-inline-start: 1.25em;
+}

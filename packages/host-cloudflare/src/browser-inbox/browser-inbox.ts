@@ -1,4 +1,4 @@
-import { commandId, deliveryId, type PersonalMail, Secret, topologyName } from "@politburo/core";
+import { commandId, deliveryId, type PersonalMail, topologyName } from "@politburo/core";
 import {
   type Choice,
   type InboxProgress,
@@ -7,6 +7,7 @@ import {
   inboxPath,
   landingPage,
   PAGE_HEADERS,
+  readHistory,
   readInbox,
   readScope,
 } from "@politburo/web";
@@ -14,6 +15,9 @@ import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "../web-view/bundled-assets.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
+import { conversationView, submitConversation } from "./conversation.ts";
+import { proof } from "./form-proof.ts";
+import type { InboxReports } from "./reports.ts";
 
 const assets = {
   inbox: BUNDLED_ASSETS.inbox.path,
@@ -21,11 +25,12 @@ const assets = {
   stylesheet: BUNDLED_ASSETS.stylesheet.path,
   turbo: BUNDLED_ASSETS.turbo.path,
 };
-type Session = { readonly id: string; readonly person: string };
-type Directory = {
+export type Session = { readonly id: string; readonly person: string };
+export type Directory = {
+  readonly reports: InboxReports;
   readonly session: () => Promise<Session | undefined>;
   readonly candidates: () => Promise<readonly string[]>;
-  readonly workspaces: { getByName(name: string): Pick<WorkspaceObject, "inboxFor" | "chooseMail"> };
+  readonly workspaces: { getByName(name: string): Pick<WorkspaceObject, "inboxFor" | "chooseMail" | "finishMail"> };
   readonly turns: Map<string, { readonly progress: InboxProgress | undefined }>;
 };
 const encoder = new TextEncoder();
@@ -36,23 +41,6 @@ function signedOut(): Response {
   return landingPage("signed-out", assets);
 }
 
-// A fresh id for every displayed choice. Bind the exact form and both topologies
-// to the sign-in. No authority or person id comes from the form.
-async function proof(session: Session, fields: readonly string[]): Promise<Secret<string>> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(session.id),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const bytes = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    encoder.encode(JSON.stringify(["choose", session.person, ...fields])),
-  );
-  return new Secret(Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join(""));
-}
 async function choose(
   request: Request,
   context: { readonly session: Session; readonly directory: Directory },
@@ -63,7 +51,12 @@ async function choose(
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/x-www-form-urlencoded")
     return refuse(400);
   const bytes = await readBody(request);
-  if (!bytes || bytes.length > 512) return refuse(400);
+  if (!bytes) return refuse(400);
+  if (url.searchParams.has("conversation")) {
+    if (bytes.length > 8192) return refuse(400);
+    return submitConversation({ ...context, url, form: new URLSearchParams(new TextDecoder().decode(bytes)) });
+  }
+  if (bytes.length > 512) return refuse(400);
   const form = new URLSearchParams(new TextDecoder().decode(bytes));
   const workspace = workspaceId(url.searchParams.get("in") ?? "");
   const delivery = deliveryId(url.searchParams.get("delivery") ?? "");
@@ -123,6 +116,8 @@ export async function serveInbox(request: Request, directory: Directory): Promis
   const params = new URL(request.url).searchParams;
   const scope = readScope(params);
   if (!scope || (scope.workspace && !workspaceId(scope.workspace).ok)) return refuse(400);
+  const history = readHistory(params);
+  if (params.has("history") && !history) return refuse(400);
   const retry = params.get("retry") === "1";
   const { turns } = directory;
   const previous = turns.get(session.id)?.progress;
@@ -148,7 +143,9 @@ export async function serveInbox(request: Request, directory: Directory): Promis
         const before = scope.before.get(name);
         return directory.workspaces.getByName(name).inboxFor({
           caller: { kind: "person", id: session.person },
-          ...(selectedName === name && delivery.ok ? { delivery: delivery.value } : {}),
+          ...(selectedName === name && delivery.ok
+            ? { delivery: delivery.value, ...(history ? { history } : {}) }
+            : {}),
           ...(scope.topology ? { topology: scope.topology } : {}),
           ...(before ? { before } : {}),
         });
@@ -172,6 +169,16 @@ export async function serveInbox(request: Request, directory: Directory): Promis
     selection = page.answers.get(selectedName)?.selection ?? "unavailable";
   } else if (params.get("notice") === "uncertain") selection = "uncertain";
   else if (params.has("notice")) selection = "unavailable";
+  const conversation = page.answers.get(selectedName)?.conversation;
+  const exchange =
+    conversation && typeof selection === "object"
+      ? await conversationView({
+          session,
+          reports: directory.reports,
+          reportId: params.get("report"),
+          exchange: { conversation, selection, ...(history ? { history } : {}) },
+        })
+      : undefined;
   if ((await directory.session())?.id !== session.id || turns.get(session.id) !== turn) return signedOut();
   // Narrowing the list does not revoke earlier admissions elsewhere.
   // Retain only scheduling hints, never rows or counts from another page.
@@ -192,6 +199,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
       choices,
       unconfirmed: progress.unconfirmed,
       ...(selection ? { selection } : {}),
+      ...(exchange ? { exchange } : {}),
     },
     assets,
   );

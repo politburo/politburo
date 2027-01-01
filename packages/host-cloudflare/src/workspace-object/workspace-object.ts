@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  type AckProcessing,
+  ackProcessing,
   addDuration,
   type CallContext,
   type ChooseDelivery,
+  type ConversationCursor,
   chooseDelivery,
   commandId,
   type DeliveryId,
@@ -17,6 +20,7 @@ import {
   type PersonalInbox,
   type PersonalInboxRead,
   previewWorkspaceRemoval,
+  readConversation,
   readPersonalDelivery,
   readPersonalInbox,
   removeFromWorkspace,
@@ -34,6 +38,7 @@ import {
   type WorkspaceMaker,
   type WorkspaceRemoval,
 } from "@politburo/core";
+import type { BrowserConversation } from "@politburo/web";
 import {
   askDirectory,
   DeploymentIdentity,
@@ -229,12 +234,17 @@ export class WorkspaceObject extends DurableObject {
 
   /** Private browser RPC. The directory supplies the person after checking the session. */
   async inboxFor(
-    request: Omit<PersonalInboxRead, "workspace"> & { readonly delivery?: DeliveryId },
-  ): Promise<(PersonalInbox & { readonly selection?: PersonalDelivery }) | undefined> {
+    request: Omit<PersonalInboxRead, "workspace"> & {
+      readonly delivery?: DeliveryId;
+      readonly history?: ConversationCursor;
+    },
+  ): Promise<
+    (PersonalInbox & { readonly selection?: PersonalDelivery; readonly conversation?: BrowserConversation }) | undefined
+  > {
     if (!(await topologyApplied(this.storage))) return undefined;
     await openWorkspace(this.storage, { at: callContext().now });
     const workspace = this.#workspace();
-    const { delivery, ...read } = request;
+    const { delivery, history, ...read } = request;
     const answer = await readPersonalInbox(this, { ...read, workspace });
     if (!answer.ok) return undefined;
     if (!delivery) return answer.value;
@@ -244,7 +254,19 @@ export class WorkspaceObject extends DurableObject {
       if (!(await this.storage.transaction((tx) => holdsARoleHere(tx, read.caller.id)))) return undefined;
       return answer.value;
     }
-    return { ...answer.value, selection: selected.value };
+    // The list filter and its cursor do not narrow the selected exchange.
+    // Its scope comes from the authorised copy, never a submitted topology.
+    const thread = await readConversation(this, {
+      workspace,
+      caller: read.caller,
+      topology: selected.value.entry.topology,
+      ...(history ? { before: history } : {}),
+    });
+    if (!thread.ok) {
+      if (!(await this.storage.transaction((tx) => holdsARoleHere(tx, read.caller.id)))) return undefined;
+      return answer.value;
+    }
+    return { ...answer.value, selection: selected.value, conversation: thread.value };
   }
 
   async chooseMail(command: ChooseDelivery): Promise<boolean> {
@@ -252,6 +274,14 @@ export class WorkspaceObject extends DurableObject {
     const context = callContext();
     await openWorkspace(this.storage, { at: context.now });
     return (await chooseDelivery(this, { command, context })).ok;
+  }
+
+  async finishMail(command: AckProcessing): Promise<boolean> {
+    if (!(await topologyApplied(this.storage))) return false;
+    const context = callContext();
+    await openWorkspace(this.storage, { at: context.now });
+    const result = await ackProcessing(this, { command, context });
+    return result.ok || result.error.code === "delivery_processing_already_acked";
   }
 
   /** A directory hint alone proves neither that the workspace exists nor that the viewer belongs. */

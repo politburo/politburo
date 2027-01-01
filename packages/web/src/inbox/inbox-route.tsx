@@ -9,7 +9,7 @@ export function inboxPage(view: InboxView, assets: AssetPaths): Response {
     <Document
       disableSnapshots
       assets={{ ...assets, turbo: assets.inbox ?? assets.turbo }}
-      title={model.selected ? "Message · Inbox" : "Inbox"}
+      title={model.thread ? "With me · Inbox" : model.selected ? "Message · Inbox" : "Inbox"}
     >
       <Inbox model={model} />
     </Document>
