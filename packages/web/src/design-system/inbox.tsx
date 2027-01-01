@@ -162,3 +162,16 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
     </div>
   );
 }
+
+export function ReloadInbox({ href }: { readonly href: string }): JSX.Element {
+  return (
+    <section class="sign-in">
+      <small>Politburo</small>
+      <h1>Reload your inbox</h1>
+      <p>This view is out of date. Check your latest messages before trying again.</p>
+      <a href={href} data-turbo="false">
+        Reload inbox
+      </a>
+    </section>
+  );
+}

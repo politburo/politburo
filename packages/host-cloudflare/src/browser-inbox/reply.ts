@@ -86,7 +86,8 @@ export async function submitReply(
   form: URLSearchParams,
   session: Session,
   directory: Directory,
-): Promise<Response | { params: URLSearchParams; attempt: Attempt }> {
+  filter: string | undefined,
+): Promise<Response | { params: Record<string, string>; attempt: Attempt }> {
   const names = ["command", "csrf", "body", "kind", "reference", "action", "attempt"];
   if (form.size !== names.length || names.some((name) => !form.has(name))) return deny();
   const command = form.get("command") ?? "";
@@ -102,6 +103,7 @@ export async function submitReply(
   const id = action === "recover" ? stored : nonce;
   if (
     !workspace.ok ||
+    (filter !== undefined && filter !== workspace.value) ||
     !copy.ok ||
     !id ||
     !/^web-[a-f0-9-]{36}$/.test(id) ||
@@ -124,11 +126,11 @@ export async function submitReply(
   }
   if ((await directory.session())?.id !== session.id) return deny();
   const source = [name, topology, delivery, position, generation].join(":");
-  const params = new URLSearchParams({
+  const params = {
     in: workspace.value,
     delivery: copy.value,
     ...(scope === "all" ? { everything: "1" } : {}),
-  });
+  };
   const show = (state: Attempt["state"], notice = "") => ({
     params,
     attempt: { source, id, state, notice, ...fields },

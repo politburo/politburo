@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { webCommand } from "./web-command.ts";
 
@@ -115,7 +116,9 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });
-    test("inline reply keeps a single attempt through correction, recovery and a double tap", async ({ page }) => {
+    test("inline reply keeps a single attempt through correction, recovery and a double tap", async ({
+      page,
+    }, info) => {
       const workspace = `inline-${crypto.randomUUID()}`;
       await fixture(workspace);
       const path = await webCommand(origin, owner.slice(6));
@@ -180,29 +183,92 @@ for (const enabled of [true, false]) {
         await expect(reference).toHaveValue("different");
         await reference.fill("urn:print:17");
       }
+      let posts = 0;
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).searchParams.has("reply")) posts++;
+      });
       const drop = async (commit: boolean) => {
+        const started = performance.now();
+        const events: { step: string; status: number; ms: number }[] = [];
+        const note = (
+          step: "submit" | "post1" | "post2" | "get1" | "get2" | "fulfilled" | "handler" | "failed",
+          status = 0,
+        ) => {
+          events.push({ step, status, ms: Math.round(performance.now() - started) });
+          mkdirSync(info.outputDir, { recursive: true });
+          writeFileSync(info.outputPath("reply-timings.json"), JSON.stringify(events));
+        };
+        if (commit) note("submit");
         await page.route(
-          `${origin}/workspaces?reply=1`,
+          `${origin}/workspaces?reply=1&workspace=${workspace}`,
           async (route) => {
-            if (commit) {
-              const results = await Promise.all([route.fetch(), route.fetch()]);
-              // A newer inbox render can supersede the first after both sends commit.
-              expect(results.some((result) => result.status() === 200)).toBe(true);
-              for (const result of results) {
-                if (result.status() === 200) continue;
-                expect(result.status()).toBe(401);
-                const pageText = await result.text();
-                expect(pageText.includes("One team of coding agents")).toBe(true);
-                expect(pageText.includes("Second answer.")).toBe(false);
+            try {
+              if (commit) {
+                note("handler");
+                await Promise.all(
+                  ([1, 2] as const).map(async (index) => {
+                    try {
+                      const result = await route.fetch({ maxRedirects: 0 });
+                      note(index === 1 ? "post1" : "post2", result.status());
+                      const location = result.headers().location;
+                      if (result.status() !== 303 || !location) return;
+                      const url = new URL(location, origin);
+                      if (
+                        url.origin !== origin ||
+                        url.pathname !== "/workspaces" ||
+                        url.searchParams.get("workspace") !== workspace ||
+                        !url.searchParams.has("sent")
+                      )
+                        return;
+                      const receipt = await page.request.get(url.href, { maxRedirects: 0 });
+                      note(index === 1 ? "get1" : "get2", receipt.status());
+                      if (receipt.status() === 409) {
+                        const html = await receipt.text();
+                        if (!html.includes("Reload inbox") || html.includes("Second answer.")) note("failed");
+                      }
+                    } catch {
+                      note("failed");
+                    }
+                  }),
+                );
               }
+            } finally {
+              await route.fulfill({ contentType: "text/html", body: "Connection lost" });
+              if (commit) note("fulfilled");
             }
-            await route.fulfill({ contentType: "text/html", body: "Connection lost" });
           },
           { times: 1 },
         );
         await send.press("Enter");
-        await expect(page.getByText("Connection lost")).toBeVisible();
-        await page.goto(exchange);
+        await expect(page.getByText("Connection lost"), "The simulated disconnect did not reach the page.")
+          .toBeVisible()
+          .catch(() => {
+            throw new Error(
+              `Disconnect missing after ${Math.round(performance.now() - started)} ms. Reply events: ${JSON.stringify(events)}`,
+            );
+          });
+        if (commit) {
+          const statuses = (prefix: string) =>
+            events
+              .filter((e) => e.step.startsWith(prefix))
+              .map((e) => e.status)
+              .sort();
+          const timings = JSON.stringify(events);
+          expect(
+            events.some((e) => e.step === "failed"),
+            timings,
+          ).toBe(false);
+          expect(statuses("post"), timings).toEqual([303, 303]);
+          expect(
+            [
+              [200, 200],
+              [200, 409],
+            ],
+            timings,
+          ).toContainEqual(statuses("get"));
+        }
+        await page.goto(commit ? `${exchange}&sent=missing` : exchange);
+        if (commit) await expect(page.getByText(/Result unconfirmed/)).toBeVisible();
         await expect(write).toHaveCount(0);
         await expect(page.locator(".reply-pending")).toContainText("Send unconfirmed");
         await expect(button("Check result")).toBeFocused();
@@ -219,14 +285,31 @@ for (const enabled of [true, false]) {
         await expect(page.locator(".reply-pending")).toContainText("Ready to print.");
         await button("Retry identical reply").press("Enter");
       } else await send.press("Enter");
+      await page.waitForURL((url) => url.searchParams.has("sent"));
+      const receipt = new URL(page.url());
+      expect(receipt.searchParams.get("workspace")).toBe(workspace);
+      expect(decodeURIComponent(receipt.href)).not.toMatch(/Ready|print/);
+      const sentPosts = posts;
+      await page.reload();
+      expect(posts).toBe(sentPosts);
       await expect(page.locator(".thread-item").filter({ hasText: "Ready to print." })).toHaveCount(1);
       await expect(write).toHaveValue("");
-      if (enabled) await expect(write).toBeFocused();
+      if (enabled) {
+        await expect(write).toBeFocused();
+        await write.fill("A newer draft");
+        await page.reload();
+        await expect(write).toHaveValue("A newer draft");
+        await button("Discard draft").click();
+        expect(posts).toBe(sentPosts);
+      }
       await page
         .locator("#selected-copy")
         .getByRole("button", { name: /Done with this message/ })
         .click();
       await expect(page.locator("#selected-copy")).toContainText("Done with message");
+      // Done loads a new document. This scripted loss case depends on the
+      // controller saving the attempt before the native form navigation.
+      if (enabled) await expect(write).toHaveAttribute("rows", "1");
       await write.fill("Second answer.");
       if (enabled) await drop(true);
       else {
@@ -671,6 +754,23 @@ test("discard and reload clear stale reference errors while keeping newer correc
 for (const javaScriptEnabled of [true, false]) {
   test.describe("unavailable reply refresh", () => {
     test.use({ javaScriptEnabled });
+    test(`two Older cursors survive an overlapping reply with script ${javaScriptEnabled}`, async ({ page }) => {
+      await page.goto("/gallery/reply/combined-unavailable");
+      const check = page.getByRole("button", { name: "Check result" });
+      if (javaScriptEnabled) await expect(check).toBeFocused();
+      await expect(page.locator(".mail-row,.thread-item,.reply-edit,option[value]:not([value=''])")).toHaveCount(0);
+      const back = await page.locator(".mail-back").getAttribute("href");
+      const scope = new URL(back ?? "", page.url()).searchParams;
+      expect(scope.has("workspace")).toBe(false);
+      expect(scope.get("topology")).toBe("orders");
+      expect(scope.getAll("before")).toHaveLength(2);
+      await page.route("**/workspaces?reply=1&**", (route) => route.fulfill({ body: "Checked" }));
+      const posted = page.waitForRequest("**/workspaces?reply=1&**");
+      await check.press("Enter");
+      const request = await posted;
+      expect(new URL(request.url()).searchParams.getAll("before")).toEqual(scope.getAll("before"));
+      expect(new URLSearchParams(request.postData() ?? "").get("action")).toBe("check");
+    });
     test(`only the attempted reply can be checked with script ${javaScriptEnabled}`, async ({ page }) => {
       await page.goto("/gallery/reply/unavailable");
       await expect(page.locator(".reply-pending")).toContainText("Please print the cover");

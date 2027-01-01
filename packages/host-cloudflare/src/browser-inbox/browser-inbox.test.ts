@@ -48,11 +48,11 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
   const session = vi.fn<() => Promise<{ id: string; person: string } | undefined>>();
   session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
   const inboxFor = vi.fn<() => Promise<PersonalInbox | undefined>>().mockResolvedValue(answer);
-  const sendReply = vi.fn(async (): Promise<"sent" | "unconfirmed"> => "sent");
+  const sendReply = vi.fn(async (): Promise<"sent" | "unconfirmed" | "waiting"> => "sent");
   const replyOutcomeFor = vi.fn(async (): Promise<ReplyOutcome | undefined> => ({ kind: "unknown" }));
   const finishMail = vi.fn(async () => true);
   const chooseMail = vi.fn(async () => true);
-  const refused = vi.fn(async () => undefined);
+  const refused = vi.fn<() => Promise<PersonalInbox | undefined>>().mockResolvedValue(undefined);
   const offline = vi.fn(async (): Promise<undefined> => {
     throw new Error("Offline");
   });
@@ -558,7 +558,9 @@ it("offers one immediate reply only to the selected session, binding its generat
     else bad.set(field, "changed");
     expect((await post(bad, path)).status).toBe(403);
   }
-  const sent = await (await post(form, path)).text();
+  const response = await post(form, path);
+  expect(response.status).toBe(303);
+  const sent = await read(new URL(response.headers.get("location") ?? "", origin).search);
   expect(sent.includes('data-state="sent"')).toBe(true);
   expect(sent.includes('id="selected-copy"')).toBe(true);
   expect(sendReply).toHaveBeenCalledTimes(1);
@@ -690,3 +692,320 @@ it("keeps the encoded reply form bound at exactly 512 KiB", async () => {
   expect((await post(`${exact}x`, path)).status).toBe(400);
   expect(sendReply).not.toHaveBeenCalled();
 });
+
+function replyForm(html: string) {
+  const action = html.match(/<form class="composer"[^>]* action="([^"]+)"/)?.[1];
+  if (!action) throw new Error("Missing reply action");
+  const body = composer(html);
+  body.set("kind", "inform");
+  body.set("body", "Keep this off the URL");
+  body.set("reference", "urn:private:example");
+  body.set("action", "send");
+  return { path: action.replaceAll("&amp;", "&"), body };
+}
+const boundary = `known:${"a".repeat(64)}:100:10`;
+it.each([
+  "workspace=known",
+  "workspace=known&topology=original",
+  `workspace=known&topology=original&before=${boundary}`,
+])("keeps %s on Send, reload and Back with no other workspace call", async (query) => {
+  const { read, post, inboxFor, refused, sendReply, replyOutcomeFor } = fixture(["known", "private-name"]);
+  inboxFor.mockResolvedValue(withThread());
+  refused.mockResolvedValue({
+    ...answer,
+    entries: [{ ...entry, workspace: "private-name", body: "Other workspace mail" }],
+  });
+  const form = replyForm(await read(`${selectedPath}&${query}`));
+  inboxFor.mockClear();
+  const response = await post(form.body, form.path);
+  expect(sendReply).toHaveBeenCalledTimes(1);
+  expect(refused).not.toHaveBeenCalled();
+  expect(inboxFor).not.toHaveBeenCalled();
+  expect(response.status).toBe(303);
+  const url = new URL(response.headers.get("location") ?? "", origin);
+  expect(url.href).not.toContain("Keep");
+  expect(url.href).not.toContain("private");
+  const filters = new URLSearchParams(query);
+  for (const [key, value] of filters) {
+    expect(new URL(form.path, origin).searchParams.get(key)).toBe(value);
+    expect(url.searchParams.get(key)).toBe(value);
+  }
+  for (let n = 1; n <= 2; n++) {
+    const html = await read(url.search);
+    expect(html.includes("Reply sent.")).toBe(true);
+    expect(html.includes("Other workspace mail")).toBe(false);
+    expect(html.includes(`href="/workspaces?${filters.toString().replaceAll("&", "&amp;")}#`)).toBe(true);
+    expect(inboxFor).toHaveBeenCalledTimes(n);
+    expect(inboxFor).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ...(filters.has("topology") ? { topology: "original" } : {}),
+        ...(filters.has("before") ? { before: { scope: "a".repeat(64), at: 100, sequence: 10 } } : {}),
+      }),
+    );
+  }
+  await read(`?${filters}`);
+  expect(inboxFor).toHaveBeenCalledTimes(3);
+  expect(refused).not.toHaveBeenCalled();
+  expect(sendReply).toHaveBeenCalledTimes(1);
+  expect(replyOutcomeFor).not.toHaveBeenCalled();
+});
+
+const filtered = `&workspace=known&topology=original&before=${boundary}`;
+it("rejects malformed or conflicting reply filters before calling a workspace", async () => {
+  const { read, post, inboxFor, refused, sendReply } = fixture();
+  inboxFor.mockResolvedValue(withThread());
+  const { body } = replyForm(await read(selectedPath + filtered));
+  inboxFor.mockClear();
+  for (const query of [
+    "before=bad",
+    "topology=bad!",
+    "workspace=bad!",
+    "workspace=known&workspace=other",
+    "reply=1",
+    "conversation=1",
+  ]) {
+    expect((await post(body, `/workspaces?reply=1&${query}`)).status).toBe(400);
+  }
+  expect((await post(body, "/workspaces?reply=1&workspace=private-name")).status).toBe(403);
+  expect(sendReply).not.toHaveBeenCalled();
+  expect(inboxFor).not.toHaveBeenCalled();
+  expect(refused).not.toHaveBeenCalled();
+});
+it("keeps correction, unavailable Check result and identical retry scoped", async () => {
+  const { read, post, inboxFor, refused, sendReply, replyOutcomeFor } = fixture();
+  inboxFor.mockResolvedValue(withThread());
+  const { body, path } = replyForm(await read(selectedPath + filtered));
+  const inline = async (form: URLSearchParams, action: string) => {
+    form.set("action", action);
+    const response = await post(form, path);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(replyForm(html).path).toBe(path);
+    expect(html.includes("private-name")).toBe(false);
+    return composer(html);
+  };
+  body.set("reference", "bad");
+  const corrected = await inline(body, "send");
+  corrected.set("kind", "inform");
+  corrected.set("body", "Keep this off the URL");
+  corrected.set("reference", "urn:print:17");
+  sendReply.mockRejectedValueOnce(new Error("Lost"));
+  replyOutcomeFor.mockResolvedValueOnce(undefined);
+  inboxFor.mockResolvedValueOnce(undefined);
+  const pending = await inline(corrected, "send");
+  inboxFor.mockRejectedValueOnce(new Error("Offline"));
+  replyOutcomeFor.mockResolvedValueOnce(undefined);
+  const check = await inline(pending, "check");
+  const retry = await inline(check, "check");
+  expect(sendReply).toHaveBeenCalledTimes(1);
+  retry.set("action", "retry");
+  const result = await post(retry, path);
+  expect(result.status).toBe(303);
+  expect(sendReply.mock.calls[1]).toEqual(sendReply.mock.calls[0]);
+  const url = new URL(result.headers.get("location") ?? "", origin);
+  expect(url.searchParams.get("before")).toBe(boundary);
+  expect((await read(url.search)).includes("Reply sent.")).toBe(true);
+  expect(sendReply).toHaveBeenCalledTimes(2);
+  expect(refused).not.toHaveBeenCalled();
+});
+it("binds confirmation to person, session, source and page and forgets evicted reports", async () => {
+  const { read, post, inboxFor, sendReply, session, reports } = fixture(["known"]);
+  inboxFor.mockResolvedValue(withThread());
+  const original = await session();
+  if (!original) throw new Error("Missing session");
+  const { body, path } = replyForm(await read(selectedPath + filtered));
+  const result = await post(body, path);
+  const url = new URL(result.headers.get("location") ?? "", origin);
+  const missing = async (search = url.search) => {
+    const html = await read(search);
+    expect(html.includes("Reply sent.")).toBe(false);
+    expect(html.includes("Result unconfirmed")).toBe(true);
+    expect(html.includes("Keep this off")).toBe(false);
+  };
+  await missing(url.search.replace("original", "other"));
+  await missing(url.search.replace("delivery=copy", "delivery=other"));
+  session.mockResolvedValue({ ...original, person: "someone" });
+  await missing();
+  session.mockResolvedValue({ ...original, id: crypto.randomUUID() });
+  await missing();
+  session.mockResolvedValue(original);
+  expect((await read(url.search)).includes("Reply sent.")).toBe(true);
+  for (let i = 0; i < 64; i++) reports.save({ action: "receive", count: 1, failures: [], binding: "other" });
+  await missing();
+  expect(sendReply).toHaveBeenCalledTimes(1);
+});
+
+it("keeps both eligible workspaces and both Older cursors for a topology alone", async () => {
+  const { read, post, inboxFor, refused, sendReply } = fixture(["known", "private-name"]);
+  inboxFor.mockResolvedValue(withThread());
+  refused.mockResolvedValue({
+    ...answer,
+    entries: [{ ...entry, workspace: "private-name", body: "Also in this topology" }],
+  });
+  const second = boundary.replace("known", "private-name").replace("100:10", "99:4");
+  const { body, path } = replyForm(await read(`${selectedPath}&topology=original&before=${boundary}&before=${second}`));
+  inboxFor.mockClear();
+  refused.mockClear();
+  const result = await post(body, path);
+  expect(result.status).toBe(303);
+  const url = new URL(result.headers.get("location") ?? "", origin);
+  expect(url.searchParams.getAll("before")).toEqual([boundary, second]);
+  expect(url.searchParams.has("workspace")).toBe(false);
+  expect((await read(url.search)).includes("Also in this topology")).toBe(true);
+  for (const [readMail, at, sequence] of [
+    [inboxFor, 100, 10],
+    [refused, 99, 4],
+  ] as const) {
+    expect(readMail).toHaveBeenCalledTimes(1);
+    expect(readMail).toHaveBeenCalledWith(
+      expect.objectContaining({ topology: "original", before: { scope: "a".repeat(64), at, sequence } }),
+    );
+  }
+  expect(sendReply).toHaveBeenCalledTimes(1);
+});
+
+it("discards a late answer without signing out or overwriting newer progress", async () => {
+  const { read, inboxFor, turns, sendReply, refused } = fixture();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  inboxFor.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return withThread();
+  });
+  const first = read(selectedPath + filtered);
+  await started.promise;
+  inboxFor.mockResolvedValueOnce(undefined);
+  await read(selectedPath + filtered);
+  const latest = [...turns.values()][0];
+  release.resolve();
+  const html = await first;
+  expect(html.includes("One team of coding agents")).toBe(false);
+  expect(html.includes("A private copy")).toBe(false);
+  expect([...turns.values()][0] === latest).toBe(true);
+  expect(html.includes("Reload inbox")).toBe(true);
+  const link = html.match(/href="(\/workspaces[^"]*)"/)?.[1];
+  const url = new URL(link?.replaceAll("&amp;", "&") ?? "", origin);
+  expect(url.searchParams.get("workspace")).toBe("known");
+  expect(url.searchParams.get("before")).toBe(boundary);
+  expect(url.searchParams.get("topology")).toBe("original");
+  await read(url.search);
+  expect(sendReply).not.toHaveBeenCalled();
+  expect(refused).not.toHaveBeenCalled();
+});
+
+it("expires a waiting reply after five minutes without replay or draft content", async () => {
+  const { read, post, inboxFor, sendReply } = fixture(["known"]);
+  inboxFor.mockResolvedValue(withThread());
+  sendReply.mockResolvedValueOnce("waiting");
+  const { body, path } = replyForm(await read(selectedPath + filtered));
+  vi.useFakeTimers();
+  try {
+    const result = await post(body, path);
+    expect(result.status).toBe(303);
+    const url = new URL(result.headers.get("location") ?? "", origin);
+    vi.advanceTimersByTime(299999);
+    inboxFor.mockResolvedValueOnce(undefined);
+    const html = await read(url.search);
+    expect(html.includes("Reply waiting for reopening.")).toBe(true);
+    expect(html.includes("Keep this off") || html.includes("urn:private") || html.includes("A private copy")).toBe(
+      false,
+    );
+    vi.advanceTimersByTime(1);
+    expect((await read(url.search)).includes("Result unconfirmed")).toBe(true);
+    expect(sendReply).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function backFromUnavailable(html: string) {
+  const path = html.match(/class="mail-back" href="([^"]+)"/)?.[1];
+  if (!path) throw new Error("Missing Back");
+  const url = new URL(path.replaceAll("&amp;", "&"), origin);
+  expect(url.searchParams.get("workspace")).toBe("known");
+  expect(url.searchParams.get("topology")).toBe("original");
+  expect(url.searchParams.get("before")).toBe(boundary);
+  return url.search;
+}
+it.each(["correction", "eviction"])("keeps Back scoped after %s when the mailbox refuses the refresh", async (mode) => {
+  const { inboxFor, read, post, reports, refused, sendReply } = fixture();
+  inboxFor.mockResolvedValue(withThread());
+  const { body, path } = replyForm(await read(selectedPath + filtered));
+  inboxFor.mockResolvedValueOnce(undefined);
+  let html: string;
+  if (mode === "correction") {
+    body.set("reference", "bad");
+    html = await (await post(body, path)).text();
+  } else {
+    const response = await post(body, path);
+    for (let i = 0; i < 64; i++) reports.save({ action: "done", binding: "other", count: 1, failures: [] });
+    html = await read(new URL(response.headers.get("location") ?? "", origin).search);
+  }
+  expect(html.includes("A private copy") || html.includes("Unconfirmed · known")).toBe(false);
+  await read(backFromUnavailable(html));
+  expect(refused).not.toHaveBeenCalled();
+  expect(sendReply).toHaveBeenCalledTimes(mode === "correction" ? 0 : 1);
+});
+it.each(["workspace", "topology"])(
+  "keeps the exact no-script attempt and %s cursors when another tab supersedes Send",
+  async (mode) => {
+    const { read, post, inboxFor, sendReply, replyOutcomeFor, refused, turns } = fixture(["known", "private-name"]);
+    inboxFor.mockResolvedValue(withThread());
+    const second = boundary.replace("known", "private-name").replace("100:10", "99:4");
+    const query = mode === "workspace" ? filtered : `&topology=original&before=${boundary}&before=${second}`;
+    refused.mockResolvedValue({
+      ...answer,
+      entries: [{ ...entry, workspace: "private-name", body: "Other mailbox body" }],
+    });
+    const { path, body } = replyForm(await read(selectedPath + query));
+    const start = Promise.withResolvers<void>(),
+      resume = Promise.withResolvers<void>();
+    inboxFor.mockImplementationOnce(async () => {
+      start.resolve();
+      await resume.promise;
+      return withThread();
+    });
+    sendReply.mockResolvedValueOnce("unconfirmed");
+    replyOutcomeFor.mockResolvedValueOnce(undefined);
+    const sending = post(body, path);
+    await start.promise;
+    inboxFor.mockResolvedValueOnce(undefined);
+    await read(selectedPath + filtered);
+    const latest = [...turns.values()][0];
+    resume.resolve();
+    const stale = await (await sending).text();
+    expect([...turns.values()][0] === latest).toBe(true);
+    expect(
+      stale.includes("A private copy") || stale.includes("Send reply") || stale.includes("Retry identical reply"),
+    ).toBe(false);
+    expect(stale.includes("Check result")).toBe(true);
+    expect(stale.includes("Other mailbox body") || stale.includes('value="private-name"')).toBe(false);
+    const action = replyForm(stale).path;
+    expect(action).toBe(path);
+    const back = stale.match(/class="mail-back" href="([^"]+)"/)?.[1];
+    if (!back) throw new Error("Missing Back");
+    const url = new URL(back.replaceAll("&amp;", "&"), origin);
+    expect(url.searchParams.getAll("before")).toEqual(mode === "workspace" ? [boundary] : [boundary, second]);
+    await read(url.search);
+    const check = composer(stale);
+    check.set("action", "check");
+    replyOutcomeFor.mockResolvedValueOnce({
+      kind: "sent",
+      message: checked(messageId("sent")),
+      deliveries: [checked(deliveryId("delivered"))],
+    });
+    const result = await (await post(check, action)).text();
+    expect(result.includes("Reply sent.")).toBe(true);
+    expect(replyOutcomeFor.mock.calls[1]).toEqual(sendReply.mock.calls[0]);
+    expect(sendReply).toHaveBeenCalledTimes(1);
+    expect(replyForm(result).path).toBe(path);
+    if (mode === "workspace") expect(refused).not.toHaveBeenCalled();
+    else {
+      expect(refused).toHaveBeenCalledTimes(4);
+      expect(refused).toHaveBeenLastCalledWith(
+        expect.objectContaining({ topology: "original", before: { scope: "a".repeat(64), at: 99, sequence: 4 } }),
+      );
+    }
+  },
+);

@@ -149,7 +149,7 @@ export function presentConversation(
       );
   return {
     action,
-    ...(view.reply ? { reply: view.reply } : {}),
+    ...(view.reply ? { reply: { ...view.reply, action: inboxPath(scope, { reply: "1" }) } } : {}),
     ...(anchor.state === "returned"
       ? { cannotReply: "Returned messages can’t be answered." }
       : anchor.sender.kind === "person"

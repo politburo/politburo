@@ -101,6 +101,15 @@ jobs:
       - run: pnpm --filter @politburo/check exec playwright install --with-deps --only-shell chromium
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: pnpm --filter @politburo/check browser
+      # v7.0.2. Only fixed step names, HTTP statuses and elapsed milliseconds.
+      # Authenticated browser traces would capture sign-in values.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: reply-timings
+          path: test-results/gallery/*/reply-timings.json
+          if-no-files-found: ignore
+          retention-days: 7
       - run: test -s test-results/gallery/evidence-*/shown/journey.webm
       # v7.0.2. Fixed examples and the files that passed the recording checks.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

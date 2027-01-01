@@ -10,6 +10,8 @@ import {
   readHistory,
   readInbox,
   readScope,
+  recoveryPage,
+  reloadInboxPage,
 } from "@politburo/web";
 import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "../web-view/bundled-assets.ts";
@@ -57,11 +59,30 @@ async function choose(
     return refuse(400);
   const bytes = await readBody(request);
   if (!bytes) return refuse(400);
-  if (url.search === "?reply=1") {
+  if (url.searchParams.has("reply")) {
+    const scope = readScope(url.searchParams);
+    if (
+      ["reply", "workspace", "topology"].some((key) => url.searchParams.getAll(key).length > 1) ||
+      url.searchParams.has("conversation") ||
+      url.searchParams.get("reply") !== "1" ||
+      !scope ||
+      (scope.workspace && !workspaceId(scope.workspace).ok)
+    )
+      return refuse(400);
     if (bytes.length > 512 * 1024) return refuse(400);
-    const result = await submitReply(new URLSearchParams(new TextDecoder().decode(bytes)), session, directory);
+    const form = new URLSearchParams(new TextDecoder().decode(bytes));
+    const result = await submitReply(form, session, directory, scope.workspace);
     if (result instanceof Response) return result;
-    return render(result.params, directory, session, result.attempt);
+    const { attempt, params } = result;
+    const location = inboxPath(scope, params);
+    const action = form.get("action");
+    if (attempt.state === "sent" && (action === "send" || action === "retry")) {
+      const { id, source, notice } = attempt;
+      const binding = (await proof(session, ["sent", location])).reveal();
+      const sent = directory.reports.save({ action: "sent", binding, id, source, notice });
+      return new Response(null, { status: 303, headers: { ...PAGE_HEADERS, Location: `${location}&sent=${sent}` } });
+    }
+    return render(new URL(location, url).searchParams, directory, session, attempt);
   }
   if (url.searchParams.has("conversation")) {
     if (bytes.length > 8192) return refuse(400);
@@ -129,7 +150,28 @@ export async function serveInbox(request: Request, directory: Directory): Promis
   if (!session) return signedOut();
   if (request.method === "POST") return choose(request, { directory, session });
   if (request.method !== "GET") return refuse(405);
-  return render(new URL(request.url).searchParams, directory, session);
+  const url = new URL(request.url);
+  const sent = url.searchParams.get("sent");
+  if (sent !== null) {
+    url.searchParams.delete("sent");
+    const binding = (await proof(session, ["sent", url.pathname + url.search])).reveal();
+    const report = directory.reports.sent(sent, binding);
+    if (report) {
+      const { source, id, notice } = report;
+      url.searchParams.set("sent", sent);
+      return render(url.searchParams, directory, session, {
+        source,
+        id,
+        notice,
+        state: "sent",
+        body: "",
+        kind: "inform",
+        reference: "",
+      });
+    }
+    url.searchParams.set("report", "");
+  }
+  return render(url.searchParams, directory, session);
 }
 async function render(
   params: URLSearchParams,
@@ -210,12 +252,28 @@ async function render(
         })
       : undefined;
   const recovery =
-    !exchange && attempt && ["pending", "retry", "sent", "refused"].includes(attempt.state)
+    attempt && ["pending", "retry", "sent", "refused"].includes(attempt.state)
       ? await unavailableReply(session, attempt, everything)
       : undefined;
   const current = await directory.session();
-  if (current?.id !== session.id || current.person !== session.person || turns.get(session.id) !== turn)
-    return signedOut();
+  if (current?.id !== session.id || current.person !== session.person) return signedOut();
+  // A newer read or eviction invalidates the snapshot, not the sign-in.
+  // Offer a GET using only checked navigation fields, never replay the POST.
+  if (turns.get(session.id) !== turn) {
+    const sent = params.get("sent");
+    // A confirmed redirect already has a safe GET. An inline answer may
+    // be the only copy of the signed attempt in a tab without script.
+    if (recovery && !sent) return recoveryPage({ scope, person: session.person, recovery }, assets);
+    const target = workspaceId(selectedName);
+    return reloadInboxPage(
+      inboxPath(scope, {
+        ...(target.ok && delivery.ok ? { in: target.value, delivery: delivery.value } : {}),
+        ...(everything ? { everything: "1" } : {}),
+        ...(history ? { history: params.get("history") ?? "" } : {}),
+      }) + (sent ? `&sent=${encodeURIComponent(sent)}` : ""),
+      assets,
+    );
+  }
   // Narrowing the list does not revoke earlier admissions elsewhere.
   // Retain only scheduling hints, never rows or counts from another page.
   const outside = (names: readonly string[] = []) =>
@@ -236,7 +294,7 @@ async function render(
       unconfirmed: progress.unconfirmed,
       ...(selection ? { selection } : {}),
       ...(exchange ? { exchange } : {}),
-      ...(recovery ? { recovery, selection: "unavailable" as const } : {}),
+      ...(!exchange && recovery ? { recovery, selection: "unavailable" as const } : {}),
     },
     assets,
   );

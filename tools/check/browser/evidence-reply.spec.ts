@@ -27,6 +27,8 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
   if (!baseURL) throw new Error("Missing gallery");
   const pages = new Map<string, string>();
   for (const state of [
+    "reload",
+    "older",
     "unavailable",
     "confirmed",
     "rejected",
@@ -43,14 +45,18 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     "refused",
     "sent",
   ]) {
-    const url = state === "thread" ? "/gallery/inbox/thread" : `/gallery/reply/${state}`;
+    const scoped = ["write", "reference", "pending", "retry", "sent", "unavailable"].includes(state);
+    const url =
+      state === "thread" || state === "older"
+        ? `/gallery/inbox/${state}`
+        : `/gallery/reply/${scoped ? "scoped-" : ""}${state}`;
     const response = await request.get(url, { maxRedirects: 0 });
     const html = await response.text();
     if (
-      response.status() !== 200 ||
+      response.status() !== (state === "reload" ? 409 : 200) ||
       response.headers()["set-cookie"] ||
       /https?:|\/sign-in|pb1\.|browser-test|(?:csrf|command|id)" value="[^"]|authorization:|set-cookie:/i.test(html) ||
-      !html.includes("Signed in as viewer")
+      !(state === "reload" ? html.includes("Reload inbox") : html.includes("Signed in as viewer"))
     )
       throw new Error("Unexpected reply fixture");
     pages.set(state, html);
@@ -78,6 +84,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
       });
       let state = "write";
       const page = await context.newPage();
+      page.setDefaultTimeout(5000);
       const video = page.video();
       try {
         await context.route("**/*", (route) => {
@@ -89,8 +96,20 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
               body: narrow ? `${css}\n:root{--text-size:32px;--text-small:26px}` : css,
             });
           if (url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js")) return route.continue();
-          if (!["/gallery/inbox/thread", "/workspaces"].includes(url.pathname)) return route.abort();
-          return route.fulfill({ contentType: "text/html", body: pages.get(state) ?? "" });
+          if (!["/gallery/inbox/thread", "/gallery/reply/scoped-sent", "/workspaces"].includes(url.pathname))
+            return route.abort();
+          if (state === "sent" && route.request().method() === "POST") {
+            url.searchParams.delete("reply");
+            url.searchParams.set("in", "shop");
+            url.searchParams.set("delivery", "one");
+            url.searchParams.set("sent", "example");
+            return route.fulfill({ status: 303, headers: { location: `/gallery/reply/scoped-sent${url.search}` } });
+          }
+          return route.fulfill({
+            status: state === "reload" ? 409 : 200,
+            contentType: "text/html",
+            body: pages.get(state) ?? "",
+          });
         });
         const capture = async (name = state, target = page) => {
           if (name !== "thread") {
@@ -139,6 +158,27 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
         await next("Check result", "retry");
         await next("Retry identical reply", "sent");
         await expect(text).toHaveValue("");
+        if (viewport.width === 390) {
+          const receipt = new URL(page.url());
+          expect(receipt.searchParams.get("sent")).toBe("example");
+          expect(receipt.searchParams.get("workspace")).toBe("shop");
+          expect(receipt.searchParams.get("topology")).toBe("orders");
+          expect(receipt.searchParams.has("before")).toBe(true);
+          state = "older";
+          await page.getByRole("link", { name: "Back to inbox" }).click();
+          await expect(page.locator("select[name=workspace]")).toHaveValue("shop");
+          await expect(page.locator("input[name=topology]")).toHaveValue("orders");
+          expect(new URL(page.url()).searchParams.has("before")).toBe(true);
+          await capture();
+        }
+        state = "reload";
+        await page.goto("/gallery/inbox/thread");
+        const reload = page.getByRole("link", { name: "Reload inbox" });
+        await reload.focus();
+        await capture();
+        state = "older";
+        await reload.press("Enter");
+        await expect(page.locator("select[name=workspace]")).toHaveValue("shop");
         if (record) await page.close();
         if (viewport.width === 390) {
           const extra = record ? await context.newPage() : page;
@@ -215,10 +255,30 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     colorScheme: "light",
   });
   try {
+    const actions: string[] = [];
     await noScript.route("**/*", (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== baseURL) return route.abort();
       if (url.pathname === "/gallery.css") return route.fulfill({ contentType: "text/css", body: css });
+      if (url.pathname === "/workspaces" && route.request().method() === "POST") {
+        const form = new URLSearchParams(route.request().postData() ?? "");
+        const action = form.get("action");
+        if (
+          (action !== "send" && action !== "check") ||
+          form.get("body") !== "Please print the cover on matte paper." ||
+          form.get("kind") !== "direct" ||
+          form.get("reference") !== "urn:print:17" ||
+          url.searchParams.get("workspace") !== "shop" ||
+          url.searchParams.get("topology") !== "orders" ||
+          !url.searchParams.has("before")
+        )
+          return route.abort();
+        actions.push(action);
+        return route.fulfill({
+          contentType: "text/html",
+          body: pages.get(action === "send" ? "unavailable" : "confirmed") ?? "",
+        });
+      }
       if (url.pathname !== "/gallery/reply/write") return route.abort();
       return route.fulfill({ contentType: "text/html", body: pages.get("write") ?? "" });
     });
@@ -228,6 +288,20 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     const file = "reply-noscript-390-light.png";
     encodeReplyStill(await page.screenshot(), join(staging, file));
     files.push(file);
+    await page.locator("textarea").fill("Please print the cover on matte paper.");
+    await page.getByRole("radio", { name: "Ask for work" }).check();
+    await page.getByText("Add a reference").click();
+    await page.getByRole("textbox", { name: "Reference (optional)" }).fill("urn:print:17");
+    await page.getByRole("button", { name: "Send reply", exact: true }).click();
+    const check = page.getByRole("button", { name: "Check result" });
+    await expect(check).toBeVisible();
+    await expect(page.locator(".thread-item,.reply-edit")).toHaveCount(0);
+    const pending = "reply-overlap-390-light.png";
+    encodeReplyStill(await page.screenshot(), join(staging, pending));
+    files.push(pending);
+    await check.click();
+    await expect(page.locator(".reply-result")).toContainText("Reply sent.");
+    expect(actions).toEqual(["send", "check"]);
   } finally {
     await noScript.close();
   }

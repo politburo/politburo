@@ -10,7 +10,7 @@ export {
   type Exchange,
 } from "./inbox/conversation.ts";
 export type { Choice, InboxView } from "./inbox/inbox-presenter.ts";
-export { inboxPage } from "./inbox/inbox-route.tsx";
+export { inboxPage, recoveryPage, reloadInboxPage } from "./inbox/inbox-route.tsx";
 export { historyValue, inboxPath, readHistory, readScope, type Scope } from "./inbox/query.ts";
 export { type InboxProgress, readInbox } from "./inbox/reader.ts";
 export { passkeysPage } from "./passkeys/passkeys-route.tsx";
