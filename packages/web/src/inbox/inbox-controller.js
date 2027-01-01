@@ -56,6 +56,7 @@ class InboxController extends Controller {
   }
 
   focusRow() {
+    if (this.element.querySelector(".composer[data-focus]")) return;
     const heading = this.element.querySelector("#message");
     // Back can return to two panes with a previous message still open.
     // A hidden list on a narrow screen cannot take focus.
@@ -89,4 +90,169 @@ class InboxController extends Controller {
   }
 }
 
-Application.start().register("inbox", InboxController);
+// A saved draft contains only the person's fields and the attempted command id.
+// The freshly served form supplies its session proof, never tab storage.
+class ReplyController extends Controller {
+  connect() {
+    const form = this.element;
+    this.key = `politburo.reply.${form.dataset.draft}`;
+    if (form.classList.contains("reply-result")) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+        if (saved && saved.id === form.dataset.id) {
+          if (form.dataset.state === "sent") sessionStorage.removeItem(this.key);
+          else sessionStorage.setItem(this.key, JSON.stringify({ ...saved, id: "" }));
+        }
+      } catch {
+        // The server-rendered result stays readable without tab storage.
+      }
+      return;
+    }
+    this.fields = form.elements;
+    const state = form.dataset.state;
+    const write = form.querySelector("textarea");
+    if (write) write.rows = 1;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+      const previous = form.dataset.previous;
+      if (state === "sent" && saved?.id === previous) sessionStorage.removeItem(this.key);
+      else if (state === "pending" || state === "retry") this.save(true);
+      else if (saved?.discarded) {
+        if (saved.discarded === previous) this.emptyDraft();
+      } else if (saved && (!saved.id || saved.id !== previous)) {
+        if (saved.reference !== this.fields.reference.value) this.clearReferenceError();
+        this.fields.body.value = saved.body;
+        this.fields.kind.value = saved.kind;
+        this.fields.reference.value = saved.reference;
+        if (saved.reference) form.querySelector("details").open = true;
+        if (saved.id) {
+          this.fields.attempt.value = saved.id;
+          form.querySelector(".reply-edit").hidden = true;
+          form.querySelector(".reply-pending").hidden = false;
+          form.querySelector(".bubble .body").textContent = saved.body;
+        }
+      } else if (state !== "write" && state !== "sent") this.save();
+    } catch {
+      this.warn();
+    }
+    this.resize();
+    const pending = form.querySelector(".reply-pending:not([hidden]) button");
+    const target = pending ?? (this.fields.reference.hasAttribute("aria-invalid") ? this.fields.reference : write);
+    if (pending || state !== "write") {
+      form.dataset.focus = "yes";
+      requestAnimationFrame(() => {
+        if (form.contains(document.activeElement)) return;
+        const pane = form.closest(".mail-detail");
+        pane.scrollTop = pane.scrollHeight;
+        target.focus();
+      });
+    }
+  }
+  resize() {
+    const text = this.element.querySelector("textarea");
+    if (!text) return;
+    text.style.height = "auto";
+    text.style.height = `${text.scrollHeight + 2}px`;
+    this.element.querySelector(".reply-discard").hidden = !text.value && !this.fields.reference.value;
+  }
+  warn(message = "This tab can’t save the draft. Copy your message before leaving.") {
+    this.element.querySelector(".reply-warning").textContent = message;
+    window.onbeforeunload = (event) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+  }
+  clearReferenceError() {
+    this.fields.reference.removeAttribute("aria-invalid");
+    this.fields.reference.removeAttribute("aria-describedby");
+    this.element.querySelector("#reference-error")?.remove();
+  }
+  save(pending = false) {
+    if (this.submitting) return false;
+    if (pending?.target === this.fields.reference) this.clearReferenceError();
+    this.resize();
+    try {
+      const { body, reference, kind, attempt } = this.fields;
+      // A replayed POST can describe an older attempt than the tab's
+      // current draft. Neither showing it nor checking it owns that draft.
+      const checking = attempt.value || ["pending", "retry"].includes(this.element.dataset.state);
+      if (pending === true && checking && sessionStorage.getItem(this.key) !== null) return true;
+      sessionStorage.setItem(
+        this.key,
+        JSON.stringify({
+          body: body.value,
+          reference: reference.value,
+          kind: kind.value,
+          id: pending === true ? attempt.value || this.element.dataset.id : "",
+        }),
+      );
+      this.element.querySelector(".reply-warning").textContent = "";
+      window.onbeforeunload = null;
+      return true;
+    } catch {
+      this.warn();
+      return false;
+    }
+  }
+  submit(event) {
+    const form = this.element;
+    if (this.submitting) return event.preventDefault();
+    if (event.submitter?.value === "send") {
+      const { body, reference } = this.fields;
+      // Even all newlines (encoded as %0D%0A) plus a full reference leave
+      // room for the command and recovery id under the 512 KiB POST bound.
+      const tooLong = new TextEncoder().encode(body.value).length > 65536;
+      if (tooLong || reference.value.length > 2048) {
+        event.preventDefault();
+        this.element.querySelector(".reply-warning").textContent = tooLong
+          ? "Shorten the message to 64 KiB or less."
+          : "Shorten the reference to 2,048 characters or less.";
+        if (!tooLong) form.querySelector("details").open = true;
+        (tooLong ? body : reference).focus();
+        return;
+      }
+    }
+    if (!this.save(true)) {
+      event.preventDefault();
+      this.warn(
+        "Nothing was sent this time. Copy your message before leaving. Try again when this tab can save drafts.",
+      );
+      return;
+    }
+    // Keep successful controls in the POST and the live region accessible
+    // even when the browser stops navigation before receiving the response.
+    this.submitting = true;
+    for (const group of form.querySelectorAll(".reply-edit, .reply-pending")) group.hidden = true;
+    form.querySelector(".reply-warning").textContent =
+      "Waiting for a response. If the page stops responding, reopen this conversation and choose Check result.";
+  }
+  discard() {
+    if (this.submitting) return;
+    try {
+      // A reloaded POST carries its original values. Remember only which
+      // rejected attempt was cleared, never its text or reference.
+      const { previous, state } = this.element.dataset;
+      if (previous && ["invalid", "reference", "refused"].includes(state))
+        sessionStorage.setItem(this.key, JSON.stringify({ discarded: previous }));
+      else sessionStorage.removeItem(this.key);
+    } catch {
+      this.warn();
+      return;
+    }
+    this.element.querySelector(".reply-warning").textContent = "";
+    window.onbeforeunload = null;
+    this.emptyDraft();
+    this.fields.body.focus();
+  }
+  emptyDraft() {
+    this.clearReferenceError();
+    this.element.querySelector(".reply-error")?.remove();
+    this.fields.body.value = "";
+    this.fields.reference.value = "";
+    this.fields.kind.value = "inform";
+    this.resize();
+  }
+}
+const app = Application.start();
+app.register("inbox", InboxController);
+app.register("reply", ReplyController);

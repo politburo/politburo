@@ -1,0 +1,215 @@
+import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { checkEvidence, encodeJourney, encodeReplyStill } from "../evidence.ts";
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+test("send and recover a fixed reply inline without sign-in values", async ({ browser, baseURL, request }, info) => {
+  test.setTimeout(150000);
+  if (!baseURL) throw new Error("Missing gallery");
+  const pages = new Map<string, string>();
+  for (const state of [
+    "unavailable",
+    "confirmed",
+    "rejected",
+    "replaced",
+    "person",
+    "returned",
+    "thread",
+    "write",
+    "direct",
+    "long",
+    "reference",
+    "pending",
+    "retry",
+    "refused",
+    "sent",
+  ]) {
+    const url = state === "thread" ? "/gallery/inbox/thread" : `/gallery/reply/${state}`;
+    const response = await request.get(url, { maxRedirects: 0 });
+    const html = await response.text();
+    if (
+      response.status() !== 200 ||
+      response.headers()["set-cookie"] ||
+      /https?:|\/sign-in|pb1\.|browser-test|(?:csrf|command|id)" value="[^"]|authorization:|set-cookie:/i.test(html) ||
+      !html.includes("Signed in as viewer")
+    )
+      throw new Error("Unexpected reply fixture");
+    pages.set(state, html);
+  }
+  const staging = info.outputPath("staging");
+  mkdirSync(staging);
+  const files: string[] = [];
+  const css = await (await request.get("/gallery.css")).text();
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1366, height: 768 },
+    { width: 320, height: 640 },
+  ]) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      const narrow = viewport.width === 320;
+      const record = colorScheme === "light" && viewport.width === 390;
+      const context = await browser.newContext({
+        baseURL,
+        viewport,
+        colorScheme,
+        javaScriptEnabled: true,
+        serviceWorkers: "block",
+        forcedColors: narrow ? "active" : "none",
+        ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
+      });
+      let state = "write";
+      const page = await context.newPage();
+      const video = page.video();
+      try {
+        await context.route("**/*", (route) => {
+          const url = new URL(route.request().url());
+          if (url.origin !== baseURL) return route.abort();
+          if (url.pathname === "/gallery.css")
+            return route.fulfill({
+              contentType: "text/css",
+              body: narrow ? `${css}\n:root{--text-size:32px;--text-small:26px}` : css,
+            });
+          if (url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js")) return route.continue();
+          if (!["/gallery/inbox/thread", "/workspaces"].includes(url.pathname)) return route.abort();
+          return route.fulfill({ contentType: "text/html", body: pages.get(state) ?? "" });
+        });
+        const capture = async (name = state, target = page) => {
+          if (name !== "thread") {
+            await expect(target.locator("body")).not.toContainText(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i, {
+              useInnerText: true,
+            });
+          }
+          expect(await target.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+          if (viewport.width === 390 || (colorScheme === "light" && (name === "write" || name === "thread"))) {
+            const file = `reply-${name}-${viewport.width}-${colorScheme}.png`;
+            encodeReplyStill(await target.screenshot({ fullPage: true }), join(staging, file));
+            files.push(file);
+          }
+          if (record && target === page) await page.waitForTimeout(2350);
+        };
+        const open = async (name: string) => {
+          state = name;
+          await page.goto("/gallery/inbox/thread");
+          if (name !== "thread") await expect(page.locator(".composer textarea")).toHaveAttribute("rows", "1");
+          await page.locator(".mail-detail").evaluate((pane) => {
+            pane.scrollTop = pane.scrollHeight;
+          });
+          await capture();
+        };
+        const next = async (label: string, destination: string) => {
+          state = destination;
+          await page.getByRole("button", { name: label, exact: true }).press("Enter");
+          await expect(page.locator(".composer")).toHaveAttribute("data-state", destination);
+          await expect(page.locator(".composer[data-focus]")).toBeVisible();
+          await capture();
+        };
+        await open("thread");
+        await open("write");
+        const text = page.getByRole("textbox", { name: "Reply to app/dispatch" });
+        await text.fill("Please print the cover on matte paper.");
+        await page.getByRole("radio", { name: "Ask for work" }).press("Space");
+        await page.getByText("Add a reference").press("Enter");
+        const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+        await reference.fill("incomplete");
+        await next("Send reply", "reference");
+        await expect(reference).toBeFocused();
+        await reference.fill("urn:print:17");
+        await capture("direct");
+        await next("Send reply", "pending");
+        await next("Check result", "retry");
+        await next("Retry identical reply", "sent");
+        await expect(text).toHaveValue("");
+        if (record) await page.close();
+        if (viewport.width === 390) {
+          const extra = record ? await context.newPage() : page;
+          for (const name of record ? ["long", "refused", "replaced", "person", "returned"] : ["long", "refused"]) {
+            state = name;
+            await extra.goto("/gallery/inbox/thread");
+            if (name === "person" || name === "returned") {
+              await expect(extra.locator(".composer")).toHaveCount(0);
+              await expect(extra.locator(".cannot-reply")).toBeVisible();
+            } else await expect(extra.locator("textarea")).toHaveAttribute("rows", "1");
+            await extra.locator(".mail-detail").evaluate((pane) => {
+              pane.scrollTop = pane.scrollHeight;
+            });
+            await capture(name, extra);
+          }
+          await extra.evaluate(() => sessionStorage.clear());
+          state = "unavailable";
+          await extra.goto("/gallery/inbox/thread");
+          await expect(extra.getByRole("button", { name: "Check result" })).toBeFocused();
+          await capture(state, extra);
+          for (const result of ["confirmed", "rejected"]) {
+            state = result;
+            await extra.goto("/gallery/inbox/thread");
+            await expect(extra.locator(".reply-result")).toBeVisible();
+            await capture(state, extra);
+          }
+          state = "write";
+          await extra.goto("/gallery/inbox/thread");
+          const draft = extra.locator(".composer textarea");
+          await expect(draft).toHaveAttribute("rows", "1");
+          const send = extra.getByRole("button", { name: "Send reply" });
+          const warning = extra.locator(".reply-warning");
+          await draft.fill("Check the proof.");
+          await extra.evaluate(() => {
+            document.addEventListener("submit", (event) => event.preventDefault(), { once: true });
+          });
+          await send.press("Enter");
+          await expect(warning).toContainText("Check result");
+          await capture("waiting", extra);
+          await extra.goto("/gallery/inbox/thread");
+          await expect(draft).toHaveAttribute("rows", "1");
+          await draft.fill("The proof is ready. ".repeat(3300));
+          await send.press("Enter");
+          await expect(warning).toContainText("64 KiB");
+          await capture("oversize", extra);
+          await draft.fill("Please print the cover on matte paper.");
+          await extra.evaluate(() => {
+            Storage.prototype.setItem = () => {
+              throw new DOMException("Full", "QuotaExceededError");
+            };
+          });
+          await send.press("Enter");
+          await expect(warning).toContainText("Nothing was sent");
+          await capture("storage", extra);
+        }
+      } finally {
+        await context.close();
+      }
+      if (record) {
+        if (!video) throw new Error("Missing recording");
+        const source = info.outputPath("source.webm");
+        await video.saveAs(source);
+        encodeJourney(source, staging, "reply");
+      }
+    }
+  }
+  const noScript = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    javaScriptEnabled: false,
+    serviceWorkers: "block",
+    colorScheme: "light",
+  });
+  try {
+    await noScript.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== baseURL) return route.abort();
+      if (url.pathname === "/gallery.css") return route.fulfill({ contentType: "text/css", body: css });
+      if (url.pathname !== "/gallery/reply/write") return route.abort();
+      return route.fulfill({ contentType: "text/html", body: pages.get("write") ?? "" });
+    });
+    const page = await noScript.newPage();
+    await page.goto("/gallery/reply/write");
+    await expect(page.locator("textarea")).toHaveAttribute("rows", "3");
+    const file = "reply-noscript-390-light.png";
+    encodeReplyStill(await page.screenshot(), join(staging, file));
+    files.push(file);
+  } finally {
+    await noScript.close();
+  }
+  checkEvidence(staging, [...files, "reply.webm", "reply.gif"]);
+  renameSync(staging, info.outputPath("shown"));
+});

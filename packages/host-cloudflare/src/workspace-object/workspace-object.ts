@@ -27,6 +27,7 @@ import {
   readPersonalInbox,
   readReplyOutcome,
   removeFromWorkspace,
+  replyFromBrowser,
   runDue,
   Secret,
   type Served,
@@ -290,6 +291,22 @@ export class WorkspaceObject extends DurableObject {
     if (request.workspace !== this.#workspace() || !(await topologyApplied(this.storage))) return undefined;
     await openWorkspace(this.storage, { at: callContext().now });
     return readReplyOutcome(this, request);
+  }
+
+  async sendReply(request: {
+    readonly workspace: string;
+    readonly caller: PersonalInboxRead["caller"];
+    readonly input: ReplyRequest;
+  }): Promise<"sent" | "waiting" | "unconfirmed"> {
+    if (request.workspace !== this.#workspace() || !(await topologyApplied(this.storage))) return "unconfirmed";
+    const context = callContext();
+    await openWorkspace(this.storage, { at: context.now });
+    const answer = await replyFromBrowser(
+      { storage: this.storage, wake: this.#wake, notify: this.holds },
+      { ...request, context },
+    );
+    // A retry denied after role loss cannot tell the browser its earlier send failed.
+    return !answer.ok ? "unconfirmed" : answer.value.closedAt === undefined ? "sent" : "waiting";
   }
 
   async chooseMail(command: ChooseDelivery): Promise<boolean> {

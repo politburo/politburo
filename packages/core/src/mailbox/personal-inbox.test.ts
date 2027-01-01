@@ -682,3 +682,29 @@ describe("a person's reply outcome", () => {
     expect(await lookup(input, "owner")).toEqual({ kind: "unknown" });
   });
 });
+
+it("a browser reply uses the same scope as its outcome and a retry after role restoration", async () => {
+  const { lead, send } = await team();
+  await bind();
+  const sent = await send("question");
+  const input = replyRequest.parse({
+    topology: "build",
+    commandId: "web-answer",
+    source: sent.deliveries[0],
+    to: { kind: "session", position: lead, generation: 1 },
+    kind: "inform",
+    body: "Yes",
+  });
+  const submit = () =>
+    world.core((core, host, context) => core.replyFromBrowser(host, { caller: viewer, input, context }));
+  const first = await submit();
+  expect(first).toMatchObject({ ok: true });
+  resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+  expect(await submit()).toMatchObject({ ok: false });
+  await bind("restore");
+  expect(await submit()).toEqual(first);
+  expect(await world.core((core, host) => core.readReplyOutcome(host, { caller: viewer, input }))).toEqual({
+    kind: "sent",
+    ...made(first),
+  });
+});

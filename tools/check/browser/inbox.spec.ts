@@ -115,6 +115,143 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });
+    test("inline reply keeps a single attempt through correction, recovery and a double tap", async ({ page }) => {
+      const workspace = `inline-${crypto.randomUUID()}`;
+      await fixture(workspace);
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Example sign-in failed");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL(`${origin}/workspaces`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${origin}/workspaces?workspace=${workspace}`);
+      await page
+        .getByRole("button", { name: /Open and receive/ })
+        .first()
+        .click();
+      const exchange = page.url();
+      const write = page.getByRole("textbox", { name: "Reply to app/lead" });
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const send = button("Send reply");
+      await expect(write).toHaveAttribute("rows", enabled ? "1" : "3");
+      await expect(write).toHaveCSS("resize", enabled ? "none" : "vertical");
+      await expect(page.locator("#selected-copy details")).toContainText("Position ID");
+      await expect(page.locator(".composer")).not.toContainText("Position ID");
+      await expect(page.getByRole("radio", { name: "Inform" })).toBeChecked();
+      const directive = page.getByRole("radio", { name: "Ask for work" });
+      await directive.press("Space");
+      await write.fill("On it.\nReady to print.");
+      await page.getByText("Add a reference").press("Enter");
+      const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+      await reference.fill("incomplete");
+      if (enabled) {
+        const discard = await button("Discard draft").boundingBox();
+        const submit = await send.boundingBox();
+        if (!discard || !submit) throw new Error("Missing controls");
+        expect(discard.x + discard.width).toBeLessThan(submit.x);
+      }
+      await send.press("Enter");
+      await expect(reference).toHaveAttribute("aria-invalid", "true");
+      if (enabled) await expect(reference).toBeFocused();
+      await expect(directive).toBeChecked();
+      await expect(write).toHaveValue("On it.\nReady to print.");
+      await reference.fill("urn:print:17");
+      if (enabled) {
+        await expect(page.locator("#reference-error")).toHaveCount(0);
+        await write.fill("Correction before discard");
+        await page.reload();
+        await expect(write).toHaveValue("Correction before discard");
+        await expect(reference).toHaveValue("urn:print:17");
+        await button("Discard draft").click();
+        await page.reload();
+        await expect(write).toHaveValue("");
+        await expect(reference).toHaveValue("");
+        await expect(reference).not.toHaveAttribute("aria-invalid");
+        await expect(page.locator("#reference-error")).toHaveCount(0);
+        await expect(page.getByRole("radio", { name: "Inform" })).toBeChecked();
+        // A different attempt on the same delivery still shows its own error.
+        await directive.press("Space");
+        await write.fill("On it.\nReady to print.");
+        await reference.fill("different");
+        await send.press("Enter");
+        await expect(reference).toHaveAttribute("aria-invalid", "true");
+        await expect(reference).toHaveValue("different");
+        await reference.fill("urn:print:17");
+      }
+      const drop = async (commit: boolean) => {
+        await page.route(
+          `${origin}/workspaces?reply=1`,
+          async (route) => {
+            if (commit) {
+              const results = await Promise.all([route.fetch(), route.fetch()]);
+              // A newer inbox render can supersede the first after both sends commit.
+              expect(results.some((result) => result.status() === 200)).toBe(true);
+              for (const result of results) {
+                if (result.status() === 200) continue;
+                expect(result.status()).toBe(401);
+                const pageText = await result.text();
+                expect(pageText.includes("One team of coding agents")).toBe(true);
+                expect(pageText.includes("Second answer.")).toBe(false);
+              }
+            }
+            await route.fulfill({ contentType: "text/html", body: "Connection lost" });
+          },
+          { times: 1 },
+        );
+        await send.press("Enter");
+        await expect(page.getByText("Connection lost")).toBeVisible();
+        await page.goto(exchange);
+        await expect(write).toHaveCount(0);
+        await expect(page.locator(".reply-pending")).toContainText("Send unconfirmed");
+        await expect(button("Check result")).toBeFocused();
+        await page.keyboard.press("Enter");
+      };
+      if (enabled) {
+        await reference.fill("bad");
+        await drop(false);
+        await expect(reference).toHaveAttribute("aria-invalid", "true");
+        await expect(reference).toBeFocused();
+        await expect(reference).toHaveValue("bad");
+        await reference.fill("urn:print:17");
+        await drop(false);
+        await expect(page.locator(".reply-pending")).toContainText("Ready to print.");
+        await button("Retry identical reply").press("Enter");
+      } else await send.press("Enter");
+      await expect(page.locator(".thread-item").filter({ hasText: "Ready to print." })).toHaveCount(1);
+      await expect(write).toHaveValue("");
+      if (enabled) await expect(write).toBeFocused();
+      await page
+        .locator("#selected-copy")
+        .getByRole("button", { name: /Done with this message/ })
+        .click();
+      await expect(page.locator("#selected-copy")).toContainText("Done with message");
+      await write.fill("Second answer.");
+      if (enabled) await drop(true);
+      else {
+        await send.press("Enter");
+        await expect(page.locator(".thread-item").last()).toContainText("Second answer.");
+        await page.reload();
+      }
+      await expect(page.locator(".thread-item").filter({ hasText: "Second answer." })).toHaveCount(1);
+      await expect(write).toHaveValue("");
+      if (enabled) {
+        await write.fill("Temporary");
+        await button("Discard draft").click();
+        await page.goto(exchange);
+        await expect(write).toHaveValue("");
+        await page.addInitScript(() =>
+          Object.defineProperty(window, "sessionStorage", {
+            get() {
+              throw new Error("Unavailable");
+            },
+          }),
+        );
+        await page.reload();
+        await expect(page.locator(".reply-warning")).toContainText("Copy your message");
+      }
+    });
     test("conversation names the position on both sides without exposing its id", async ({ page }) => {
       const workspace = `names-${crypto.randomUUID()}`;
       const { position, answer } = await fixture(workspace);
@@ -157,8 +294,8 @@ for (const enabled of [true, false]) {
       await expect(detail.getByRole("heading", { name: "lead", exact: true })).toBeVisible();
       await expect(detail.locator(".thread-item")).toHaveCount(2);
       await expect(detail).not.toContainText("Unrelated copy");
-      await expect(detail.locator("details").first()).toContainText("Session generation 1");
-      await expect(detail.locator("details").last()).toContainText("Session generation 2");
+      await expect(detail.locator(".thread-item details").first()).toContainText("Session generation 1");
+      await expect(detail.locator(".thread-item details").last()).toContainText("Session generation 2");
       await detail.getByRole("button", { name: "Mark new messages received" }).click();
       await expect(detail.getByRole("status")).toContainText("1 message marked received");
       // Let the inbox controller finish restoring focus before moving it to the link.
@@ -381,3 +518,222 @@ test("With me opens at the chosen message below a long exchange", async ({ page 
   await expect(chosen.locator("details")).toContainText("Session generation 2");
   await expect(chosen.locator("header")).not.toContainText("generation");
 });
+
+test("reply focus restoration respects a keyboard move to Retry before the next frame", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-01T12:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-01T12:01:00Z"));
+  await page.goto("/gallery/reply/retry");
+  await expect(page.locator(".composer")).toHaveAttribute("data-focus", "yes");
+  const check = page.getByRole("button", { name: "Check result" });
+  const retry = page.getByRole("button", { name: "Retry identical reply" });
+  await check.focus();
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await page.clock.runFor(32);
+  await expect(retry).toBeFocused();
+  const actions: (string | null)[] = [];
+  await page.route("**/workspaces?reply=1", async (route) => {
+    actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
+    await route.fulfill({ body: "Submitted" });
+  });
+  await page.keyboard.press("Enter");
+  await page.waitForURL("**/workspaces?reply=1");
+  expect(actions).toEqual(["retry"]);
+});
+
+test("a failed attempt save stops submission and leaves the draft editable", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  const field = page.locator(".composer textarea");
+  await field.fill("Keep this draft");
+  await page.locator(".composer").evaluate((form) => form.setAttribute("data-id", "example"));
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Full", "QuotaExceededError");
+    };
+  });
+  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(page.locator(".reply-warning")).toContainText("Nothing was sent");
+  await expect(field).toBeEditable();
+  await expect(field).toHaveValue("Keep this draft");
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("politburo.reply.write") ?? "null").id)).toBe("");
+});
+
+test("an oversized paste stays editable without an uncheckable attempt", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  const field = page.locator(".composer textarea");
+  await field.fill("字".repeat(60000));
+  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(page.locator(".reply-warning")).toContainText("64 KiB");
+  await expect(field).toBeEditable();
+  const limit = `${"字".repeat(21845)}x`;
+  await field.fill(`${limit}x`);
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(page.locator(".reply-warning")).toContainText("64 KiB");
+  await field.fill(limit);
+  await expect(page.locator(".reply-warning")).toBeEmpty();
+  await page.getByText("Add a reference").press("Enter");
+  const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+  await reference.fill("x".repeat(2049));
+  await page.getByText("Add a reference").press("Enter");
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(reference).toBeFocused();
+  await expect(page.locator(".reply-warning")).toContainText("2,048");
+  await reference.fill(`urn:${"x".repeat(2044)}`);
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await page.waitForURL("**/workspaces?reply=1");
+});
+
+test("a delayed send cannot lose its pending snapshot to editing or discard", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  await page.locator(".composer").evaluate((form) => form.setAttribute("data-id", "example"));
+  const field = page.locator(".composer textarea");
+  await field.fill("Exact text");
+  let release = () => {};
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/workspaces?reply=1", async (route) => {
+    await delay;
+    await route.fulfill({ contentType: "text/html", body: "Connection lost" });
+  });
+  const posted = page.waitForRequest("**/workspaces?reply=1");
+  await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
+  await posted;
+  try {
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.type("changed");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+  } finally {
+    release();
+  }
+  await expect(page.getByText("Connection lost")).toBeVisible();
+  await page.goto("/gallery/reply/write");
+  await expect(page.locator(".reply-pending")).toBeVisible();
+  await expect(page.locator(".reply-pending .body")).toHaveText("Exact text");
+  await expect(page.locator('[name="attempt"]')).toHaveValue("example");
+});
+
+test("stopping a held reply explains how to check the original attempt", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  await page.locator(".composer").evaluate((form) => form.setAttribute("data-id", "original"));
+  await page.locator(".composer textarea").fill("Check the proof");
+  const actions: (string | null)[] = [];
+  let release = () => {};
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/workspaces?reply=1", async (route) => {
+    actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
+    await delay;
+    await route.abort();
+  });
+  await page.evaluate(() =>
+    document.addEventListener("submit", () => setTimeout(() => window.stop(), 100), { once: true }),
+  );
+  const posted = page.waitForRequest("**/workspaces?reply=1");
+  await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
+  await posted;
+  try {
+    await expect(page.locator('.reply-warning[aria-live="polite"]')).toBeVisible();
+    await expect(page.locator(".reply-warning")).toContainText("Check result");
+    await expect(page.getByRole("button", { name: "Send reply" })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await page.goto("/gallery/reply/write");
+  await expect(page.getByRole("button", { name: "Check result" })).toBeFocused();
+  await expect(page.locator(".reply-pending .body")).toHaveText("Check the proof");
+  await expect(page.locator('[name="attempt"]')).toHaveValue("original");
+  expect(actions).toEqual(["send"]);
+});
+
+test("discard and reload clear stale reference errors while keeping newer corrections", async ({ page }) => {
+  await page.goto("/gallery/reply/reference");
+  const field = page.locator(".composer textarea");
+  const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+  await expect(reference).toBeFocused();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await expect.soft(reference).not.toHaveAttribute("aria-invalid");
+  await expect.soft(reference).not.toHaveAttribute("aria-describedby");
+  await expect.soft(page.locator("#reference-error")).toHaveCount(0);
+  await field.fill("New wording");
+  await reference.fill("urn:corrected");
+  await page.reload();
+  await expect(field).toHaveValue("New wording");
+  await expect(reference).toHaveValue("urn:corrected");
+  await expect(page.locator("#reference-error")).toHaveCount(0);
+});
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe("unavailable reply refresh", () => {
+    test.use({ javaScriptEnabled });
+    test(`only the attempted reply can be checked with script ${javaScriptEnabled}`, async ({ page }) => {
+      await page.goto("/gallery/reply/unavailable");
+      await expect(page.locator(".reply-pending")).toContainText("Please print the cover");
+      await expect(page.locator(".thread-item")).toHaveCount(0);
+      await expect(page.locator(".reply-edit")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Retry identical reply" })).toHaveCount(0);
+      const check = page.getByRole("button", { name: "Check result" });
+      if (javaScriptEnabled) await expect(check).toBeFocused();
+      const posted = page.waitForRequest("**/workspaces?reply=1");
+      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Checked" }));
+      await check.press("Enter");
+      const form = new URLSearchParams((await posted).postData() ?? "");
+      expect(form.get("action")).toBe("check");
+      expect(form.get("body")).toBe("Please print the cover on matte paper.");
+    });
+  });
+}
+
+test("checking an older pending reply preserves a newer draft or attempt", async ({ page }) => {
+  const sample = async (state: string) => {
+    const html = await (await page.request.get(`/gallery/reply/${state}`)).text();
+    return html
+      .replace(/data-draft="[^"]*"/, 'data-draft="write"')
+      .replace('data-id=""', 'data-id="older"')
+      .replace('data-previous=""', 'data-previous="older"');
+  };
+  const pending = await sample("pending");
+  await page.route("**/gallery/reply/pending", (route) => route.fulfill({ contentType: "text/html", body: pending }));
+  for (const id of ["", "newer"]) {
+    for (const outcome of ["confirmed", "rejected"]) {
+      await page.goto("/gallery/reply/write");
+      const newer = { body: "A later answer", kind: "direct", reference: "urn:later", id };
+      await page.evaluate((saved) => sessionStorage.setItem("politburo.reply.write", JSON.stringify(saved)), newer);
+      await page.goto("/gallery/reply/pending");
+      const check = page.getByRole("button", { name: "Check result" });
+      await expect(check).toBeFocused();
+      const read = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("politburo.reply.write") ?? "null"));
+      expect(await read()).toEqual(newer);
+      const result = await sample(outcome);
+      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ contentType: "text/html", body: result }), {
+        times: 1,
+      });
+      await check.press("Enter");
+      await expect(page.locator(".reply-result")).toContainText("Please print the cover");
+      expect(await read()).toEqual(newer);
+      await page.goto("/gallery/reply/write");
+      if (id) await expect(page.locator(".reply-pending .body")).toHaveText(newer.body);
+      else await expect(page.locator(".composer textarea")).toHaveValue(newer.body);
+    }
+  }
+});
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe("confirmed result without a conversation", () => {
+    test.use({ javaScriptEnabled });
+    test(`show the exact outcome read-only with script ${javaScriptEnabled}`, async ({ page }) => {
+      for (const state of ["confirmed", "rejected"]) {
+        await page.goto(`/gallery/reply/${state}`);
+        const result = page.locator(".reply-result");
+        await expect(result).toContainText("Please print the cover on matte paper.");
+        await expect(result).toContainText(state === "confirmed" ? "Reply sent." : "permission to send");
+        await expect(page.locator(".thread-item,form.composer,.reply-edit")).toHaveCount(0);
+      }
+    });
+  });
+}

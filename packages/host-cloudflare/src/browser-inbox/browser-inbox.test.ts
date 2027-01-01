@@ -5,6 +5,7 @@ import {
   type PersonalInbox,
   parsePositionKey,
   positionId,
+  type ReplyOutcome,
   topologyName,
 } from "@politburo/core";
 import { expect, it, vi } from "vitest";
@@ -47,6 +48,8 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
   const session = vi.fn<() => Promise<{ id: string; person: string } | undefined>>();
   session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
   const inboxFor = vi.fn<() => Promise<PersonalInbox | undefined>>().mockResolvedValue(answer);
+  const sendReply = vi.fn(async (): Promise<"sent" | "unconfirmed"> => "sent");
+  const replyOutcomeFor = vi.fn(async (): Promise<ReplyOutcome | undefined> => ({ kind: "unknown" }));
   const finishMail = vi.fn(async () => true);
   const chooseMail = vi.fn(async () => true);
   const refused = vi.fn(async () => undefined);
@@ -63,6 +66,8 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
         inboxFor: name === "known" ? inboxFor : name === "private-name" ? refused : offline,
         chooseMail,
         finishMail,
+        sendReply,
+        replyOutcomeFor,
       }),
     },
   };
@@ -87,6 +92,8 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
     offline,
     chooseMail,
     finishMail,
+    sendReply,
+    replyOutcomeFor,
     reports: directory.reports,
   };
 }
@@ -515,4 +522,171 @@ it("uses With me directly when the selected sender has no position", async () =>
   const html = await read(selectedPath);
   expect(html.includes('id="thread-title">With me</h1>')).toBe(true);
   expect(html.includes("Everything with me")).toBe(false);
+});
+
+function composer(html: string) {
+  const section = html.split('class="composer"')[1]?.split("</form>")[0];
+  if (!section) throw new Error("Expected inline reply");
+  return new URLSearchParams(
+    Array.from(section.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g), (m) => [
+      m[1] ?? "",
+      m[2] ?? "",
+    ]),
+  );
+}
+it("offers one immediate reply only to the selected session, binding its generation and source", async () => {
+  const { read, post, sendReply, chooseMail, inboxFor } = fixture(["known"]);
+  const data = withThread();
+  inboxFor.mockResolvedValue(data);
+  const html = await read(selectedPath);
+  expect(html.match(/class="composer"/g)).toHaveLength(1);
+  expect(html.includes('placeholder="Reply to app/lead"')).toBe(true);
+  expect(html.includes("Sending also marks")).toBe(false);
+  const form = composer(html);
+  form.set("kind", "inform");
+  form.set("action", "send");
+  form.set("body", "Answer");
+  form.set("reference", "invalid");
+  const path = "/workspaces?reply=1";
+  const invalid = await (await post(form, path)).text();
+  expect(invalid.includes('aria-invalid="true"')).toBe(true);
+  expect(sendReply).not.toHaveBeenCalled();
+  form.set("reference", "urn:print:17");
+  for (const field of ["command", "csrf", "body"]) {
+    const bad = new URLSearchParams(form);
+    if (field === "body") bad.append(field, "duplicate");
+    else bad.set(field, "changed");
+    expect((await post(bad, path)).status).toBe(403);
+  }
+  const sent = await (await post(form, path)).text();
+  expect(sent.includes('data-state="sent"')).toBe(true);
+  expect(sent.includes('id="selected-copy"')).toBe(true);
+  expect(sendReply).toHaveBeenCalledTimes(1);
+  expect(sendReply).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({
+        source: "copy",
+        body: "Answer",
+        reference: "urn:print:17",
+        to: { kind: "session", position: "lead", generation: 3 },
+      }),
+    }),
+  );
+  expect(chooseMail).not.toHaveBeenCalled();
+  const personal = {
+    ...data,
+    selection: { ...data.selection, entry: { ...entry, sender: { kind: "person" as const, person: "someone" } } },
+  };
+  inboxFor.mockResolvedValue(personal);
+  expect((await read(selectedPath)).includes('class="composer"')).toBe(false);
+});
+it("keeps the verified key and original attempt across a lost response, mismatch and identical retry", async () => {
+  const { read, post, sendReply, replyOutcomeFor, inboxFor, session } = fixture(["known"]);
+  const position = checked(positionId("f0989320-2879-4efa-a751-2d67b64f97e4"));
+  const copy = { ...entry, sender: { ...entry.sender, position } };
+  const data = withThread();
+  const thread = {
+    ...data,
+    selection: { ...data.selection, entry: copy },
+    conversation: { ...data.conversation, entries: [] },
+  };
+  inboxFor.mockResolvedValue(thread);
+  const html = await read(selectedPath);
+  expect(html.includes("Sending also marks")).toBe(true);
+  const draft = composer(html);
+  draft.set("body", "Ready");
+  draft.set("reference", "");
+  draft.set("kind", "direct");
+  const submit = async (form: URLSearchParams, action: string) => {
+    form.set("action", action);
+    return post(form, "/workspaces?reply=1");
+  };
+  const recover = new URLSearchParams(draft);
+  recover.set("reference", "bad");
+  recover.set("attempt", draft.get("command")?.split(":").at(-1) ?? "");
+  replyOutcomeFor.mockResolvedValueOnce({ kind: "changed" });
+  expect((await (await submit(recover, "recover")).text()).includes('data-state="pending"')).toBe(true);
+  const correction = await (await submit(recover, "recover")).text();
+  expect(correction.includes('data-state="reference"')).toBe(true);
+  expect(correction.includes('value="bad"')).toBe(true);
+  expect(sendReply).not.toHaveBeenCalled();
+  sendReply.mockRejectedValueOnce(new Error("Lost"));
+  replyOutcomeFor.mockResolvedValueOnce(undefined);
+  inboxFor.mockRejectedValueOnce(new Error("Offline"));
+  const lost = await (await submit(draft, "send")).text();
+  expect(lost.includes("This message is unavailable")).toBe(true);
+  expect(lost.includes("Ready")).toBe(true);
+  expect(lost.includes("Check result")).toBe(true);
+  expect(lost.includes("A private copy")).toBe(false);
+  expect(lost.includes("Send reply")).toBe(false);
+  expect(lost.includes("Send unconfirmed")).toBe(true);
+  expect(lost.includes("Retry identical reply")).toBe(false);
+  expect((await submit(composer(lost), "send")).status).toBe(403);
+  inboxFor.mockResolvedValueOnce(undefined);
+  replyOutcomeFor.mockResolvedValueOnce(undefined);
+  const denied = await (await submit(composer(lost), "check")).text();
+  expect(denied.includes("Check result")).toBe(true);
+  expect(denied.includes("Send reply")).toBe(false);
+  expect(denied.includes("A private copy")).toBe(false);
+  expect((await submit(composer(denied), "retry")).status).toBe(403);
+  const edited = composer(denied);
+  edited.set("body", "Changed");
+  expect((await submit(edited, "check")).status).toBe(403);
+  inboxFor.mockRejectedValueOnce(new Error("Offline"));
+  const missing = await (await submit(composer(denied), "check")).text();
+  expect(missing.includes("Check result")).toBe(true);
+  expect(missing.includes("Retry identical reply")).toBe(false);
+  for (const outcome of [
+    { kind: "sent", message: checked(messageId("sent")), deliveries: [checked(deliveryId("delivered"))] },
+    { kind: "refused", error: { code: "message_recipient_session_not_current" } },
+  ] as const) {
+    replyOutcomeFor.mockResolvedValueOnce(outcome);
+    inboxFor.mockRejectedValueOnce(new Error("Offline"));
+    const result = await (await submit(composer(missing), "check")).text();
+    expect(result.includes(outcome.kind === "sent" ? "Reply sent." : "new session")).toBe(true);
+    expect(result.includes("Ready")).toBe(true);
+    expect(result.includes("A private copy")).toBe(false);
+    expect(result.includes("Send reply")).toBe(false);
+    expect(result.includes("Check result")).toBe(false);
+    expect(result.includes("Retry identical reply")).toBe(false);
+  }
+  replyOutcomeFor.mockResolvedValueOnce({ kind: "changed" });
+  const changed = await (await submit(composer(lost), "check")).text();
+  expect(changed.includes("Retry identical reply")).toBe(false);
+  const unknown = await (await submit(composer(changed), "check")).text();
+  expect(unknown.indexOf("Check result")).toBeLessThan(unknown.indexOf("Retry identical reply"));
+  const retry = composer(unknown);
+  retry.set("body", "Other");
+  expect((await submit(retry, "retry")).status).toBe(403);
+  sendReply.mockResolvedValueOnce("unconfirmed");
+  replyOutcomeFor.mockResolvedValueOnce({ kind: "refused", error: { code: "message_recipient_session_not_current" } });
+  const refused = await (await submit(composer(unknown), "retry")).text();
+  expect(sendReply.mock.calls[1]).toEqual(sendReply.mock.calls[0]);
+  expect(refused.includes("app/lead")).toBe(true);
+  expect(refused.includes("Ready</textarea>")).toBe(true);
+  expect(refused.includes("new session")).toBe(true);
+  expect(composer(refused).get("command") === draft.get("command")).toBe(false);
+  replyOutcomeFor.mockImplementationOnce(async () => {
+    session.mockResolvedValue({ id: crypto.randomUUID(), person: "other" });
+    return undefined;
+  });
+  inboxFor.mockResolvedValueOnce(undefined);
+  const switched = await submit(composer(lost), "check");
+  expect(switched.status).toBe(401);
+  expect((await switched.text()).includes("Ready")).toBe(false);
+});
+
+it("keeps the encoded reply form bound at exactly 512 KiB", async () => {
+  const { read, post, inboxFor, sendReply } = fixture(["known"]);
+  inboxFor.mockResolvedValue(withThread());
+  const form = composer(await read(selectedPath));
+  form.set("kind", "inform");
+  form.set("action", "send");
+  form.set("reference", "");
+  form.set("body", "字".repeat(55000));
+  const path = "/workspaces?reply=1";
+  const exact = form.toString().padEnd(512 * 1024, "x");
+  expect((await post(exact, path)).status).toBe(200);
+  expect((await post(`${exact}x`, path)).status).toBe(400);
+  expect(sendReply).not.toHaveBeenCalled();
 });

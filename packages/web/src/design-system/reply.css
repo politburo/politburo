@@ -1,0 +1,148 @@
+.composer,
+.composer * {
+  box-sizing: border-box;
+}
+.mail-detail:has(.composer) .message-inner {
+  padding-bottom: 0;
+  box-sizing: border-box;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.thread:has(.composer) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.thread:has(.composer) > * {
+  flex-shrink: 0;
+}
+.composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--page);
+  margin-top: auto;
+  border-top: 1px solid var(--rule);
+  padding: 8px 5px max(10px, env(safe-area-inset-bottom));
+  max-height: 55dvh;
+  overflow: auto;
+  font-size: var(--small);
+}
+.reply-edit:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.reply-kind {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.reply-kind label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.reply-kind input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.composer details {
+  margin-left: auto;
+  max-width: 100%;
+}
+.composer details[open] {
+  width: 100%;
+}
+.composer details input,
+.composer textarea {
+  font: inherit;
+  display: block;
+  width: 100%;
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+.composer details input {
+  margin-top: 8px;
+}
+.reply-line {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: end;
+}
+.composer textarea {
+  resize: vertical;
+  line-height: 1.35;
+  min-width: 0;
+  font-size: var(--text-size);
+  max-height: 24dvh;
+}
+.composer textarea[rows="1"] {
+  resize: none;
+}
+.composer .reply-send {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  padding: 0;
+  flex: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid transparent;
+}
+.composer p {
+  margin: 3px 0;
+}
+.reply-receipt,
+.reply-error,
+.reply-warning {
+  width: 100%;
+  color: var(--text-quiet);
+}
+.reply-error,
+.reply-warning {
+  color: var(--warning);
+}
+.reply-warning:empty {
+  display: none;
+}
+.reply-pending .bubble {
+  margin-left: auto;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-bottom-right-radius: 6px;
+  max-height: 23dvh;
+  overflow: auto;
+}
+.reply-pending button {
+  margin: 4px 6px 0 0;
+}
+.composer button:is([value="check"], [value="recover"]) {
+  background: var(--control);
+  color: var(--text);
+  font-weight: 600;
+}
+.composer .reply-discard {
+  margin-right: auto;
+  min-height: 32px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-quiet);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cannot-reply {
+  text-align: center;
+}

@@ -90,10 +90,34 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
   }
 }
 
+// Each reply still gets its own palette. Keep the full viewport, focus
+// indicators and text size while leaving room for the complete recordings.
+export function encodeReplyStill(image: Buffer, path: string): void {
+  execFileSync(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-i",
+      "pipe:0",
+      "-filter_complex",
+      "split[a][b];[a]palettegen=max_colors=256:reserve_transparent=0[p];[b][p]paletteuse=dither=none",
+      "-pix_fmt",
+      "pal8",
+      "-compression_level",
+      "9",
+      "-frames:v",
+      "1",
+      path,
+    ],
+    { input: image },
+  );
+}
+
 export function encodeJourney(
   source: string,
   staging: string,
-  name: "landing" | "journey" | "passkeys" | "entry",
+  name: "landing" | "journey" | "passkeys" | "entry" | "reply",
 ): void {
   // Repeated still frames otherwise consume most of the evidence budget.
   execFileSync("ffmpeg", [

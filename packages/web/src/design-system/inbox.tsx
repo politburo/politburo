@@ -3,6 +3,8 @@ import type { JSX } from "hono/jsx/jsx-runtime";
 import { Thread, type ThreadProps } from "./conversation.tsx";
 import { type MailProps, Message, Preview } from "./mail.tsx";
 
+import { Reply, type ReplyView } from "./reply.tsx";
+
 type Row = {
   readonly mail: MailProps;
   readonly action: string;
@@ -23,6 +25,7 @@ export type InboxProps = {
   readonly unconfirmed: readonly string[];
   readonly rows: readonly Row[];
   readonly thread?: ThreadProps;
+  readonly recovery?: ReplyView;
   readonly selected?: MailProps | string;
 };
 function Open({ item }: { readonly item: Row }): JSX.Element {
@@ -147,6 +150,7 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
                     Message
                   </h1>
                   {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
+                  {m.recovery && <Reply model={m.recovery} />}
                 </>
               )}
             </div>

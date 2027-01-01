@@ -108,9 +108,9 @@ test("With me shows the bulk action, individual retry and separate Done without 
             viewport.width === 320 ? "32px" : phone ? "16px" : "15px",
           );
           expect(await page.locator(".mail-detail").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-          expect(await page.locator(".thread").textContent()).not.toMatch(
-            /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i,
-          );
+          await expect(page.locator(".thread")).not.toContainText(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i, {
+            useInnerText: true,
+          });
           for (const button of await page.locator(".thread button:visible").all()) {
             await expect(button).toHaveCSS("padding-left", "12px");
             await expect(button).toHaveCSS("padding-right", "12px");
