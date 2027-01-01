@@ -77,3 +77,19 @@ it("checks the removal form before acting, including when accounts change", asyn
   body.append("id", "another");
   expect((await visit("/passkeys/remove", { method: "POST", headers: { cookie, origin }, body })).status).toBe(400);
 });
+
+it("accepts a 512-byte removal form for a missing record and refuses 513 bytes", async () => {
+  const { cookie, proof } = await signedIn();
+  const submit = (size: number) => {
+    const body = new URLSearchParams({ csrf: proof, id: "" });
+    body.set("id", "x".repeat(size - body.toString().length));
+    expect(new TextEncoder().encode(body.toString()).length).toBe(size);
+    return visit("/passkeys/remove", { method: "POST", headers: { cookie, origin }, body });
+  };
+  const missing = await submit(512);
+  expect(missing.status).toBe(303);
+  expect(missing.headers.get("location")).toBe("/passkeys#not-removed");
+  const oversized = await submit(513);
+  expect(oversized.status).toBe(400);
+  expect(oversized.headers.has("location")).toBe(false);
+});
