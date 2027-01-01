@@ -21,7 +21,7 @@ import type { Instant } from "../time/time.ts";
 import { Topology } from "../topology/topology.ts";
 import { type ListedGroup, listedGroups, type NormalisedTopology } from "../topology-document/topology-document.ts";
 import type { PositionKey, RoleName, TeamPath, TopologyName } from "../topology-document/topology-names.ts";
-import { attendanceOf, lapseStands } from "../unattended/unattended.ts";
+import { type MailAttentionReason, mailAttention } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 
 // Listing a topology's positions, for an owner, an admin or a session of the
@@ -129,6 +129,8 @@ export type MailWatch = {
    * read since, so the list calls unattended every position a telling names (#14, step 2, change 4).
    */
   readonly unattended: boolean;
+  /** Present only when the position needs attention. */
+  readonly reason?: MailAttentionReason;
 };
 
 /**
@@ -342,9 +344,8 @@ export function listPositions(
 /**
  * What an owner or admin is shown of `position`'s mail at `now`, for a position whose
  * current binding is `generation`, whose binding's recorded lapse is `lapse`
- * and whose last contact is `heard`, marked unattended as {@link attendanceOf}
- * judges it, which wake's alarm shares, or while the lapse stands, as
- * {@link lapseStands} judges it for the telling.
+ * and whose last contact is `heard`. {@link mailAttention} combines the
+ * standing lapse with the same unread judgement the alarm uses.
  */
 async function mailWatchOf(
   tx: StorageTransaction,
@@ -363,16 +364,15 @@ async function mailWatchOf(
       : await readRetiredMail(tx, { position, now, origin: entry.key.includes(".") ? "group" : "numbered" });
   const listening = listeningOf({ generation, heard, now });
   // The list keeps only the current binding's lapse: a new binding or a retirement clears it.
-  const lapsed = lapseStands({ lapse, lastAskedAt: listening.lastAskedAt });
-  const unattended = lapsed || attendanceOf({ unread, listening, now }).kind === "unattended";
-  if (unread.kind === "none") return { unread: 0, ...retained, ...listening, unattended };
+  const attention = mailAttention({ lapse, unread, listening, now });
+  if (unread.kind === "none") return { unread: 0, ...retained, ...listening, ...attention };
   return {
     ...retained,
     unread: unread.count,
     oldestUnreadAt: unread.oldestAt,
     ...(unread.earliestCollectBy === undefined ? {} : { earliestCollectBy: unread.earliestCollectBy }),
     ...listening,
-    unattended,
+    ...attention,
   };
 }
 

@@ -110,6 +110,8 @@ For [live mail](#live-changes-and-sleep), follow each workspace in scope only wh
 
 ## Finding the team
 
+The core now [names the reason for attention](../decisions/637-mail-attention.md) in the position list. Use that judgement in the tree. A position can have a recorded lapse even after someone reads its mail.
+
 Open the workspace, a topology, a team, a group or a position in the tree. Each opens its own conversation. Use **With me** for exchanges involving the viewer, **Between sessions** for permitted observation and **Everything** for their union, with each message once. A parent view can include child teams. Show the scope and let the reader narrow it. Keep send selection separate from this filter.
 
 At a position start with **With me**. Hide **Between sessions** and its counts where inspection is unavailable. In **Everything**, sort by latest message. Show each personal message separately. Fold inspected exchanges by reference within the topology, falling back to the pair of endpoints and UTC day. With no reference and several recipients, group once by message id instead. Filter for access before grouping. Give the sender and recipient the full first line, then time, count, exception and the first line of permitted text. Open oldest first with the newest at the foot. Load older messages above without moving the reader's place. Show a multicast once, with authorised delivery states behind the count and the viewer’s own private replies below.

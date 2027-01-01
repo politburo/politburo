@@ -162,6 +162,7 @@ import {
   type TopologyPlan,
   type TopologyPlanError,
 } from "../topology-plan/plan-topology.ts";
+import type { MailAttentionReason } from "../unattended/unattended.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import {
   closedNow,
@@ -2590,8 +2591,10 @@ export type MailWatchAnswer = {
   readonly lastAskedAt?: number;
   /** Whether the ask kept is within 15 minutes and five minutes more of the call's time. */
   readonly listening: boolean;
-  /** Whether mail has waited unread longer than 15 minutes and a minute more while no listener asks. */
+  /** Whether a lapse stands or mail has waited past the gap with no listener. */
   readonly unattended: boolean;
+  /** Older servers omit the reason even when unattended. */
+  readonly reason?: MailAttentionReason;
 };
 
 /** A page of a topology's positions, at most 100, the cursor to list from next, and whether more follow it. */
@@ -2631,6 +2634,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
         lastAskedAt: z.int().exactOptional(),
         listening: z.boolean(),
         unattended: z.boolean(),
+        reason: z.enum(["lapse", "unread_without_listener"]).exactOptional(),
       })
         // A count with no oldest time, or a time with no count, says two things
         // at once, and a client would print one of them.

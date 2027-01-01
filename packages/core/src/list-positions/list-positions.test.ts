@@ -331,6 +331,7 @@ describe("an owner sees whether each position's mail is read", () => {
     const { lead, worker, token } = await staffed();
     await direct(token, worker, "send", SENT_AT);
 
+    expect((await listedOne(worker, SENT_AT + 15 * 60_000)).mail).not.toHaveProperty("reason");
     expect((await listedOne(worker, SENT_AT + WINDOW)).mail).toEqual({
       unread: 1,
       oldestUnreadAt: SENT_AT,
@@ -342,6 +343,7 @@ describe("an owner sees whether each position's mail is read", () => {
       oldestUnreadAt: SENT_AT,
       listening: false,
       unattended: true,
+      reason: "unread_without_listener",
     });
     // The worker's session is still present: a heartbeat would keep it so, and it says nothing of its mail.
     expect(await listedOne(worker, SENT_AT)).toMatchObject({ present: true });
@@ -383,6 +385,7 @@ describe("an owner sees whether each position's mail is read", () => {
       lastAskedAt: askedAt,
       listening: false,
       unattended: true,
+      reason: "unread_without_listener",
     });
   });
 
@@ -432,7 +435,13 @@ describe("an owner sees whether each position's mail is read", () => {
 
     expect(await listedOne(idle, SENT_AT + WINDOW + 1)).toMatchObject({
       present: false,
-      mail: { unread: 1, oldestUnreadAt: SENT_AT, listening: false, unattended: true },
+      mail: {
+        unread: 1,
+        oldestUnreadAt: SENT_AT,
+        listening: false,
+        unattended: true,
+        reason: "unread_without_listener",
+      },
     });
   });
 
@@ -452,6 +461,7 @@ describe("an owner sees whether each position's mail is read", () => {
       oldestUnreadAt: SENT_AT,
       listening: false,
       unattended: true,
+      reason: "unread_without_listener",
     });
 
     resultOf(await ackReceipt(second, delivery, replacedAt + 1_000));
@@ -580,6 +590,7 @@ describe("an owner sees whether each position's mail is read", () => {
             unread: 2,
             oldestUnreadAt: 10_000,
             unattended: true,
+            reason: "unread_without_listener",
             takenUnfinished: group ? 0 : 1,
           });
           expect((await listedOne(position, deadline + 1)).mail).toEqual({
@@ -647,7 +658,7 @@ describe("an owner sees whether each position's mail is read", () => {
     expect(read.result.positions.map((position) => Object.hasOwn(position, "mail"))).toEqual([false, false, false]);
     expect(read.result.positions.find((position) => position.id === worker)).toMatchObject({ generation: 1 });
     const told = (await listedOne(worker, now)).mail;
-    expect(told).toMatchObject({ unread: 1, unattended: true });
+    expect(told).toMatchObject({ unread: 1, unattended: true, reason: "unread_without_listener" });
     // The same list asked for by a CLI that reads the header holds `mail`, which 0.4.1 would refuse.
     const current = await list({ ...ADA, now, headers: READS_CHARTER });
     expect(RELEASED.safeParse(current.body).success).toBe(false);
@@ -662,7 +673,13 @@ describe("an owner sees whether each position's mail is read", () => {
 
     const { mail } = await listedOne(worker, SENT_AT + WINDOW + 1);
 
-    expect(mail).toEqual({ unread: 1, oldestUnreadAt: SENT_AT, listening: false, unattended: true });
+    expect(mail).toEqual({
+      unread: 1,
+      oldestUnreadAt: SENT_AT,
+      listening: false,
+      unattended: true,
+      reason: "unread_without_listener",
+    });
     expect(mail !== undefined && Object.hasOwn(mail, "lastAskedAt")).toBe(false);
   });
 
@@ -673,6 +690,9 @@ describe("an owner sees whether each position's mail is read", () => {
       more: false,
     });
     const watch = { listening: false, unattended: false };
+    const old = { ...watch, unread: 0, unattended: true };
+    expect(listedPositionsAnswer.parse(answer(old)).positions[0]?.mail).toEqual(old);
+    expect(listedPositionsAnswer.safeParse(answer({ ...old, reason: "unknown" })).success).toBe(false);
     expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 0 })).success).toBe(true);
     expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 2, oldestUnreadAt: 5 })).success).toBe(true);
     expect(listedPositionsAnswer.safeParse(answer({ ...watch, unread: 3 })).success).toBe(false);

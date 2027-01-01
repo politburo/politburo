@@ -4,7 +4,7 @@ import type { Unread } from "../inbox/inbox.ts";
 import { type Listening, listeningOf } from "../last-heard/last-heard.ts";
 import { positionId } from "../position-id/position-id.ts";
 import { type Instant, instant } from "../time/time.ts";
-import { attendanceOf } from "./unattended.ts";
+import { attendanceOf, mailAttention } from "./unattended.ts";
 
 /** The gap unread mail waits before it counts: the presence window and a contact's granularity, 16 minutes. */
 const GAP = 960_000;
@@ -125,6 +125,20 @@ describe("attendanceOf", () => {
     expect(attendanceOf({ unread: waiting(SENT_AT), listening: askKept(asked), now: from })).toEqual({
       kind: "unattended",
       since: from,
+    });
+  });
+});
+
+describe("what needs attention", () => {
+  it("keeps a lapse ahead of later unread mail until a strictly newer ask", () => {
+    const now = at(SENT_AT + LISTENER_GAP + 1);
+    const seen = { lapse: { askedAt: at(SENT_AT) }, unread: waiting(SENT_AT), now };
+    const listening = askedAt(SENT_AT, now);
+    expect(mailAttention({ ...seen, listening })).toEqual({ unattended: true, reason: "lapse" });
+    expect(mailAttention({ ...seen, listening: askedAt(SENT_AT + 1, now) })).toEqual({ unattended: false });
+    expect(mailAttention({ ...seen, listening, lapse: undefined })).toEqual({
+      unattended: true,
+      reason: "unread_without_listener",
     });
   });
 });
