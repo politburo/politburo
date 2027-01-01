@@ -307,6 +307,9 @@ for (const enabled of [true, false]) {
         .getByRole("button", { name: /Done with this message/ })
         .click();
       await expect(page.locator("#selected-copy")).toContainText("Done with message");
+      // Done loads a new document. This scripted loss case depends on the
+      // controller saving the attempt before the native form navigation.
+      if (enabled) await expect(write).toHaveAttribute("rows", "1");
       await write.fill("Second answer.");
       if (enabled) await drop(true);
       else {

@@ -82,6 +82,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
       });
       let state = "write";
       const page = await context.newPage();
+      page.setDefaultTimeout(5000);
       const video = page.video();
       try {
         await context.route("**/*", (route) => {
@@ -93,13 +94,14 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
               body: narrow ? `${css}\n:root{--text-size:32px;--text-small:26px}` : css,
             });
           if (url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js")) return route.continue();
-          if (!["/gallery/inbox/thread", "/workspaces"].includes(url.pathname)) return route.abort();
+          if (!["/gallery/inbox/thread", "/gallery/reply/scoped-sent", "/workspaces"].includes(url.pathname))
+            return route.abort();
           if (state === "scoped-sent" && route.request().method() === "POST") {
             url.searchParams.delete("reply");
             url.searchParams.set("in", "shop");
             url.searchParams.set("delivery", "one");
             url.searchParams.set("sent", "example");
-            return route.fulfill({ status: 303, headers: { location: url.pathname + url.search } });
+            return route.fulfill({ status: 303, headers: { location: `/gallery/reply/scoped-sent${url.search}` } });
           }
           return route.fulfill({
             status: state === "reload" ? 409 : 200,
@@ -155,6 +157,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
         await next("Retry identical reply", "sent");
         await expect(text).toHaveValue("");
         if (viewport.width === 390) {
+          await page.evaluate(() => sessionStorage.clear());
           await open("scoped-write");
           await text.fill("Please print the cover on matte paper.");
           await page.getByRole("radio", { name: "Ask for work" }).press("Space");
