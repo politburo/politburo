@@ -102,7 +102,7 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
           Older messages
         </a>
       )}
-      {!m.entries.length && <p>No messages on this page.</p>}
+      {!m.entries.length && <p>{m.latest ? "No older messages on this page." : "No other messages on this page."}</p>}
       {m.entries.map((item, i) => (
         <Copy
           key={item.mail.id}

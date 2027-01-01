@@ -146,6 +146,8 @@ test("With me shows the bulk action, individual retry and separate Done without 
           if (record) await page.waitForTimeout(2400);
           await page.getByRole("link", { name: "Older messages" }).press("Enter");
           await expect(page.getByRole("link", { name: "Latest messages" })).toBeVisible();
+          await expect(page.getByText("No older messages on this page.")).toBeVisible();
+          await expect(page.locator("#selected-copy")).toHaveCount(1);
           await capture("thread-wide-older");
           if (record) await page.waitForTimeout(2000);
           await page.getByRole("link", { name: "Latest messages" }).press("Enter");
