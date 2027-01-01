@@ -131,6 +131,68 @@ it("accepts a link at five minutes and refuses it a millisecond later", async ()
   expect(await stub.browserViewer(withCookie(opened))).toBeUndefined();
 });
 
+it("requires a subject and fingerprint together for registration and neither for authentication", async () => {
+  const stub = directory();
+  const person = await stub.addPerson({ name: "Test", workspaces: 1 });
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    for (const ceremony of ["registration", "authentication", "unknown"]) {
+      for (const subject of [person.id, null]) {
+        for (const fingerprint of ["stamp", null]) {
+          const id = crypto.randomUUID();
+          const insert = () =>
+            sql
+              .exec(
+                `INSERT INTO browser_challenge
+               (id, identifier, value, expiresAt, createdAt, updatedAt, origin, rpId, ceremony, binding, subject, fingerprint)
+               VALUES (?, ?, '{}', 'later', 'now', 'now', 'https://example.invalid', 'example.invalid', ?, 'bound', ?, ?)`,
+                id,
+                id,
+                ceremony,
+                subject,
+                fingerprint,
+              )
+              .toArray();
+          if (
+            (ceremony === "registration" && subject !== null && fingerprint !== null) ||
+            (ceremony === "authentication" && subject === null && fingerprint === null)
+          ) {
+            insert();
+          } else {
+            expect(insert).toThrow("CHECK constraint failed");
+          }
+        }
+      }
+    }
+    expect(sql.exec("SELECT count(*) AS n FROM browser_challenge").one().n).toBe(2);
+  });
+});
+
+it("stores a passkey only with its fingerprint and a unique credential id", async () => {
+  const stub = directory();
+  const person = await stub.addPerson({ name: "Test", workspaces: 1 });
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    const insert = (credential: string, fingerprint: string | null) =>
+      sql
+        .exec(
+          `INSERT INTO browser_passkey (id, publicKey, userId, credentialID, counter, deviceType, backedUp, fingerprint)
+         VALUES (?, 'public', ?, ?, 0, 'multiDevice', 1, ?)`,
+          crypto.randomUUID(),
+          person.id,
+          credential,
+          fingerprint,
+        )
+        .toArray();
+    insert("first", "stamp");
+    expect(() => insert("second", null)).toThrow("NOT NULL constraint failed");
+    expect(() => insert("first", "another")).toThrow("UNIQUE constraint failed");
+    expect(sql.exec("SELECT userId, fingerprint FROM browser_passkey").toArray()).toEqual([
+      { userId: person.id, fingerprint: "stamp" },
+    ]);
+  });
+});
+
 it("upgrades populated step seven without spending a link or ending a session, and refuses rollback", async () => {
   const stub = directory();
   const person = await stub.addPerson({ name: "Test", workspaces: 1 });
