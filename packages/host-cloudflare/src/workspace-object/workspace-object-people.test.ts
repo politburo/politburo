@@ -1074,13 +1074,23 @@ it("only reads a reply outcome in the workspace that recorded it for the viewer"
   });
   const caller = { kind: "person", id: required(env.OWNER_PERSON_ID, "OWNER_PERSON_ID") } as const;
   const request = { workspace, caller, input };
+  const unused = "reply-unused";
+  expect(await env.WORKSPACE.getByName(unused).replyOutcomeFor({ ...request, workspace: unused })).toBeUndefined();
+  expect(await tablesOf(unused)).toEqual([]);
   const original = env.WORKSPACE.getByName(workspace);
   const second = env.WORKSPACE.getByName(other);
   expect(await original.replyOutcomeFor(request)).toEqual({ kind: "unknown" });
   expect((await answer(`/w/${workspace}/v1/reply`, OWNER, input)).body).toMatchObject({
     error: { code: "delivery_unknown" },
   });
-  expect(await original.replyOutcomeFor(request)).toEqual({ kind: "refused", error: { code: "delivery_unknown" } });
+  const [first, secondRead, retry] = await Promise.all([
+    original.replyOutcomeFor(request),
+    original.replyOutcomeFor(request),
+    answer(`/w/${workspace}/v1/reply`, OWNER, input),
+  ]);
+  expect(first).toEqual({ kind: "refused", error: { code: "delivery_unknown" } });
+  expect(secondRead).toEqual(first);
+  expect(retry.body).toMatchObject({ error: { code: "delivery_unknown" } });
   expect(await second.replyOutcomeFor(request)).toBeUndefined();
   expect(await second.replyOutcomeFor({ ...request, workspace: other })).toEqual({ kind: "unknown" });
   expect(await original.replyOutcomeFor({ ...request, caller: { ...caller, id: "stranger" } })).toBeUndefined();

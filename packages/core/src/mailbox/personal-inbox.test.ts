@@ -656,6 +656,20 @@ describe("a person's reply outcome", () => {
     expect(await lookup(input)).toEqual(known);
   });
 
+  it("keeps an outcome without a request binding unconfirmed", async () => {
+    const input = await prepare();
+    resultOf(await world.post("reply", input, { person: "test-viewer" }));
+    expect(await lookup(input)).toMatchObject({ kind: "sent" });
+    await world.core((_core, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("UPDATE command_outcomes SET request_fingerprint = NULL WHERE command_name = ?", [
+          "ReplyMessage",
+        ]);
+      }),
+    );
+    expect(await lookup(input)).toEqual({ kind: "unknown" });
+  });
+
   it("distinguishes a recorded refusal from a changed request and a missing answer", async () => {
     const input = { ...(await prepare()), to: { kind: "person" as const } };
     expect(await world.post("reply", input, { person: "test-viewer" })).toMatchObject({
