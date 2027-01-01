@@ -506,12 +506,23 @@ describe("an owner sees whether each position's mail is read", () => {
           resultOf(await world.post("report_in", { commandId: "join", code })),
         );
         const session = { authorization: `Bearer ${token}` };
-        const send = async (commandId: string, to: object) => {
+        const interrupted = end === "interrupted hand-over";
+        const waitingLimit = 50 * 60_000;
+        const deadline = 10_000 + waitingLimit;
+        const send = async (to: { readonly kind: string }, state: "waiting" | "taken") => {
+          const commandId = `${state}-${to.kind}`;
           const [delivery] = sentAnswer.parse(
             resultOf(
               await world.post(
                 "send",
-                { commandId, topology, to, kind: "inform", body: "Hello" },
+                {
+                  commandId,
+                  topology,
+                  to,
+                  kind: "inform",
+                  body: "Hello",
+                  ...(interrupted ? { collectWithin: state === "waiting" ? waitingLimit : 15 * 60_000 } : {}),
+                },
                 { ...ADA, headers: { "politburo-sessions": "reads" } },
               ),
             ),
@@ -524,8 +535,8 @@ describe("an owner sees whether each position's mail is read", () => {
           { kind: "position", position },
           { kind: "session", position, generation: 1 },
         ]) {
-          expected.push(await send(`waiting-${to.kind}`, to));
-          const delivery = await send(`taken-${to.kind}`, to);
+          expected.push(await send(to, "waiting"));
+          const delivery = await send(to, "taken");
           resultOf(await world.post("fetch", { topology, delivery }, session));
           resultOf(await world.post("ack_receipt", { commandId: `receipt-${to.kind}`, topology, delivery }, session));
           if (group || to.kind === "session") expected.push(delivery);
@@ -543,7 +554,7 @@ describe("an owner sees whether each position's mail is read", () => {
             reader,
           ),
         );
-        if (end === "interrupted hand-over") {
+        if (interrupted) {
           // Retirement commits before returns. Stop the first return to observe both kinds of receipt.
           await world.core((_, host) =>
             host.storage.transaction((tx) =>
@@ -562,21 +573,29 @@ describe("an owner sees whether each position's mail is read", () => {
             ),
           ).rejects.toThrow("cut off");
           await world.core((_, host) => host.storage.transaction((tx) => tx.exec("DROP TRIGGER interrupt_return", [])));
-          expect((await listedOne(position, 2_000_000)).mail).toEqual({
+          // Receipts with an earlier limit never supply the waiting deadline.
+          expect((await listedOne(position, deadline)).mail).toEqual({
             ...NO_MAIL,
+            earliestCollectBy: deadline,
             unread: 2,
             oldestUnreadAt: 10_000,
             unattended: true,
             takenUnfinished: group ? 0 : 1,
           });
-          expect(await world.post("end_drain", { commandId: "retry", topology, position }, ADA)).toMatchObject({
+          expect((await listedOne(position, deadline + 1)).mail).toEqual({
+            ...NO_MAIL,
+            takenUnfinished: group ? 0 : 1,
+          });
+          expect(
+            await world.post("end_drain", { commandId: "retry", topology, position }, { ...ADA, now: deadline + 2 }),
+          ).toMatchObject({
             status: 409,
             body: { error: { code: "position_retired" } },
           });
         }
         if (end === "hand_over") resultOf(await world.post("hand_over", { commandId: "leave" }, session));
         if (end === "end_drain") resultOf(await world.post("end_drain", { commandId: "end", topology, position }, ADA));
-        for (const now of [910_001, 2_000_000, 10_000_000]) {
+        for (const now of interrupted ? [10_000_000] : [910_001, 2_000_000, 10_000_000]) {
           await world.core(
             (core, host, context) =>
               core.runDue(host, {
