@@ -21,10 +21,9 @@ const FOUR_POSITIONS = {
   topology: "build",
   teams: { politburo: { lead: { role: "lead" }, builders: { role: "worker", count: 3 } } },
 };
-const FOUR_IDS = [
+const KEPT_IDS = [
   { key: "politburo/builders-1", id: "position-1" },
   { key: "politburo/builders-2", id: "position-2" },
-  { key: "politburo/builders-3", id: "position-3" },
   { key: "politburo/lead", id: "position-4" },
 ];
 
@@ -35,7 +34,7 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 describe("this project's topology, topology/build.yaml", () => {
-  it("applies with eight positions and the built-in roles' grants for the team", async () => {
+  it("applies with five positions and the built-in roles' grants for the team", async () => {
     const document: unknown = parse(readFileSync(FILE, "utf8"));
     const build = made(topologyName("build"));
 
@@ -56,12 +55,13 @@ describe("this project's topology, topology/build.yaml", () => {
     expect(state.positions).toEqual([
       { key: "politburo/builders-1", id: "position-1" },
       { key: "politburo/builders-2", id: "position-2" },
-      { key: "politburo/builders-3", id: "position-3" },
-      { key: "politburo/builders-4", id: "position-4" },
-      { key: "politburo/builders-5", id: "position-5" },
-      { key: "politburo/designer", id: "position-6" },
-      { key: "politburo/lead", id: "position-7" },
-      { key: "politburo/reviewer", id: "position-8" },
+      { key: "politburo/designer", id: "position-3" },
+      { key: "politburo/lead", id: "position-4" },
+      { key: "politburo/reviewer", id: "position-5" },
+    ]);
+    expect(state.groups).toEqual([{ key: "politburo/builders-pool", ceiling: 5 }]);
+    expect(state.document.groups).toEqual([
+      { key: "politburo/builders-pool", team: "politburo", name: "builders-pool", role: "worker", up_to: 5 },
     ]);
     const team = ["politburo"];
     // No grant over the parent: the lead's team is at the root.
@@ -74,7 +74,7 @@ describe("this project's topology, topology/build.yaml", () => {
     ]);
   });
 
-  it("leaves eight position streams, each opened by one PositionCreated", async () => {
+  it("leaves five position streams, each opened by one PositionCreated", async () => {
     await world.when(applyBuild(), at(5_000));
 
     const created = (await world.log()).filter((event) => event.stream.kind === "position");
@@ -84,9 +84,6 @@ describe("this project's topology, topology/build.yaml", () => {
       ["position-3", 1, "PositionCreated"],
       ["position-4", 1, "PositionCreated"],
       ["position-5", 1, "PositionCreated"],
-      ["position-6", 1, "PositionCreated"],
-      ["position-7", 1, "PositionCreated"],
-      ["position-8", 1, "PositionCreated"],
     ]);
     const states: unknown[] = [];
     for (const {
@@ -104,16 +101,48 @@ describe("this project's topology, topology/build.yaml", () => {
     expect(states).toEqual([
       { ...position, key: "politburo/builders-1", role: "worker" },
       { ...position, key: "politburo/builders-2", role: "worker" },
-      { ...position, key: "politburo/builders-3", role: "worker" },
-      { ...position, key: "politburo/builders-4", role: "worker" },
-      { ...position, key: "politburo/builders-5", role: "worker" },
       { ...position, key: "politburo/designer", role: "worker" },
       { ...position, key: "politburo/lead", role: "lead" },
       { ...position, key: "politburo/reviewer", role: "worker" },
     ]);
   });
 
-  it("adds four positions to a workspace at the four-position file, keeping the four positions and their ids", async () => {
+  it("retires only builders 3 to 5 and keeps the pool when upgrading the preceding file", async () => {
+    const document = {
+      topology: "build",
+      teams: {
+        politburo: {
+          lead: { role: "lead" },
+          builders: { role: "worker", count: 5 },
+          "builders-pool": { role: "worker", up_to: 5 },
+          reviewer: { role: "worker" },
+          designer: { role: "worker" },
+        },
+      },
+    };
+    await world.when(applyBuild({ document }), at(5_000));
+    const result = await world.when(applyBuild({ commandId: command("reapply"), baseVersion: 1 }), noNewIds(6_000));
+
+    expect(result.ok).toBe(true);
+    const { state } = (await world.load(made(topologyName("build")))).model;
+    if (state.status !== "applied") throw new Error("Expected the topology to be applied");
+    expect(state.retired).toEqual([
+      { key: "politburo/builders-3", id: "position-3" },
+      { key: "politburo/builders-4", id: "position-4" },
+      { key: "politburo/builders-5", id: "position-5" },
+    ]);
+    expect(state.positions).toEqual([
+      { key: "politburo/builders-1", id: "position-1" },
+      { key: "politburo/builders-2", id: "position-2" },
+      { key: "politburo/designer", id: "position-6" },
+      { key: "politburo/lead", id: "position-7" },
+      { key: "politburo/reviewer", id: "position-8" },
+    ]);
+    expect(state.groups).toEqual([{ key: "politburo/builders-pool", ceiling: 5 }]);
+    expect(state.groupsRetired).toEqual([]);
+  });
+
+  it("keeps two builders and the lead when upgrading the original four positions", async () => {
     await world.when(applyBuild({ document: FOUR_POSITIONS }), at(5_000));
     const before = await world.log();
 
@@ -126,22 +155,21 @@ describe("this project's topology, topology/build.yaml", () => {
     expect((await world.log()).slice(0, before.length)).toEqual(before);
     const { state } = (await world.load(made(topologyName("build")))).model;
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
-    expect([state.version, state.positions, state.added, state.kept]).toEqual([
+    expect([state.version, state.positions, state.added, state.kept, state.retired]).toEqual([
       2,
       [
-        ...FOUR_IDS.slice(0, 3),
-        { key: "politburo/builders-4", id: "added-1" },
-        { key: "politburo/builders-5", id: "added-2" },
-        { key: "politburo/designer", id: "added-3" },
-        FOUR_IDS[3],
-        { key: "politburo/reviewer", id: "added-4" },
+        ...KEPT_IDS.slice(0, 2),
+        { key: "politburo/designer", id: "added-1" },
+        KEPT_IDS[2],
+        { key: "politburo/reviewer", id: "added-2" },
       ],
-      ["politburo/builders-4", "politburo/builders-5", "politburo/designer", "politburo/reviewer"],
-      FOUR_IDS.map((entry) => entry.key),
+      ["politburo/designer", "politburo/reviewer"],
+      KEPT_IDS.map((entry) => entry.key),
+      [{ key: "politburo/builders-3", id: "position-3" }],
     ]);
   });
 
-  it("adds four positions to a log written before re-apply, whose apply is a version 1 TopologyApplied", async () => {
+  it("upgrades a log written before re-apply, whose apply is a version 1 TopologyApplied", async () => {
     // The log a running workspace holds: the four-position file applied by
     // the code before re-apply, which wrote TopologyApplied version 1, whose
     // payload predates the position changes and group lists.
@@ -189,16 +217,16 @@ describe("this project's topology, topology/build.yaml", () => {
       ["TopologyApplied", 7, "build"],
       ["PositionCreated", 2, "added-1"],
       ["PositionCreated", 2, "added-2"],
-      ["PositionCreated", 2, "added-3"],
-      ["PositionCreated", 2, "added-4"],
-      ...FOUR_IDS.map((entry) => ["PositionVersionApplied", 1, entry.id]),
+      ...KEPT_IDS.map((entry) => ["PositionVersionApplied", 1, entry.id]),
+      ["PositionRetired", 2, "position-3"],
     ]);
     const { state } = (await world.load(made(topologyName("build")))).model;
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
-    expect([state.version, state.added, state.kept]).toEqual([
+    expect([state.version, state.added, state.kept, state.retired]).toEqual([
       2,
-      ["politburo/builders-4", "politburo/builders-5", "politburo/designer", "politburo/reviewer"],
-      FOUR_IDS.map((entry) => entry.key),
+      ["politburo/designer", "politburo/reviewer"],
+      KEPT_IDS.map((entry) => entry.key),
+      [{ key: "politburo/builders-3", id: "position-3" }],
     ]);
   });
 
