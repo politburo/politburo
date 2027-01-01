@@ -161,7 +161,13 @@ for (const enabled of [true, false]) {
       await expect(detail.locator("details").last()).toContainText("Session generation 2");
       await detail.getByRole("button", { name: "Mark new messages received" }).click();
       await expect(detail.getByRole("status")).toContainText("1 message marked received");
-      await detail.getByRole("link", { name: "Everything with me in build" }).press("Enter");
+      // Let the inbox controller finish restoring focus before moving it to the link.
+      await page.waitForLoadState("load");
+      if (enabled) await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      const wider = detail.getByRole("link", { name: "Everything with me in build" });
+      await wider.focus();
+      await expect(wider).toBeFocused();
+      await page.keyboard.press("Enter");
       await expect(detail.getByRole("heading", { name: "With me" })).toBeVisible();
       await expect(detail.locator(".thread-item")).toHaveCount(3);
       await expect(detail.locator(".thread-item").filter({ hasText: "Unrelated copy" })).toContainText("New");
