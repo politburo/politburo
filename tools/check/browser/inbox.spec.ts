@@ -74,7 +74,7 @@ for (const enabled of [true, false]) {
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
-      const detail = page.getByRole("heading", { name: "With me", exact: true });
+      const detail = page.getByRole("article", { name: /Chosen message/ });
       await expect(detail).toBeFocused();
       await expect(page.locator(".mail-detail")).toContainText("Second copy");
       await expect(page.locator(".mail-detail")).toContainText("Received");
@@ -101,7 +101,7 @@ for (const enabled of [true, false]) {
         .getByRole("button", { name: /Open and receive/ })
         .first()
         .click();
-      await expect(page.getByRole("heading", { name: "With me" })).toBeFocused();
+      await expect(page.getByRole("article", { name: /Chosen message/ })).toBeFocused();
       const detail = page.locator(".mail-detail");
       await expect(detail.locator(".thread-item")).toHaveCount(3);
       await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(1);
@@ -116,11 +116,14 @@ for (const enabled of [true, false]) {
       await send("Later copy");
       await close();
       await detail.getByRole("button", { name: "Mark new messages received" }).press("Enter");
-      await expect(detail.getByRole("status")).toContainText("Receipt confirmed for 2 of 2");
+      await expect(detail.getByRole("status")).toContainText("2 messages marked received.");
       await expect(detail.locator(".thread-scope")).toContainText("Closed");
       await expect(detail.locator(".thread-item").last()).toContainText("Later copy");
       await expect(detail.locator(".thread-item").last()).toContainText("New");
-      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(3);
+      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(1);
+      await expect(detail.locator("details button")).toHaveCount(2);
+      await detail.locator("summary").first().click();
+      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(2);
       await detail
         .locator("#selected-copy")
         .getByRole("button", { name: /Done with this message/ })

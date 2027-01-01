@@ -88,9 +88,14 @@ export function presentConversation(
         {
           ...common,
           sender: "You",
-          from: visibleLine(`You → ${address(entry.to)}`),
+          from: visibleLine(`You → ${entry.to.kind === "session" ? entry.to.position : address(entry.to)}`),
           outgoing: true,
-          status: entry.deliveries.some((d) => d.state === "returned") ? "Sent · Includes returns" : "Sent",
+          status:
+            entry.deliveries.length === 1 && entry.deliveries[0]?.state === "returned"
+              ? `Returned · ${entry.deliveries[0].taken ? "collected" : "not collected"}`
+              : entry.deliveries.some((d) => d.state === "returned")
+                ? "Sent · Includes returns"
+                : "Sent",
           outcomes: entry.deliveries.map(outcome),
         },
         undefined,
@@ -114,7 +119,17 @@ export function presentConversation(
   });
   const pinned = entries.some((e) => e.current)
     ? undefined
-    : item({ ...selected, closed: false }, anchor.state === "returned" ? undefined : anchor.delivery, true);
+    : item(
+        {
+          ...selected,
+          closed: false,
+          ...(anchor.state === "returned"
+            ? { status: `Returned · ${anchor.taken ? "collected" : "not collected"}` }
+            : {}),
+        },
+        anchor.state === "returned" ? undefined : anchor.delivery,
+        true,
+      );
   return {
     action,
     entries,

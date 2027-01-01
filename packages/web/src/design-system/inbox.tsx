@@ -134,20 +134,20 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
           )}
         </section>
         {selected !== undefined ? (
-          <section class="mail-detail" aria-labelledby="message">
+          <section class="mail-detail" aria-labelledby={m.thread ? "thread-title" : "message"}>
             <div class="message-inner">
-              <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
-                Back to inbox
-              </a>
-              <h1 tabindex={-1} autofocus id="message">
-                {m.thread ? "With me" : "Message"}
-              </h1>
-              {m.thread ? (
-                <Thread model={m.thread} />
-              ) : typeof selected === "string" ? (
-                <p role="alert">{selected}</p>
+              {m.thread && typeof selected === "object" ? (
+                <Thread model={m.thread} back={`${m.back}#${selected.id}`} />
               ) : (
-                <Message mail={selected} />
+                <>
+                  <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
+                    Back to inbox
+                  </a>
+                  <h1 tabindex={-1} autofocus id="message">
+                    Message
+                  </h1>
+                  {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
+                </>
               )}
             </div>
           </section>

@@ -76,8 +76,16 @@ function outcome(report: Report | undefined): string {
     return report.failures.length
       ? "Done unconfirmed. Check the message before trying again."
       : "Marked done with the message.";
-  const n = report.failures.length;
-  return `Receipt confirmed for ${report.count - n} of ${report.count}.${n ? ` Unconfirmed on that attempt: ${n}.` : ""}`;
+  const failedCount = report.failures.length;
+  const marked = report.count - failedCount;
+  return [
+    marked ? `${marked} ${marked === 1 ? "message" : "messages"} marked received.` : "",
+    failedCount
+      ? `We don't know if ${failedCount} ${failedCount === 1 ? "message was" : "messages were"} marked received.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function attemptsFrom(items: readonly string[]): Attempt[] | undefined {

@@ -248,13 +248,13 @@ function sampleConversation(state: string): InboxView {
       done: completed,
       retries: failed ? new Map([[first, blank]]) : new Map(),
       ...(failed
-        ? { notice: "Receipt confirmed for 0 of 1. Unconfirmed on that attempt: 1." }
+        ? { notice: "We don't know if 1 message was marked received." }
         : state === "thread-missing"
           ? { notice: "Result unconfirmed. Check the current message states before trying again." }
           : done
             ? { notice: "Marked done with the message." }
             : marked
-              ? { notice: "Receipt confirmed for 1 of 1." }
+              ? { notice: "1 message marked received." }
               : {}),
     },
   };

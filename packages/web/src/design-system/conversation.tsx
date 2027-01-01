@@ -54,49 +54,66 @@ function Copy({
   readonly position: string;
 }): JSX.Element {
   const context = `${position} · ${item.mail.from}`;
+  const done = item.done && <Action path={path} choice={item.done} label="Done with this message" context={context} />;
+  const retry = item.retry && <Action path={path} choice={item.retry} label="Try again" context={context} />;
   return (
-    <div class="thread-item" id={item.current ? "selected-copy" : undefined} tabindex={item.current ? -1 : undefined}>
-      {item.current && <h2>{position}</h2>}
-      <Message mail={item.mail} conversation />
-      {item.done && <Action path={path} choice={item.done} label="Done with this message" context={context} />}
-      {item.retry && <Action path={path} choice={item.retry} label="Retry receipt" context={context} />}
+    <div class="thread-item" id={item.current ? "selected-copy" : undefined}>
+      <Message mail={item.mail} thread={{ current: item.current, done, retry }} />
     </div>
   );
 }
 
-export function Thread({ model: m }: { readonly model: ThreadProps }): JSX.Element {
+export function Thread({ model: m, back }: { readonly model: ThreadProps; readonly back: string }): JSX.Element {
   return (
     <div class="thread">
-      <div class="thread-scope">
-        {m.where}
-        {m.closed && " · Closed"}
-      </div>
+      <header class="thread-bar">
+        <a class="mail-back" href={back} aria-label="Back to inbox">
+          Back
+        </a>
+        <div>
+          <h1 id="thread-title">With me</h1>
+          <div class="thread-scope">
+            {m.where}
+            {m.closed && " · Closed"}
+          </div>
+        </div>
+        {m.receive && <Action path={m.action} choice={m.receive} label="Mark new messages received" />}
+      </header>
       {m.closed && (
         <p>
-          People can still read and acknowledge mail. Sessions can collect it when the workspace reopens. Returned
-          copies won’t resume.
+          People can still acknowledge mail. Sessions can collect it when the workspace reopens. Returned copies won’t
+          resume.
         </p>
       )}
       {m.notice && <p role="status">{m.notice}</p>}
-      <div class="thread-links">
-        <a href="#selected-copy">Selected message</a>
-        {m.latest && <a href={m.latest}>Latest messages</a>}
-        {m.older && <a href={m.older}>Older messages</a>}
-      </div>
-      {m.receive && <Action path={m.action} choice={m.receive} label="Mark new messages received" />}
       {m.retries.map(({ delivery, choice }) => (
-        <Action key={delivery} path={m.action} choice={choice} label={`Retry receipt for delivery ${delivery}`} />
+        <Action key={delivery} path={m.action} choice={choice} label={`Try again for delivery ${delivery}`} />
       ))}
-      {m.pinned && <Copy item={m.pinned} path={m.action} position="Selected message outside this page" />}
+      {m.pinned && <Copy item={m.pinned} path={m.action} position="Chosen message outside this page" />}
+      {m.older && (
+        <a class="thread-page" href={m.older}>
+          Older messages
+        </a>
+      )}
       {!m.entries.length && <p>No messages on this page.</p>}
       {m.entries.map((item, i) => (
         <Copy
           key={item.mail.id}
           item={item}
           path={m.action}
-          position={item.current ? "Selected message" : `Message ${i + 1}`}
+          position={item.current ? "Chosen message" : `Message ${i + 1}`}
         />
       ))}
+      {m.latest && (
+        <a class="thread-page" href={m.latest}>
+          Latest messages
+        </a>
+      )}
+      {m.pinned && (
+        <a class="thread-page" href="#message">
+          Back to chosen message
+        </a>
+      )}
     </div>
   );
 }

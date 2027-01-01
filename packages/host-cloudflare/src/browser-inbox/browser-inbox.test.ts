@@ -282,7 +282,8 @@ it("marks just the displayed new copies, then retries each unconfirmed copy unde
   const html = await read(selectedPath);
   expect(html.includes("With me")).toBe(true);
   expect(html.includes("known / original · Closed")).toBe(true);
-  expect(html.includes("Generation 3 · Directive")).toBe(true);
+  expect(html.includes("Session generation 3")).toBe(true);
+  expect(html.includes(" · Directive")).toBe(true);
   expect(html.match(/<p class="body">copy<\/p>/g)).toHaveLength(1);
   const form = threadForm(html, "Mark new messages received");
   data.conversation.entries.push(incoming("later", 14));
@@ -300,15 +301,15 @@ it("marks just the displayed new copies, then retries each unconfirmed copy unde
   );
   expect(chooseMail).toHaveBeenNthCalledWith(2, expect.objectContaining({ delivery: "waiting" }));
   const page = await read(location);
-  expect(page.includes("Receipt confirmed for 0 of 2")).toBe(true);
-  expect(page.match(/>Retry receipt<\/button>/g)).toHaveLength(2);
+  expect(page.includes("2 messages were marked received.")).toBe(true);
+  expect(page.match(/>Try again<\/button>/g)).toHaveLength(2);
   expect(chooseMail).toHaveBeenCalledTimes(2);
-  const retry = threadForm(page, "Retry receipt");
+  const retry = threadForm(page, "Try again");
   const next = await read(redirect(await post(retry.body, retry.path)));
   expect(chooseMail.mock.calls[2]).toEqual(chooseMail.mock.calls[0]);
-  expect(next.includes("Receipt confirmed for 1 of 2")).toBe(true);
-  const last = threadForm(next, "Retry receipt");
-  expect((await read(redirect(await post(last.body, last.path)))).includes("Receipt confirmed for 2 of 2")).toBe(true);
+  expect(next.includes("1 message marked received.")).toBe(true);
+  const last = threadForm(next, "Try again");
+  expect((await read(redirect(await post(last.body, last.path)))).includes("2 messages marked received.")).toBe(true);
   expect(chooseMail.mock.calls[3]).toEqual(chooseMail.mock.calls[1]);
   expect(finishMail).not.toHaveBeenCalled();
 });
@@ -353,11 +354,11 @@ it("requires a fresh selection and matching session, admission, history and reco
   const unavailable = async (path: string) => {
     const html = await read(path);
     expect(html.includes("Result unconfirmed")).toBe(true);
-    expect(html.includes("Retry receipt")).toBe(false);
+    expect(html.includes("Try again")).toBe(false);
   };
   inboxFor.mockResolvedValueOnce(undefined);
   const lost = await read(url);
-  expect(lost.includes("Retry receipt") || lost.includes("known") || lost.includes("A private copy")).toBe(false);
+  expect(lost.includes("Try again") || lost.includes("known") || lost.includes("A private copy")).toBe(false);
   await unavailable(`${url}&history=${older.scope}:4:2`);
   const different = { ...data, conversation: { ...data.conversation, admissionTopology: topology } };
   inboxFor.mockResolvedValueOnce(different);
@@ -398,7 +399,7 @@ it("preserves the selected copy once on empty history pages and keeps both curso
   data.conversation.entries.length = 0;
   inboxFor.mockResolvedValue(data);
   const html = await read(`${selectedPath}&before=known:${"a".repeat(64)}:100:10&history=${older.scope}:4:2`);
-  expect(html.includes("Selected message outside this page")).toBe(true);
+  expect(html.includes("Back to chosen message")).toBe(true);
   expect(html.includes("Older messages")).toBe(true);
   expect(html.includes("Latest messages")).toBe(true);
   expect(inboxFor).toHaveBeenCalledWith(
@@ -415,7 +416,7 @@ it("keeps the retry bound to a copy pushed off the page and leaves a later copy 
   const url = redirect(await post(form.body, form.path));
   data.conversation.entries.shift();
   data.conversation.entries.push(incoming("later", 15));
-  const retry = threadForm(await read(url), "Retry receipt for delivery unread");
+  const retry = threadForm(await read(url), "Try again for delivery unread");
   expect(chooseMail).toHaveBeenCalledTimes(2);
   expect((await post(retry.body, retry.path)).status).toBe(303);
   expect(chooseMail).toHaveBeenCalledTimes(3);

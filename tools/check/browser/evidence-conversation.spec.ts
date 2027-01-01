@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { checkEvidence, encodeJourney } from "../evidence.ts";
+import { checkEvidence } from "../evidence.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 const states = [
@@ -100,8 +101,8 @@ test("With me shows the bulk action, individual retry and separate Done without 
           for (const [state, button] of [
             ["thread", /Open and receive/],
             ["thread-retry", /Mark new/],
-            ["thread-marked", /Retry receipt/],
-            ["thread-done", /Done with this message · Selected/],
+            ["thread-marked", /Try again/],
+            ["thread-done", /Done with this message · Chosen/],
           ] as const) {
             const action = page.getByRole("button", { name: button });
             await action.focus();
@@ -127,6 +128,8 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await page.goto("/thread-returned");
           await page.locator(".thread summary").click();
           await expect(page.locator(".thread details")).toContainText("Not collected");
+          await expect(page.locator(".thread strong")).toHaveText("Returned · not collected");
+          await expect(page.locator(".thread .mail-avatar")).toHaveCount(0);
           await capture("outcomes");
         } else {
           await page.goto("/thread");
@@ -135,11 +138,11 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await expect(page.getByRole("button", { name: /Mark new/ })).toBeFocused();
           await page.goto("/thread-long");
           expect(await page.locator(".mail-detail").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-          await page.getByRole("link", { name: "Selected message" }).click();
+          await expect(page.getByRole("article", { name: /Chosen message/ })).toBeFocused();
           await expect(page.locator("#selected-copy")).toBeInViewport();
           await page.goto("/thread-retry");
-          await page.getByRole("button", { name: /Retry receipt/ }).focus();
-          await capture("retry-focus");
+          await page.getByRole("button", { name: /Try again/ }).focus();
+          if (viewport.width === 320) await capture("retry-focus");
         }
       } finally {
         await context.close();
@@ -147,12 +150,41 @@ test("With me shows the bulk action, individual retry and separate Done without 
       if (record) {
         if (!video) throw new Error("Missing recording");
         await video.saveAs(info.outputPath("source.webm"));
-        encodeJourney(info.outputPath("source.webm"), staging, "journey");
+        execFileSync("ffmpeg", [
+          "-v",
+          "error",
+          "-i",
+          info.outputPath("source.webm"),
+          "-vf",
+          "fps=6",
+          "-c:v",
+          "libvpx-vp9",
+          "-crf",
+          "36",
+          "-b:v",
+          "0",
+          "-threads",
+          "2",
+          join(staging, "conversation.webm"),
+        ]);
+        execFileSync(
+          "ffmpeg",
+          [
+            "-v",
+            "error",
+            "-i",
+            "conversation.webm",
+            "-filter_complex",
+            "fps=2,scale=270:-1,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
+            "-loop",
+            "0",
+            "conversation.gif",
+          ],
+          { cwd: staging },
+        );
       }
     }
   }
-  // The browser job reserves journey.webm for its sign-in check.
-  for (const ext of ["gif", "webm"]) renameSync(join(staging, `journey.${ext}`), join(staging, `conversation.${ext}`));
   checkEvidence(staging, [...files, "conversation.gif", "conversation.webm"]);
   renameSync(staging, info.outputPath("shown"));
 });
