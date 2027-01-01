@@ -294,6 +294,7 @@ describe("join --standing", () => {
     expect(ran.stderr).toContain("refused: standing_invite_no_position");
     expect(ran.stderr).toContain(STANDING_SENTENCES.standing_invite_no_position);
     expect(ran.stderr).toMatch(/Try again from: 1970-01-01/);
+    expect(ran.stderr).toContain("without waiting for another prompt");
     const [first, second] = reportIns().map(bodyOf);
     expect(second?.commandId).not.toBe(first?.commandId);
   });

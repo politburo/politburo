@@ -2,8 +2,8 @@ import { unreachable, visibleJson, visibleLine } from "@politburo/core";
 import { type Options, parseOptions } from "../arguments/arguments.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failUsage } from "../failure/failure.ts";
-import { listenerRuns } from "../hook/hook.ts";
-import { atWorkParagraph, replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
+import { listenerHere } from "../hook/hook.ts";
+import { atWorkParagraph, ownListenerLine, replacedLines, sessionCommand } from "../hook/standing-instructions.ts";
 import type { Io } from "../io/io.ts";
 import { joinedElsewhere, positionNamed, SESSION_OPTIONS, sessionServer, stateMessage } from "../mail/session.ts";
 import {
@@ -122,7 +122,8 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
   // again (second review), and so does the line of a position bound to no session, which says the output must be
   // neither redirected nor cut; each names the option only where the paragraph would let the session take it (third
   // review).
-  const atWork = binding !== "bound" && (await listenerRuns(io, home, state));
+  const listener = await listenerHere(io, home, state);
+  const atWork = binding !== "bound" && listener !== undefined && listener.own === undefined;
   const again = sessionCommand(io.cli, "join --again", state.position);
   const taking = sessionCommand(io.cli, "join --again --take-from-session-at-work", state.position);
   io.stdout(
@@ -139,14 +140,17 @@ export async function status(io: Io, args: readonly string[]): Promise<ExitCode>
           generation: state.generation,
           binding,
           ...(atWork ? { atWork: true } : {}),
+          ...(listener?.own === undefined ? {} : { ownListener: listener.own }),
         })}\n`
       : `${enrolled}\n${
-          atWork
-            ? [
-                atWorkParagraph(io.cli, { position: state.position, key: state.key, bound: undefined }),
-                bindingLine(binding, { again: taking, rerun: "taking" }),
-              ].join("\n")
-            : bindingLine(binding, { again, rerun: "plain" })
+          listener?.own !== undefined
+            ? ownListenerLine(io.cli, state.position, listener.own)
+            : atWork
+              ? [
+                  atWorkParagraph(io.cli, { position: state.position, key: state.key, bound: undefined }),
+                  bindingLine(binding, { again: taking, rerun: "taking" }),
+                ].join("\n")
+              : bindingLine(binding, { again, rerun: "plain" })
         }\n`,
   );
   return EXIT.ok;

@@ -17,8 +17,14 @@ import { callRetrying } from "../client/client.ts";
 import { ENV, type Server, serverFrom, sessionLinkUnread, stateHome } from "../configuration/configuration.ts";
 import { EXIT, type ExitCode } from "../exit-code/exit-code.ts";
 import { failCall, failUsage } from "../failure/failure.ts";
-import { listenerRuns } from "../hook/hook.ts";
-import { atWorkParagraph, POSITION_RETIRED, positionName, sessionCommand } from "../hook/standing-instructions.ts";
+import { listenerHere } from "../hook/hook.ts";
+import {
+  atWorkParagraph,
+  ownListenerLine,
+  POSITION_RETIRED,
+  positionName,
+  sessionCommand,
+} from "../hook/standing-instructions.ts";
 import { type PrintingIo, utf8Text } from "../io/io.ts";
 import { noticeLine, returnedLine } from "../notice/notice.ts";
 import { printAnswer } from "../output/output.ts";
@@ -165,6 +171,11 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
   // In the command's output, so the tool-use hook after the agent's own call finds it: with --json, as
   // JSON on standard error beside any warning, since standard output holds the answer alone.
   let output = "";
+  if (redeemed.ownListener !== undefined) {
+    const advice = ownListenerLine(io.cli, state.position, redeemed.ownListener);
+    if (json) io.stderr(`${JSON.stringify({ ownListener: redeemed.ownListener, advice })}\n`);
+    else output = `${advice}\n`;
+  }
   if (claim !== undefined) {
     if (json) io.stderr(`${JSON.stringify({ bindingClaim: claim })}\n`);
     else output = `${claimLine(claim, { cli: io.cli, position: state.position })}\n`;
@@ -215,6 +226,7 @@ export type Enrolled = {
   readonly earlier: boolean;
   /** The claim that lets the tool-use hook bind the state to the session that ran the command, when it was kept. */
   readonly claim?: string;
+  readonly ownListener?: number;
 };
 
 /**
@@ -819,7 +831,9 @@ export async function redeem(
   // listener in the place of the one at work, so the paragraph alone is printed, and the run ends as a refusal, with
   // its state kept as the answer gave it (25 Dec 2026, #380 reopened). A stop kept for the session wins, as it does
   // for join --again, and `take` is the session at work running its own report-in again, which the paragraph names.
-  if (!take && (await readStop(home, keeping)) === undefined && (await listenerRuns(io, home, keeping))) {
+  const listener =
+    !take && (await readStop(home, keeping)) === undefined ? await listenerHere(io, home, keeping) : undefined;
+  if (listener && listener.own === undefined) {
     const bound = await readBinding(home, keeping);
     io.stderr(
       json
@@ -833,20 +847,22 @@ export async function redeem(
   // its text in this command's output. Without it the state is unbound, every
   // sharing session's, as states were before bindings (22 Dec 2026, #163).
   let claim: string | undefined;
-  try {
-    claim = await keepBindingClaim({
-      home,
-      session: keeping,
-      claim: randomBytes(16).toString("hex"),
-      now: io.now(),
-    });
-  } catch (error) {
-    if (!isFileSystemError(error)) throw error;
-    io.stderr(
-      json
-        ? `${JSON.stringify({ warning: { code: "binding_claim_not_kept", reason: errorCode(error) } })}\n`
-        : `politburo: the claim that binds this position to this session could not be kept (${errorCode(error)}), so this session is not bound to it: a binding kept before is left as it was, so the position may still be another session's, and with none every session that shares this home can act as it.\n`,
-    );
+  if (!listener) {
+    try {
+      claim = await keepBindingClaim({
+        home,
+        session: keeping,
+        claim: randomBytes(16).toString("hex"),
+        now: io.now(),
+      });
+    } catch (error) {
+      if (!isFileSystemError(error)) throw error;
+      io.stderr(
+        json
+          ? `${JSON.stringify({ warning: { code: "binding_claim_not_kept", reason: errorCode(error) } })}\n`
+          : `politburo: the claim that binds this position to this session could not be kept (${errorCode(error)}), so this session is not bound to it: a binding kept before is left as it was, so the position may still be another session's, and with none every session that shares this home can act as it.\n`,
+      );
+    }
   }
   return {
     kind: "enrolled",
@@ -857,6 +873,7 @@ export async function redeem(
     file,
     earlier: command.earlier,
     otherCharter: standing !== undefined,
+    ...(listener?.own === undefined ? {} : { ownListener: listener.own }),
     ...(claim === undefined ? {} : { claim }),
   };
 }

@@ -638,6 +638,73 @@ describe("enrol's endings", () => {
     );
   });
 
+  it.each(["same", "different", "missing", "legacy", "other harness", "invalid"])(
+    "recognises only the returning conversation with its listed listener (%s)",
+    async (kind) => {
+      const { world, positionOf, issue } = await workspaceWithTopology();
+      const lead = positionOf("payments/lead");
+      const code = await issue("payments/lead");
+      const first = kind === "invalid" ? "invalid id" : "synthetic-returning-thread";
+      const next = kind === "different" ? "synthetic-other-thread" : first;
+      const env: Record<string, string> = { POLITBURO_ENROLMENT_CODE: code };
+      if (kind !== "missing") env[kind === "other harness" ? "POLITBURO_HARNESS_ID" : "CODEX_THREAD_ID"] = next;
+      expect((await enrolWith(code)).exit).toBe(EXIT.ok);
+      stateOf("acme", lead);
+      const file = join(home, "sessions", "acme", `${lead}.listener.json`);
+      await world.post(
+        "send",
+        {
+          commandId: commandId("send"),
+          topology: "build",
+          to: { kind: "position", position: lead },
+          kind: "direct",
+          body: "Wake",
+        },
+        ADA,
+      );
+      // Capture the actual promise while the loopback receives, then replay it
+      // while this same process is still listed. A listener with no id writes the legacy form.
+      let listening = "";
+      interceptions.push(() => {
+        if (existsSync(file)) listening = readFileSync(file, "utf8");
+        return undefined;
+      });
+      const listened = await cli(["listen", "--once"], { env: kind === "legacy" ? {} : { CODEX_THREAD_ID: first } });
+      interceptions.length = 0;
+      expect(listened.exit).toBe(EXIT.ok);
+      expect(JSON.parse(listening).state).toBe("listening");
+      writeFileSync(file, listening);
+      const status = await cli(["status"], { env });
+      const again = await cli(["join", "--again"], { env });
+      const report = await cli(["enrol"], { env });
+      const machineStatus = await cli(["status", "--json"], { env });
+      const machineReport = await cli(["enrol", "--json"], { env });
+      const own = kind === "same";
+      expect(status.exit).toBe(EXIT.ok);
+      expect.soft(status.stdout.includes("a session takes its mail")).toBe(!own);
+      expect.soft(JSON.parse(machineStatus.stdout).atWork === true).toBe(!own);
+      for (const result of [again, report, machineReport]) expect.soft(result.exit).toBe(own ? EXIT.ok : EXIT.refused);
+      for (const result of [listened, status, again, report, machineStatus, machineReport]) {
+        const text = result.stdout + result.stderr;
+        expect(text.includes(first) || text.includes(next)).toBe(false);
+      }
+      if (own) {
+        for (const result of [status, again, report]) {
+          expect(result.stdout.includes(`listener process ${process.pid}`)).toBe(true);
+          expect(result.stdout.includes("Now arm the listener")).toBe(false);
+        }
+        expect(again.stdout.includes("Standing instructions")).toBe(true);
+        expect(JSON.parse(machineReport.stderr).ownListener).toBe(process.pid);
+        expect(again.stdout.includes("binding claim")).toBe(false);
+        expect(report.stdout.includes("binding claim")).toBe(false);
+        expect(JSON.parse(machineStatus.stdout).ownListener).toBe(process.pid);
+      } else {
+        expect(JSON.parse(machineReport.stderr).error.code).toBe("session_at_work");
+      }
+      expect(readFileSync(file, "utf8") === listening).toBe(true);
+    },
+  );
+
   it("ends as a refusal, printing the paragraph alone and keeping no claim, when the same code gives back a session whose listener runs here, in text and JSON (#380 reopened)", async () => {
     const { positionOf, issue } = await workspaceWithTopology();
     const lead = positionOf("payments/lead");

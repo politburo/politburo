@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { link, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { isHarnessId } from "@politburo/core";
 import { z } from "zod";
+import { harnessFrom } from "../standing/standing.ts";
 import { makesNoLinks } from "./kept-heartbeat.ts";
 import {
   isAbsent,
@@ -204,6 +206,30 @@ const kept = {
   position: z.string().min(1),
   generation: z.int().min(1),
 };
+
+// Released readers reject extra keys. Keep the random run id, with a
+// run-specific fingerprint only when the harness supplies a valid id.
+// This is a local comparison, never a credential or a server claim.
+type Environment = Parameters<typeof harnessFrom>[0];
+
+function taggedRun(run: string, env: Environment): string | undefined {
+  const harness = harnessFrom(env);
+  if (!harness || !isHarnessId(harness.id)) return undefined;
+  const tag = createHash("sha256")
+    .update(JSON.stringify([run, harness.variable, harness.id]))
+    .digest("hex");
+  return `${run}:${tag}`;
+}
+
+export function listenerId(env: Environment): string {
+  const run = randomUUID();
+  return taggedRun(run, env) ?? run;
+}
+
+export function sameConversation(listener: KeptListener, env: Environment): boolean {
+  const separator = listener.id.indexOf(":");
+  return separator > 0 && listener.id === taggedRun(listener.id.slice(0, separator), env);
+}
 
 const listenerSchema: z.ZodType<KeptListener> = z.strictObject({
   ...kept,
