@@ -118,12 +118,12 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
       }
       if (record) {
         if (!video) throw new Error("Missing recording");
-        await video.saveAs(info.outputPath("journey.webm"));
+        await video.saveAs(info.outputPath("inbox.webm"));
         execFileSync("ffmpeg", [
           "-v",
           "error",
           "-i",
-          info.outputPath("journey.webm"),
+          info.outputPath("inbox.webm"),
           "-vf",
           "fps=8",
           "-c:v",
@@ -132,7 +132,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           "32",
           "-b:v",
           "0",
-          join(staging, "journey.webm"),
+          join(staging, "inbox.webm"),
         ]);
       }
     }
@@ -143,15 +143,15 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
       "-v",
       "error",
       "-i",
-      "journey.webm",
+      "inbox.webm",
       "-filter_complex",
       "fps=3,scale=300:-1,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
       "-loop",
       "0",
-      "journey.gif",
+      "inbox.gif",
     ],
     { cwd: staging },
   );
-  checkEvidence(staging, [...files, "journey.gif", "journey.webm"]);
+  checkEvidence(staging, [...files, "inbox.gif", "inbox.webm"]);
   renameSync(staging, info.outputPath("shown"));
 });
