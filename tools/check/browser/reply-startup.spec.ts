@@ -213,3 +213,60 @@ for (const freeSpace of [false, true]) {
     }
   });
 }
+
+test("stopping Check with a full tab keeps the copy and explains how to reopen the original", async ({ page }) => {
+  const { form, body, reference, connect } = await delay(page, "pending", "direct");
+  await body.fill("Copy me\nSecond line");
+  await reference.fill("urn:copy");
+  await form.locator('[value="inform"]').check();
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Full", "QuotaExceededError");
+    };
+  });
+  await connect();
+  const posts: URLSearchParams[] = [];
+  let entered = () => {},
+    release = () => {};
+  const held = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/workspaces?reply=1", async (route) => {
+    posts.push(new URLSearchParams(route.request().postData() ?? ""));
+    entered();
+    await wait;
+    await route.abort();
+  });
+  const check = page.getByRole("button", { name: "Check result" });
+  await check.press("Enter", { noWaitAfter: true });
+  await held;
+  const warning = form.locator(".reply-warning");
+  try {
+    await (await page.context().newCDPSession(page)).send("Page.stopLoading");
+    await expect(warning).toContainText("reopen this conversation");
+    await expect(warning).toContainText("Check result");
+    await expect(warning).toContainText("Copy");
+    await expect(warning).toContainText("Inform");
+    await expect(warning).toContainText("urn:copy");
+    expect(await warning.textContent()).toContain("Copy me\nSecond line");
+    await expect(form.locator("button:visible")).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+    expect(Object.fromEntries(posts[0] ?? [])).toMatchObject({
+      action: "recover",
+      attempt: "pending",
+      body: draft.body,
+      reference: draft.reference,
+      kind: "direct",
+    });
+  } finally {
+    release();
+  }
+  await page.goto("/gallery/reply/reference");
+  await expect(check).toBeFocused();
+  await expect(form.locator(".reply-pending .body")).toHaveText(draft.body);
+  await expect(form.locator('[name="attempt"]')).toHaveValue("pending");
+  expect(posts).toHaveLength(1);
+});

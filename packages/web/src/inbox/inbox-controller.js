@@ -187,10 +187,7 @@ class ReplyController extends Controller {
         } catch {
           // The old attempt still owns the form. These edits are for copying only.
           this.unsaved = next;
-          const warning = form.querySelector(".reply-warning");
-          warning.style.whiteSpace = "pre-wrap";
-          const label = next.kind === "direct" ? "Ask for work" : "Inform";
-          warning.textContent = `This tab can’t save your draft. Copy it before checking the result.\n${label}\n${next.reference}\n${next.body}`;
+          this.showUnsaved(false);
         }
       }
       return;
@@ -206,6 +203,16 @@ class ReplyController extends Controller {
     }
     if (changed || saved?.draft || (!draft && state !== "write" && state !== "sent")) this.save();
     else if (state === "sent" && saved?.id && saved.id === previous) sessionStorage.removeItem(this.key);
+  }
+  showUnsaved(waiting) {
+    const { kind, reference, body } = this.unsaved;
+    const warning = this.element.querySelector(".reply-warning");
+    warning.style.whiteSpace = "pre-wrap";
+    const label = kind === "direct" ? "Ask for work" : "Inform";
+    const guidance = waiting
+      ? "Waiting for a response. These edits are unsaved. Copy them before leaving. If the page stops responding, reopen this conversation and choose Check result for the original reply."
+      : "This tab can’t save your draft. Copy it before checking the result.";
+    warning.textContent = `${guidance}\n${label}\n${reference}\n${body}`;
   }
   resize() {
     const text = this.element.querySelector("textarea");
@@ -295,7 +302,8 @@ class ReplyController extends Controller {
     // even when the browser stops navigation before receiving the response.
     this.submitting = true;
     for (const group of form.querySelectorAll(".reply-edit, .reply-pending")) group.hidden = true;
-    if (!this.unsaved)
+    if (this.unsaved) this.showUnsaved(true);
+    else
       form.querySelector(".reply-warning").textContent =
         "Waiting for a response. If the page stops responding, reopen this conversation and choose Check result.";
   }

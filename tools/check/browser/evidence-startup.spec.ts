@@ -128,6 +128,29 @@ test("reply corrections survive a delayed script and a pending attempt", async (
               await expect(form.locator(".reply-warning")).toContainText("Use the corrected cover.");
               await expect(form.locator(".reply-warning")).toContainText("urn:corrected");
               await capture("full");
+              let entered = () => {},
+                finish = () => {};
+              const held = new Promise<void>((resolve) => {
+                entered = resolve;
+              });
+              const stopped = new Promise<void>((resolve) => {
+                finish = resolve;
+              });
+              await page.route("**/workspaces?reply=1", async (route) => {
+                entered();
+                await stopped;
+                await route.abort();
+              });
+              const client = await context.newCDPSession(page);
+              try {
+                await check.press("Enter", { noWaitAfter: true });
+                await held;
+                await client.send("Page.stopLoading");
+                await expect(form.locator(".reply-warning")).toContainText("reopen this conversation");
+                await capture("stopped");
+              } finally {
+                finish();
+              }
               continue;
             }
             await capture("pending");
