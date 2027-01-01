@@ -21,12 +21,17 @@ export type MailProps = {
   readonly outcomes?: readonly string[];
   readonly reason?: string;
   readonly role?: string;
+  readonly currentSenderRole?: { readonly name: string; readonly index: number };
 };
 type Props = { readonly mail: MailProps };
 
 function Avatar({ mail }: Props): JSX.Element {
   return (
-    <span class="mail-avatar" aria-hidden="true">
+    <span
+      class="mail-avatar"
+      data-role-colour={mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1}
+      aria-hidden="true"
+    >
       {Array.from(mail.sender)[0]?.toUpperCase()}
     </span>
   );
@@ -127,6 +132,7 @@ export function Message({
             </ul>
           )}
           {mail.generation !== undefined && <div>Session generation {mail.generation}</div>}
+          {mail.currentSenderRole && <div>Current sender role: {visibleLine(mail.currentSenderRole.name)}</div>}
           {mail.role && <div>Received as {visibleLine(mail.role)}</div>}
           <Time mail={mail} full />
           {thread && !thread.current && thread.done}

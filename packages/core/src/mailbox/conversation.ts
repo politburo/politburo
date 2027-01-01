@@ -16,7 +16,7 @@ import type { Instant } from "../time/time.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
 import type { MailboxHost } from "./mailbox.ts";
-import { positionKeys } from "./position-keys.ts";
+import { type MailPosition, positionKeys } from "./position-keys.ts";
 
 /** Inclusive log boundaries for the next page. Zero means that side is exhausted. */
 export type ConversationCursor = { readonly scope: string; readonly incoming: number; readonly outgoing: number };
@@ -44,11 +44,13 @@ type Outcome = SentEntry & {
   readonly taken?: boolean;
   readonly returnedGeneration?: number;
 };
-export type ConversationEntry = { readonly body: string; readonly key?: PositionKey } & (
-  | Incoming
-  | (Omit<Outgoing, "payload"> &
-      Pick<MessageStoredPayload, "to" | "kind" | "sender" | "reference"> & { readonly deliveries: readonly Outcome[] })
-);
+export type ConversationEntry = MailPosition & { readonly body: string } & (
+    | Incoming
+    | (Omit<Outgoing, "payload"> &
+        Pick<MessageStoredPayload, "to" | "kind" | "sender" | "reference"> & {
+          readonly deliveries: readonly Outcome[];
+        })
+  );
 export type Conversation = {
   readonly admissionTopology: TopologyName;
   readonly closedAt?: Instant;
@@ -124,7 +126,11 @@ async function display(
   const body = await readMessageBody(tx, entry.message);
   if (body === undefined) throw new Error("Missing conversation body");
   if (entry.direction === "incoming")
-    return { ...entry, body, ...(await keyFor(entry.sender.kind === "position" ? entry.sender.position : undefined)) };
+    return {
+      ...entry,
+      body,
+      ...(await keyFor(entry.sender.kind === "position" ? entry.sender.position : undefined, entry.topology)),
+    };
   const { payload, ...common } = entry;
   const { sender, to, kind, reference } = payload;
   const deliveries: Outcome[] = [];
@@ -195,7 +201,7 @@ export async function readConversation(
     )
       return err({ code: "mailbox_unknown" });
     const closed = await readWorkspaceClosed(tx);
-    const keyFor = positionKeys(tx);
+    const keyFor = positionKeys(tx, caller.id);
     const entries: ConversationEntry[] = [];
     let incoming = before?.incoming ?? Number.MAX_SAFE_INTEGER;
     let outgoing = before?.outgoing ?? Number.MAX_SAFE_INTEGER;

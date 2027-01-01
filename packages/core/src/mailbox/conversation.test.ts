@@ -68,6 +68,8 @@ async function team(topology = "build") {
 }
 
 function read(request: ConversationRead = scope, queries: string[] = []) {
+  // Workspace admission already reads bindings. Count the additional reads for displayed mail.
+  let displaying = false;
   return world.core((core, host) =>
     core.readConversation(
       {
@@ -79,7 +81,13 @@ function read(request: ConversationRead = scope, queries: string[] = []) {
                   throw new Error("Conversation wrote storage");
                 },
                 query: (sql, params) => {
-                  queries.push(params[0] === "position" ? "position stream" : sql);
+                  if (sql.includes("FROM message_bodies")) displaying = true;
+                  queries.push(
+                    params[0] === "position" ||
+                      (displaying && (params[0] === "role-bindings" || params[0] === "topology"))
+                      ? `${params[0]} stream`
+                      : sql,
+                  );
                   return tx.query(sql, params);
                 },
               }),
@@ -142,6 +150,7 @@ it("shows the viewer’s copy alone and one send with its recorded deliveries ac
       body: "shared",
       key: "app/lead",
       sender: { position: lead, generation: 1 },
+      currentSenderRole: { name: "lead", index: 0 },
       otherRecipients: 1,
       state: "created",
     },
@@ -199,6 +208,14 @@ it("loads each named position once across incoming, direct and team mail", async
     },
   ]);
   expect(queries.filter((q) => q === "position stream")).toHaveLength(2);
+  expect(queries.filter((q) => q === "role-bindings stream")).toHaveLength(1);
+  expect(queries.filter((q) => q === "topology stream")).toHaveLength(1);
+  const filtered: string[] = [];
+  const onlySent = await page({ ...scope, position: made(positionId(spare)) }, filtered);
+  expect(onlySent.entries.map((e) => e.body)).toEqual(["many"]);
+  expect(onlySent.entries[0]).not.toHaveProperty("currentSenderRole");
+  expect(filtered).not.toContain("role-bindings stream");
+  expect(filtered).not.toContain("topology stream");
 });
 
 it("names the exact session recipients of a group send", async () => {
@@ -390,4 +407,20 @@ it("limits materialized messages and bodies to 50, even for a larger request", a
   expect((await page({ ...scope, before: answer.older })).entries).toMatchObject([
     { body: "first", state: "receipt_acked" },
   ]);
+});
+
+it("checks permission per recorded topology once, even for a filtered history after access changes", async () => {
+  const build = await team();
+  await build.incoming("first");
+  await build.incoming("second");
+  const other = await team("other");
+  await other.incoming("third");
+  resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+  const queries: string[] = [];
+  const history = await page({ ...scope, topology: made(topologyName("build")) }, queries);
+  expect(history.entries.map((e) => e.body)).toEqual(["first", "second"]);
+  for (const entry of history.entries) expect(entry).not.toHaveProperty("currentSenderRole");
+  expect(queries.filter((q) => q === "role-bindings stream")).toHaveLength(1);
+  expect(queries).not.toContain("topology stream");
+  expect((await page()).entries.map((e) => e.currentSenderRole?.name)).toEqual([undefined, undefined, "lead"]);
 });

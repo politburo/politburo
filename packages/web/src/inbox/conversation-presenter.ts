@@ -124,6 +124,9 @@ export function presentConversation(
         from: current ? selected.from : visibleLine(`${sender} → you`),
         status: status[entry.state],
         ...(entry.sender.kind === "position" ? { generation: entry.sender.generation } : {}),
+        ...(entry.sender.kind === "position" && entry.currentSenderRole
+          ? { currentSenderRole: entry.currentSenderRole }
+          : {}),
         ...(entry.recipient.kind === "person" ? { role: entry.recipient.role } : {}),
         others: entry.otherRecipients,
       },

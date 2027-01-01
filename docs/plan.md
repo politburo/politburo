@@ -128,6 +128,7 @@ flowchart TB
   ConversationNames --> PositionThread["#633 Read by position, built"]
   PositionThread --> ReplyForm["#633 Reply to one session, built"]
   ReplyOutcome --> ReplyForm
+  PositionThread --> RoleInitials["#633 item 6b Colour initials by current sender role"]
   WithMe --> ConversationPage
   ChooseDelivery --> ConversationPage
   MVP --> Dir

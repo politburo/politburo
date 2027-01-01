@@ -24,6 +24,7 @@ const sender = checked(positionId("2e224a19-b915-45db-9cbf-e5f55c493c4d"));
 const key = checked(parsePositionKey("app/dispatch"));
 const example = {
   key,
+  currentSenderRole: { name: "dispatch", index: 0 },
   workspace: "shop",
   topology,
   delivery: checked(deliveryId("one")),
@@ -41,6 +42,7 @@ const example = {
 const press = {
   ...example,
   key: checked(parsePositionKey("print/press")),
+  currentSenderRole: { name: "printer", index: 1 },
   sender: { kind: "position", position: checked(positionId("b914c701-03ad-401a-945d-8cdb1b3d6307")), generation: 1 },
   delivery: checked(deliveryId("run")),
   message: checked(messageId("run")),

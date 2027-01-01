@@ -78,7 +78,7 @@ function observed(source: Storage, queries: string[]): Storage {
             throw new Error("Inbox read wrote storage");
           },
           query: (sql, params) => {
-            queries.push(sql);
+            queries.push(params[0] === "position" || params[0] === "topology" ? `${params[0]} stream` : sql);
             return tx.query(sql, params);
           },
         }),
@@ -584,6 +584,8 @@ describe("a person's inbox without handover", () => {
     if (!result.ok) throw new Error(result.error.code);
     expect(result.value.entries).toHaveLength(50);
     expect(result.value.unread).toBe(51);
+    expect(queries.filter((q) => q === "position stream")).toHaveLength(1);
+    expect(queries.filter((q) => q === "topology stream")).toHaveLength(1);
     expect(queries.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(50);
     const before = result.value.entries.at(-1)?.cursor;
     if (!before) throw new Error("Missing cursor");
@@ -707,4 +709,92 @@ it("a browser reply uses the same scope as its outcome and a retry after role re
     kind: "sent",
     ...made(first),
   });
+});
+
+it("keeps recorded names and generations while roles follow current access and topology order", async () => {
+  const { send, report, lead } = await team();
+  await bind();
+  const delivery = (await send("original")).deliveries[0];
+  if (!delivery) throw new Error("Missing delivery");
+  await report("replacement");
+  const selected = {
+    key: "app/lead",
+    sender: { position: lead, generation: 1 },
+    currentSenderRole: { name: "lead", index: 0 },
+  };
+  expect((await page()).entries).toMatchObject([selected]);
+  expect(await select(delivery)).toMatchObject({ ok: true, value: { entry: selected } });
+  const apply = (commandId: string, name: string) =>
+    world.post(
+      "apply_topology",
+      {
+        topology: "build",
+        baseVersion: 1,
+        commandId,
+        document: {
+          topology: "build",
+          roles: { editor: { grants: [] } },
+          teams: { app: { lead: { role: name }, spare: { role: "worker" }, editor: { role: "editor" } } },
+        },
+      },
+      owner,
+    );
+  expect(await apply("reassign", "editor")).toMatchObject({
+    body: { error: { code: "topology_reapply_not_supported" } },
+  });
+  resultOf(await apply("reorder", "lead"));
+  expect((await page()).entries).toMatchObject([{ ...selected, currentSenderRole: { name: "lead", index: 1 } }]);
+  await team("other");
+  await bind("other", "other");
+  resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+  expect((await page()).entries[0]).not.toHaveProperty("currentSenderRole");
+  const chosen = await select(delivery);
+  if (!chosen.ok) throw new Error("Lost readable selection");
+  expect(chosen.value.entry).not.toHaveProperty("currentSenderRole");
+  expect(chosen.value.entry).toMatchObject({ key: selected.key, sender: selected.sender });
+});
+
+it.each([false, true])("does not colour a drained sender from a reused key (terminate %s)", async (terminate) => {
+  const { send, lead } = await team();
+  await bind();
+  await send("old");
+  resultOf(
+    await world.post(
+      "apply_topology",
+      {
+        topology: "build",
+        baseVersion: 1,
+        commandId: "remove",
+        ...(terminate ? { terminate: "removed" } : {}),
+        document: { topology: "build", teams: { app: { spare: { role: "worker" } } } },
+      },
+      owner,
+    ),
+  );
+  if (terminate) {
+    const next = appliedTopologyAnswer.parse(
+      resultOf(
+        await world.post(
+          "apply_topology",
+          {
+            topology: "build",
+            baseVersion: 2,
+            commandId: "replace",
+            document: {
+              topology: "build",
+              roles: { editor: { grants: [] } },
+              teams: { app: { lead: { role: "editor" }, spare: { role: "worker" } } },
+            },
+          },
+          owner,
+        ),
+      ),
+    );
+    const replacement = next.positions.find((p) => p.key === "app/lead");
+    expect(replacement).toBeDefined();
+    expect(replacement?.id).not.toBe(lead);
+  }
+  const [old] = (await page()).entries;
+  expect(old).toMatchObject({ key: "app/lead", sender: { position: lead, generation: 1 } });
+  expect(old).not.toHaveProperty("currentSenderRole");
 });
