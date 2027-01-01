@@ -26,6 +26,18 @@ Give each displayed delivery its own command id scoped to the caller and operati
 
 Show the message on reopening and count that delivery as received in a bulk action. Any other receipt error stops that delivery’s action. Only the bulk action reports partial failures per delivery and offers individual retries. Redirect to a read-only GET. Use a short-lived [receipt report](../decisions/633-conversation-page.md) to carry individual failures across the redirect. Recheck the session and workspace access before showing results. A separate action marks a received message done through `ack_processing`. No GET, prefetch, live update or history restoration records a handover or receipt.
 
+### Receipt reports
+
+A returned copy belongs to the original send. The conversation has its own Older cursor, independent of the inbox. A person can still read and acknowledge mail in a closed workspace.
+
+**Mark new messages received** submits a fixed list of at most 50 incoming New copies plus a selected New copy outside the page. Each has a fresh command id. Verify the origin, session and form proof covering the list, action, selected copy, workspace, history cursor, original topology and current admission topology. Run [one ordinary receipt](../decisions/633-choose-delivery.md) per copy. A receipt from another tab counts. Later arrivals wait. **Done with this message** uses a separate processing acknowledgement for one received copy.
+
+Before each write, recheck the session. If it expires between copies, stop and show the signed-out page. The receipts already recorded stand.
+
+Redirect to a fresh read. The directory keeps up to 64 reports in memory, each valid for five minutes. A report holds the action, number attempted, failed delivery ids and their command nonces, and a binding to the sign-in and conversation. Keep the message text out. The redirect names the report by a random handle. Show results only after fresh admission and selection, under the same binding. An individual retry carries just its original delivery and command id. A later arrival can push that copy off the page, so the retry then identifies it by delivery id.
+
+A restart, expiry, eviction or different binding leaves the result unconfirmed. Show current states. A read never retries a write. No schema change is needed.
+
 ### Replying in one operation
 
 The HTTP `reply` route calls [`replyMessage`](../../packages/core/src/message/message-handlers.ts). Alongside the message kind, body and optional reference, the caller supplies a command id, topology, source delivery id (`source`) and [reviewed target](../decisions/645-reply-target.md) (`to`). The target names a session by position and generation or marks the sender as a person with `{ "kind": "person" }`.
