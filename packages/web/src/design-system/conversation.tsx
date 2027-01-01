@@ -12,6 +12,8 @@ export type ThreadItem = {
 export type ThreadProps = {
   readonly action: string;
   readonly where: string;
+  readonly title: string;
+  readonly wider?: { readonly label: string; readonly href: string };
   readonly closed: boolean;
   readonly receive?: Choice;
   readonly notice?: string;
@@ -71,7 +73,7 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
           Back
         </a>
         <div>
-          <h1 id="thread-title">With me</h1>
+          <h1 id="thread-title">{m.title}</h1>
           <div class="thread-scope">
             {m.where}
             {m.closed && " · Closed"}
@@ -79,6 +81,11 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
         </div>
         {m.receive && <Action path={m.action} choice={m.receive} label="Mark new messages received" />}
       </header>
+      {m.wider && (
+        <a class="thread-page" href={m.wider.href}>
+          {m.wider.label}
+        </a>
+      )}
       {m.closed && (
         <p>
           People can still acknowledge mail. Sessions can collect it when the workspace reopens. Returned copies won’t

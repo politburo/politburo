@@ -5,7 +5,7 @@ test.use({ trace: "off", screenshot: "off", video: "off" });
 const origin = "http://127.0.0.1:4174";
 const owner = "Owner browser-test-only-synthetic-owner-12345";
 
-async function fixture(workspace: string) {
+async function fixture(workspace: string, mode: "single" | "exchange" = "single") {
   async function call<T>(operation: string, body: Record<string, unknown>, authorization = owner) {
     const response = await fetch(`${origin}/w/${workspace}/v1/${operation}`, {
       method: "POST",
@@ -17,17 +17,30 @@ async function fixture(workspace: string) {
     return answer.result;
   }
   const topology = "build";
-  const applied = await call<{ positions: { id: string }[] }>("apply_topology", {
+  const applied = await call<{ positions: { id: string; key: string }[] }>("apply_topology", {
     commandId: "apply",
     topology,
     baseVersion: 0,
-    document: { topology, teams: { app: { lead: { role: "lead" } } } },
+    document: {
+      topology,
+      teams: {
+        app: { lead: { role: "lead" } },
+        ...(mode === "exchange" ? { press: { editor: { role: "lead" } } } : {}),
+      },
+    },
   });
-  const position = applied.positions[0]?.id;
+  const position = applied.positions.find((item) => item.key === "app/lead")?.id;
   if (!position) throw new Error("Missing lead");
-  const issued = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
-  const session = await call<{ token: string }>("report_in", { code: issued.code, commandId: "join" }, "");
-  async function send(body: string) {
+  async function join(id: string | undefined, label: string) {
+    const issued = await call<{ code: string }>("issue_enrolment_code", {
+      commandId: `issue-${label}`,
+      topology,
+      position: id,
+    });
+    return call<{ token: string }>("report_in", { code: issued.code, commandId: `join-${label}` }, "");
+  }
+  const original = await join(position, "first");
+  async function send(body: string, session = original) {
     await call(
       "send",
       {
@@ -41,7 +54,12 @@ async function fixture(workspace: string) {
       `Bearer ${session.token}`,
     );
   }
-  for (const body of ["First copy", "Second copy"]) await send(body);
+  await send("First copy");
+  if (mode === "exchange") {
+    const other = applied.positions.find((item) => item.key === "press/editor")?.id;
+    await send("Unrelated copy", await join(other, "other"));
+    await send("Replacement copy", await join(position, "next"));
+  } else await send("Second copy");
   return {
     send,
     position,
@@ -119,6 +137,36 @@ for (const enabled of [true, false]) {
       await expect(thread.locator("article header")).toHaveText(["app/lead → you", "app/lead → you", "You → app/lead"]);
       await expect(thread.locator(".mail-avatar")).toHaveText(["L", "L"]);
       await expect(thread.locator("details").first()).toContainText("Session generation 1");
+    });
+    test("the recorded position spans generations and widening keeps other mail New", async ({ page }) => {
+      const workspace = `exchange-${crypto.randomUUID()}`;
+      await fixture(workspace, "exchange");
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Example sign-in failed");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL(`${origin}/workspaces`);
+      await page.goto(`${origin}/workspaces?workspace=${workspace}`);
+      await page
+        .getByRole("button", { name: /Open and receive/ })
+        .first()
+        .press("Enter");
+      const detail = page.locator(".mail-detail");
+      await expect(detail.getByRole("heading", { name: "lead", exact: true })).toBeVisible();
+      await expect(detail.locator(".thread-item")).toHaveCount(2);
+      await expect(detail).not.toContainText("Unrelated copy");
+      await expect(detail.locator("details").first()).toContainText("Session generation 1");
+      await expect(detail.locator("details").last()).toContainText("Session generation 2");
+      await detail.getByRole("button", { name: "Mark new messages received" }).click();
+      await expect(detail.getByRole("status")).toContainText("1 message marked received");
+      await detail.getByRole("link", { name: "Everything with me in build" }).press("Enter");
+      await expect(detail.getByRole("heading", { name: "With me" })).toBeVisible();
+      await expect(detail.locator(".thread-item")).toHaveCount(3);
+      await expect(detail.locator(".thread-item").filter({ hasText: "Unrelated copy" })).toContainText("New");
+      await page.goBack();
+      await expect(detail).not.toContainText("Unrelated copy");
     });
     test("another tab receives first, later mail stays New and Done is separate", async ({ page, context }) => {
       const workspace = `sample-${crypto.randomUUID()}`;

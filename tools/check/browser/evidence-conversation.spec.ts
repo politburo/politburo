@@ -92,7 +92,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
             : route.abort();
         });
         async function capture(state: string) {
-          await expect(page.getByRole("heading", { name: "With me" })).toBeVisible();
+          await expect(page.getByRole("heading", { name: "dispatch" })).toBeVisible();
           await expect(page.locator("body")).toHaveCSS(
             "font-size",
             viewport.width === 320 ? "32px" : phone ? "16px" : "15px",

@@ -1,4 +1,4 @@
-import { deliveryId, instant, messageId, type PersonalInbox, positionId, topologyName } from "@politburo/core";
+import { deliveryId, instant, messageId, type PersonalInbox, parsePositionKey, positionId, topologyName } from "@politburo/core";
 import { expect, it, vi } from "vitest";
 import { serveInbox } from "./browser-inbox.ts";
 import { InboxReports } from "./reports.ts";
@@ -15,6 +15,7 @@ const entry = {
   topology,
   delivery: checked(deliveryId("copy")),
   message: checked(messageId("message")),
+  key: checked(parsePositionKey("app/lead")),
   sender: { kind: "position", position: checked(positionId("lead")), generation: 3 },
   recipient: { kind: "person", person: "viewer", role: "admin" },
   body: "A private copy",
@@ -280,7 +281,8 @@ it("marks just the displayed new copies, then retries each unconfirmed copy unde
   const data = withThread();
   inboxFor.mockResolvedValue(data);
   const html = await read(selectedPath);
-  expect(html.includes("With me")).toBe(true);
+  expect(html.includes("Everything with me in original")).toBe(true);
+  expect(html.includes('id="thread-title">lead</h1>')).toBe(true);
   expect(html.includes("known / original · Closed")).toBe(true);
   expect(html.includes("Session generation 3")).toBe(true);
   expect(html.includes(" · Directive")).toBe(true);
@@ -463,4 +465,46 @@ it("keeps the retry bound to a copy pushed off the page and leaves a later copy 
   expect((await post(retry.body, retry.path)).status).toBe(303);
   expect(chooseMail).toHaveBeenCalledTimes(3);
   expect(chooseMail.mock.calls[2]).toEqual(chooseMail.mock.calls[0]);
+});
+
+it("resets only history on widening and carries the scope through paging and receipt", async () => {
+  const { read, post, inboxFor, chooseMail } = fixture(["known"]);
+  inboxFor.mockResolvedValue(withThread());
+  const listBoundary = `&before=known:${"a".repeat(64)}:100:10`;
+  const history = `&history=${older.scope}:4:2`;
+  const narrow = await read(selectedPath + listBoundary + history);
+  const link = /href="([^"]+)">\s*Everything with me in original/.exec(narrow)?.[1];
+  if (!link) throw new Error("Missing wider view");
+  const wider = new URL(link.replaceAll("&amp;", "&"), origin);
+  expect(wider.searchParams.has("history")).toBe(false);
+  expect(wider.searchParams.has("before")).toBe(true);
+  expect(wider.searchParams.get("everything")).toBe("1");
+  const html = await read(wider.search + history);
+  expect(html.includes('id="thread-title">With me</h1>')).toBe(true);
+  expect(inboxFor).toHaveBeenLastCalledWith(expect.objectContaining({ everything: true, history: older }));
+  const form = threadForm(html, "Mark new messages received");
+  expect((await post(form.body, form.path.replace("everything=1", "everything=0"))).status).toBe(403);
+  expect(chooseMail).not.toHaveBeenCalled();
+  const response = await post(form.body, form.path);
+  const redirected = new URL(response.headers.get("location") ?? "", origin);
+  expect(redirected.searchParams.get("everything")).toBe("1");
+  expect(redirected.searchParams.get("history")).toBe(`${older.scope}:4:2`);
+  redirected.searchParams.delete("everything");
+  expect((await read(redirected.search)).includes("Result unconfirmed")).toBe(true);
+});
+
+it("uses With me directly when the selected sender has no position", async () => {
+  const { read, inboxFor } = fixture(["known"]);
+  const data = withThread();
+  const personal = {
+    ...data,
+    selection: {
+      ...data.selection,
+      entry: { ...data.selection.entry, sender: { kind: "person" as const, person: "another" } },
+    },
+  };
+  inboxFor.mockResolvedValue(personal);
+  const html = await read(selectedPath);
+  expect(html.includes('id="thread-title">With me</h1>')).toBe(true);
+  expect(html.includes("Everything with me")).toBe(false);
 });
