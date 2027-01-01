@@ -111,6 +111,23 @@ test("With me shows the bulk action, individual retry and separate Done without 
           expect(await page.locator(".thread").textContent()).not.toMatch(
             /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i,
           );
+          for (const button of await page.locator(".thread button:visible").all()) {
+            await expect(button).toHaveCSS("padding-left", "12px");
+            await expect(button).toHaveCSS("padding-right", "12px");
+            const spacing = await button.evaluate((el) => {
+              const form = el.closest("form");
+              const previous = form?.previousElementSibling;
+              if (!previous || !form?.matches("footer > form, .thread-bar > form")) return;
+              const box = el.getBoundingClientRect();
+              const before = previous.getBoundingClientRect();
+              const wrapped = box.top >= before.bottom;
+              return { wrapped, gap: wrapped ? box.top - before.bottom : box.left - before.right };
+            });
+            if (!spacing) continue;
+            expect(spacing.gap).toBeGreaterThanOrEqual(8);
+            expect(spacing.gap).toBeLessThanOrEqual(12);
+            if (viewport.width === 320) expect(spacing.wrapped).toBe(true);
+          }
           const name = `${state}-${viewport.width}-${colorScheme}.png`;
           files.push(name);
           await page.screenshot({ path: join(staging, name) });

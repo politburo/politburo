@@ -1,4 +1,12 @@
-import { deliveryId, instant, messageId, type PersonalInbox, parsePositionKey, positionId, topologyName } from "@politburo/core";
+import {
+  deliveryId,
+  instant,
+  messageId,
+  type PersonalInbox,
+  parsePositionKey,
+  positionId,
+  topologyName,
+} from "@politburo/core";
 import { expect, it, vi } from "vitest";
 import { serveInbox } from "./browser-inbox.ts";
 import { InboxReports } from "./reports.ts";
