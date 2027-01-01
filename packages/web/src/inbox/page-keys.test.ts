@@ -1,0 +1,104 @@
+import { deliveryId, instant, topologyName } from "@politburo/core";
+import { expect, it } from "vitest";
+import { collectPage, Refreshes, replacePage } from "./page-keys.ts";
+
+function checked<T>(result: { ok: true; value: T } | { ok: false }): T {
+  if (!result.ok) throw new Error("Invalid example");
+  return result.value;
+}
+function answer(workspace: string, first: number, count = 50) {
+  return {
+    unread: count,
+    more: false,
+    entries: Array.from({ length: count }, (_, i) => ({
+      workspace,
+      topology: checked(topologyName("build")),
+      delivery: checked(deliveryId(`d${first - i}`)),
+      cursor: { scope: "a".repeat(64), at: checked(instant(first - i)), sequence: first - i },
+    })),
+  };
+}
+const scope = { before: new Map() };
+const page = () =>
+  collectPage(
+    scope,
+    new Map([
+      ["a", answer("a", 150)],
+      ["b", answer("b", 100)],
+      ["c", answer("c", 50)],
+    ]),
+    true,
+  );
+
+it("drops revoked workspaces immediately and never advances over an omitted row", () => {
+  const start = page();
+  expect(start.rows).toHaveLength(100);
+  expect(start.workspaces.get("c")?.truncated).toBe(true);
+  expect(start.gap).toBe(false);
+  const first = replacePage(start, "a", undefined, scope);
+  expect(first.workspaces.has("a")).toBe(false);
+  expect(first.gap).toBe(false);
+  expect(first.rows[0]?.workspace).toBe("b");
+  expect(first.refresh).toBe(true);
+  expect(first.unread).toBe(100);
+  expect(first.shown).toBe(0);
+  expect(first.older).toBeUndefined();
+  const second = replacePage(first, "b", undefined, scope);
+  expect(second.rows).toHaveLength(0);
+  expect(second.gap).toBe(true);
+  expect(second.refresh).toBe(true);
+  expect(second.unread).toBe(50);
+  expect(second.warning).toBe(true);
+  expect(second.empty).toBe(false);
+  expect(second.older).toBeUndefined();
+  expect([...second.workspaces.keys()]).toEqual(["c"]);
+});
+it("shows the proved prefix and keeps coverage on an ordinary single-workspace update", () => {
+  const next = replacePage(page(), "a", answer("a", 200), scope);
+  expect(next.refresh).toBe(false);
+  expect(next.shown).toBe(50);
+  expect(next.warning).toBe(false);
+  expect(next.gap).toBe(false);
+  expect(next.older?.get("a")?.at).toBe(151);
+  const partial = replacePage(next, "a", answer("a", 201, 10), scope);
+  expect(partial.shown).toBe(10);
+  expect(partial.gap).toBe(false);
+  expect(partial.older?.get("a")?.at).toBe(192);
+  expect(partial.older?.has("b")).toBe(false);
+});
+it("preserves incomplete discovery and drops fresh rows below an unknown boundary", () => {
+  const start = collectPage(
+    scope,
+    new Map([
+      ["a", answer("a", 150)],
+      ["b", answer("b", 100)],
+      ["c", answer("c", 50)],
+    ]),
+    false,
+  );
+  const next = replacePage(start, "a", answer("a", 150), scope);
+  expect(next.warning).toBe(true);
+  expect(next.complete).toBe(false);
+  const fewer = replacePage(replacePage(next, "b", undefined, scope), "a", answer("a", 30, 20), scope);
+  expect(fewer.rows).toHaveLength(0);
+  expect(fewer.gap).toBe(true);
+  expect(fewer.empty).toBe(false);
+});
+it("rejects superseded answers even at the same revision and retains coalesced hints", () => {
+  const queue = new Refreshes(2);
+  queue.hint("a");
+  const first = queue.next();
+  if (!first) throw new Error("Expected a read");
+  queue.hint("b");
+  queue.hint("a");
+  queue.hint("a");
+  expect(queue.next()).toBeUndefined();
+  queue.cancel(first);
+  const second = queue.next();
+  if (!second) throw new Error("Expected another read");
+  expect(queue.accept(first, 3)).toBe(false);
+  expect(queue.accept(second, 4)).toBe(false);
+  expect(queue.accept(second, 3)).toBe(true);
+  expect(queue.accept(second, 3)).toBe(false);
+  expect(queue.next()).toEqual({ workspace: "a", revision: 3 });
+});

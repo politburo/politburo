@@ -17,7 +17,10 @@ export type InboxPage = {
   readonly answers: ReadonlyMap<string, Contribution>;
 };
 
-function newest(a: PersonalMail, b: PersonalMail): number {
+export function newest(
+  a: Pick<PersonalMail, "workspace" | "cursor">,
+  b: Pick<PersonalMail, "workspace" | "cursor">,
+): number {
   return (
     b.cursor.at - a.cursor.at ||
     (a.workspace === b.workspace ? b.cursor.sequence - a.cursor.sequence : a.workspace < b.workspace ? -1 : 1)
