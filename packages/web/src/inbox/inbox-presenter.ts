@@ -33,7 +33,9 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
   const cursor = filter && view.scope.before.get(filter);
   const navigation: Scope = filter
     ? { ...scope, workspace: filter, before: new Map(cursor ? [[filter, cursor]] : []) }
-    : scope;
+    : view.recovery
+      ? view.scope
+      : scope;
   const back = inboxPath(navigation);
   const rows = page.entries.map((entry, i) => {
     const mail = letter(entry, { closed: page.answers.get(entry.workspace)?.closedAt !== undefined, today });

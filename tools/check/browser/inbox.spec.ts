@@ -754,6 +754,23 @@ test("discard and reload clear stale reference errors while keeping newer correc
 for (const javaScriptEnabled of [true, false]) {
   test.describe("unavailable reply refresh", () => {
     test.use({ javaScriptEnabled });
+    test(`two Older cursors survive an overlapping reply with script ${javaScriptEnabled}`, async ({ page }) => {
+      await page.goto("/gallery/reply/combined-unavailable");
+      const check = page.getByRole("button", { name: "Check result" });
+      if (javaScriptEnabled) await expect(check).toBeFocused();
+      await expect(page.locator(".mail-row,.thread-item,.reply-edit,option[value]:not([value=''])")).toHaveCount(0);
+      const back = await page.locator(".mail-back").getAttribute("href");
+      const scope = new URL(back ?? "", page.url()).searchParams;
+      expect(scope.has("workspace")).toBe(false);
+      expect(scope.get("topology")).toBe("orders");
+      expect(scope.getAll("before")).toHaveLength(2);
+      await page.route("**/workspaces?reply=1&**", (route) => route.fulfill({ body: "Checked" }));
+      const posted = page.waitForRequest("**/workspaces?reply=1&**");
+      await check.press("Enter");
+      const request = await posted;
+      expect(new URL(request.url()).searchParams.getAll("before")).toEqual(scope.getAll("before"));
+      expect(new URLSearchParams(request.postData() ?? "").get("action")).toBe("check");
+    });
     test(`only the attempted reply can be checked with script ${javaScriptEnabled}`, async ({ page }) => {
       await page.goto("/gallery/reply/unavailable");
       await expect(page.locator(".reply-pending")).toContainText("Please print the cover");

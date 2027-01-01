@@ -23,11 +23,20 @@ export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
   const older = sampleInbox("older");
   app.get("/gallery/reply/reload", () => reloadInboxPage(inboxPath(older.scope), host.assetPaths));
-  app.get("/gallery/reply/scoped-unavailable", () => {
-    const recovery = sampleReply("unavailable").recovery;
-    if (!recovery) throw new Error("Missing pending example");
-    return recoveryPage({ person: older.person, scope: older.scope, recovery }, host.assetPaths);
-  });
+  for (const kind of ["scoped", "combined"])
+    app.get(`/gallery/reply/${kind}-unavailable`, () => {
+      const recovery = sampleReply("unavailable").recovery;
+      if (!recovery) throw new Error("Missing pending example");
+      const { workspace: _, ...combined } = older.scope;
+      const scope =
+        kind === "scoped"
+          ? older.scope
+          : {
+              ...combined,
+              before: new Map(sampleInbox("filled").page.entries.map((entry) => [entry.workspace, entry.cursor])),
+            };
+      return recoveryPage({ person: older.person, scope, recovery }, host.assetPaths);
+    });
   for (const state of ["write", "reference", "pending", "retry", "sent"] as const)
     app.get(`/gallery/reply/scoped-${state}`, () =>
       inboxPage(

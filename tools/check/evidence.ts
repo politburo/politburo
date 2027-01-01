@@ -101,7 +101,7 @@ export function encodeReplyStill(image: Buffer, path: string): void {
       "-i",
       "pipe:0",
       "-filter_complex",
-      "split[a][b];[a]palettegen=max_colors=256:reserve_transparent=0[p];[b][p]paletteuse=dither=none",
+      "split[a][b];[a]palettegen=max_colors=128:reserve_transparent=0[p];[b][p]paletteuse=dither=none",
       "-pix_fmt",
       "pal8",
       "-compression_level",
@@ -130,7 +130,7 @@ export function encodeJourney(
     "-c:v",
     "libvpx-vp9",
     "-crf",
-    "24",
+    name === "reply" ? "30" : "24",
     "-b:v",
     "0",
     "-speed",
@@ -141,7 +141,9 @@ export function encodeJourney(
   ]);
   // Keep the existing sign-in GIF at phone resolution and four frames
   // per second. The separate landing preview has more full-page stills.
-  const preview = name === "journey" ? "fps=4" : "fps=2,scale=320:-2:flags=lanczos";
+  // The reply holds each state for over two seconds. One preview frame
+  // per second covers every state while the WebM keeps the transitions.
+  const preview = name === "journey" ? "fps=4" : `fps=${name === "reply" ? 1 : 2},scale=320:-2:flags=lanczos`;
   execFileSync(
     "ffmpeg",
     [

@@ -947,42 +947,65 @@ it.each(["correction", "eviction"])("keeps Back scoped after %s when the mailbox
   expect(refused).not.toHaveBeenCalled();
   expect(sendReply).toHaveBeenCalledTimes(mode === "correction" ? 0 : 1);
 });
-it("keeps the exact no-script attempt checkable when another tab supersedes Send", async () => {
-  const { read, post, inboxFor, sendReply, replyOutcomeFor, refused, turns } = fixture();
-  inboxFor.mockResolvedValue(withThread());
-  const { path, body } = replyForm(await read(selectedPath + filtered));
-  const start = Promise.withResolvers<void>(),
-    resume = Promise.withResolvers<void>();
-  inboxFor.mockImplementationOnce(async () => {
-    start.resolve();
-    await resume.promise;
-    return withThread();
-  });
-  sendReply.mockResolvedValueOnce("unconfirmed");
-  replyOutcomeFor.mockResolvedValueOnce(undefined);
-  const sending = post(body, path);
-  await start.promise;
-  inboxFor.mockResolvedValueOnce(undefined);
-  await read(selectedPath + filtered);
-  const latest = [...turns.values()][0];
-  resume.resolve();
-  const stale = await (await sending).text();
-  expect([...turns.values()][0] === latest).toBe(true);
-  expect(
-    stale.includes("A private copy") || stale.includes("Send reply") || stale.includes("Retry identical reply"),
-  ).toBe(false);
-  expect(stale.includes("Check result")).toBe(true);
-  expect(replyForm(stale).path).toBe(path);
-  const check = composer(stale);
-  check.set("action", "check");
-  replyOutcomeFor.mockResolvedValueOnce({
-    kind: "sent",
-    message: checked(messageId("sent")),
-    deliveries: [checked(deliveryId("delivered"))],
-  });
-  const result = await (await post(check, path)).text();
-  expect(result.includes("Reply sent.")).toBe(true);
-  expect(replyOutcomeFor.mock.calls[1]).toEqual(sendReply.mock.calls[0]);
-  expect(sendReply).toHaveBeenCalledTimes(1);
-  expect(refused).not.toHaveBeenCalled();
-});
+it.each(["workspace", "topology"])(
+  "keeps the exact no-script attempt and %s cursors when another tab supersedes Send",
+  async (mode) => {
+    const { read, post, inboxFor, sendReply, replyOutcomeFor, refused, turns } = fixture(["known", "private-name"]);
+    inboxFor.mockResolvedValue(withThread());
+    const second = boundary.replace("known", "private-name").replace("100:10", "99:4");
+    const query = mode === "workspace" ? filtered : `&topology=original&before=${boundary}&before=${second}`;
+    refused.mockResolvedValue({
+      ...answer,
+      entries: [{ ...entry, workspace: "private-name", body: "Other mailbox body" }],
+    });
+    const { path, body } = replyForm(await read(selectedPath + query));
+    const start = Promise.withResolvers<void>(),
+      resume = Promise.withResolvers<void>();
+    inboxFor.mockImplementationOnce(async () => {
+      start.resolve();
+      await resume.promise;
+      return withThread();
+    });
+    sendReply.mockResolvedValueOnce("unconfirmed");
+    replyOutcomeFor.mockResolvedValueOnce(undefined);
+    const sending = post(body, path);
+    await start.promise;
+    inboxFor.mockResolvedValueOnce(undefined);
+    await read(selectedPath + filtered);
+    const latest = [...turns.values()][0];
+    resume.resolve();
+    const stale = await (await sending).text();
+    expect([...turns.values()][0] === latest).toBe(true);
+    expect(
+      stale.includes("A private copy") || stale.includes("Send reply") || stale.includes("Retry identical reply"),
+    ).toBe(false);
+    expect(stale.includes("Check result")).toBe(true);
+    expect(stale.includes("Other mailbox body") || stale.includes('value="private-name"')).toBe(false);
+    const action = replyForm(stale).path;
+    expect(action).toBe(path);
+    const back = stale.match(/class="mail-back" href="([^"]+)"/)?.[1];
+    if (!back) throw new Error("Missing Back");
+    const url = new URL(back.replaceAll("&amp;", "&"), origin);
+    expect(url.searchParams.getAll("before")).toEqual(mode === "workspace" ? [boundary] : [boundary, second]);
+    await read(url.search);
+    const check = composer(stale);
+    check.set("action", "check");
+    replyOutcomeFor.mockResolvedValueOnce({
+      kind: "sent",
+      message: checked(messageId("sent")),
+      deliveries: [checked(deliveryId("delivered"))],
+    });
+    const result = await (await post(check, action)).text();
+    expect(result.includes("Reply sent.")).toBe(true);
+    expect(replyOutcomeFor.mock.calls[1]).toEqual(sendReply.mock.calls[0]);
+    expect(sendReply).toHaveBeenCalledTimes(1);
+    expect(replyForm(result).path).toBe(path);
+    if (mode === "workspace") expect(refused).not.toHaveBeenCalled();
+    else {
+      expect(refused).toHaveBeenCalledTimes(4);
+      expect(refused).toHaveBeenLastCalledWith(
+        expect.objectContaining({ topology: "original", before: { scope: "a".repeat(64), at: 99, sequence: 4 } }),
+      );
+    }
+  },
+);
