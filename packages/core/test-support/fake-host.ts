@@ -10,6 +10,7 @@ import {
 } from "../src/storage/storage.ts";
 import { FakeIdentity } from "./fake-identity.ts";
 import { FakeNotify } from "./fake-notify.ts";
+import { FakePageHints } from "./fake-page-hints.ts";
 import { FakeProviders } from "./fake-providers.ts";
 import { FakeRunner } from "./fake-runner.ts";
 import { FakeSecrets } from "./fake-secrets.ts";
@@ -21,6 +22,7 @@ export type FakeHost = Host & {
   readonly storage: FakeHostStorage;
   readonly wake: FakeWake;
   readonly notify: FakeNotify;
+  readonly pageHints: FakePageHints;
   readonly tellPeople: FakeTellPeople;
   readonly identity: FakeIdentity;
   readonly secrets: FakeSecrets;
@@ -47,6 +49,7 @@ export function fakeHostParts(): FakeHostParts {
   return {
     wake: new FakeWake(),
     notify: new FakeNotify(),
+    pageHints: new FakePageHints(),
     tellPeople: new FakeTellPeople(),
     identity: new FakeIdentity(),
     secrets: new FakeSecrets(),
