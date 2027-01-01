@@ -185,10 +185,14 @@ export function sampleInbox(state: string): InboxView {
 function sampleConversation(state: string): InboxView {
   const returnedPage = state === "thread-returned";
   const view = sampleInbox(returnedPage ? "returned" : "selected");
-  const selection = view.selection;
-  if (!selection || typeof selection === "string") throw new Error("Missing gallery selection");
+  const selected = view.selection;
+  if (!selected || typeof selected === "string") throw new Error("Missing gallery selection");
   const everything = state.startsWith("thread-wide");
   const done = everything || state === "thread-done";
+  const selection =
+    done && selected.entry.state !== "returned"
+      ? { ...selected, entry: { ...selected.entry, state: "done" as const } }
+      : selected;
   const marked = done || state === "thread-marked";
   const older = state.endsWith("-older");
   const failed = state === "thread-retry";
@@ -270,6 +274,7 @@ function sampleConversation(state: string): InboxView {
   if (!returnedPage && !done) completed.set(example.delivery, blank);
   return {
     ...view,
+    selection,
     page: { ...view.page, unread: everything || (showFirst && !marked) ? 1 : 0 },
     exchange: {
       selection,

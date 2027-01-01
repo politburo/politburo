@@ -1,6 +1,13 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { type OperationName, PERSON_WORKSPACES_MAX, replyRequest, Secret } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  type OperationName,
+  PERSON_WORKSPACES_MAX,
+  replyRequest,
+  Secret,
+} from "@politburo/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLAIM_HOLDS_MS,
@@ -1094,4 +1101,77 @@ it("only reads a reply outcome in the workspace that recorded it for the viewer"
   expect(await second.replyOutcomeFor(request)).toBeUndefined();
   expect(await second.replyOutcomeFor({ ...request, workspace: other })).toEqual({ kind: "unknown" });
   expect(await original.replyOutcomeFor({ ...request, caller: { ...caller, id: "stranger" } })).toBeUndefined();
+});
+
+it("scopes a returned session copy to its recipient and widens only within its recorded topology", async () => {
+  const workspace = "returned-thread";
+  const stub = env.WORKSPACE.getByName(workspace);
+  const caller = { kind: "person", id: required(env.OWNER_PERSON_ID, "OWNER_PERSON_ID") } as const;
+  async function call(operation: string, body: unknown, authorization = OWNER) {
+    const response = await answer(`/w/${workspace}/v1/${operation}`, authorization, body);
+    const result = response.body;
+    if (response.status !== 200 || !result || typeof result !== "object" || !("result" in result)) {
+      throw new Error(`${operation} failed with ${response.status}`);
+    }
+    return result.result;
+  }
+  async function apply(topology: string) {
+    const applied = appliedTopologyAnswer.parse(
+      await call("apply_topology", {
+        topology,
+        commandId: `apply-${topology}`,
+        baseVersion: 0,
+        document: { topology, teams: { app: { lead: { role: "lead" } }, press: { editor: { role: "lead" } } } },
+      }),
+    );
+    const lead = applied.positions.find((p) => p.key === "app/lead");
+    const editor = applied.positions.find((p) => p.key === "press/editor");
+    if (!lead || !editor) throw new Error("Missing test positions");
+    return { lead: lead.id, editor: editor.id };
+  }
+  const { lead, editor } = await apply("build");
+  const other = await apply("orders");
+  async function join(label: string) {
+    const issued = issuedEnrolmentCodeAnswer.parse(
+      await call("issue_enrolment_code", {
+        commandId: `issue-${label}`,
+        topology: "build",
+        position: lead,
+      }),
+    );
+    await call("report_in", { commandId: `report-${label}`, code: issued.code }, "");
+  }
+  await join("first");
+  await call("send", {
+    commandId: "chosen",
+    topology: "build",
+    kind: "inform",
+    body: "Chosen",
+    to: { kind: "session", position: lead, generation: 1 },
+  });
+  await call("send", {
+    commandId: "same",
+    topology: "build",
+    kind: "inform",
+    body: "Same topology",
+    to: { kind: "position", position: editor },
+  });
+  await call("send", {
+    commandId: "other",
+    topology: "orders",
+    kind: "inform",
+    body: "Other topology",
+    to: { kind: "position", position: other.lead },
+  });
+  await join("replacement");
+  await runDurableObjectAlarm(stub);
+  const returned = (await stub.inboxFor({ caller }))?.entries.find(
+    (entry) => entry.state === "returned" && entry.body === "Chosen",
+  );
+  if (!returned) throw new Error("Missing returned session copy");
+  const request = { caller, delivery: returned.delivery };
+  const narrow = await stub.inboxFor(request);
+  expect(narrow?.conversation?.entries.map((entry) => entry.body)).toEqual(["Chosen"]);
+  const wide = await stub.inboxFor({ ...request, everything: true });
+  expect(wide?.conversation?.entries.map((entry) => entry.body)).toEqual(["Chosen", "Same topology"]);
 });
