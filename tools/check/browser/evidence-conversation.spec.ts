@@ -1,0 +1,156 @@
+import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { checkEvidence, encodeJourney } from "../evidence.ts";
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+const states = [
+  "filled",
+  "thread",
+  "thread-retry",
+  "thread-marked",
+  "thread-done",
+  "thread-returned",
+  "thread-older",
+  "thread-missing",
+  "thread-long",
+  "received",
+];
+
+test("With me shows the bulk action, individual retry and separate Done without script", async ({
+  browser,
+  request,
+  baseURL,
+}, info) => {
+  test.setTimeout(120000);
+  if (!baseURL) throw new Error("Missing gallery");
+  const pages = new Map<string, string>();
+  for (const state of states) {
+    const response = await request.get(`/gallery/inbox/${state}`, { maxRedirects: 0 });
+    const html = await response.text();
+    if (
+      response.status() !== 200 ||
+      /https?:|\/sign-in|pb1\.|browser-test|(?:csrf|command)" value="[^"]|authorization:|set-cookie:/i.test(html) ||
+      !html.includes("Signed in as viewer")
+    )
+      throw new Error("Unexpected conversation example");
+    pages.set(state, html);
+  }
+  const css = await (await request.get("/gallery.css")).text();
+  const files: string[] = [];
+  const staging = info.outputPath("staging");
+  mkdirSync(staging);
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 320, height: 640 },
+    { width: 1366, height: 768 },
+  ]) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      const phone = viewport.width === 390;
+      const record = phone && colorScheme === "light";
+      const context = await browser.newContext({
+        baseURL,
+        viewport,
+        colorScheme,
+        javaScriptEnabled: false,
+        serviceWorkers: "block",
+        ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
+      });
+      let page = await context.newPage();
+      const video = page.video();
+      const steps = ["thread", "thread-retry", "thread-marked", "thread-done"];
+      try {
+        await context.route("**/*", (route) => {
+          const url = new URL(route.request().url());
+          if (url.origin !== baseURL) return route.abort();
+          if (url.pathname === "/gallery.css")
+            return route.fulfill({
+              contentType: "text/css",
+              body:
+                viewport.width === 320
+                  ? `${css}\n:root{--text-size:32px;--text-small:26px;--heading-1:34px;--heading-2:32px}`
+                  : css,
+            });
+          if (url.pathname === "/workspaces") {
+            const post = route.request().method() === "POST";
+            if (post && route.request().postData() !== "command=&csrf=") return route.abort();
+            const state = post ? steps.shift() : "received";
+            return state
+              ? route.fulfill({ status: 303, headers: { location: `/gallery/inbox/${state}` } })
+              : route.abort();
+          }
+          const body = pages.get(url.pathname.split("/").at(-1) ?? "");
+          return body && route.request().method() === "GET"
+            ? route.fulfill({ contentType: "text/html", body })
+            : route.abort();
+        });
+        async function capture(state: string) {
+          await expect(page.getByRole("heading", { name: "With me" })).toBeVisible();
+          await expect(page.locator("body")).toHaveCSS(
+            "font-size",
+            viewport.width === 320 ? "32px" : phone ? "16px" : "15px",
+          );
+          expect(await page.locator(".mail-detail").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+          const name = `${state}-${viewport.width}-${colorScheme}.png`;
+          files.push(name);
+          await page.screenshot({ path: join(staging, name) });
+        }
+        if (phone) {
+          await page.goto("/filled");
+          for (const [state, button] of [
+            ["thread", /Open and receive/],
+            ["thread-retry", /Mark new/],
+            ["thread-marked", /Retry receipt/],
+            ["thread-done", /Done with this message · Selected/],
+          ] as const) {
+            const action = page.getByRole("button", { name: button });
+            await action.focus();
+            await expect(action).toBeFocused();
+            if (record) await page.waitForTimeout(1200);
+            await page.keyboard.press("Enter");
+            await expect(page).toHaveURL(`${baseURL}/gallery/inbox/${state}`);
+            await capture(state);
+            if (record) await page.waitForTimeout(2400);
+          }
+          await expect(page.locator("#selected-copy strong")).toHaveText("Done with message");
+          await page.getByRole("link", { name: "Back to inbox" }).press("Enter");
+          await expect(page.locator(".coverage")).toContainText("0 unread");
+          if (record) {
+            await page.waitForTimeout(1600);
+            await page.close();
+            page = await context.newPage();
+          }
+          for (const state of ["thread-returned", "thread-older", "thread-missing"]) {
+            await page.goto(`/${state}`);
+            await capture(state);
+          }
+          await page.goto("/thread-returned");
+          await page.locator(".thread summary").click();
+          await expect(page.locator(".thread details")).toContainText("Not collected");
+          await capture("outcomes");
+        } else {
+          await page.goto("/thread");
+          await capture("thread");
+          await page.getByRole("button", { name: /Mark new/ }).focus();
+          await expect(page.getByRole("button", { name: /Mark new/ })).toBeFocused();
+          await page.goto("/thread-long");
+          expect(await page.locator(".mail-detail").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+          await page.getByRole("link", { name: "Selected message" }).click();
+          await expect(page.locator("#selected-copy")).toBeInViewport();
+          await page.goto("/thread-retry");
+          await page.getByRole("button", { name: /Retry receipt/ }).focus();
+          await capture("retry-focus");
+        }
+      } finally {
+        await context.close();
+      }
+      if (record) {
+        if (!video) throw new Error("Missing recording");
+        await video.saveAs(info.outputPath("source.webm"));
+        encodeJourney(info.outputPath("source.webm"), staging, "journey");
+      }
+    }
+  }
+  checkEvidence(staging, [...files, "journey.gif", "journey.webm"]);
+  renameSync(staging, info.outputPath("shown"));
+});

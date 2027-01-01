@@ -405,3 +405,19 @@ it("preserves the selected copy once on empty history pages and keeps both curso
     expect.objectContaining({ history: older, before: { scope: "a".repeat(64), at: 100, sequence: 10 } }),
   );
 });
+
+it("keeps the retry bound to a copy pushed off the page and leaves a later copy untouched", async () => {
+  const { read, post, inboxFor, chooseMail } = fixture(["known"]);
+  const data = withThread();
+  inboxFor.mockResolvedValue(data);
+  chooseMail.mockResolvedValueOnce(false);
+  const form = threadForm(await read(selectedPath), "Mark new messages received");
+  const url = redirect(await post(form.body, form.path));
+  data.conversation.entries.shift();
+  data.conversation.entries.push(incoming("later", 15));
+  const retry = threadForm(await read(url), "Retry receipt for delivery unread");
+  expect(chooseMail).toHaveBeenCalledTimes(2);
+  expect((await post(retry.body, retry.path)).status).toBe(303);
+  expect(chooseMail).toHaveBeenCalledTimes(3);
+  expect(chooseMail.mock.calls[2]).toEqual(chooseMail.mock.calls[0]);
+});

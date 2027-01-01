@@ -41,7 +41,7 @@ async function fixture(workspace: string) {
     );
   }
   for (const body of ["First copy", "Second copy"]) await send(body);
-  return send;
+  return { send, close: () => call("close_workspace", { commandId: "close" }) };
 }
 
 for (const enabled of [true, false]) {
@@ -86,7 +86,7 @@ for (const enabled of [true, false]) {
     });
     test("another tab receives first, later mail stays New and Done is separate", async ({ page, context }) => {
       const workspace = `sample-${crypto.randomUUID()}`;
-      const send = await fixture(workspace);
+      const { send, close } = await fixture(workspace);
       await send("Third copy");
       const path = await webCommand(origin, owner.slice(6));
       await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
@@ -114,8 +114,10 @@ for (const enabled of [true, false]) {
       await expect(other.locator("#selected-copy")).toContainText("Second copy");
       await other.close();
       await send("Later copy");
+      await close();
       await detail.getByRole("button", { name: "Mark new messages received" }).press("Enter");
       await expect(detail.getByRole("status")).toContainText("Receipt confirmed for 2 of 2");
+      await expect(detail.locator(".thread-scope")).toContainText("Closed");
       await expect(detail.locator(".thread-item").last()).toContainText("Later copy");
       await expect(detail.locator(".thread-item").last()).toContainText("New");
       await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(3);
