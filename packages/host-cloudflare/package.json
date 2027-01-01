@@ -33,6 +33,7 @@
     "@cloudflare/workers-types": "5.20261207.1",
     "@hotwired/stimulus": "3.2.2",
     "@hotwired/turbo": "8.0.23",
+    "@simplewebauthn/browser": "13.3.0",
     "@types/node": "22.20.7",
     "es-module-lexer": "2.3.2",
     "esbuild": "0.28.2",

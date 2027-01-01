@@ -46,7 +46,13 @@ export async function passkeyBody(request: Request): Promise<
 
 export async function registrationBody(request: Request): Promise<Registration | undefined> {
   const body = await passkeyBody(request);
-  if (!body || typeof body.name !== "string" || !body.name.trim() || typeof body.data.attestationObject !== "string")
+  if (
+    !body ||
+    typeof body.name !== "string" ||
+    !body.name.trim() ||
+    body.name.length > 64 ||
+    typeof body.data.attestationObject !== "string"
+  )
     return undefined;
   return { name: body.name.trim(), response: body.response };
 }

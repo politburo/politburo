@@ -89,7 +89,7 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
   }
 }
 
-export function encodeJourney(source: string, staging: string, name: "landing" | "journey"): void {
+export function encodeJourney(source: string, staging: string, name: "landing" | "journey" | "passkeys"): void {
   // Repeated still frames otherwise consume most of the evidence budget.
   execFileSync("ffmpeg", [
     "-v",

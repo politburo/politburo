@@ -98,6 +98,9 @@ importers:
       '@hotwired/turbo':
         specifier: 8.0.23
         version: 8.0.23
+      '@simplewebauthn/browser':
+        specifier: 13.3.0
+        version: 13.3.0
       '@types/node':
         specifier: 22.20.7
         version: 22.20.7

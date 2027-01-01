@@ -1,0 +1,94 @@
+.passkeys {
+  max-width: 34rem;
+  margin-inline: auto;
+  padding: 24px 18px 48px;
+  overflow-wrap: anywhere;
+}
+.passkeys h1 {
+  font-size: 1.6em;
+  margin: 24px 0 4px;
+  letter-spacing: -0.035em;
+}
+.passkeys p {
+  margin: 0;
+  color: var(--text-quiet);
+}
+.passkeys .key-note {
+  margin-top: 14px;
+  font-size: var(--text-small);
+}
+.passkeys [data-error="true"] {
+  color: var(--warning);
+}
+.passkeys #not-removed:not(:target) {
+  display: none;
+}
+.passkeys [role="status"]:empty {
+  position: absolute;
+}
+.passkeys section {
+  margin-top: 24px;
+}
+.passkeys h2 {
+  margin: 0 0 10px;
+}
+.passkeys ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.passkeys li + li {
+  border-top: 1px solid var(--rule);
+}
+.passkeys summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  color: var(--link);
+  padding-block: 12px;
+}
+.passkeys summary::-webkit-details-marker {
+  display: none;
+}
+.passkeys summary strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.passkeys form:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: var(--well);
+  border-radius: var(--card-radius);
+}
+.passkeys details form:not([hidden]) {
+  padding: 12px 0;
+  background: transparent;
+}
+.passkeys :is(input, button) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--control-height);
+  font: inherit;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--page);
+  border: 1px solid var(--rule);
+  border-radius: var(--control-radius);
+}
+.passkeys button {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  font-weight: 600;
+  cursor: pointer;
+}
+.passkeys details button {
+  color: var(--text);
+  background: var(--control);
+}
+.passkeys button:disabled {
+  cursor: progress;
+}

@@ -51,6 +51,7 @@ describe("the web view the Worker serves", () => {
 
   it("serves each asset under its name, digest and extension", () => {
     expect(Object.values(BUNDLED_ASSETS).map((asset) => asset.path)).toEqual([
+      expect.stringMatching(/^\/assets\/passkeys-[0-9a-f]{16}\.js$/),
       expect.stringMatching(/^\/assets\/stylesheet-[0-9a-f]{16}\.css$/),
       expect.stringMatching(/^\/assets\/turbo-[0-9a-f]{16}\.js$/),
       expect.stringMatching(/^\/assets\/inbox-[0-9a-f]{16}\.js$/),

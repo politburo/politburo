@@ -35,12 +35,15 @@ describe("the web view's bundled assets", () => {
     expect(/^small\s*\{([^}]*)\}/m.exec(css)?.[1]).toContain("color: var(--text-quiet)");
   });
 
-  it("carry the licences of Turbo and Stimulus at the versions pinned", () => {
+  it("carry the pinned script licences and load the passkey controller locally", () => {
     const manifest: unknown = JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8"));
     const pins = Reflect.get(Reflect.get(Object(manifest), "devDependencies"), "@hotwired/turbo");
     const module = bundledAssetsModule();
     expect(module).toContain(`@hotwired/turbo ${String(pins)}\\n\\nMIT License\\n\\nCopyright © 2026 37signals LLC`);
     expect(module).toContain("@hotwired/stimulus 3.2.2\\n\\n# MIT License\\n\\nCopyright © 2021 Basecamp, LLC.");
+    expect(module).toContain("@simplewebauthn/browser 13.3.0\\n\\nMIT License\\n\\nCopyright (c) 2020 Matthew Miller");
+    expect(BUNDLED_ASSETS.passkeys.body).toContain(BUNDLED_ASSETS.stimulus.path);
+    expect(BUNDLED_ASSETS.passkeys.body).not.toContain("./webauthn.js");
     expect(module).toContain("The above copyright notice and this permission notice shall be included");
   });
 });

@@ -134,6 +134,9 @@ it("bounds the registration body and forwards only a name and response", async (
     REQUEST_BODY_MAX_BYTES,
   );
   expect(await registrationBody(post("", body))).toEqual({ response, name: "Test" });
+  const name = "a".repeat(64);
+  expect(await registrationBody(post("", JSON.stringify({ response, name })))).toEqual({ response, name });
+  expect(await registrationBody(post("", JSON.stringify({ response, name: "a".repeat(65) })))).toBeUndefined();
   expect(await registrationBody(post("", `${body} `))).toBeUndefined();
   expect(await registrationBody(post("", "{"))).toBeUndefined();
 });
