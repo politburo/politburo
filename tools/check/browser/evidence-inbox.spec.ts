@@ -92,6 +92,16 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             "font-size",
             viewport.width === 320 ? "32px" : viewport.width === 390 ? "16px" : "15px",
           );
+          if (state === "filled") {
+            const returned = page.getByRole("link", { name: /^Open · To dispatch · studio/ });
+            await expect(returned.locator(".mail-sender")).toHaveText("To dispatch");
+            await expect(returned.locator(".mail-avatar")).toHaveText("D");
+            await expect(returned.locator("button, a")).toHaveCount(0);
+          }
+          if (state === "returned") {
+            await expect(page.locator(".mail-detail header")).toContainText("You → dispatch");
+            await expect(page.locator(".mail-detail .mail-avatar")).toHaveText("Y");
+          }
           if (state === "many") await expect(page.locator("time").first()).toContainText("UTC");
           if (state === "many") await expect(page.locator(".mail-row")).toHaveCount(40);
           if (state === "empty")

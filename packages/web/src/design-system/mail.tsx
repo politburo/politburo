@@ -48,7 +48,10 @@ export function Preview({ mail }: Props): JSX.Element {
       <Avatar mail={mail} />
       <span class="mail-copy">
         <span class="mail-line">
-          <span class="mail-sender">{mail.sender}</span>
+          <span class="mail-sender">
+            {mail.status === "Returned" && "To "}
+            {mail.sender}
+          </span>
           <Time mail={mail} />
           {mail.status === "New" && <span class="new-dot" aria-hidden="true" />}
         </span>
