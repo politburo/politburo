@@ -24,6 +24,7 @@ async function fixture(workspace: string) {
     document: { topology, teams: { app: { lead: { role: "lead" } } } },
   });
   const position = applied.positions[0]?.id;
+  if (!position) throw new Error("Missing lead");
   const issued = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
   const session = await call<{ token: string }>("report_in", { code: issued.code, commandId: "join" }, "");
   async function send(body: string) {
@@ -41,7 +42,19 @@ async function fixture(workspace: string) {
     );
   }
   for (const body of ["First copy", "Second copy"]) await send(body);
-  return { send, close: () => call("close_workspace", { commandId: "close" }) };
+  return {
+    send,
+    position,
+    answer: () =>
+      call("send", {
+        commandId: "answer",
+        topology,
+        kind: "inform",
+        to: { kind: "position", position },
+        body: "Answer to lead",
+      }),
+    close: () => call("close_workspace", { commandId: "close" }),
+  };
 }
 
 for (const enabled of [true, false]) {
@@ -83,6 +96,29 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("status")).toContainText("1 unread · Coverage incomplete");
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
+    });
+    test("conversation names the position on both sides without exposing its id", async ({ page }) => {
+      const workspace = `names-${crypto.randomUUID()}`;
+      const { position, answer } = await fixture(workspace);
+      await answer();
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Example sign-in failed");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL(`${origin}/workspaces`);
+      await page.goto(`${origin}/workspaces?workspace=${workspace}`);
+      await page
+        .getByRole("button", { name: /Open and receive/ })
+        .first()
+        .click();
+      const thread = page.locator(".thread");
+      await expect(thread.locator(".thread-item")).toHaveCount(3);
+      expect((await page.locator("body").innerText()).includes(position)).toBe(false);
+      await expect(thread.locator("article header")).toHaveText(["app/lead → you", "app/lead → you", "You → app/lead"]);
+      await expect(thread.locator(".mail-avatar")).toHaveText(["L", "L"]);
+      await expect(thread.locator("details").first()).toContainText("Session generation 1");
     });
     test("another tab receives first, later mail stays New and Done is separate", async ({ page, context }) => {
       const workspace = `sample-${crypto.randomUUID()}`;
