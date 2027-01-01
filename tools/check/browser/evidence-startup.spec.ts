@@ -95,9 +95,9 @@ test("reply corrections survive a delayed script and a pending attempt", async (
               "politburo.reply.reference",
               JSON.stringify({
                 id,
-                body: id ? "Check the proof." : "Use matte paper.",
-                reference: "urn:old",
-                kind: "inform",
+                body: id ? "Please print the cover on matte paper." : "Use matte paper.",
+                reference: id ? "urn:print:17" : "urn:old",
+                kind: id ? "direct" : "inform",
               }),
             );
           }, id);
