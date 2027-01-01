@@ -44,7 +44,7 @@ it("keeps registration challenges separate from links and bound to an authentica
   expect(options.status).toBe(200);
   expect(await options.json()).toMatchObject({
     rp: { id: "example.invalid" },
-    authenticatorSelection: { userVerification: "required" },
+    authenticatorSelection: { residentKey: "required", userVerification: "required" },
   });
   expect(options.headers.get("set-cookie")).toContain("HttpOnly");
   await runInDurableObject(stub, (_instance, state) => {
@@ -60,6 +60,31 @@ it("keeps registration challenges separate from links and bound to an authentica
     ).toBe(1);
   });
   expect((await stub.registerPasskey(post(cookie, "{}"))).ok).toBe(false);
+});
+
+it("registers a discoverable passkey and lists the saved record", async () => {
+  const stub = directory();
+  const person = await stub.addPerson({ name: "One", workspaces: 0 });
+  const cookie = await signIn(stub, person.id);
+  const options = await stub.registrationOptions(post(cookie));
+  const challengeCookie = options.headers.get("set-cookie")?.split(";")[0];
+  expect(challengeCookie).toBeTruthy();
+  const { challenge } = await options.json<{ challenge: string }>();
+  // Public fixture from Chromium's virtual CTAP2 authenticator for example.invalid.
+  // With "none" attestation the client data carries the fresh challenge separately.
+  const id = "zjseiQjJEJ630O69rPkm2AxWo8uz1ONrGYARvECR8w8";
+  const attestationObject =
+    "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViBJnieIDZhHoSuxlBFqFBiSKiV5H-n3-pQ5K0QyFXL8rlFAAAAAQECAwQFBgcIAQIDBAUGBwgAIM47HokIyRCet9Duvaz5JtgMVqPLs9TjaxmAEbxAkfMPpAEBAycgBiFYIDU0TtWG-psth1wRcWrrS5FC8t063zOuYcafaVyzuF82";
+  const clientDataJSON = btoa(JSON.stringify({ type: "webauthn.create", challenge, origin, crossOrigin: false }))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+  const response = { id, rawId: id, type: "public-key", response: { attestationObject, clientDataJSON } };
+  const body = JSON.stringify({ name: "Laptop", response });
+  const complete = () => stub.registerPasskey(post(`${cookie}; ${challengeCookie}`, body));
+  expect((await complete()).status).toBe(204);
+  expect((await complete()).status).toBe(400);
+  expect(await stub.listPasskeys(post(cookie))).toEqual([{ id: expect.any(String), name: "Laptop" }]);
 });
 
 it.each(["renew", "remove"])(
