@@ -60,6 +60,9 @@ describe("this project's topology, topology/build.yaml", () => {
       { key: "politburo/reviewer", id: "position-5" },
     ]);
     expect(state.groups).toEqual([{ key: "politburo/builders-pool", ceiling: 5 }]);
+    expect(state.document.groups).toEqual([
+      { key: "politburo/builders-pool", team: "politburo", name: "builders-pool", role: "worker", up_to: 5 },
+    ]);
     const team = ["politburo"];
     // No grant over the parent: the lead's team is at the root.
     expect(state.grants).toEqual([
