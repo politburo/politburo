@@ -13,6 +13,7 @@ import {
   teamApplied,
   WORKER,
 } from "../../test-support/message/message-world.ts";
+import { olderMigrations } from "../../test-support/older-migrations.ts";
 import { command, firstOwnerBound, made, topologyWorld } from "../../test-support/topology/topology-world.ts";
 import { deliveryId } from "../delivery-id/delivery-id.ts";
 import { MESSAGE_BODY_MAX_BYTES } from "../message-body/message-body.ts";
@@ -967,7 +968,7 @@ describe("sending the same command twice", () => {
       await tx.exec("DROP INDEX inbox_collection", []);
       await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
       await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
-      await tx.exec("DELETE FROM schema_migrations WHERE step >= 31", []);
+      await olderMigrations(tx, 31);
     });
     expect(await world.send(send(), sendingAt(7000))).toEqual(first);
     expect(await world.send({ ...empty, body: BODY }, sendingAt(8000))).toEqual(refused);

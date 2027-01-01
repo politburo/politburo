@@ -10,6 +10,7 @@ import {
   PROD,
   WORKER,
 } from "../../test-support/message/message-world.ts";
+import { olderMigrations } from "../../test-support/older-migrations.ts";
 import { command, GIVEN_AT, made } from "../../test-support/topology/topology-world.ts";
 import type { NewEvent, StoredEvent } from "../event/event.ts";
 import type {
@@ -576,7 +577,7 @@ describe("rebuilding the position list", () => {
         await tx.exec("ALTER TABLE position_list DROP COLUMN joined_by", []);
         await tx.exec("DROP TABLE standing_invites", []);
         await tx.exec("DROP TABLE message_others", []);
-        await tx.exec("DELETE FROM schema_migrations WHERE step >= 12", []);
+        await olderMigrations(tx, 12);
         await tx.exec("UPDATE projector_versions SET version = 1 WHERE projector = 'position_list'", []);
       }),
     );
