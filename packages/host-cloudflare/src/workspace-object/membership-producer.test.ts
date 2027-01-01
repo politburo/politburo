@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { bindRole, commandId, handle, instant, topologyName } from "@politburo/core";
 import { expect, it, vi } from "vitest";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
+import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { WAKE_AT_KEY } from "../object-wake/object-wake.ts";
 import type { MembershipReport } from "./membership-report.ts";
 import type { WorkspaceObject } from "./workspace-object.ts";
@@ -287,5 +288,103 @@ it("finds the latest removal across topology churn even when the last topology s
     });
     await instance.alarm();
     expect(sent).toEqual([{ workspace: name, revision: removal[0]?.sequence, people: [OWNER_ID] }]);
+  });
+});
+
+it("repairs a lost membership wake on a named open even when closed", async () => {
+  const name = "membership-repair";
+  await apply(name);
+  expect(await post(name, "close_workspace", { commandId: "close" })).toBe(200);
+  await runInDurableObject(object(name), async (instance, state) => {
+    Object.defineProperty(instance, "env", { value: { ...env, DIRECTORY: undefined } });
+    await instance.alarm();
+    expect(state.storage.sql.exec(mark).toArray()).toHaveLength(1);
+    expect(await state.storage.getAlarm()).toBeNull();
+    expect(await state.storage.get(WAKE_AT_KEY)).toBeUndefined();
+  });
+  await evictDurableObject(object(name));
+  await object(name).admitsViewer(OWNER_ID);
+  expect(await runDurableObjectAlarm(object(name))).toBe(true);
+  expect(await rows(name, mark)).toEqual([]);
+});
+
+async function grantGuest(storage: DurableObjectStorageAdapter) {
+  const now = instant(Date.now());
+  const topology = topologyName("build");
+  const id = commandId("guest-grant");
+  if (!now.ok || !topology.ok || !id.ok) throw new Error("Bad fixture");
+  const grant = await handle(storage, {
+    handler: bindRole,
+    context: { now: now.value, newId: () => crypto.randomUUID() },
+    command: {
+      commandId: id.value,
+      topology: topology.value,
+      person: "guest",
+      role: "admin",
+      boundBy: { kind: "person", id: OWNER_ID },
+    },
+  });
+  expect(grant.ok).toBe(true);
+}
+
+it("advances a missed grant from the retained identity on a bare alarm", async () => {
+  const name = "membership-retained";
+  await apply(name);
+  await runInDurableObject(object(name), async (_, state) => {
+    await grantGuest(new DurableObjectStorageAdapter(state.storage));
+  });
+  await evictDurableObject(object(name));
+  await runInDurableObject(object(name), async (instance, state) => {
+    Object.defineProperty(instance, "ctx", { value: { id: env.WORKSPACE.newUniqueId(), storage: state.storage } });
+    const latest = state.storage.sql
+      .exec("SELECT MAX(sequence) AS revision FROM events WHERE type='RoleBound'")
+      .one().revision;
+    expect(latest).toBeGreaterThan(Number(state.storage.sql.exec(scheduled).one().scheduled_revision));
+    const sent: MembershipReport[] = [];
+    receiver(instance, async (report) => {
+      sent.push(report);
+      return report.revision;
+    });
+    await instance.alarm();
+    expect(sent).toEqual([{ workspace: name, revision: latest, people: expect.arrayContaining(["guest", OWNER_ID]) }]);
+    expect(state.storage.sql.exec(mark).toArray()).toEqual([]);
+  });
+});
+
+it("times out the directory, runs overdue returns and ignores a late answer after a new grant", async () => {
+  const name = "membership-timeout";
+  await apply(name);
+  const late = Promise.withResolvers<number>();
+  let revision = 0;
+  await runInDurableObject(object(name), async (instance, state) => {
+    state.storage.sql.exec("INSERT INTO due VALUES ('returns','other',1)");
+    receiver(instance, async (report) => {
+      revision = report.revision;
+      return late.promise;
+    });
+    const running = instance.alarm();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const limit = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 3500);
+      });
+      expect(await Promise.race([running.then(() => true), limit])).toBe(true);
+      expect(revision).toBeGreaterThan(0);
+      expect(state.storage.sql.exec("SELECT * FROM due WHERE kind='returns'").toArray()).toEqual([]);
+      const retry = state.storage.sql.exec(mark).one().due_at;
+      expect(retry).toBeGreaterThan(Date.now());
+      expect(await state.storage.get(WAKE_AT_KEY)).toBe(retry);
+    } catch (error) {
+      late.resolve(revision);
+      await running;
+      throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    await grantGuest(instance.storage);
+    late.resolve(revision);
+    await Promise.resolve();
+    expect(state.storage.sql.exec(scheduled).one().scheduled_revision).toBeGreaterThan(revision);
+    expect(state.storage.sql.exec(mark).toArray()).toHaveLength(1);
   });
 });

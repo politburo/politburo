@@ -55,11 +55,13 @@ export async function markMembership(
 /** Catch an applied workspace predating reports or changed by an earlier binary. */
 export async function reconcileMembership(
   storage: DurableObjectStorageAdapter,
-  workspace: WorkspaceId,
+  named: WorkspaceId | undefined,
   now: Instant,
   alarm: boolean,
 ): Promise<void> {
   await storage.transaction(async (tx, native) => {
+    const workspace = named ?? (await retainedWorkspace(tx));
+    if (!workspace) return;
     // Seek the next stream id, then its last version in the unique
     // (stream_kind, stream_id, stream_version) index. Sequence is the rowid.
     // Grouping by stream or taking MAX over the kind reads every role event.
@@ -71,6 +73,7 @@ export async function reconcileMembership(
          FROM roles WHERE id IS NOT NULL
        )
        SELECT (SELECT scheduled_revision FROM membership_report WHERE only=1) AS scheduled,
+              (SELECT due_at FROM due WHERE ${MARK}) AS due_at,
               COALESCE(MAX((SELECT sequence FROM events WHERE stream_kind=?1 AND stream_id=roles.id
                 ORDER BY stream_version DESC LIMIT 1)),0) AS revision
        FROM roles WHERE id IS NOT NULL
@@ -80,12 +83,33 @@ export async function reconcileMembership(
     if (!row) return;
     if (typeof row.revision !== "number" || !Number.isSafeInteger(row.revision) || row.revision < 0)
       throw new Error("Invalid membership revision");
-    if (typeof row.scheduled === "number" && row.scheduled >= row.revision) return;
+    if (typeof row.scheduled === "number" && row.scheduled >= row.revision) {
+      // A previous binary may have spent the wake without knowing this
+      // kind of work. Preserve any backoff and leave settled opens alone.
+      if (!alarm && row.due_at !== null) await askInTransaction(native, dueTime(row.due_at));
+      return;
+    }
     await schedule(tx, workspace, row.revision, now);
     // The current alarm will read the mark itself. Asking it again here
     // would leave a spurious wake even after a successful acknowledgement.
     if (!alarm) await askInTransaction(native, now);
   });
+}
+
+async function retainedWorkspace(tx: StorageTransaction) {
+  const [row] = await tx.query("SELECT workspace FROM membership_report WHERE only=1", []);
+  return validWorkspace(row?.workspace);
+}
+
+function validWorkspace(value: unknown) {
+  const parsed = typeof value === "string" ? workspaceId(value) : undefined;
+  return parsed?.ok ? parsed.value : undefined;
+}
+
+function dueTime(value: unknown) {
+  const at = typeof value === "number" ? instant(value) : undefined;
+  if (!at?.ok) throw new Error("Invalid membership due time");
+  return at.value;
 }
 
 async function pending(tx: StorageTransaction) {
@@ -94,14 +118,7 @@ async function pending(tx: StorageTransaction) {
     [],
   );
   if (!row) return undefined;
-  const at = typeof row.due_at === "number" ? instant(row.due_at) : undefined;
-  if (!at?.ok) throw new Error("Invalid membership due time");
-  const workspace = typeof row.workspace === "string" ? workspaceId(row.workspace) : undefined;
-  return {
-    at: at.value,
-    revision: row.scheduled_revision,
-    workspace: workspace?.ok ? workspace.value : undefined,
-  };
+  return { at: dueTime(row.due_at), revision: row.scheduled_revision, workspace: validWorkspace(row.workspace) };
 }
 
 /** The directory can fail or answer late. No local transaction spans its call. */
@@ -124,10 +141,18 @@ export async function sendMembership(
   const { mark, report } = attempt;
   let acknowledged = false;
   if (report && report.revision === mark.revision) {
+    // Timeout cannot cancel an RPC. Only the race winner can acknowledge
+    // this attempt, so a late answer never touches a subsequent mark.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      acknowledged = (await send(report)) === report.revision;
+      const timeout = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 2_000);
+      });
+      acknowledged = (await Promise.race([send(report), timeout])) === report.revision;
     } catch {
       // An unavailable directory and a lost answer both leave work due.
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
   await storage.transaction(async (tx, native) => {

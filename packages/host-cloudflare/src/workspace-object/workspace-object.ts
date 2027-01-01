@@ -475,7 +475,7 @@ export class WorkspaceObject extends DurableObject {
     await openWorkspace(this.storage, { at });
     if (!this.env.DIRECTORY) return;
     const workspace = this.#namedWorkspace();
-    if (workspace) await reconcileMembership(this.storage, workspace, at, alarm);
+    await reconcileMembership(this.storage, workspace, at, alarm);
   }
 
   // The workspace this object holds, by the name it was got by.
