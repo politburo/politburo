@@ -93,6 +93,10 @@
   cursor: progress;
 }
 
+.landing .entry-key {
+  /* The card grid already adds 0.5em on each side. */
+  margin-block: max(0px, 16px - 0.5em) max(0px, 24px - 0.5em);
+}
 .landing .entry-key button {
   width: 100%;
   min-height: var(--control-height);

@@ -66,6 +66,20 @@ test("passkey entry and CLI fallback with no ceremony or sign-in values", async 
           await expect(button).toBeEnabled();
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
           if (!narrow) {
+            const gaps = await button.evaluate((element) => {
+              const group = element.parentElement;
+              const before = group?.previousElementSibling?.getBoundingClientRect();
+              const after = group?.nextElementSibling?.getBoundingClientRect();
+              const key = element.getBoundingClientRect();
+              const error = group?.querySelector("p")?.getBoundingClientRect();
+              if (!before || !after || !error) throw new Error("Missing sign-in instructions");
+              return [
+                key.top - before.bottom,
+                error.height ? error.top - key.bottom : 0,
+                after.top - (error.height ? error.bottom : key.bottom),
+              ];
+            });
+            expect(gaps).toEqual([16, state === "refused" ? 8 : 0, 24]);
             const file = `entry-${state}-${viewport.width}-${colorScheme}.png`;
             await page.screenshot({ path: join(staging, file), fullPage: true });
             files.push(file);
@@ -74,6 +88,7 @@ test("passkey entry and CLI fallback with no ceremony or sign-in values", async 
         };
         await page.goto("/gallery/sample/landing");
         await expect(button).toBeVisible();
+        await expect(button).not.toBeFocused();
         await page.keyboard.press("Tab");
         await expect(button).toBeFocused();
         await capture("landing");
