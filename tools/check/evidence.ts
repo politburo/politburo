@@ -110,6 +110,9 @@ export function encodeJourney(source: string, staging: string, name: "landing" |
     "2",
     join(staging, `${name}.webm`),
   ]);
+  // Keep the existing sign-in GIF at phone resolution and four frames
+  // per second. The separate landing preview has more full-page stills.
+  const preview = name === "journey" ? "fps=4" : "fps=2,scale=320:-2:flags=lanczos";
   execFileSync(
     "ffmpeg",
     [
@@ -118,7 +121,7 @@ export function encodeJourney(source: string, staging: string, name: "landing" |
       "-i",
       `${name}.webm`,
       "-filter_complex",
-      "fps=2,scale=320:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
+      `${preview},split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle`,
       "-loop",
       "0",
       `${name}.gif`,
