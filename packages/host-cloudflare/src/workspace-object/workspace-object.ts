@@ -249,8 +249,9 @@ export class WorkspaceObject extends DurableObject {
   override webSocketClose(socket: WebSocket): void {
     // A peer close puts a hibernatable socket in CLOSING before this
     // callback. It still needs our close frame to finish the handshake.
-    if (this.ctx.getTags(socket).includes(PAGE_TAG)) socket.close(1000);
-    else socket.close(1000, "the Worker ended the hold");
+    // At teardown a peer may already be detached. Its tags are no longer
+    // available, and both kinds of socket need the same close frame.
+    socket.close(1000);
   }
 
   /** A page only listens. It cannot issue a command on the socket. */

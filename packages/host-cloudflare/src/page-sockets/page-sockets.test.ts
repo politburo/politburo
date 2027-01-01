@@ -342,3 +342,30 @@ if (mode === "hour" || mode === "short")
 function hourTimeout() {
   return mode === "hour" ? 5400000 : 120000;
 }
+
+it("reuses one expired slot after eviction without losing any live tab or hold", async () => {
+  const name = "pages-replace";
+  const agent = await listener(name);
+  const { upgrade } = await session();
+  const stub = workspace(name);
+  const held = await agent.hold();
+  const tabs: Awaited<ReturnType<typeof connect>>[] = [];
+  for (let i = 0; i < PAGE_CAP; i++) tabs.push(await connect(name, upgrade()));
+  await runInDurableObject(stub, async (_, state) => {
+    const target = state.getWebSockets(PAGE_TAG)[0];
+    if (!target) throw new Error("Expected page");
+    target.serializeAttachment({ ...target.deserializeAttachment(), expiry: Date.now() - 1 });
+  });
+  await evictDurableObject(stub);
+  const replacement = await connect(name, upgrade());
+  expect(await Promise.race(tabs.map((tab) => tab.closed))).toBe(1008);
+  expect((await stub.fetch(upgrade())).status).toBe(429);
+  const live = tabs.filter((tab) => tab.socket.readyState === WebSocket.OPEN);
+  expect(live).toHaveLength(PAGE_CAP - 1);
+  await agent.send("after-expiry");
+  const survivors = [...live, replacement];
+  await expect.poll(() => survivors.every((tab) => tab.messages.length === 1)).toBe(true);
+  expect(held.socket.readyState).toBe(WebSocket.OPEN);
+  held.socket.close();
+  for (const tab of survivors) tab.socket.close();
+}, 20000);
