@@ -2504,6 +2504,8 @@ export type ListedPositionAnswer = {
 export type MailWatchAnswer = {
   /** How many deliveries wait with no receipt ack from the session now bound, handed over or not. */
   readonly unread: number;
+  /** On retirement, how many receipts stay unfinished and will never go back to the sender. */
+  readonly takenUnfinished?: number;
   /** When the oldest of them was created; absent when none waits. */
   readonly oldestUnreadAt?: number;
   readonly earliestCollectBy?: number;
@@ -2549,6 +2551,7 @@ export const listedPositionsAnswer: z.ZodType<ListedPositionsAnswer> = answerObj
       addressing: z.enum(ADDRESSINGS).exactOptional(),
       mail: answerObject({
         unread: z.int().min(0),
+        takenUnfinished: z.int().min(0).exactOptional(),
         oldestUnreadAt: z.int().exactOptional(),
         earliestCollectBy: z.int().exactOptional(),
         lastAskedAt: z.int().exactOptional(),

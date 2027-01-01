@@ -1433,7 +1433,16 @@ describe("positions --as-person", () => {
       position("deaf", { generation: 1, present: true }, waiting),
       position("gone", { generation: 2, present: false }, waiting),
       position("empty", { present: false }, waiting),
-      { ...position("over", { present: false }, waiting), retiredIn: 3 },
+      { ...position("over", { present: false }, { ...waiting, takenUnfinished: 0 }), retiredIn: 3 },
+      {
+        ...position(
+          "taken",
+          { present: false },
+          { unread: 0, takenUnfinished: 7, listening: false, unattended: false },
+        ),
+        retiredIn: 3,
+      },
+      { ...position("older", { present: false }, waiting), retiredIn: 3 },
       { ...position("drain", { generation: 1, present: false }, waiting), drainingSince: now - 40 * MINUTE },
       // A lapse that stands with its mail read since: marked until an ask, and named as a lapse, not as mail waiting.
       position("lapsed", { generation: 1, present: true }, { unread: 0, listening: false, unattended: true }),
@@ -1464,10 +1473,16 @@ describe("positions --as-person", () => {
       "a/gone",
       "a/empty",
       "a/over",
+      "a/older",
       "a/drain",
       "a/lapsed",
       "",
     ]);
+    expect(whole.stdout).toMatch(
+      /a\/taken .*no unread mail .*7 taken but unfinished.*will not go back.*send again.*not listening\n/,
+    );
+    expect(filtered.stdout).not.toContain("a/taken");
+    expect(filtered.stdout).toMatch(/a\/older .*mail waiting, no listener: it is retired\n/);
     expect(filtered.stdout).toContain("a/deaf  team a  role b  id deaf  generation 1  present");
     expect(filtered.stdout).toMatch(/a\/deaf .*mail waiting, no listener: its session is present, tell it to listen\n/);
     expect(filtered.stdout).toMatch(/a\/gone .*mail waiting, no listener: its session is not present, open it again\n/);
