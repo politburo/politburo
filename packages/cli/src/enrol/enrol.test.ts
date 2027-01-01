@@ -693,6 +693,9 @@ describe("enrol's endings", () => {
           expect(result.stdout.includes(`listener process ${process.pid}`)).toBe(true);
           expect(result.stdout.includes("Now arm the listener")).toBe(false);
         }
+        expect.soft(status.stdout.includes("a binding claim waits")).toBe(true);
+        expect.soft(status.stdout.includes("after this listener exits and any pending claim lapses")).toBe(true);
+        expect.soft(status.stdout.includes("--take-from-session-at-work")).toBe(false);
         expect(again.stdout.includes("Standing instructions")).toBe(true);
         expect(JSON.parse(machineReport.stderr).ownListener).toBe(process.pid);
         expect(again.stdout.includes("binding claim")).toBe(false);
@@ -721,6 +724,18 @@ describe("enrol's endings", () => {
         expect(JSON.parse(machineReport.stderr).error.code).toBe("session_at_work");
       }
       expect(readFileSync(file, "utf8") === listening).toBe(true);
+      if (own) {
+        const claim = join(home, "sessions", "acme", `${lead}.binding-claim.json`);
+        rmSync(claim);
+        const unbound = await cli(["status"], { env });
+        expect.soft(unbound.stdout.includes("bound to no session")).toBe(true);
+        expect.soft(unbound.stdout.includes("after this listener exits")).toBe(true);
+        expect(existsSync(claim)).toBe(false);
+        rmSync(file);
+        const recovered = await cli(["join", "--again"], { env });
+        expect(recovered.exit).toBe(EXIT.ok);
+        expect(existsSync(claim)).toBe(true);
+      }
     },
   );
 
