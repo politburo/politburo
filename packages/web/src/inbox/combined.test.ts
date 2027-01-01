@@ -1,6 +1,6 @@
 import { deliveryId, instant, messageId, type PersonalInbox, type PersonalMail, topologyName } from "@politburo/core";
 import { afterEach, expect, it, vi } from "vitest";
-import { CombinedInbox, Inbox } from "./combined.ts";
+import { Inbox } from "./combined.ts";
 import { presentInbox } from "./inbox-presenter.ts";
 import { letter } from "./mail-presenter.ts";
 import { readInbox } from "./reader.ts";
@@ -30,27 +30,42 @@ function answer(workspace: string, ...times: number[]): PersonalInbox {
   return { entries, admissionTopology: topology, more: false, unread: times.length };
 }
 it("keeps one contribution per workspace, including on recovery and refusal", () => {
-  const first = new CombinedInbox(["a", "b"]).withAnswer("a", answer("a", 10, 10));
+  const first = new Inbox({
+    scope: { before: new Map() },
+    settled: true,
+    candidates: new Map([
+      ["a", "hint"],
+      ["b", "hint"],
+    ]),
+  }).withAnswer("a", answer("a", 10, 10));
   const next = first.withAnswer("b", answer("b", 11, 10)).withAnswer("b", answer("b", 11, 10));
-  expect(first.page()).toMatchObject({ unread: 2, missing: ["b"] });
+  expect(first.page()).toMatchObject({ count: { unread: 2 }, missing: ["b"] });
   expect(next.page().entries.map((e) => [e.workspace, e.cursor.sequence])).toEqual([
     ["b", 2],
     ["a", 2],
     ["a", 1],
     ["b", 1],
   ]);
-  expect(next.page()).toMatchObject({ unread: 4, missing: [] });
-  expect(next.withAnswer("a", undefined).page()).toMatchObject({ unread: 2, missing: [], admitted: ["b"] });
+  expect(next.page()).toMatchObject({ count: { unread: 4 }, missing: [] });
+  expect(next.withAnswer("a", undefined).page()).toMatchObject({ count: { unread: 2 }, missing: [], admitted: ["b"] });
 });
 it("advances only displayed copies and retains a missing workspace boundary", () => {
   const b = answer("b", 20).entries[0]?.cursor;
   if (!b) throw new Error("Missing cursor");
-  const page = new CombinedInbox(["a", "b", "c"])
+  const page = new Inbox({
+    scope: { before: new Map([["b", b]]) },
+    settled: true,
+    candidates: new Map([
+      ["a", "hint"],
+      ["b", "hint"],
+      ["c", "hint"],
+    ]),
+  })
     .withAnswer("a", answer("a", ...Array.from({ length: 50 }, () => 10)))
     .withAnswer("c", answer("c", 11, 9))
-    .page(new Map([["b", b]]));
+    .page();
   expect(page.entries).toHaveLength(50);
-  expect(page.unread).toBe(52);
+  expect(page.count).toEqual({ kind: "subtotal", unread: 52 });
   expect(page.more).toBe(true);
   expect(page.older.get("a")?.sequence).toBe(2);
   expect(page.older.get("b")).toEqual(b);
@@ -67,6 +82,8 @@ it("gives previous answers and unstarted names separate retry budgets without di
     readInbox(
       { admitted, pending, unconfirmed: ["slow0"] },
       {
+        scope: { before: new Map() },
+        settled: false,
         retry: true,
         read: async (name) => {
           peak = Math.max(++active, peak);
@@ -83,19 +100,22 @@ it("gives previous answers and unstarted names separate retry budgets without di
   const first = run(false);
   await vi.runAllTimersAsync();
   const one = await first;
-  expect(one.inbox.page()).toMatchObject({ unread: 4, admitted });
+  expect(one.inbox.page()).toMatchObject({ count: { unread: 4 }, admitted });
   expect(one.progress.unconfirmed).toEqual(["slow0"]);
   expect(one.progress.pending).toEqual(pending);
   const second = run(true);
   await vi.runAllTimersAsync();
-  expect((await second).inbox.page()).toMatchObject({ unread: 4, admitted: ["b", "c", "d", "slow1"] });
+  expect((await second).inbox.page()).toMatchObject({ count: { unread: 4 }, admitted: ["b", "c", "d", "slow1"] });
   expect(peak).toBe(4);
 });
 it("holds stalled slots and rotates unchecked names ahead of failures", async () => {
   vi.useFakeTimers();
   const pending = Array.from({ length: 60 }, (_, i) => `n${i}`);
   const read = vi.fn(() => new Promise<PersonalInbox>(() => {}));
-  const waiting = readInbox({ pending, admitted: [], unconfirmed: [] }, { retry: false, read });
+  const waiting = readInbox(
+    { pending, admitted: [], unconfirmed: [] },
+    { scope: { before: new Map() }, settled: false, retry: false, read },
+  );
   await vi.advanceTimersByTimeAsync(5000);
   expect(read).toHaveBeenCalledTimes(4);
   expect((await waiting).progress.pending).toEqual([...pending.slice(4), ...pending.slice(0, 4)]);
@@ -103,11 +123,11 @@ it("holds stalled slots and rotates unchecked names ahead of failures", async ()
 
 it("uses the same UTC day for all row labels across midnight", () => {
   const midnight = Date.parse("2027-01-01T00:00:00Z");
-  const page = new CombinedInbox(["shop"])
+  const page = new Inbox({ scope: { before: new Map() }, settled: true, candidates: new Map([["shop", "hint"]]) })
     .withAnswer("shop", answer("shop", midnight, midnight - 1, midnight - 86400001))
     .page();
   const model = presentInbox(
-    { person: "Jo", page, scope: { before: new Map() }, unconfirmed: [], choices: new Map() },
+    { person: "Jo", page, scope: { before: new Map() }, choices: new Map() },
     new Date(midnight),
   );
   expect(model.rows.map((row) => row.mail.shortTime)).toEqual(["00:00", "Yesterday", "2026-12-30"]);

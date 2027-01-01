@@ -8,7 +8,8 @@ export type Contribution = PersonalInbox & {
 export type Boundaries = ReadonlyMap<string, PersonalCursor>;
 export type InboxPage = {
   readonly entries: readonly PersonalMail[];
-  readonly unread: number;
+  readonly count: Count;
+  readonly retry: Scope;
   readonly admitted: readonly string[];
   readonly missing: readonly string[];
   readonly older: Boundaries;
@@ -30,7 +31,6 @@ type Discovery = {
 };
 type Result = Contribution | "timeout" | undefined;
 type Count = { readonly kind: "known" | "subtotal"; readonly unread: number } | { readonly kind: "unavailable" };
-type Snapshot = Omit<InboxPage, "unread"> & { readonly count: Count; readonly retry: Scope };
 
 /** One request. Absent results have not started. An explicit undefined is a refusal. */
 export class Inbox {
@@ -57,7 +57,7 @@ export class Inbox {
     return next;
   }
 
-  page(): Snapshot {
+  page(): InboxPage {
     const { scope, candidates, settled } = this.#discovery;
     const answers = new Map<string, Contribution>();
     const missing: string[] = [];
@@ -125,31 +125,4 @@ function merge(answers: ReadonlyMap<string, Contribution>, before: Boundaries) {
     admitted: [...answers.keys()].sort(),
     answers,
   };
-}
-
-/** Existing reader and gallery supply page starts late and track disclosure separately. */
-export class CombinedInbox {
-  readonly #names: readonly string[];
-  readonly #answers: ReadonlyMap<string, Contribution | undefined>;
-  constructor(names: readonly string[], answers: ReadonlyMap<string, Contribution | undefined> = new Map()) {
-    this.#names = [...new Set(names)];
-    this.#answers = new Map(answers);
-  }
-  withAnswer(name: string, answer: Contribution | undefined): CombinedInbox {
-    return new CombinedInbox(this.#names, new Map(this.#answers).set(name, answer));
-  }
-  page(before: Boundaries = new Map()): InboxPage {
-    const answers = new Map<string, Contribution>();
-    const missing: string[] = [];
-    const starts = new Map<string, PersonalCursor>();
-    for (const name of this.#names) {
-      const answer = this.#answers.get(name);
-      if (answer) answers.set(name, answer);
-      else if (this.#answers.has(name)) continue;
-      else missing.push(name);
-      const start = before.get(name);
-      if (start) starts.set(name, start);
-    }
-    return { ...merge(answers, starts), missing };
-  }
 }

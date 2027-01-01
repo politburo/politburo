@@ -13,7 +13,8 @@ type Row = {
 };
 export type InboxProps = {
   readonly person: string;
-  readonly unread: number;
+  readonly coverage: string;
+  readonly owner: boolean;
   readonly warning: boolean;
   readonly workspaces: readonly string[];
   readonly topology: string;
@@ -47,7 +48,7 @@ function Open({ item }: { readonly item: Row }): JSX.Element {
     </form>
   );
 }
-export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element {
+export function InboxList({ model: m }: { readonly model: InboxProps }): JSX.Element {
   const selected = m.selected;
   return (
     <div
@@ -71,6 +72,7 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
               </p>
               <p>Opening a New message records receipt. Marking it done is a separate action.</p>
               <p>The unread count covers only workspaces that answered.</p>
+              {m.owner && <p>Older workspaces may be missing until someone opens them by name.</p>}
             </details>
             <details class="mail-options" open={Boolean(m.workspace || m.topology)}>
               <summary>Filters</summary>
@@ -107,7 +109,7 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
             </details>
           </header>
           <div class={m.warning ? "coverage warning" : "coverage"}>
-            <span role="status">{m.workspaces.length > 0 && `${m.unread} unread · `}Coverage incomplete</span>
+            <span role="status">{m.coverage}</span>
             <a data-retry="" href={m.retry}>
               Retry
             </a>

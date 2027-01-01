@@ -108,8 +108,11 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           }
           if (state === "many") await expect(page.locator("time").first()).toContainText("UTC");
           if (state === "many") await expect(page.locator(".mail-row")).toHaveCount(40);
-          if (state === "empty")
-            await expect(page.locator(".coverage")).toContainText("0 unread · Coverage incomplete");
+          if (state === "empty") await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+          if (state === "partial") {
+            await expect(page.locator(".coverage")).toContainText("1 unread subtotal · Coverage incomplete");
+            await expect(page.locator(".coverage")).toContainText("Unconfirmed · studio");
+          }
           if (state === "error") await expect(page.locator(".coverage")).not.toContainText("unread");
           if (state === "filtered") await expect(page.getByRole("link", { name: "Older" })).toBeVisible();
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -150,7 +153,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (state === "older") {
             await page.getByRole("link", { name: "Older" }).click();
             await expect(page).toHaveURL(`${baseURL}/gallery/inbox/older`);
-            await expect(page.locator(".coverage")).toContainText("2 unread · Coverage incomplete");
+            await expect(page.locator(".coverage")).toContainText("2 unread · Known workspaces");
           } else await page.goto(`/${state}`);
           if (state === "many-selected" && viewport.width === 1366)
             await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();

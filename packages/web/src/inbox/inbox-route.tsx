@@ -1,8 +1,8 @@
 import { PAGE_HEADERS } from "../app/page-headers.ts";
 import type { AssetPaths } from "../app/web-app.ts";
 import { Document } from "../design-system/document.tsx";
-import { Inbox, ReloadInbox } from "../design-system/inbox.tsx";
-import { CombinedInbox } from "./combined.ts";
+import { InboxList, ReloadInbox } from "../design-system/inbox.tsx";
+import { Inbox } from "./combined.ts";
 import { type InboxView, presentInbox } from "./inbox-presenter.ts";
 export function inboxPage(view: InboxView, assets: AssetPaths): Response {
   const model = presentInbox(view, new Date());
@@ -12,7 +12,7 @@ export function inboxPage(view: InboxView, assets: AssetPaths): Response {
       assets={{ ...assets, turbo: assets.inbox ?? assets.turbo }}
       title={model.thread ? `${model.thread.title} · Inbox` : model.selected ? "Message · Inbox" : "Inbox"}
     >
-      <Inbox model={model} />
+      <InboxList model={model} />
     </Document>
   );
   return new Response(`<!doctype html>${page}`, {
@@ -39,7 +39,12 @@ export function recoveryPage(
   assets: AssetPaths,
 ): Response {
   return inboxPage(
-    { ...view, page: new CombinedInbox([]).page(), unconfirmed: [], choices: new Map(), selection: "unavailable" },
+    {
+      ...view,
+      page: new Inbox({ scope: view.scope, settled: false, candidates: new Map() }).page(),
+      choices: new Map(),
+      selection: "unavailable",
+    },
     assets,
   );
 }

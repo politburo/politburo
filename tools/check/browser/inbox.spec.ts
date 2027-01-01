@@ -91,7 +91,9 @@ for (const enabled of [true, false]) {
       await page.getByText("Filters", { exact: true }).click();
       await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
       await page.getByRole("button", { name: "Filter" }).click();
-      await expect(page.getByRole("status")).toContainText("2 unread · Coverage incomplete");
+      await expect(page.getByRole("status")).toHaveText(
+        /^2 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
+      );
       const list = page.url();
       const open = page.getByRole("button", { name: /Open and receive/ }).first();
       const action = await open.locator("..").getAttribute("action");
@@ -102,7 +104,9 @@ for (const enabled of [true, false]) {
       await page.setViewportSize({ width: 1366, height: 768 });
       await expect(page.getByRole("heading", { name: "With me", exact: true })).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByRole("status")).toContainText("2 unread · Coverage incomplete");
+      await expect(page.getByRole("status")).toHaveText(
+        /^2 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
+      );
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
@@ -112,7 +116,9 @@ for (const enabled of [true, false]) {
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.goBack();
       await expect(page).toHaveURL(list);
-      await expect(page.getByRole("status")).toContainText("1 unread · Coverage incomplete");
+      await expect(page.getByRole("status")).toHaveText(
+        /^1 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
+      );
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });
@@ -845,6 +851,21 @@ test("discard and reload clear stale reference errors while keeping newer correc
 for (const javaScriptEnabled of [true, false]) {
   test.describe("unavailable reply refresh", () => {
     test.use({ javaScriptEnabled });
+    test(`Back and Retry stay on the refused Older filter with script ${javaScriptEnabled}`, async ({ page }) => {
+      await page.goto("/gallery/inbox/revoked");
+      await expect(page.locator(".mail-row,option[value]:not([value=''])")).toHaveCount(0);
+      await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+      await expect(page.locator(".coverage")).not.toContainText("shop");
+      await expect(page.locator(".mail-help")).not.toContainText("Older workspaces");
+      for (const selector of [".mail-back", "[data-retry]"]) {
+        const href = await page.locator(selector).getAttribute("href");
+        const params = new URL(href ?? "", page.url()).searchParams;
+        expect(params.get("workspace")).toBe("shop");
+        expect(params.get("topology")).toBe("orders");
+        expect(params.getAll("before")).toEqual([expect.stringMatching(/^shop:/)]);
+        expect(params.has("retry")).toBe(selector === "[data-retry]");
+      }
+    });
     test(`two Older cursors survive an overlapping reply with script ${javaScriptEnabled}`, async ({ page }) => {
       await page.goto("/gallery/reply/combined-unavailable");
       const check = page.getByRole("button", { name: "Check result" });

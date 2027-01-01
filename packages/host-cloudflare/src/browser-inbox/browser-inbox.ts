@@ -32,7 +32,9 @@ export type Session = { readonly id: string; readonly person: string };
 export type Directory = {
   readonly reports: InboxReports;
   readonly session: () => Promise<Session | undefined>;
-  readonly candidates: () => Promise<readonly string[]>;
+  readonly candidates: (
+    person: string,
+  ) => Promise<{ readonly names: readonly string[]; readonly settled: boolean; readonly owner: boolean }>;
   readonly workspaces: {
     getByName(
       name: string,
@@ -192,7 +194,7 @@ async function render(
   const oldest = turns.keys().next();
   if (turns.size >= 64 && !oldest.done) turns.delete(oldest.value);
   turns.set(session.id, turn);
-  const candidates = await directory.candidates();
+  const { names: candidates, settled, owner } = await directory.candidates(session.person);
   const eligible = new Set(candidates.filter((name) => !scope.workspace || name === scope.workspace));
   const take = (names: readonly string[]) => names.filter((name) => eligible.delete(name));
   const admitted = take(previous?.admitted ?? []);
@@ -203,6 +205,8 @@ async function render(
   const { inbox, progress } = await readInbox(
     { admitted, pending, unconfirmed },
     {
+      scope,
+      settled,
       retry,
       ...(selectedName && delivery.ok ? { selected: selectedName } : {}),
       read: async (name) => {
@@ -218,7 +222,7 @@ async function render(
       },
     },
   );
-  const page = inbox.page(scope.before);
+  const page = inbox.page();
   const choices = new Map<PersonalMail, Choice>();
   for (const mail of page.entries) {
     if (mail.state === "returned") continue;
@@ -291,7 +295,7 @@ async function render(
       person: session.person,
       scope,
       choices,
-      unconfirmed: progress.unconfirmed,
+      owner,
       ...(selection ? { selection } : {}),
       ...(exchange ? { exchange } : {}),
       ...(!exchange && recovery ? { recovery, selection: "unavailable" as const } : {}),

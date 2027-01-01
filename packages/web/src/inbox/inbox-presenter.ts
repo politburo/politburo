@@ -11,7 +11,7 @@ export type InboxView = {
   readonly person: string;
   readonly page: InboxPage;
   readonly scope: Scope;
-  readonly unconfirmed: readonly string[];
+  readonly owner?: boolean;
   readonly choices: ReadonlyMap<PersonalMail, Choice>;
   readonly exchange?: ConversationView;
   readonly recovery?: NonNullable<InboxProps["recovery"]>;
@@ -20,7 +20,7 @@ export type InboxView = {
 export function presentInbox(view: InboxView, now: Date): InboxProps {
   const today = now.toISOString().slice(0, 10);
   const { page, selection } = view;
-  const allowed = new Set([...page.admitted, ...view.unconfirmed]);
+  const allowed = new Set([...page.admitted, ...page.missing]);
   const permitted = (boundaries: Scope["before"]) => new Map([...boundaries].filter(([name]) => allowed.has(name)));
   const scope: Scope = {
     before: permitted(view.scope.before),
@@ -60,19 +60,32 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
           : undefined;
   return {
     person: visibleLine(view.person),
-    unread: page.unread,
-    warning: page.missing.length > 0 || !page.admitted.length,
+    owner: view.owner === true,
+    coverage:
+      page.count.kind === "unavailable"
+        ? "Coverage incomplete"
+        : page.count.kind === "subtotal"
+          ? `${page.count.unread} unread subtotal · Coverage incomplete`
+          : `${page.count.unread} unread · Known workspaces`,
+    warning: page.count.kind !== "known",
     workspaces: page.admitted,
     topology: scope.topology ?? "",
     workspace: scope.workspace ?? "",
     retry: inboxPath(navigation, { retry: "1" }),
     back,
     rows,
-    unconfirmed: view.unconfirmed,
+    unconfirmed: page.missing,
     ...(page.more ? { older: inboxPath({ ...scope, before: permitted(page.older) }) } : {}),
     ...(rows.length
       ? {}
-      : { empty: page.admitted.length ? "No matching mail in workspaces that answered" : "Couldn’t load mail" }),
+      : {
+          empty:
+            page.count.kind === "unavailable"
+              ? "Couldn’t load mail"
+              : page.count.kind === "known"
+                ? "No matching mail"
+                : "No matching mail in workspaces that answered",
+        }),
     ...(selected ? { selected } : {}),
     ...(view.recovery ? { recovery: { ...view.recovery, action: inboxPath(navigation, { reply: "1" }) } } : {}),
     ...(view.exchange && typeof selected === "object"

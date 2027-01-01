@@ -44,7 +44,7 @@ const answer = {
 };
 const origin = "https://example.invalid";
 
-function fixture(names = ["known", "private-name", "unchecked-name"]) {
+function fixture(names = ["known", "private-name", "unchecked-name"], settled = false, owner = false) {
   const session = vi.fn<() => Promise<{ id: string; person: string } | undefined>>();
   session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
   const inboxFor = vi.fn<() => Promise<PersonalInbox | undefined>>().mockResolvedValue(answer);
@@ -60,7 +60,7 @@ function fixture(names = ["known", "private-name", "unchecked-name"]) {
     session,
     turns: new Map(),
     reports: new InboxReports(),
-    candidates: async () => names,
+    candidates: async () => ({ names, settled, owner }),
     workspaces: {
       getByName: (name: string) => ({
         inboxFor: name === "known" ? inboxFor : name === "private-name" ? refused : offline,
@@ -822,6 +822,9 @@ it("binds confirmation to person, session, source and page and forgets evicted r
     expect(html.includes("Result unconfirmed")).toBe(true);
     expect(html.includes("Keep this off")).toBe(false);
   };
+  // A different topology has no matching rows. The selected detail
+  // is requested separately and still needs its own confirmation.
+  inboxFor.mockResolvedValueOnce({ ...withThread(), entries: [], unread: 0 });
   await missing(url.search.replace("original", "other"));
   await missing(url.search.replace("delivery=copy", "delivery=other"));
   session.mockResolvedValue({ ...original, person: "someone" });
@@ -1009,3 +1012,38 @@ it.each(["workspace", "topology"])(
     }
   },
 );
+
+it("names hinted failures, discards refused answers and only warns the owner in Help", async () => {
+  const { read, inboxFor, offline } = fixture(["known", "private-name", "unchecked-name"], true, true);
+  const html = await read();
+  expect(html).toContain("1 unread subtotal");
+  expect(html).toContain("Unconfirmed · unchecked-name");
+  expect(html).not.toContain("private-name");
+  expect(html).not.toContain("Known workspaces");
+  expect(html.split("</details>")[0]).toContain("Older workspaces");
+  const filtered = await read("?workspace=known&topology=original");
+  expect(offline).toHaveBeenCalledTimes(1);
+  expect(filtered).toContain("1 unread · Known workspaces");
+  inboxFor.mockResolvedValueOnce(undefined);
+  const denied = await read("?in=known&delivery=copy");
+  expect(denied).toContain("This message is unavailable.");
+  expect(denied).not.toContain("A private copy");
+  expect(denied).not.toContain("1 unread");
+  expect(denied).not.toContain('value="known"');
+});
+
+it("distinguishes a complete empty scope from a gap and a zero subtotal", async () => {
+  const empty = await fixture([], true).read();
+  expect(empty).toContain("0 unread · Known workspaces");
+  expect(empty).not.toContain("Older workspaces");
+  expect(empty).not.toContain("Couldn’t load mail");
+  const gap = await fixture(["unchecked-name"], true).read();
+  expect(gap).toContain("Couldn’t load mail");
+  expect(gap).not.toContain("0 unread");
+  const { read, inboxFor } = fixture(["known"]);
+  inboxFor.mockResolvedValueOnce({ ...answer, entries: [], unread: 0 });
+  const filling = await read();
+  expect(filling).toContain("0 unread subtotal");
+  expect(filling).toContain("Coverage incomplete");
+  expect(filling).not.toContain("Older workspaces");
+});

@@ -16,6 +16,7 @@ import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-o
 import { logFault, routeUnknown } from "../host-answer/host-answer.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { MembershipReport } from "../workspace-object/membership-report.ts";
+import { inboxCandidates } from "./inbox-candidates.ts";
 import { NEXT_MS, needsFill, notePending, probeBatch, RETRY_MS, takeBatch } from "./membership-fill.ts";
 
 /** The name the deployment's one directory is got by. */
@@ -276,7 +277,13 @@ export class DirectoryObject extends DurableObject {
     const { serveInbox } = await import("../browser-inbox/browser-inbox.ts");
     return serveInbox(request, {
       session: () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request)),
-      candidates: () => this.notedWorkspaces(),
+      candidates: async (person) => ({
+        ...(await this.#openWithProgress(async (tx) => {
+          const value = await inboxCandidates(tx, person);
+          return { value, unfinished: !value.settled };
+        })),
+        owner: person === this.env.OWNER_PERSON_ID,
+      }),
       turns: this.#inboxes,
       reports: this.#reports,
       workspaces: this.env.WORKSPACE,
@@ -922,10 +929,17 @@ export class DirectoryObject extends DurableObject {
 
   // Brings the schema up to date in the same transaction as the work.
   async #open<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
-    const { value, unfinished } = await this.storage.transaction(async (tx) => {
-      await openDirectorySchema(tx, SCHEMA_STEPS);
+    return this.#openWithProgress(async (tx) => {
       const value = await work(tx);
       return { value, unfinished: await needsFill(tx) };
+    });
+  }
+
+  // Candidate selection already checked progress in the same transaction.
+  async #openWithProgress<T>(work: (tx: StorageTransaction) => Promise<{ value: T; unfinished: boolean }>): Promise<T> {
+    const { value, unfinished } = await this.storage.transaction(async (tx) => {
+      await openDirectorySchema(tx, SCHEMA_STEPS);
+      return work(tx);
     });
     // Arm separately. A failed alarm write must not roll back the request.
     if (unfinished) {
