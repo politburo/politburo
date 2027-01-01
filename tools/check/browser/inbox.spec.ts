@@ -658,19 +658,32 @@ test.describe("delayed inbox frame", () => {
     await page.clock.runFor(32);
     await expect(page.locator("#message")).toBeFocused();
   });
-  for (const chosen of [false, true]) {
-    test(`restores row scroll with ${chosen ? "filter focus" : "no choice"}`, async ({ page }) => {
+  for (const choice of ["none", "nearby", "first", "filter"]) {
+    test(`keeps focus visible when restoring a saved row, choice: ${choice}`, async ({ page }) => {
       await page.goto("/gallery/inbox/many");
-      const row = page.locator(".mail-row .mail-action").nth(18);
-      await row.evaluate((el) => history.replaceState({ inboxFocus: el.id, inboxTop: 156 }, ""));
+      const rows = page.locator(".mail-row .mail-action");
+      const saved = rows.nth(18);
+      await saved.evaluate((el) => history.replaceState({ inboxFocus: el.id, inboxTop: 156 }, ""));
       const filter = page.locator("input[name=topology]");
-      if (chosen) {
+      const target =
+        choice === "filter" ? filter : choice === "first" ? rows.first() : choice === "nearby" ? rows.nth(19) : saved;
+      if (choice === "filter") {
         await page.getByText("Filters", { exact: true }).press("Enter");
-        await filter.focus();
-      }
+        await filter.fill("orders");
+      } else if (choice !== "none") await target.focus();
       await page.clock.runFor(32);
-      await expect(chosen ? filter : row).toBeFocused();
-      expect(Math.abs((await row.evaluate((el) => el.getBoundingClientRect().top)) - 156)).toBeLessThan(2);
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      if (choice === "none" || choice === "nearby") {
+        expect(Math.abs((await saved.evaluate((el) => el.getBoundingClientRect().top)) - 156)).toBeLessThan(2);
+      } else {
+        await page.route("**/workspaces**", (route) => route.fulfill({ contentType: "text/html", body: "Opened" }));
+        await page.keyboard.press("Enter");
+        await expect(page.getByText("Opened")).toBeVisible();
+        const params = new URL(page.url()).searchParams;
+        if (choice === "filter") expect(params.get("topology")).toBe("orders");
+        else expect(params.get("delivery")).toBe("copy-0");
+      }
     });
   }
 });

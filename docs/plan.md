@@ -187,7 +187,7 @@ These do not block the minimum version, but will surface while it is built.
 
 - **Can a coordinator explain how to add a worker from the CLI alone?** [Answered by #675](decisions/675-add-position.md), 31 Dec 2026. The help uses [local context](decisions/675-home.md). [Recovering a lost file](decisions/675-recovery.md) still needs a backup or version control.
 - **Which handover does a web receipt record?** [Answered by #651](decisions/651-handover-routes.md), 31 Dec 2026. The reader accepts `reply`, `choose` and `mark_received`. Writers use version 2 from #645. A GET records nothing.
-- **Can the inbox move focus after the reader chooses a field?** [No, #724](decisions/724-inbox-focus.md). Restore the saved scroll position independently.
+- **Can the inbox move focus after the reader chooses a field?** [No, #724](decisions/724-inbox-focus.md). Restore the saved position only when the focused control stays visible.
 - **Does another inbox load end the session?** [No](decisions/633-inbox-overlap.md). Reload the filtered page without repeating a write.
 - **Does a missing answer mean the reply failed?** [No, #633 part 4](decisions/633-reply-outcome.md). Keep the draft until the recorded outcome is known or the person discards it.
 - **Can the reviewed target redirect a reply?** [Answered by #645](decisions/645-reply-target.md), 31 Dec 2026. Only the exact session recorded on the source can receive it. A mismatch leaves the source untouched.

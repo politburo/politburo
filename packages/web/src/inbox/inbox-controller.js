@@ -65,7 +65,19 @@ class InboxController extends Controller {
 
   focusRow() {
     if (this.element.querySelector(".composer[data-focus]")) return;
-    const chosen = hasFocusChoice();
+    const active = hasFocusChoice() ? document.activeElement : null;
+    const list = active?.closest(".mail-list");
+    const previous = list?.scrollTop;
+    this.restoreRow(active);
+    // A saved position must not hide the control Enter will activate.
+    if (list && list.scrollTop !== previous) {
+      const box = active.getBoundingClientRect();
+      const pane = list.getBoundingClientRect();
+      if (box.top < pane.top || box.bottom > pane.bottom) list.scrollTop = previous;
+    }
+  }
+
+  restoreRow(chosen) {
     const heading = this.element.querySelector("#message");
     // Back can return to two panes with a previous message still open.
     // A hidden list on a narrow screen cannot take focus.
