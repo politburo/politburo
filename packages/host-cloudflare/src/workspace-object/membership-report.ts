@@ -1,4 +1,4 @@
-import { load, RoleBindings, topologyName } from "@politburo/core";
+import { load, RoleBindings, type StorageTransaction, topologyName } from "@politburo/core";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 
@@ -22,22 +22,27 @@ export async function membershipReport(state: DurableObjectState): Promise<Membe
   return new DurableObjectStorageAdapter(state.storage).transaction(async (tx) => {
     const columns = await tx.query("SELECT 1 FROM pragma_table_info('events') LIMIT 1", []);
     if (!columns.length) return undefined;
-    const streams = await tx.query(
-      "SELECT stream_id, MAX(sequence) AS revision FROM events WHERE stream_kind = ? GROUP BY stream_id",
-      [RoleBindings.streamKind],
-    );
-    const people = new Set<string>();
-    let revision = 0;
-    for (const row of streams) {
-      const name = topologyName(typeof row.stream_id === "string" ? row.stream_id : "");
-      if (!name.ok || typeof row.revision !== "number" || !Number.isSafeInteger(row.revision) || row.revision < 1)
-        throw new Error("Invalid role bindings stream or sequence");
-      revision = Math.max(revision, row.revision);
-      const { model } = await load(tx, RoleBindings, name.value);
-      if (model.state.status === "bound") {
-        for (const binding of model.state.bindings) people.add(binding.person);
-      }
-    }
-    return { workspace: workspace.value, revision, people: [...people].sort() };
+    return readMembership(tx, workspace.value);
   });
+}
+
+/** Read in the same transaction as the producer's due mark and trusted identity. */
+export async function readMembership(tx: StorageTransaction, workspace: WorkspaceId): Promise<MembershipReport> {
+  const streams = await tx.query(
+    "SELECT stream_id, MAX(sequence) AS revision FROM events WHERE stream_kind = ? GROUP BY stream_id",
+    [RoleBindings.streamKind],
+  );
+  const people = new Set<string>();
+  let revision = 0;
+  for (const row of streams) {
+    const name = topologyName(typeof row.stream_id === "string" ? row.stream_id : "");
+    if (!name.ok || typeof row.revision !== "number" || !Number.isSafeInteger(row.revision) || row.revision < 1)
+      throw new Error("Invalid role bindings stream or sequence");
+    revision = Math.max(revision, row.revision);
+    const { model } = await load(tx, RoleBindings, name.value);
+    if (model.state.status === "bound") {
+      for (const binding of model.state.bindings) people.add(binding.person);
+    }
+  }
+  return { workspace, revision, people: [...people].sort() };
 }

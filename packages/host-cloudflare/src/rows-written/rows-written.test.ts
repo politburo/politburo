@@ -16,6 +16,8 @@ import {
 } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { WAKE_AT_KEY } from "../object-wake/object-wake.ts";
+import { workspaceId } from "../workspace-id/workspace-id.ts";
+import { reconcileMembership } from "../workspace-object/membership-producer.ts";
 
 // The rows each kind of call writes, as the platform counts them for its daily
 // allowance: the sum of `rowsWritten` over every cursor the object's SQL
@@ -310,18 +312,20 @@ describe("the rows a call writes", () => {
     // granularity, keep them from writing.
     // SQL statements, opening metadata reads and all other reads. The named probe reads
     // zero rows and the summary one, even after wake storage appears.
+    // Reconciliation adds one statement and nine reads with the single role and a pending mark.
     expect(reads).toMatchObject({
-      "report in": [40, 1, 41],
-      "an empty receive with no wait": [23, 1, 27],
-      "a send to one position": [44, 1, 41],
-      "a receive that hands over a notice": [31, 1, 40],
-      "a fetch": [19, 1, 27],
-      "a receive again from the cursor before the notice": [23, 1, 31],
-      "an ack of receipt": [25, 1, 33],
-      "an ack of processing": [23, 1, 29],
+      "report in": [41, 1, 50],
+      "an empty receive with no wait": [24, 1, 36],
+      "a send to one position": [45, 1, 50],
+      "a receive that hands over a notice": [32, 1, 49],
+      "a fetch": [20, 1, 36],
+      "a receive again from the cursor before the notice": [24, 1, 40],
+      "an ack of receipt": [26, 1, 42],
+      "an ack of processing": [24, 1, 38],
     });
     expect(measured).toEqual({
-      "apply a topology": 18,
+      // First owner schedules one singleton and one due row with its two indexes.
+      "apply a topology": 22,
       "issue an enrolment code": 4,
       "report in": 9,
       "a call to an opened workspace that no route takes": 0,
@@ -393,6 +397,8 @@ describe("the rows a call writes", () => {
         resultOf(await post(undefined, "report_in", { commandId: `report-${name}`, code })),
       );
     };
+    // Finish the initial report before measuring an unrelated drain.
+    await runDurableObjectAlarm(env.WORKSPACE.getByName(workspace));
     const lead = await reportIn("payments/lead", "lead");
     const worker = await reportIn("payments/worker", "worker");
     resultOf(
@@ -435,13 +441,13 @@ describe("the rows a call writes", () => {
       resultOf(await post(`Bearer ${worker.token}`, "hand_over", { commandId: "hand-over" })),
     );
     expect([rows.statements(), rows.metadata(), rows.read() - rows.metadata(), rows.written()]).toEqual([
-      39, 1, 53, 21,
+      40, 1, 61, 21,
     ]);
     const prior = rows.read();
     const opened = rows.metadata();
     await runInDurableObject(stub, (_instance, state) => state.storage.put(WAKE_AT_KEY, 1));
     await measure("the alarm it asked for, a minute on", () => runDurableObjectAlarm(stub));
-    expect([rows.read() - prior, rows.metadata() - opened]).toEqual([17, 2]);
+    expect([rows.read() - prior, rows.metadata() - opened]).toEqual([25, 2]);
     // The settle above deleted the alarm, so the platform's alarm is set again, with no time waiting, for the
     // handler to run at all.
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(Date.now()));
@@ -547,14 +553,14 @@ describe("the rows a page of a session's unacked notices reads (#523)", () => {
     const second = await readBy(`Bearer ${(await reportIn("second")).token}`);
 
     expect({ before, after, second }).toEqual({
-      // Includes the fixed opening cost after #670.
-      before: { rows: 29, listed: 1 },
+      // Includes a pending membership mark on each open.
+      before: { rows: 38, listed: 1 },
       // Four more, the seeks that find the receipts' generation and step past it, whatever the
       // run's length.
-      after: { rows: 33, listed: 1 },
+      after: { rows: 42, listed: 1 },
       // The first session's receipts are listed to the second as not acked by it: a row read for
       // each, at most a page of them for each earlier session that left receipts open.
-      second: { rows: 96, listed: RUN + 1 },
+      second: { rows: 105, listed: RUN + 1 },
     });
   });
 });
@@ -701,3 +707,70 @@ it("indexes 100,000 events in one opening for a person's conversation", async ()
     await expect(migrate(storage, { steps: previous, at: at.value })).rejects.toThrow(/code holds 32/);
   });
 }, 30_000);
+
+it("reconciles on every warm open at a fixed cost per role stream, regardless of its history", async () => {
+  const name = "membership-seeks";
+  const workspace = workspaceId(name);
+  const at = instant(1000);
+  if (!workspace.ok || !at.ok) throw new Error("Invalid fixture");
+  const stub = env.WORKSPACE.getByName(name);
+  await runInDurableObject(stub, async ({ storage }, state) => {
+    await openWorkspace(storage, { at: at.value });
+    // Only the stream coordinates are read. No report runs on these synthetic events.
+    state.storage.sql.exec(
+      "INSERT INTO events VALUES (1,'topology','build',1,'TopologyApplied',1,'{}',1,1,'test','{}')",
+    );
+  });
+  await runInDurableObject(stub, async ({ storage }, state) => {
+    await reconcileMembership(storage, workspace.value, at.value, true);
+    expect(state.storage.sql.exec("SELECT scheduled_revision FROM membership_report").one().scheduled_revision).toBe(0);
+  });
+  const counts = await countRows(name);
+  const costs: number[][] = [];
+  for (const [streams, versions] of [
+    [1, 1],
+    [1, 10],
+    [1, 100],
+    [5, 100],
+  ] as const) {
+    await runInDurableObject(stub, async ({ storage }, state) => {
+      const sql = state.storage.sql;
+      for (let n = 0; n < streams; n++) {
+        const id = `role-${n}`;
+        const previous = Number(
+          sql.exec("SELECT count(*) AS n FROM events WHERE stream_kind='role-bindings' AND stream_id=?", id).one().n,
+        );
+        for (let v = previous + 1; v <= versions; v++)
+          sql.exec(
+            "INSERT INTO events VALUES (?,'role-bindings',?,?,'RoleBound',1,'{}',1,1,'test','{}')",
+            1 + 100 * n + v,
+            id,
+            v,
+          );
+      }
+      await reconcileMembership(storage, workspace.value, at.value, true);
+      expect(sql.exec("SELECT scheduled_revision FROM membership_report").one().scheduled_revision).toBe(
+        1 + 100 * (streams - 1) + versions,
+      );
+      for (const pending of [true, false]) {
+        if (!pending) sql.exec("DELETE FROM due WHERE kind='membership'");
+        const reads = counts.read(),
+          writes = counts.written(),
+          statements = counts.statements();
+        await openWorkspace(storage, { at: at.value });
+        await reconcileMembership(storage, workspace.value, at.value, false);
+        costs.push([counts.statements() - statements, counts.read() - reads, counts.written() - writes]);
+      }
+    });
+  }
+  expect(costs).toEqual([
+    [11, 21, 0],
+    [11, 20, 0],
+    [11, 21, 0],
+    [11, 20, 0],
+    [11, 21, 0],
+    [11, 20, 0],
+    [11, 33, 0],
+    [11, 32, 0],
+  ]);
+});

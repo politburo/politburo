@@ -13,6 +13,7 @@ import {
   type Host,
   holdsARoleHere,
   type Identity,
+  type Instant,
   instant,
   noProviders,
   openWorkspace,
@@ -32,7 +33,6 @@ import {
   Secret,
   type Served,
   type SqlValue,
-  type Storage,
   type StorageTransaction,
   serveHttp,
   silentPageHints,
@@ -70,6 +70,7 @@ import { waitSpent } from "../wait-spent/wait-spent.ts";
 import { tellPeopleFor } from "../webhook-tell-people/webhook-tell-people.ts";
 import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
 import { WorkspaceSecrets } from "../workspace-secrets/workspace-secrets.ts";
+import { markMembership, reconcileMembership, sendMembership } from "./membership-producer.ts";
 
 // A workspace where no topology was applied: a removal neither closes it nor takes anything over there.
 const NOTHING_MOVES: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
@@ -86,7 +87,7 @@ const NOTHING_MOVES: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
  * are not callable over RPC; the Worker reaches the object by `fetch`.
  */
 export class WorkspaceObject extends DurableObject {
-  readonly storage: Storage;
+  readonly storage: DurableObjectStorageAdapter;
   readonly pageHints: Host["pageHints"] = silentPageHints;
   /** The receives held now, as the platform's sockets, and the object's notify. */
   readonly holds: SocketHolds;
@@ -95,7 +96,12 @@ export class WorkspaceObject extends DurableObject {
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     this.holds = new SocketHolds(ctx, () => Date.now());
-    this.storage = new DurableObjectStorageAdapter(ctx.storage);
+    this.storage = new DurableObjectStorageAdapter(
+      ctx.storage,
+      env.DIRECTORY === undefined
+        ? undefined
+        : (tx, native, events) => markMembership(tx, native, this.#namedWorkspace(), events),
+    );
     this.#wake = new ObjectWake(ctx.storage);
   }
 
@@ -177,7 +183,7 @@ export class WorkspaceObject extends DurableObject {
       if (claim?.kind === "claimed") claimed = { workspace, claimId: claim.claimId };
       const topology = found === "claim" ? "none" : found;
       const host = this.#hostFor(workspace, topology);
-      await openWorkspace(this.storage, { at: callContext().now });
+      await this.#openWorkspace(callContext().now);
       const receiveBudget = { remaining: collectionLeft(request.headers) };
       const response = await holdReceive({
         receiveBudget,
@@ -249,7 +255,7 @@ export class WorkspaceObject extends DurableObject {
     (PersonalInbox & { readonly selection?: PersonalDelivery; readonly conversation?: BrowserConversation }) | undefined
   > {
     if (!(await topologyApplied(this.storage))) return undefined;
-    await openWorkspace(this.storage, { at: callContext().now });
+    await this.#openWorkspace(callContext().now);
     const workspace = this.#workspace();
     const { delivery, history, everything, ...read } = request;
     const answer = await readPersonalInbox(this, { ...read, workspace });
@@ -291,7 +297,7 @@ export class WorkspaceObject extends DurableObject {
     readonly input: ReplyRequest;
   }): Promise<ReplyOutcome | undefined> {
     if (request.workspace !== this.#workspace() || !(await topologyApplied(this.storage))) return undefined;
-    await openWorkspace(this.storage, { at: callContext().now });
+    await this.#openWorkspace(callContext().now);
     return readReplyOutcome(this, request);
   }
 
@@ -302,7 +308,7 @@ export class WorkspaceObject extends DurableObject {
   }): Promise<"sent" | "waiting" | "unconfirmed"> {
     if (request.workspace !== this.#workspace() || !(await topologyApplied(this.storage))) return "unconfirmed";
     const context = callContext();
-    await openWorkspace(this.storage, { at: context.now });
+    await this.#openWorkspace(context.now);
     const answer = await replyFromBrowser(
       { storage: this.storage, wake: this.#wake, notify: this.holds, pageHints: this.pageHints },
       { ...request, context },
@@ -314,14 +320,14 @@ export class WorkspaceObject extends DurableObject {
   async chooseMail(command: ChooseDelivery): Promise<boolean> {
     if (!(await topologyApplied(this.storage))) return false;
     const context = callContext();
-    await openWorkspace(this.storage, { at: context.now });
+    await this.#openWorkspace(context.now);
     return (await chooseDelivery(this, { command, context })).ok;
   }
 
   async finishMail(command: AckProcessing): Promise<boolean> {
     if (!(await topologyApplied(this.storage))) return false;
     const context = callContext();
-    await openWorkspace(this.storage, { at: context.now });
+    await this.#openWorkspace(context.now);
     const result = await ackProcessing(this, { command, context });
     return result.ok || result.error.code === "delivery_processing_already_acked";
   }
@@ -329,7 +335,7 @@ export class WorkspaceObject extends DurableObject {
   /** A directory hint alone proves neither that the workspace exists nor that the viewer belongs. */
   async admitsViewer(person: string): Promise<boolean> {
     if (!(await topologyApplied(this.storage))) return false;
-    await openWorkspace(this.storage, { at: callContext().now });
+    await this.#openWorkspace(callContext().now);
     return this.storage.transaction((tx) => holdsARoleHere(tx, person));
   }
 
@@ -397,7 +403,7 @@ export class WorkspaceObject extends DurableObject {
     if (!(await topologyApplied(this.storage))) return NOTHING_MOVES;
     const context = callContext();
     const workspace = this.#workspace();
-    await openWorkspace(this.storage, { at: context.now });
+    await this.#openWorkspace(context.now);
     return removeFromWorkspace(this.#hostFor(workspace, "applied"), {
       to: this.#deploymentOwner(),
       run: id.value,
@@ -437,7 +443,12 @@ export class WorkspaceObject extends DurableObject {
       const retry = addDuration(context.now, DUE_RETRY);
       if ((await this.#wake.spend(context.now, retry)) !== "spent") return;
       if (await this.#opened()) {
-        await openWorkspace(this.storage, { at: context.now });
+        await this.#openWorkspace(context.now, true);
+        const { DIRECTORY } = this.env;
+        if (DIRECTORY)
+          await sendMembership(this.storage, context.now, (report) =>
+            DIRECTORY.get(DIRECTORY.idFromName(DIRECTORY_NAME)).receiveMembership(report),
+          );
         await runDue(
           {
             storage: this.storage,
@@ -458,6 +469,13 @@ export class WorkspaceObject extends DurableObject {
       logFault("the workspace object's alarm", error);
       throw error;
     }
+  }
+
+  async #openWorkspace(at: Instant, alarm = false): Promise<void> {
+    await openWorkspace(this.storage, { at });
+    if (!this.env.DIRECTORY) return;
+    const workspace = this.#namedWorkspace();
+    await reconcileMembership(this.storage, workspace, at, alarm);
   }
 
   // The workspace this object holds, by the name it was got by.

@@ -4,7 +4,14 @@ import {
   type Storage,
   type StorageRow,
   type StorageTransaction,
+  type StoredEvent,
 } from "@politburo/core";
+
+type RecordEvents = (
+  tx: StorageTransaction,
+  native: DurableObjectTransaction,
+  events: readonly StoredEvent[],
+) => Promise<void>;
 
 /**
  * The core's `Storage` over a Durable Object's built-in SQLite.
@@ -18,13 +25,16 @@ import {
 export class DurableObjectStorageAdapter implements Storage {
   readonly #storage: DurableObjectStorage;
 
-  constructor(storage: DurableObjectStorage) {
+  readonly #events: RecordEvents | undefined;
+
+  constructor(storage: DurableObjectStorage, events?: RecordEvents) {
+    this.#events = events;
     this.#storage = storage;
   }
 
-  transaction<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
+  transaction<T>(work: (tx: StorageTransaction, native: DurableObjectTransaction) => Promise<T>): Promise<T> {
     const sql = this.#storage.sql;
-    return this.#storage.transaction(async () => {
+    return this.#storage.transaction(async (native) => {
       // A flag of this handle: once its transaction has ended, a statement on
       // it would otherwise run in whatever transaction is open then, or in
       // none and commit by itself.
@@ -39,7 +49,9 @@ export class DurableObjectStorageAdapter implements Storage {
         refuseTransactionControl(statement);
         return sql.exec(statement, ...params.map(toBinding));
       };
+      const record = this.#events;
       const tx: StorageTransaction = {
+        ...(record && { commandEvents: (events: readonly StoredEvent[]) => record(tx, native, events) }),
         async exec(statement, params) {
           run(statement, params);
         },
@@ -50,7 +62,7 @@ export class DurableObjectStorageAdapter implements Storage {
         },
       };
       try {
-        return await work(tx);
+        return await work(tx, native);
       } finally {
         ended = true;
       }

@@ -1,3 +1,5 @@
+import type { StoredEvent } from "../event/event.ts";
+
 /**
  * A value SQLite can store and return. A BLOB comes back as a `Uint8Array`
  * holding the bytes written: a host whose binding returns another type, such
@@ -18,6 +20,8 @@ export type StorageRow = Readonly<Record<string, SqlValue>>;
  * runs `refuseTransactionControl` on each statement before it runs it.
  */
 export interface StorageTransaction {
+  /** Optional local indexes for a host. Runs inside the command, before commit. No remote calls. */
+  readonly commandEvents?: (events: readonly StoredEvent[]) => Promise<void>;
   exec(sql: string, params: readonly SqlValue[]): Promise<void>;
   query(sql: string, params: readonly SqlValue[]): Promise<readonly StorageRow[]>;
 }
