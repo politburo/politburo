@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -86,4 +87,42 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
     )
       throw new Error("Unexpected sign-in data in recording");
   }
+}
+
+export function encodeJourney(source: string, staging: string, name: "landing" | "journey"): void {
+  // Repeated still frames otherwise consume most of the evidence budget.
+  execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-i",
+    source,
+    "-vf",
+    "fps=8",
+    "-c:v",
+    "libvpx-vp9",
+    "-crf",
+    "24",
+    "-b:v",
+    "0",
+    "-speed",
+    "4",
+    "-threads",
+    "2",
+    join(staging, `${name}.webm`),
+  ]);
+  execFileSync(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-i",
+      `${name}.webm`,
+      "-filter_complex",
+      "fps=2,scale=320:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
+      "-loop",
+      "0",
+      `${name}.gif`,
+    ],
+    { cwd: staging },
+  );
 }

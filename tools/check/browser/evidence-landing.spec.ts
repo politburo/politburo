@@ -1,8 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { checkEvidence, checkSample } from "../evidence.ts";
+import { checkEvidence, checkSample, encodeJourney } from "../evidence.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
@@ -96,47 +95,13 @@ test("landing and used-link recovery without script", async ({ browser, request,
         await context.close();
       }
       if (record) {
-        if (!video) throw new Error("Missing recording");
+        if (!video) throw new Error("Missing journey");
         const source = info.outputPath("journey-source.webm");
         await video.saveAs(source);
-        // Repeated still frames otherwise consume most of the evidence budget.
-        execFileSync("ffmpeg", [
-          "-v",
-          "error",
-          "-i",
-          source,
-          "-vf",
-          "fps=8",
-          "-c:v",
-          "libvpx-vp9",
-          "-crf",
-          "24",
-          "-b:v",
-          "0",
-          "-speed",
-          "4",
-          "-threads",
-          "2",
-          join(staging, "landing.webm"),
-        ]);
+        encodeJourney(source, staging, "landing");
       }
     }
   }
-  execFileSync(
-    "ffmpeg",
-    [
-      "-v",
-      "error",
-      "-i",
-      "landing.webm",
-      "-filter_complex",
-      "fps=2,scale=320:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
-      "-loop",
-      "0",
-      "landing.gif",
-    ],
-    { cwd: staging },
-  );
   checkEvidence(staging, [...files, "landing.webm", "landing.gif"]);
   renameSync(staging, info.outputPath("shown"));
 });
