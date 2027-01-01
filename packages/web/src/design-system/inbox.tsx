@@ -58,7 +58,9 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
           </h1>
         </header>
         <div class="coverage">
-          <a href={m.retry}>Retry</a>
+          <a data-retry="" href={m.retry}>
+            Retry
+          </a>
           <strong>Inbox coverage incomplete</strong>
           <div role="status">
             Unread in workspaces that answered <b>{m.unread}</b>
@@ -70,6 +72,11 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
             Workspace
             <select name="workspace">
               <option value="">All workspaces</option>
+              {m.workspace && !m.workspaces.includes(m.workspace) && (
+                <option selected value={m.workspace}>
+                  Unconfirmed · {visibleLine(m.workspace)}
+                </option>
+              )}
               {m.workspaces.map((name) => (
                 <option key={name} value={name} selected={name === m.workspace}>
                   {visibleLine(name)}
@@ -128,7 +135,7 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
               {selected.closed && (
                 <p>
                   Closed workspace. People can still read and choose mail. Sessions can collect it when the workspace
-                  reopens.
+                  reopens. Replies wait until then.
                 </p>
               )}
             </>

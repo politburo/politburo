@@ -13,7 +13,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
   test.setTimeout(120000);
   if (!baseURL) throw new Error("Missing gallery");
   const pages = new Map<string, string>();
-  for (const state of [...states, "before-partial", "before-confirmed", "long"]) {
+  for (const state of [...states, "received", "before-partial", "before-confirmed", "long"]) {
     const path = state.startsWith("before-") ? `/gallery/sample/${state.slice(7)}` : `/gallery/inbox/${state}`;
     const response = await request.get(path, { maxRedirects: 0 });
     expect(response.status()).toBe(200);
@@ -41,7 +41,8 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
         javaScriptEnabled: false,
         ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: phone } } : {}),
       });
-      const page = await context.newPage();
+      let page = await context.newPage();
+      let chosen = false;
       const video = page.video();
       try {
         await context.route("**/*", async (route) => {
@@ -58,12 +59,14 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (url.pathname === "/workspaces") {
             const post = route.request().method() === "POST";
             if (post && route.request().postData() !== "command=&csrf=") return route.abort();
+            if (post) chosen = true;
             return route.fulfill({
               status: 303,
               headers: { location: post ? "/gallery/inbox/selected" : "/gallery/inbox/filled" },
             });
           }
-          const body = pages.get(url.pathname.split("/").at(-1) ?? "");
+          const key = url.pathname.split("/").at(-1);
+          const body = pages.get(chosen && key === "filled" ? "received" : (key ?? ""));
           if (!body || route.request().method() !== "GET") return route.abort();
           return route.fulfill({ contentType: "text/html", body });
         });
@@ -75,14 +78,14 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
           if (
             state === "long" ||
-            (viewport.width === 320 && state !== "filtered") ||
+            (viewport.width === 320 && !["filtered", "selected"].includes(state)) ||
             (viewport.width === 1366 && state !== "selected")
           )
             return;
           const name = `${state}-${viewport.width}${viewport.width === 320 ? "-double" : ""}-${colorScheme}.png`;
           files.push(name);
           await page.screenshot({ path: join(staging, name), fullPage: true });
-          if (record) await page.waitForTimeout(1800);
+          if (record && ["partial", "filled", "selected"].includes(state)) await page.waitForTimeout(2300);
         }
         await page.goto("/partial");
         await capture("partial");
@@ -98,9 +101,15 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
         await capture("selected");
         await page.goBack();
         await expect(page).toHaveURL(`${baseURL}/gallery/inbox/filled`);
-        if (record) await page.waitForTimeout(1200);
+        await capture("received");
+        if (record) {
+          await page.waitForTimeout(1700);
+          // The rest are individual states, outside the recorded journey.
+          await page.close();
+          page = await context.newPage();
+        }
         for (const state of pages.keys()) {
-          if (["filled", "partial", "selected"].includes(state)) continue;
+          if (["filled", "partial", "selected", "received"].includes(state)) continue;
           await page.goto(`/${state}`);
           await capture(state);
         }
@@ -109,7 +118,22 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
       }
       if (record) {
         if (!video) throw new Error("Missing recording");
-        await video.saveAs(join(staging, "journey.webm"));
+        await video.saveAs(info.outputPath("journey.webm"));
+        execFileSync("ffmpeg", [
+          "-v",
+          "error",
+          "-i",
+          info.outputPath("journey.webm"),
+          "-vf",
+          "fps=8",
+          "-c:v",
+          "libvpx-vp9",
+          "-crf",
+          "32",
+          "-b:v",
+          "0",
+          join(staging, "journey.webm"),
+        ]);
       }
     }
   }
@@ -121,7 +145,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
       "-i",
       "journey.webm",
       "-filter_complex",
-      "fps=5,scale=320:-1,split[a][b];[a]palettegen[p];[b][p]paletteuse",
+      "fps=3,scale=300:-1,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
       "-loop",
       "0",
       "journey.gif",

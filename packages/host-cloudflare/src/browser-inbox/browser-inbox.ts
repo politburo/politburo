@@ -13,6 +13,7 @@ import {
 import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "../web-view/bundled-assets.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
+import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 
 const assets = {
   inbox: BUNDLED_ASSETS.inbox.path,
@@ -23,7 +24,7 @@ type Session = { readonly id: string; readonly person: string };
 type Directory = {
   readonly session: () => Promise<Session | undefined>;
   readonly candidates: () => Promise<readonly string[]>;
-  readonly workspaces: Cloudflare.Env["WORKSPACE"];
+  readonly workspaces: { getByName(name: string): Pick<WorkspaceObject, "inboxFor" | "chooseMail"> };
   readonly turns: Map<string, { readonly progress: InboxProgress | undefined }>;
 };
 const encoder = new TextEncoder();
@@ -65,7 +66,7 @@ async function choose(
   const form = new URLSearchParams(new TextDecoder().decode(bytes));
   const workspace = workspaceId(url.searchParams.get("in") ?? "");
   const delivery = deliveryId(url.searchParams.get("delivery") ?? "");
-  const [nonce, via, stamp] = (form.get("command") ?? "").split(":");
+  const [nonce, via, stamp, extra] = (form.get("command") ?? "").split(":");
   const topology = topologyName(via ?? "");
   const expectedTopology = topologyName(stamp ?? "");
   const csrf = form.get("csrf");
@@ -73,6 +74,9 @@ async function choose(
     !workspace.ok ||
     !delivery.ok ||
     !nonce ||
+    extra !== undefined ||
+    url.searchParams.getAll("in").length !== 1 ||
+    url.searchParams.getAll("delivery").length !== 1 ||
     !topology.ok ||
     !expectedTopology.ok ||
     form.size !== 2 ||
@@ -167,7 +171,17 @@ export async function serveInbox(request: Request, directory: Directory): Promis
   } else if (params.get("notice") === "uncertain") selection = "uncertain";
   else if (params.has("notice")) selection = "unavailable";
   if ((await directory.session())?.id !== session.id || turns.get(session.id) !== turn) return again();
-  turns.set(session.id, { progress });
+  // Narrowing the list does not revoke earlier admissions elsewhere.
+  // Retain only scheduling hints, never rows or counts from another page.
+  const outside = (names: readonly string[] = []) =>
+    scope.workspace ? names.filter((name) => name !== scope.workspace && candidates.includes(name)) : [];
+  turns.set(session.id, {
+    progress: {
+      admitted: [...progress.admitted, ...outside(previous?.admitted)],
+      pending: [...progress.pending, ...outside(previous?.pending)],
+      unconfirmed: [...progress.unconfirmed, ...outside(previous?.unconfirmed)],
+    },
+  });
   return inboxPage(
     {
       page,

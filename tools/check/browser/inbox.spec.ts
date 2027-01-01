@@ -83,3 +83,26 @@ for (const enabled of [true, false]) {
     });
   });
 }
+
+test("repeated Retry fetches fresh answers and keeps the visible row on recovery", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 660 });
+  const filled = await (await request.get("/gallery/inbox/recovered")).text();
+  let reads = 0;
+  await page.route("**/workspaces?*", (route) => {
+    reads++;
+    return route.fulfill({ contentType: "text/html", body: filled });
+  });
+  await page.goto("/gallery/inbox/partial");
+  for (let i = 1; i <= 2; i++) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const first = page.locator(".mail-row .mail-action").first();
+    const action = page.locator(`#${await first.getAttribute("id")}`);
+    const top = () => action.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+    const start = await top();
+    await page.getByRole("link", { name: "Retry" }).click();
+    await expect.poll(() => reads).toBe(i);
+    await expect(page.locator(".mail-row")).toHaveCount(2);
+    await expect(action).toBeFocused();
+    await expect.poll(top).toBe(start);
+  }
+});

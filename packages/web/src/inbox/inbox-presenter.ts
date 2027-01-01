@@ -58,8 +58,9 @@ function letter(entry: PersonalMail, closed: boolean): MailProps {
 export function presentInbox(view: InboxView): InboxProps {
   const { page, selection } = view;
   const allowed = new Set([...page.admitted, ...view.unconfirmed]);
+  const permitted = (boundaries: Scope["before"]) => new Map([...boundaries].filter(([name]) => allowed.has(name)));
   const scope: Scope = {
-    before: new Map([...view.scope.before].filter(([name]) => allowed.has(name))),
+    before: permitted(view.scope.before),
     ...(view.scope.topology ? { topology: view.scope.topology } : {}),
     ...(view.scope.workspace && allowed.has(view.scope.workspace) ? { workspace: view.scope.workspace } : {}),
   };
@@ -94,7 +95,7 @@ export function presentInbox(view: InboxView): InboxProps {
     back,
     rows,
     unconfirmed: view.unconfirmed,
-    ...(page.more ? { older: inboxPath({ ...scope, before: page.older }) } : {}),
+    ...(page.more ? { older: inboxPath({ ...scope, before: permitted(page.older) }) } : {}),
     ...(rows.length
       ? {}
       : { empty: page.admitted.length ? "No matching mail in workspaces that answered" : "Couldn’t load mail" }),

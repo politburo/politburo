@@ -49,6 +49,8 @@ export const inboxSamples: readonly string[] = [
   "empty",
   "error",
   "selected",
+  "received",
+  "recovered",
   "returned",
   "unavailable",
   "uncertain",
@@ -57,7 +59,7 @@ export const inboxSamples: readonly string[] = [
 ];
 export function sampleInbox(state: string): InboxView {
   const empty = state === "empty";
-  const received = state === "selected";
+  const received = state === "selected" || state === "received";
   const entry: PersonalMail = {
     ...example,
     state: received ? "receipt_acked" : "created",
@@ -73,20 +75,27 @@ export function sampleInbox(state: string): InboxView {
     });
     if (!["partial", "filtered", "long"].includes(state))
       inbox = inbox.withAnswer("studio", {
-        entries: empty ? [] : [returned],
+        entries: empty
+          ? []
+          : [
+              state === "recovered"
+                ? { ...returned, cursor: { ...returned.cursor, at: checked(instant(1798795860000)) } }
+                : returned,
+            ],
         admissionTopology: topology,
         closedAt: at,
         unread: 0,
         more: false,
       });
   }
-  const selection = received
-    ? { admissionTopology: topology, entry }
-    : state === "returned"
-      ? { admissionTopology: topology, closedAt: at, entry: returned }
-      : state === "unavailable" || state === "uncertain"
-        ? state
-        : undefined;
+  const selection =
+    state === "selected"
+      ? { admissionTopology: topology, entry }
+      : state === "returned"
+        ? { admissionTopology: topology, closedAt: at, entry: returned }
+        : state === "unavailable" || state === "uncertain"
+          ? state
+          : undefined;
   return {
     person: "viewer",
     scope: { before: new Map(), ...(state === "filtered" ? { workspace: "shop", topology } : {}) },
