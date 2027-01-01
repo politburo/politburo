@@ -115,6 +115,99 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });
+    test("inline reply keeps a single attempt through correction, recovery and a double tap", async ({ page }) => {
+      const workspace = `inline-${crypto.randomUUID()}`;
+      await fixture(workspace);
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Example sign-in failed");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL(`${origin}/workspaces`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${origin}/workspaces?workspace=${workspace}`);
+      await page
+        .getByRole("button", { name: /Open and receive/ })
+        .first()
+        .click();
+      const exchange = page.url();
+      const write = page.getByRole("textbox", { name: "Reply to app/lead" });
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const send = button("Send reply");
+      await expect(write).toHaveAttribute("rows", enabled ? "1" : "3");
+      await expect(page.getByRole("radio", { name: "Inform" })).toBeChecked();
+      const directive = page.getByRole("radio", { name: "Ask for work" });
+      await directive.press("Space");
+      await write.fill("On it.\nReady to print.");
+      await page.getByText("Add a reference").press("Enter");
+      const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+      await reference.fill("incomplete");
+      await send.press("Enter");
+      await expect(reference).toHaveAttribute("aria-invalid", "true");
+      if (enabled) await expect(reference).toBeFocused();
+      await expect(directive).toBeChecked();
+      await expect(write).toHaveValue("On it.\nReady to print.");
+      await reference.fill("urn:print:17");
+      if (enabled) await expect(page.locator("#reference-error")).toHaveCount(0);
+      const drop = async (commit: boolean) => {
+        await page.route(
+          `${origin}/workspaces?reply=1`,
+          async (route) => {
+            if (commit) {
+              const results = await Promise.all([route.fetch(), route.fetch()]);
+              for (const result of results) expect(result.status()).toBe(200);
+            }
+            await route.fulfill({ contentType: "text/html", body: "Connection lost" });
+          },
+          { times: 1 },
+        );
+        await send.press("Enter");
+        await expect(page.getByText("Connection lost")).toBeVisible();
+        await page.goto(exchange);
+        await expect(write).toHaveCount(0);
+        await expect(page.locator(".reply-pending")).toContainText("Send unconfirmed");
+        await expect(button("Check result")).toBeFocused();
+        await page.keyboard.press("Enter");
+      };
+      if (enabled) {
+        await drop(false);
+        await expect(page.locator(".reply-pending")).toContainText("Ready to print.");
+        await button("Retry identical reply").press("Enter");
+      } else await send.press("Enter");
+      await expect(page.locator(".thread-item").filter({ hasText: "Ready to print." })).toHaveCount(1);
+      await expect(write).toHaveValue("");
+      if (enabled) await expect(write).toBeFocused();
+      await page
+        .locator("#selected-copy")
+        .getByRole("button", { name: /Done with this message/ })
+        .click();
+      await expect(page.locator("#selected-copy")).toContainText("Done with message");
+      await write.fill("Second answer.");
+      if (enabled) await drop(true);
+      else {
+        await send.press("Enter");
+        await expect(page.locator(".thread-item").last()).toContainText("Second answer.");
+        await page.reload();
+      }
+      await expect(page.locator(".thread-item").filter({ hasText: "Second answer." })).toHaveCount(1);
+      await expect(write).toHaveValue("");
+      if (enabled) {
+        await write.fill("Temporary");
+        await button("Discard draft").click();
+        await page.goto(exchange);
+        await expect(write).toHaveValue("");
+        await page.addInitScript(() =>
+          Object.defineProperty(window, "sessionStorage", {
+            get() {
+              throw new Error("Unavailable");
+            },
+          }),
+        );
+        await page.reload();
+        await expect(page.locator(".reply-warning")).toContainText("Copy your message");
+      }
+    });
     test("conversation names the position on both sides without exposing its id", async ({ page }) => {
       const workspace = `names-${crypto.randomUUID()}`;
       const { position, answer } = await fixture(workspace);

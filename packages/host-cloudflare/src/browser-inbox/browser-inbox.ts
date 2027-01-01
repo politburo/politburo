@@ -17,6 +17,7 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { conversationView, submitConversation } from "./conversation.ts";
 import { proof } from "./form-proof.ts";
+import { type Attempt, submitReply } from "./reply.ts";
 import type { InboxReports } from "./reports.ts";
 
 const assets = {
@@ -30,7 +31,11 @@ export type Directory = {
   readonly reports: InboxReports;
   readonly session: () => Promise<Session | undefined>;
   readonly candidates: () => Promise<readonly string[]>;
-  readonly workspaces: { getByName(name: string): Pick<WorkspaceObject, "inboxFor" | "chooseMail" | "finishMail"> };
+  readonly workspaces: {
+    getByName(
+      name: string,
+    ): Pick<WorkspaceObject, "inboxFor" | "chooseMail" | "finishMail" | "sendReply" | "replyOutcomeFor">;
+  };
   readonly turns: Map<string, { readonly progress: InboxProgress | undefined }>;
 };
 const encoder = new TextEncoder();
@@ -52,6 +57,12 @@ async function choose(
     return refuse(400);
   const bytes = await readBody(request);
   if (!bytes) return refuse(400);
+  if (url.search === "?reply=1") {
+    if (bytes.length > 512 * 1024) return refuse(400);
+    const result = await submitReply(new URLSearchParams(new TextDecoder().decode(bytes)), session, directory);
+    if (result instanceof Response) return result;
+    return render(result.params, directory, session, result.attempt);
+  }
   if (url.searchParams.has("conversation")) {
     if (bytes.length > 8192) return refuse(400);
     return submitConversation({
@@ -118,7 +129,14 @@ export async function serveInbox(request: Request, directory: Directory): Promis
   if (!session) return signedOut();
   if (request.method === "POST") return choose(request, { directory, session });
   if (request.method !== "GET") return refuse(405);
-  const params = new URL(request.url).searchParams;
+  return render(new URL(request.url).searchParams, directory, session);
+}
+async function render(
+  params: URLSearchParams,
+  directory: Directory,
+  session: Session,
+  attempt?: Attempt,
+): Promise<Response> {
   const scope = readScope(params);
   if (!scope || (scope.workspace && !workspaceId(scope.workspace).ok)) return refuse(400);
   const history = readHistory(params);
@@ -180,6 +198,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
     conversation && typeof selection === "object"
       ? await conversationView({
           session,
+          ...(attempt ? { attempt } : {}),
           reports: directory.reports,
           reportId: params.get("report"),
           exchange: {

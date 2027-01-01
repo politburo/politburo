@@ -91,8 +91,9 @@ function packageFile(name: string, file: string): PackageFile {
 function stylesheet(): string {
   const shared = readFileSync(require.resolve("@politburo/web/stylesheet.css"), "utf8");
   const inbox = readFileSync(join(PACKAGE, "../web/src/design-system/inbox.css"), "utf8");
+  const reply = readFileSync(join(PACKAGE, "../web/src/design-system/reply.css"), "utf8");
   const passkeys = readFileSync(join(PACKAGE, "../web/src/design-system/passkeys.css"), "utf8");
-  return `${shared}\n${inbox}\n${passkeys}`;
+  return `${shared}\n${inbox}\n${reply}\n${passkeys}`;
 }
 
 function turboLicence(turbo: PackageFile): string {

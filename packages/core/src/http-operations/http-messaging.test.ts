@@ -1275,6 +1275,31 @@ describe("a re-apply's grants judge the next send (#207)", () => {
     expect(appliedTopologyAnswer.parse(resultOf(answer)).version).toBe(2);
   }
 
+  it("replays a refused reply after a grant, then accepts a newly reviewed command", async () => {
+    const { lead, worker } = await staffed();
+    const source = onlyDelivery(await send(as(lead.token), toPosition(worker.position)));
+    const reply = (commandId: string) =>
+      world.post(
+        "reply",
+        {
+          topology: "build",
+          commandId,
+          source,
+          kind: "direct",
+          body: "Please confirm.",
+          to: { kind: "session", position: lead.position, generation: 1 },
+        },
+        as(worker.token),
+      );
+    const denied = refusal(await reply("original"));
+    expect(denied).toMatchObject({ error: { code: "send_not_authorised" } });
+    await reapply({ ...TEAM, roles: { worker: { grants: [{ may: "direct", over: "team", to: ["lead"] }] } } });
+    const before = await world.log();
+    expect(refusal(await reply("original"))).toEqual(denied);
+    expect(await world.log()).toEqual(before);
+    expect(onlyDelivery(await reply("reviewed-again"))).not.toBe(source);
+  });
+
   it("lets the worker direct the lead in the call after an apply grants it", async () => {
     const { lead, worker } = await staffed();
     expect(refusal(await send(as(worker.token), toPosition(lead.position), { commandId: "before" }))).toEqual({

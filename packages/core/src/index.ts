@@ -279,6 +279,7 @@ export {
   readReplyOutcome,
   receivedAnswer,
   receiveRequest,
+  replyFromBrowser,
   replyRequest,
   reportedInAnswer,
   reportInRequest,

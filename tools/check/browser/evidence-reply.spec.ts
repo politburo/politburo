@@ -1,0 +1,123 @@
+import { mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { checkEvidence, encodeJourney } from "../evidence.ts";
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+test("send and recover a fixed reply inline without sign-in values", async ({ browser, baseURL, request }, info) => {
+  test.setTimeout(150000);
+  if (!baseURL) throw new Error("Missing gallery");
+  const pages = new Map<string, string>();
+  for (const state of ["thread", "write", "direct", "long", "reference", "pending", "retry", "refused", "sent"]) {
+    const url = state === "thread" ? "/gallery/inbox/thread" : `/gallery/reply/${state}`;
+    const response = await request.get(url, { maxRedirects: 0 });
+    const html = await response.text();
+    if (
+      response.status() !== 200 ||
+      response.headers()["set-cookie"] ||
+      /https?:|\/sign-in|pb1\.|browser-test|(?:csrf|command|id)" value="[^"]|authorization:|set-cookie:/i.test(html) ||
+      !html.includes("dispatch")
+    )
+      throw new Error("Unexpected reply fixture");
+    pages.set(state, html);
+  }
+  const staging = info.outputPath("staging");
+  mkdirSync(staging);
+  const files: string[] = [];
+  const css = await (await request.get("/gallery.css")).text();
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1366, height: 768 },
+    { width: 320, height: 640 },
+  ]) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      const narrow = viewport.width === 320;
+      const record = colorScheme === "light" && viewport.width === 390;
+      const context = await browser.newContext({
+        baseURL,
+        viewport,
+        colorScheme,
+        javaScriptEnabled: true,
+        serviceWorkers: "block",
+        forcedColors: narrow ? "active" : "none",
+        ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
+      });
+      let state = "write";
+      const page = await context.newPage();
+      const video = page.video();
+      try {
+        await context.route("**/*", (route) => {
+          const url = new URL(route.request().url());
+          if (url.origin !== baseURL) return route.abort();
+          if (url.pathname === "/gallery.css")
+            return route.fulfill({
+              contentType: "text/css",
+              body: narrow ? `${css}\n:root{--text-size:32px;--text-small:26px}` : css,
+            });
+          if (url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js")) return route.continue();
+          if (!["/gallery/inbox/thread", "/workspaces"].includes(url.pathname)) return route.abort();
+          return route.fulfill({ contentType: "text/html", body: pages.get(state) ?? "" });
+        });
+        const capture = async (name = state, target = page) => {
+          if (name !== "thread") {
+            await expect(target.locator("body")).not.toContainText(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i, {
+              useInnerText: true,
+            });
+          }
+          expect(await target.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+          if (viewport.width === 390 || (colorScheme === "light" && (name === "write" || name === "thread"))) {
+            const file = `reply-${name}-${viewport.width}-${colorScheme}.png`;
+            await target.screenshot({ path: join(staging, file), fullPage: true });
+            files.push(file);
+          }
+          if (record && target === page) await page.waitForTimeout(2350);
+        };
+        const open = async (name: string) => {
+          state = name;
+          await page.goto("/gallery/inbox/thread");
+          if (name !== "thread") await expect(page.locator(".composer textarea")).toHaveAttribute("rows", "1");
+          await page.locator(".mail-detail").evaluate((pane) => {
+            pane.scrollTop = pane.scrollHeight;
+          });
+          await capture();
+        };
+        const next = async (label: string, destination: string) => {
+          state = destination;
+          await page.getByRole("button", { name: label, exact: true }).press("Enter");
+          await expect(page.locator(".composer")).toHaveAttribute("data-state", destination);
+          await expect(page.locator(".composer[data-focus]")).toBeVisible();
+          await capture();
+        };
+        await open("thread");
+        await open("write");
+        const text = page.getByRole("textbox", { name: "Reply to app/dispatch" });
+        await text.fill("Please print the cover on matte paper.");
+        await page.getByRole("radio", { name: "Ask for work" }).press("Space");
+        await page.getByText("Add a reference").press("Enter");
+        const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+        await reference.fill("incomplete");
+        await next("Send reply", "reference");
+        await expect(reference).toBeFocused();
+        await reference.fill("urn:print:17");
+        await capture("direct");
+        await next("Send reply", "pending");
+        await next("Check result", "retry");
+        await next("Retry identical reply", "sent");
+        await expect(text).toHaveValue("");
+        await open("long");
+        await open("refused");
+        if (record) await page.close();
+      } finally {
+        await context.close();
+      }
+      if (record) {
+        if (!video) throw new Error("Missing recording");
+        const source = info.outputPath("source.webm");
+        await video.saveAs(source);
+        encodeJourney(source, staging, "reply");
+      }
+    }
+  }
+  checkEvidence(staging, [...files, "reply.webm", "reply.gif"]);
+  renameSync(staging, info.outputPath("shown"));
+});

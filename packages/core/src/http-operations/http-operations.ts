@@ -82,6 +82,7 @@ import type { SendError, SendMessage } from "../message/message.ts";
 import {
   type ReplyOutcome,
   replyMessage,
+  type SendHost,
   type SentMessage,
   sendMessage,
   storedReplyOutcome,
@@ -1308,6 +1309,27 @@ export async function readReplyOutcome(
     ...input,
     commandId: await byOwner({ operation: "reply", caller, input }),
     sender: { kind: "person", person: caller.id },
+  });
+}
+
+/** The directory verified the person. Use the ordinary reply scope and atomic decision. */
+export async function replyFromBrowser(
+  host: SendHost,
+  {
+    caller,
+    input,
+    context,
+  }: { readonly caller: PersonCaller; readonly input: ReplyRequest; readonly context: CallContext },
+): Promise<Result<SentMessage, ReplyError>> {
+  return replyMessage(host, {
+    context,
+    command: {
+      ...input,
+      commandId: await byOwner({ operation: "reply", caller, input }),
+      sender: { kind: "person", person: caller.id },
+      sentWith: "browser_session",
+      readsSessions: true,
+    },
   });
 }
 

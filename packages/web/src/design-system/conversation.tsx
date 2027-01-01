@@ -1,6 +1,7 @@
 import type { Secret } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
 import { type MailProps, Message } from "./mail.tsx";
+import { Reply, type ReplyView } from "./reply.tsx";
 
 type Choice = { readonly command: string; readonly csrf: Secret<string> };
 export type ThreadItem = {
@@ -10,6 +11,8 @@ export type ThreadItem = {
   readonly retry?: Choice;
 };
 export type ThreadProps = {
+  readonly reply?: ReplyView;
+  readonly cannotReply?: string;
   readonly action: string;
   readonly where: string;
   readonly title: string;
@@ -121,6 +124,7 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
           Back to chosen message
         </a>
       )}
+      {m.reply ? <Reply model={m.reply} /> : m.cannotReply ? <p class="cannot-reply">{m.cannotReply}</p> : null}
     </div>
   );
 }

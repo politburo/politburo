@@ -93,7 +93,7 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
 export function encodeJourney(
   source: string,
   staging: string,
-  name: "landing" | "journey" | "passkeys" | "entry",
+  name: "landing" | "journey" | "passkeys" | "entry" | "reply",
 ): void {
   // Repeated still frames otherwise consume most of the evidence budget.
   execFileSync("ffmpeg", [
@@ -106,7 +106,7 @@ export function encodeJourney(
     "-c:v",
     "libvpx-vp9",
     "-crf",
-    "24",
+    name === "reply" ? "31" : "24",
     "-b:v",
     "0",
     "-speed",
@@ -117,7 +117,12 @@ export function encodeJourney(
   ]);
   // Keep the existing sign-in GIF at phone resolution and four frames
   // per second. The separate landing preview has more full-page stills.
-  const preview = name === "journey" ? "fps=4" : "fps=2,scale=320:-2:flags=lanczos";
+  const preview =
+    name === "reply"
+      ? "fps=2,scale=220:-2:flags=lanczos"
+      : name === "journey"
+        ? "fps=4"
+        : "fps=2,scale=320:-2:flags=lanczos";
   execFileSync(
     "ffmpeg",
     [

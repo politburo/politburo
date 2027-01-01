@@ -216,6 +216,7 @@ const VALUES = [
   "removePersonRequest",
   "renewPersonRequest",
   "renewedPersonAnswer",
+  "replyFromBrowser",
   "replyMessage",
   "replyRequest",
   "reportIn",

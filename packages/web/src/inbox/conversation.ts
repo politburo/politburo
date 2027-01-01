@@ -6,6 +6,7 @@ import type {
   InboxState,
   PersonalDelivery,
 } from "@politburo/core";
+import type { ReplyView } from "../design-system/reply.tsx";
 import type { Choice } from "./inbox-presenter.ts";
 
 // Workers RPC preserves the roles but widens a tuple to a readonly array.
@@ -27,6 +28,7 @@ export type Exchange = {
 
 export type ConversationView = Exchange & {
   readonly receive?: Choice;
+  readonly reply?: ReplyView;
   readonly done: ReadonlyMap<DeliveryId, Choice>;
   readonly notice?: string;
   readonly retries: ReadonlyMap<DeliveryId, Choice>;

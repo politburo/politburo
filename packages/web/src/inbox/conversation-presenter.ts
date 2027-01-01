@@ -72,6 +72,8 @@ export function presentConversation(
   });
   const remaining = new Map(retries);
   function item(mail: MailProps, delivery: DeliveryId | undefined, current: boolean): ThreadItem {
+    if (current && anchor.state !== "returned" && anchor.sender.kind === "position")
+      mail = { ...mail, where: visibleLine(`${mail.where} · Position ID ${anchor.sender.position}`) };
     const done = delivery && view.done.get(delivery);
     const retry = delivery && remaining.get(delivery);
     if (delivery) remaining.delete(delivery);
@@ -144,6 +146,12 @@ export function presentConversation(
       );
   return {
     action,
+    ...(view.reply ? { reply: view.reply } : {}),
+    ...(anchor.state === "returned"
+      ? { cannotReply: "Returned messages can’t be answered." }
+      : anchor.sender.kind === "person"
+        ? { cannotReply: "You can’t reply directly to a person here." }
+        : {}),
     entries,
     title: focus ?? "With me",
     ...(focus

@@ -13,6 +13,7 @@ import {
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { Directory, Session } from "./browser-inbox.ts";
 import { proof } from "./form-proof.ts";
+import { type Attempt as ReplyAttempt, replyFor } from "./reply.ts";
 import type { Attempt, InboxReports, Report } from "./reports.ts";
 
 const encoder = new TextEncoder();
@@ -21,6 +22,7 @@ const failed = () => new Response(null, { status: 403, headers: PAGE_HEADERS });
 export async function conversationView(input: {
   readonly session: Session;
   readonly exchange: Exchange;
+  readonly attempt?: ReplyAttempt;
   readonly reports: InboxReports;
   readonly reportId: string | null;
 }): Promise<ConversationView> {
@@ -64,6 +66,7 @@ export async function conversationView(input: {
   }
   return {
     ...exchange,
+    ...(await replyFor(session, exchange, input.attempt)),
     done,
     retries,
     ...(pending.length ? { receive: await form("receive", pending) } : {}),

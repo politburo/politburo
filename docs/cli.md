@@ -41,6 +41,10 @@ Choose **Continue** within five minutes. This replaces the previous sign-in in t
 
 To sign in later without the CLI, open **Help** in the inbox and choose **Manage passkeys**. Add a passkey and follow your device’s instructions. Next time, choose **Sign in with a passkey** at the web address. Success replaces any current sign-in and clears drafts. You can always use a new CLI link, including with JavaScript disabled.
 
+Write below the conversation to answer the selected message. **Inform** shares information. **Ask for work** sends a directive when you have permission. Choose **Add a reference** to include a link. **Send reply** sends immediately to the original session and marks the message received. Check the session generation in **Details**.
+
+If you see **Send unconfirmed**, choose **Check result**. Only use **Retry identical reply** for that same answer. Without script, resubmit the same form if the connection failed. Keep the tab open until you know the result.
+
 ### A person: apply a topology, issue codes, bind roles
 
 A person's commands carry the owner token or a person token. It comes from `POLITBURO_OWNER_TOKEN`, or from standard input when that is unset, never from an argument, and the CLI prints it nowhere.
