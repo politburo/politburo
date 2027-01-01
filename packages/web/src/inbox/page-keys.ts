@@ -18,7 +18,7 @@ type View = PageKeys & {
   readonly gap: boolean;
   readonly warning: boolean;
   readonly refresh: boolean;
-  readonly unread: number;
+  readonly unread: number | undefined;
   readonly empty: boolean;
   readonly older: ReadonlyMap<string, PersonalCursor> | undefined;
 };
@@ -36,7 +36,10 @@ export function describePage(page: PageKeys): View {
     gap,
     warning,
     refresh: warning || shown < Math.min(rows.length, 50),
-    unread: [...workspaces.values()].reduce((sum, part) => sum + part.unread, 0),
+    unread:
+      !complete && workspaces.size === 0
+        ? undefined
+        : [...workspaces.values()].reduce((sum, part) => sum + part.unread, 0),
     empty: !warning && rows.length === 0,
     older: shown > 0 && (truncated || rows.length > shown) ? before : undefined,
   };
@@ -57,7 +60,7 @@ function read(scope: Scope, name: string, answer: Answer): { part: Part; keys: K
       cursor: { scope: row.cursor.scope, at: row.cursor.at, sequence: row.cursor.sequence },
     });
   }
-  return { part: { ...(start ? { start } : {}), unread: answer.unread, truncated: answer.more }, keys };
+  return { part: { ...(start ? { start: { ...start } } : {}), unread: answer.unread, truncated: answer.more }, keys };
 }
 
 function limit(parts: Map<string, Part>, rows: Key[], keep: (row: Key) => boolean): Key[] {

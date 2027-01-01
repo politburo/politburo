@@ -102,3 +102,37 @@ it("rejects superseded answers even at the same revision and retains coalesced h
   expect(queue.accept(second, 3)).toBe(false);
   expect(queue.next()).toEqual({ workspace: "a", revision: 3 });
 });
+
+it("distinguishes missing answers from a complete zero after a refusal", () => {
+  const partial = collectPage(scope, new Map([["a", answer("a", 100)]]), false);
+  const lost = replacePage(partial, "a", undefined, scope);
+  expect(lost.warning).toBe(true);
+  expect(lost.empty).toBe(false);
+  expect(lost.unread).toBeUndefined();
+  const zero = collectPage(scope, new Map(), true);
+  expect(zero.empty).toBe(true);
+  expect(zero.unread).toBe(0);
+});
+
+it("never skips an unshown row in another workspace when keys rise into view", () => {
+  const a = answer("a", 300);
+  const b = answer("b", 200);
+  const first = b.entries[0];
+  if (!first) throw new Error("Missing first row");
+  const filtered = { before: new Map([["b", first.cursor]]) };
+  const original = collectPage(
+    filtered,
+    new Map([
+      ["a", a],
+      ["b", b],
+    ]),
+    true,
+  );
+  const next = replacePage(original, "a", answer("a", 301, 3), filtered);
+  expect(next.refresh).toBe(true);
+  expect(next.older?.get("b")).toEqual(first.cursor);
+  expect(next.shown).toBe(3);
+  expect(next.older?.get("a")?.at).toBe(299);
+  expect(original.shown).toBe(50);
+  expect(original.unread).toBe(100);
+});
