@@ -9,7 +9,7 @@ import {
   unreachable,
 } from "@politburo/core";
 import { discover, type Progress } from "../browser-sign-in/discovery.ts";
-import { BROWSER_TABLES } from "../browser-sign-in/schema.ts";
+import { BROWSER_TABLES, PASSKEY_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
 
@@ -179,6 +179,7 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
     "CREATE INDEX workspaces_by_maker ON workspaces (maker) WHERE maker IS NOT NULL",
   ],
   BROWSER_TABLES,
+  PASSKEY_TABLES,
 ];
 
 /**
