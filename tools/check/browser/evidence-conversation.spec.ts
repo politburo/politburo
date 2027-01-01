@@ -144,7 +144,9 @@ test("With me shows the bulk action, individual retry and separate Done without 
             await capture(state);
           }
           await page.goto("/thread-returned");
+          await expect(page.locator(".thread article header")).toContainText("You → app/dispatch");
           await page.locator(".thread summary").click();
+          await expect(page.locator(".thread details li")).toContainText("app/dispatch · generation 1");
           await expect(page.locator(".thread details")).toContainText("Not collected");
           await expect(page.locator(".thread strong")).toHaveText("Returned · not collected");
           await expect(page.locator(".thread .mail-avatar")).toHaveCount(0);
