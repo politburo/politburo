@@ -54,8 +54,13 @@ are examples. Replace each <...> before running a command.
    Under teams, in team app, change workers: { role: worker, count: 2 }
    to workers: { role: worker, count: 3 } to add app/workers-3.
    For a named position, add a new entry such as helper: { role: worker }.
-   If the file is lost, recover it from version control or a backup.
-   The positions list cannot replace it. Stop if you cannot recover it.
+   Lost the file? Use a new filename in your own shell:
+   politburo topology export > recovered.yaml
+   If it succeeds, run politburo plan recovered.yaml before editing.
+   Expect no changes. Check the version against the first comment.
+   If it moved, export again. Edit a copy and plan it again below.
+   Apply ignores the comments. If export is unavailable, recover
+   the original from version control or a backup.
 
 4. Run politburo plan <file>. Check that the intended key is added and
    taken, all existing positions are kept and nothing else changes.

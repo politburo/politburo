@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  normaliseTopology,
   reportedInAnswer,
   roleBindingAnswer,
   sentAnswer,
@@ -16,6 +17,7 @@ import {
   loopbackServer,
   type SeenRequest,
 } from "@politburo/core/test-support/http-server";
+import fc from "fast-check";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT } from "../exit-code/exit-code.ts";
 import type { Io } from "../io/io.ts";
@@ -30,8 +32,10 @@ import {
   drainWithinText,
   TERMINATE_NEEDS_PLAN_HASH,
   TOPOLOGY_FILE_MAX_BYTES,
+  topologyDocumentFrom,
   YAML_ALIAS_APPEARANCES_MAX,
 } from "./apply.ts";
+import { topologyFile } from "./export.ts";
 import { SAY_IT_YOURSELF, SOURCE_VERSION } from "./issue-code.ts";
 import { PLAN_ROUTE_UNKNOWN } from "./plan.ts";
 
@@ -3234,4 +3238,185 @@ it("explains key_unknown for up_to on an older server and the retry after upgrad
   expect(REFUSAL_SENTENCES.topology_invalid).toContain(
     "A key_unknown at a path ending in up_to on an entry in a team may mean an older server cannot apply groups. Put up_to on the team entry, never under roles. After a server upgrade, retry a refused apply with politburo apply --fresh.",
   );
+});
+
+describe("topology export", () => {
+  it("plans the exported file without changes at its recorded version", async () => {
+    let index = 0;
+    await fc.assert(
+      fc.asyncProperty(
+        fc.record({
+          count: fc.integer({ min: 1, max: 12 }),
+          ceiling: fc.integer({ min: 1, max: 15 }),
+          override: fc.constantFrom("lead", "worker", "neither"),
+          scope: fc.constantFrom("team", "subtree", "parent", "topology"),
+          nested: fc.boolean(),
+          rate: fc.integer({ min: 1, max: 50 }),
+          name: fc.constantFrom("true", "tools", "null", "001", "worker-3"),
+        }),
+        async ({ count, ceiling, override, scope, nested, rate, name }) => {
+          const topology = `export-${++index}`;
+          const document = {
+            topology,
+            limits: { pair_per_hour: rate, pair_per_day: "none" },
+            roles: {
+              ...(override === "neither" ? {} : { [override]: { grants: [] } }),
+              helper: { grants: [{ may: "message", over: scope, to: ["worker"] }] },
+              unused: { grants: [] },
+            },
+            teams: {
+              payments: {
+                limits: { pair_per_hour: rate },
+                lead: { role: "lead" },
+                [name]: { role: "worker", count },
+                pool: { role: "helper", up_to: ceiling },
+                singleton: { role: "helper", count: 1 },
+                ...(nested ? { teams: { child: { solo: { role: "worker" } }, empty: {} } } : {}),
+              },
+            },
+          };
+          const original = normaliseTopology(document);
+          expect(original.ok).toBe(true);
+          const applied = await cli(["apply", file("source.json", JSON.stringify(document))]);
+          expect(applied.stderr).toBe("");
+          const binding = await cli(["bind-role", "--topology", topology, "--person", "bea", "--role", "admin"]);
+          expect(binding.exit, binding.stderr).toBe(EXIT.ok);
+          const files = [];
+          for (const token of [ADA_TOKEN, BEA_TOKEN]) {
+            const caller = { env: { POLITBURO_OWNER_TOKEN: token } };
+            const exported = await cli(["topology", "export", "--topology", topology], caller);
+            expect(exported.exit, exported.stderr).toBe(EXIT.ok);
+            expect(exported.stdout).toContain("--base-version 1");
+            files.push(exported.stdout);
+            const path = file("recovered.yaml", exported.stdout);
+            const planned = await cli(["plan", path, "--json"], caller);
+            expect(planned.exit, planned.stderr).toBe(EXIT.ok);
+            const answer = topologyPlanAnswer.parse(JSON.parse(planned.stdout));
+            expect(answer).toMatchObject({ baseVersion: 1, changes: [] });
+            expect(answer.consequences.positions.every((entry) => entry.fate === "kept" && !entry.ending)).toBe(true);
+            expect(answer.consequences.olderCharters).toEqual([]);
+            expect(answer.consequences.draining ?? []).toEqual([]);
+            expect(answer.consequences.standingDirectives ?? []).toEqual([]);
+            expect(normaliseTopology(bodyOf(callsTo("plan_topology").at(-1)).document)).toEqual(original);
+          }
+          expect(files[1]).toBe(files[0]);
+        },
+      ),
+      { numRuns: 12 },
+    );
+  }, 60000);
+
+  it("keeps diagnostics off stdout and gives the same denial for absent and inaccessible topologies", async () => {
+    await applied();
+    const deny = (name: string) =>
+      cli(["topology", "export", "--topology", name], { env: { POLITBURO_OWNER_TOKEN: BEA_TOKEN } });
+    const denied = await deny("build");
+    expect(denied.stdout).toBe("");
+    expect(denied.stderr).toContain("caller_not_allowed");
+    expect((await deny("absent")).stderr).toEqual(denied.stderr);
+  });
+
+  it("refuses a valid export for another topology before printing any of it", async () => {
+    const other = normaliseTopology({ ...TEAM, topology: "another" });
+    if (!other.ok) throw new Error("Invalid test topology");
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { version: 7, document: other.value } }),
+    }));
+    const result = await cli(["topology", "export", "--topology", "build"]);
+    expect(result.exit).toBe(EXIT.usage);
+    expect(result.stderr).toContain("The server returned a different topology.");
+    expect(result.stdout).toBe("");
+  });
+
+  it("keeps the exported version separate when another apply wins before plan", async () => {
+    await applied();
+    const command = ["topology", "export", "--topology", "build"];
+    const first = await cli(command);
+    expect(first.stdout).toContain("--base-version 1");
+    const path = file("copy.yaml", first.stdout);
+    const changed = file(
+      "changed.yaml",
+      YAML_TEAM.replace("worker: { role: worker }", "worker: { role: worker, count: 2 }"),
+    );
+    expect((await cli(["apply", changed, "--base-version", "1"])).exit).toBe(EXIT.ok);
+    const plan = topologyPlanAnswer.parse(JSON.parse((await cli(["plan", path, "--json"])).stdout));
+    expect(plan.baseVersion).toBe(2);
+    expect(plan.changes.length).toBeGreaterThan(0);
+    expect((await cli(command)).stdout).toContain("--base-version 2");
+  });
+
+  it("round trips near the real size limit with 50 declared roles, and refuses oversize before stdout", async () => {
+    function large(width: number) {
+      const names = Array.from({ length: 50 }, (_, i) => String(i).padStart(width, "x"));
+      const roles = Object.fromEntries(
+        names.map((name) => [
+          name,
+          {
+            grants: Array.from({ length: 20 }, (_, i) => ({
+              may: "message",
+              over: "team",
+              to: names.slice(i, i + 20),
+            })),
+          },
+        ]),
+      );
+      const doc = normaliseTopology({ ...TEAM, roles });
+      if (!doc.ok) throw new Error("Invalid large topology");
+      expect(doc.value.roles).toHaveLength(52);
+      return doc.value;
+    }
+    let document = large(47);
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { version: 7, document } }),
+    }));
+    const command = ["topology", "export", "--topology", "build"];
+    const result = await cli(command);
+    expect(result.exit, result.stderr).toBe(EXIT.ok);
+    expect(result.stdout).toContain("Compact JSON");
+    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(TOPOLOGY_FILE_MAX_BYTES);
+    const read = await topologyDocumentFrom(file("large.yaml", result.stdout));
+    if (!read.ok) throw new Error(read.error.message);
+    expect(normaliseTopology(read.value.json)).toEqual({ ok: true, value: document });
+    document = large(48);
+    // The file could fit this larger budget. Only the request limit should stop it.
+    expect(await topologyFile({ version: 7, document }, 2_000_000)).toHaveProperty("error");
+    const refused = await cli(command);
+    expect(refused.stdout).toBe("");
+    expect(refused.exit).toBe(EXIT.usage);
+    expect(refused.stderr).toContain(
+      "The complete export would exceed the file or request size limit. Recover the original file from version control or a backup before making changes.",
+    );
+  });
+
+  it("uses compact JSON only when needed and refuses an incomplete file with recovery advice", async () => {
+    const roles = Object.fromEntries(
+      Array.from({ length: 35 }, (_, i) => [
+        `custom-${i}`,
+        { grants: [{ may: "message", over: "subtree", to: ["lead", "worker"] }] },
+      ]),
+    );
+    const doc = normaliseTopology({ ...TEAM, roles });
+    if (!doc.ok) throw new Error("Invalid test topology");
+    const value = { version: 7, document: doc.value };
+    const ordinary = await topologyFile(value);
+    if (!("text" in ordinary)) throw new Error(ordinary.error);
+    expect(ordinary.text).not.toContain("Compact JSON");
+    expect(await topologyFile(value, Buffer.byteLength(ordinary.text))).toEqual(ordinary);
+    const compact = await topologyFile(value, Buffer.byteLength(ordinary.text) - 1);
+    if (!("text" in compact)) throw new Error(compact.error);
+    expect(compact.text).toContain("Compact JSON");
+    expect(await topologyFile(value, Buffer.byteLength(compact.text))).toEqual(compact);
+    expect(await topologyFile(value, Buffer.byteLength(compact.text) - 1)).toHaveProperty("error");
+    expect(normaliseTopology(JSON.parse(compact.text.split("\n").find((line) => line.startsWith("{")) ?? ""))).toEqual(
+      doc,
+    );
+    expect(await topologyFile(value, 1)).toEqual({
+      error:
+        "The complete export would exceed the file or request size limit. Recover the original file from version control or a backup before making changes. Nothing was changed.",
+    });
+  });
 });

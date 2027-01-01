@@ -72,6 +72,20 @@ Remove the entry and run `politburo plan <file>` to see which members will drain
 
 A position an apply no longer holds while a session is bound to it drains: its session is told to hand over, and, when the apply gave the drain a limit, by when and how long is left, and once it has, it runs `hand-over`, which retires the position and tells it to stop. Mail it has not acked does not hold that back: once the drain ends, the mail no session acked receipt of goes back to its senders, and so does mail sent to one of its sessions that the session was not done with, and leaves the position's mailbox. A sender sees its returns in `listen`, `inbox`, `enrol` and `join`, and reads one with `fetch-return`. When no session is there to hand over, a topology owner or admin ends the drain with `end-drain`; `positions --as-person` names it on such a row, and shows a retired position until its key is held again.
 
+#### Recover the applied file
+
+With a CLI and server that support export, an owner or admin can get the entire current topology. Use the person credential in your own shell, never a session token. Select the topology with `--topology <name>` or `POLITBURO_TOPOLOGY`. Choose a new filename because redirection overwrites an existing file even when the command fails.
+
+```sh
+politburo topology export > recovered.yaml && politburo plan recovered.yaml
+```
+
+Compare the version in the first comment with the number after `over version` in the plan (`baseVersion` in JSON). The unchanged file should show no changes, though the plan can list kept positions. If the version changed, export again and reconcile your edits. If a server policy has changed, check any refusal before going further.
+
+Edit a copy called `next.yaml`. Run `politburo plan next.yaml`, check the version and changes, and use `politburo apply next.yaml --base-version <n> --plan-hash <hash>` with the reviewed version and new plan hash. Apply ignores comments. Keep the saved file.
+
+The YAML preserves role grants, groups and explicit limits. It leaves out session data, current group members and credentials. Original comments, anchors, order and layout are lost. A large file may use compact JSON under YAML comments. If the whole file cannot fit, recover the original from version control or a backup.
+
 ### The deployment owner: stop and reopen a workspace
 
 Use the deployment owner's token and select the workspace with `POLITBURO_WORKSPACE` or `--workspace <id>`. These commands affect every topology in that workspace.

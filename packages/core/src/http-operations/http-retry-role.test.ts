@@ -53,6 +53,7 @@ type RetryClass = "replays_person_command" | "judges_afresh" | "not_person" | "a
 
 const RETRY_CLASSES = {
   apply_topology: "replays_person_command",
+  export_topology: "judges_afresh",
   plan_topology: "judges_afresh",
   issue_enrolment_code: "replays_person_command",
   issue_role_invite: "replays_person_command",

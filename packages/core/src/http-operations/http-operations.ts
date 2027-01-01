@@ -84,7 +84,7 @@ import type { ReplyError, ReplyMessage } from "../message/reply.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
 import { type MessageSender, storedAddressee, storedSessionRecipient } from "../message-party/message-party.ts";
-import { parseEvent } from "../model/model.ts";
+import { load, parseEvent } from "../model/model.ts";
 import type { RemovalEnding } from "../position/position.ts";
 import { type SessionCaller, standingOf } from "../position/session-token.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
@@ -128,9 +128,11 @@ import { type PlanHash, storedPlanHash } from "../topology/plan-hash.ts";
 import { type Termination, Topology, type TopologyChange } from "../topology/topology.ts";
 import { type AppliedTopology, applyTopology } from "../topology/topology-handlers.ts";
 import {
+  type GroupDocument,
   LIMIT_NAMES,
   type LimitName,
   type LimitValue,
+  storedGroupDocument,
   storedGroupKey,
   storedPositionKey,
   storedTeamPath,
@@ -2185,6 +2187,35 @@ const fetchCharterRoute: Route<CallerRefusal | CharterRefusal> = route({
   answer: (fetched: FetchedCharterAnswer) => fetched,
 });
 
+export type ExportedTopology = { readonly version: number; readonly document: GroupDocument };
+export const exportedTopologyAnswer: z.ZodType<ExportedTopology> = z.strictObject({
+  version: z.int().positive(),
+  document: storedGroupDocument,
+});
+
+/** Check the current management binding in the same snapshot as the applied file. */
+export async function exportTopology(
+  host: Pick<Host, "storage">,
+  request: { readonly topology: TopologyName; readonly person: string },
+): Promise<Result<ExportedTopology, { readonly code: "caller_not_allowed" }>> {
+  return host.storage.transaction(async (tx) => {
+    const { topology, person } = request;
+    const { model: bindings } = await load(tx, RoleBindings, topology);
+    if (!bindings.mayManage(person)) return err({ code: "caller_not_allowed" } as const);
+    const { model: applied } = await load(tx, Topology, topology);
+    const current = applied.at(applied.version);
+    if (!current) return err({ code: "caller_not_allowed" } as const);
+    return ok({ version: applied.version, document: current.document });
+  });
+}
+
+const exportTopologyRoute: Route<CallerRefusal> = route({
+  caller: PERSON,
+  input: z.strictObject({ topology: idOf(topologyName) }),
+  run: (host, { caller, input }) => exportTopology(host, { person: caller.id, topology: input.topology }),
+  answer: (value: ExportedTopology) => value,
+});
+
 // --- plan_topology ------------------------------------------------------------
 
 /**
@@ -2842,6 +2873,7 @@ function recordedPerson(caller: PersonCaller): RecordedPerson {
  */
 export type Operations = {
   readonly apply_topology: Route<CallerRefusal | ApplyRefusal>;
+  readonly export_topology: Route<CallerRefusal>;
   readonly plan_topology: Route<CallerRefusal | TopologyPlanError>;
   readonly issue_enrolment_code: Route<CallerRefusal | EnrolmentCodeError>;
   readonly issue_role_invite: Route<CallerRefusal | RoleInviteIssueError>;
@@ -2878,6 +2910,7 @@ export type OperationName = keyof Operations;
 
 export const OPERATIONS: Operations = {
   apply_topology: applyTopologyRoute,
+  export_topology: exportTopologyRoute,
   plan_topology: planTopologyRoute,
   issue_enrolment_code: issueEnrolmentCodeRoute,
   issue_role_invite: issueRoleInviteRoute,
@@ -2928,6 +2961,7 @@ export const OPERATIONS: Operations = {
  */
 export const DRAINING_SESSION_CALLS: { readonly [Name in OperationName]: DrainingSessionCall } = {
   apply_topology: "refused",
+  export_topology: "refused",
   plan_topology: "refused",
   issue_enrolment_code: "refused",
   issue_role_invite: "refused",

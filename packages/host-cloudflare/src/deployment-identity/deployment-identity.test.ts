@@ -413,6 +413,7 @@ describe("whether a person can still sign in (#462 part 4)", () => {
 // or neither.
 const OWNER_ASKS: Readonly<Record<OperationName, "asks_and_notes" | "asks" | "asks_nothing">> = {
   apply_topology: "asks_and_notes",
+  export_topology: "asks_nothing",
   plan_topology: "asks",
   issue_enrolment_code: "asks_nothing",
   issue_role_invite: "asks_nothing",

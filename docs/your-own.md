@@ -186,7 +186,7 @@ politburo: wrote the session kit's hooks to /home/you/my-app/.claude/settings.js
 politburo: init writes no allow rules for ./node_modules/.bin/politburo, so a harness's classifier may judge a session's commands run as ./node_modules/.bin/politburo: to have them allowed, add "@politburo/cli": "0.26.0" to package.json's devDependencies, install it and run init again.
 ```
 
-Builds with [browser sign-in](cli.md#open-the-web-view) also list `web` among the commands these rules never allow.
+Builds with [browser sign-in](cli.md#open-the-web-view) also list `web` among the commands these rules never allow. Builds with topology export also list `topology`.
 
 Review `.claude/settings.json` and commit it. The hooks start nothing until a session has joined in this home, and they run the CLI through `npx`, whatever is installed. `--allow-bare` is for a repository that is no Node project: it adds allow rules that let a session run its own commands, written as plain `politburo <command>`, without asking, and never the commands that change the team. They cover only that form. A session is told its commands in the form its shell can run them, whichever line it joined with: as `politburo <command>` where `politburo` is on the `PATH` of the shell it runs in, as step 2's install puts it, which the rules cover, and as `npx -y @politburo/cli@0.26.0 <command>` where it is not, which they do not, so its commands are then still judged or asked about. The second line is for a Node project: with the CLI pinned in `package.json` and installed, `init` writes rules for `./node_modules/.bin/politburo`, with or without `--allow-bare`. To write the hooks with no rules at all, run `init --write --hooks-only` instead of the first line. It does not take away rules an earlier run wrote: remove those from `.claude/settings.json` by hand.
 
@@ -419,7 +419,7 @@ Check the server, workspace and topology from step 2. Keep `POLITBURO_OWNER_TOKE
 
 Check `politburo positions --as-person` first. If an active worker position is unbound and nobody has joined it, skip the change and invite someone to that key. An active position with a generation still has a session even if it is quiet.
 
-Find the last file you applied. Make a copy for editing and call it `next.yaml`. Every key you leave out removes a position. Keep all other settings too. In the [original example](#3-apply-a-first-topology), change just the count from 2 to 3.
+Find the last file you applied or [recover it](cli.md#recover-the-applied-file). Make a copy for editing and call it `next.yaml`. Every key you leave out removes a position. Keep all other settings too. In the [original example](#3-apply-a-first-topology), change just the count from 2 to 3.
 
 ```yaml
 topology: my-team
@@ -469,7 +469,7 @@ Look for a generation beside `app/workers-3` where it said `unbound`. The exampl
 
 **Change a group ceiling.** Edit `up_to`, then plan and apply. Lowering it leaves current sessions in place. If there is already room, skip the edit and use a [group invite](design/groups.md#joining). Hand over its prompt privately as above and use the key the join prints. See [Run a group](#run-a-group).
 
-**Lost the file?** Check version control or a backup. The positions list cannot reconstruct the role grants. The CLI has no command to export the full applied topology. Stop until you can recover it.
+**Lost the file?** On a CLI and server that support [topology export](cli.md#recover-the-applied-file), use `politburo topology export > recovered.yaml` with a new filename. After it succeeds, run `politburo plan recovered.yaml`. Check that the version matches the comment and that nothing changes. If the version moved, export again. Edit a copy, plan again and give the reviewed version and hash explicitly to `apply`, which ignores comments. If export is unavailable, check version control or a backup. The positions list cannot reconstruct the role grants.
 
 ## Run a group
 

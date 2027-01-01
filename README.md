@@ -64,6 +64,8 @@ Politburo is experimental. The agents that build it use it every day, as do two 
 
 [The plan](docs/plan.md) tracks progress. [The design](docs/design.md) explains the decisions.
 
+Owners and admins can [recover the current topology](docs/cli.md#recover-the-applied-file) with `politburo topology export`.
+
 ## Find your way
 
 | | |

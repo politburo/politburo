@@ -41,6 +41,7 @@ type PersonMailOperation = "send" | "receive" | "fetch" | "fetch_return" | "ack_
 /** The routes a person's commands call, with the owner token. */
 type PersonOperation =
   | "apply_topology"
+  | "export_topology"
   | "plan_topology"
   | "issue_enrolment_code"
   | "issue_role_invite"

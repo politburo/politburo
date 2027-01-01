@@ -23,6 +23,7 @@ import { SEND_OPTIONS } from "../mail/send.ts";
 import { SENT_OPTIONS } from "../mail/sent.ts";
 import { APPLY_OPTIONS } from "../person/apply.ts";
 import { END_DRAIN_OPTIONS, END_SESSION_OPTIONS } from "../person/end-drain.ts";
+import { EXPORT_OPTIONS } from "../person/export.ts";
 import { ISSUE_CODE_OPTIONS } from "../person/issue-code.ts";
 import { PERSON_OPTIONS } from "../person/people.ts";
 import { PLAN_OPTIONS } from "../person/plan.ts";
@@ -101,6 +102,7 @@ const COMMANDS = [
   "init",
   "apply",
   "plan",
+  "topology",
   "issue-code",
   "bind-role",
   "unbind-role",
@@ -160,6 +162,7 @@ describe("help", () => {
     init: INIT_OPTIONS,
     apply: APPLY_OPTIONS,
     plan: PLAN_OPTIONS,
+    topology: EXPORT_OPTIONS,
     "issue-code": ISSUE_CODE_OPTIONS,
     "bind-role": ROLE_OPTIONS,
     "unbind-role": ROLE_OPTIONS,
@@ -204,6 +207,7 @@ describe("help", () => {
     expect(personCommandNames()).toEqual([
       "apply",
       "plan",
+      "topology",
       "issue-code",
       "bind-role",
       "unbind-role",
@@ -447,6 +451,9 @@ it("teaches the change offline, even without a home or published version", async
       "issue-code --group",
       "count: 3",
       "Leaving a key out removes",
+      "topology export > recovered.yaml",
+      "plan recovered.yaml before editing",
+      "Apply ignores the comments",
       "plan <file>",
       "apply <file> --base-version <n> --plan-hash <hash>",
       "issue-code <key> --cli-version",
