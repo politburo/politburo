@@ -341,7 +341,12 @@ describe("a person's inbox without handover", () => {
     expect(await page()).toMatchObject({ unread: 1, entries: [{ state: "handed_over" }] });
     resultOf(await world.post("ack_receipt", { ...mail, commandId: "receipt" }, from));
     expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "receipt_acked" }] });
-    resultOf(await world.post("ack_processing", { ...mail, commandId: "done", outcome: "finished" }, from));
+    const prior = world.host.pageHints.sent.length;
+    const done = () => world.post("ack_processing", { ...mail, commandId: "done", outcome: "finished" }, from);
+    resultOf(await done());
+    expect(world.host.pageHints.sent.slice(prior)).toEqual([{ person: viewer.id, kind: "read" }]);
+    resultOf(await done());
+    expect(world.host.pageHints.sent).toHaveLength(prior + 1);
     expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "done" }] });
   });
   it("merges a person's own returns without counting them as New", async () => {

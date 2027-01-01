@@ -15,7 +15,7 @@ import type { StoredEvent } from "../event/event.ts";
 import type { RoleInTeam } from "../grant-set/grant-set.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import { handOverWaiting, type ReturnsRead, type WaitingMail } from "../mailbox/mailbox.ts";
 import { type MailboxToken, signMailboxToken } from "../mailbox-token/mailbox-token.ts";
 import { load, parseEvent } from "../model/model.ts";
@@ -52,7 +52,7 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // session bound, and the rest is as for a code.
 
 /** What report-in needs of the host: its storage, and the secrets that hold the credential key. */
-export type ReportInHost = Pick<Host, "storage" | "secrets">;
+export type ReportInHost = PageHost & Pick<Host, "secrets">;
 
 /** Report in with an enrolment code's text, as the session was given it. */
 export type ReportIn = Command & { readonly code: Secret<string> };

@@ -75,7 +75,8 @@ export class PageChanges {
     for (const [person, kinds] of this.#changes)
       for (const kind of kinds) {
         try {
-          await host.changed({ person, kind });
+          // Start each notification independently. The host owns its lifetime.
+          void host.changed({ person, kind }).catch(() => undefined);
         } catch {
           // A missed hint must not suppress another reader's refresh.
         }

@@ -8,7 +8,8 @@ export type PageHint = {
  * Tell the host after commit that a person's page may have changed.
  * A hint can be lost, late or repeated. It carries no message or authority.
  * The host checks access before routing it and again on the next read.
- * Resolve without an answer even when no page is listening.
+ * The core starts delivery without waiting. The host owns any asynchronous
+ * work and resolves without an answer even when no page is listening.
  */
 export interface PageHints {
   changed(hint: PageHint): Promise<void>;

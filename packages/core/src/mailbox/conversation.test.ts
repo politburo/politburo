@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { made } from "../../test-support/topology/topology-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
@@ -489,4 +489,98 @@ it("rechecks access when a page acts twice on a late hint", async () => {
   expect(await refresh()).toEqual(denied);
   expect(await refresh()).toEqual(denied);
   expect(await world.log()).toEqual(before);
+});
+
+it("reopens and wakes despite a stalled first page and a throwing second page", async () => {
+  await team();
+  world.host.identity.ownDeployment(owner.person);
+  resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+  const prior = world.host.wake.asked.length;
+  const readers: string[] = [];
+  let release = () => {};
+  const stalled = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  world.host.pageHints.changed = ({ person }) => {
+    readers.push(person);
+    if (readers.length === 1) return stalled;
+    throw new Error("unavailable");
+  };
+  let completed = false;
+  const opening = world.post("open_workspace", { commandId: "open" }, owner).then((answer) => {
+    resultOf(answer);
+    completed = true;
+  });
+  try {
+    await vi.waitFor(() => expect(readers.length).toBeGreaterThan(0), { timeout: 5000 });
+    await vi.waitFor(() => expect(completed).toBe(true));
+    expect(readers.sort()).toEqual(["owner", "viewer"]);
+    expect(world.host.wake.asked.length).toBeGreaterThan(prior);
+  } finally {
+    release();
+    await opening;
+  }
+});
+
+it("passes page hints through the narrow report-in host when a new session collects mail", async () => {
+  const { outgoing, spare } = await team();
+  const { code } = issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await world.post("issue_enrolment_code", { commandId: "issue-spare", topology: "build", position: spare }, owner),
+    ),
+  );
+  await outgoing("waiting", { kind: "position", position: spare });
+  const prior = world.host.pageHints.sent.length;
+  await world.core(async (core, host, context) => {
+    const result = await core.reportIn(
+      { storage: host.storage, secrets: host.secrets, pageHints: host.pageHints },
+      { context, command: { commandId: command("spare"), code: new core.Secret(code) }, returns: "given" },
+    );
+    expect(result.ok).toBe(true);
+  });
+  expect(world.host.pageHints.sent.slice(prior)).toEqual([{ person: "viewer", kind: "read" }]);
+});
+
+it("expires two personal sends despite a rejected first hint and gives neither hint twice", async () => {
+  const { lead } = await team();
+  for (const id of ["early", "later"]) {
+    resultOf(
+      await world.post(
+        "send",
+        {
+          commandId: id,
+          topology: "build",
+          kind: "inform",
+          to: { kind: "position", position: lead },
+          body: id,
+          collectWithin: 900000,
+        },
+        viewer,
+      ),
+    );
+  }
+  const attempts: unknown[] = [];
+  world.host.pageHints.changed = async (hint) => {
+    attempts.push(hint);
+    if (attempts.length === 1) throw new Error("unavailable");
+  };
+  const alarm = () =>
+    world.core(
+      (core, host, context) =>
+        core.runDue(host, {
+          context,
+          passedOver: (mark) => {
+            throw mark.error;
+          },
+        }),
+      920000,
+    );
+  await alarm();
+  expect(attempts).toEqual([
+    { person: "viewer", kind: "return" },
+    { person: "viewer", kind: "return" },
+  ]);
+  await alarm();
+  expect(attempts).toHaveLength(2);
+  expect((await world.log()).filter((event) => event.type === "DeliveryReturned")).toHaveLength(2);
 });
