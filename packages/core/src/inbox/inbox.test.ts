@@ -2043,6 +2043,7 @@ describe("the directives a plan reads", () => {
     // generation, and the inbox at version 2.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX person_sent", []);
         await tx.exec("DROP INDEX inbox_collection", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
@@ -2104,6 +2105,7 @@ describe("the directives a plan reads", () => {
     // index, and the inbox at version 4.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX person_sent", []);
         await tx.exec("DROP INDEX inbox_collection", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
@@ -2159,6 +2161,7 @@ describe("the directives a plan reads", () => {
     // steps after it, and the inbox at version 1.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX person_sent", []);
         await tx.exec("DROP INDEX inbox_collection", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);

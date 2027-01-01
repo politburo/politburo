@@ -194,6 +194,7 @@ const VALUES = [
   "projectEvents",
   "providerCode",
   "providerSessionId",
+  "readConversation",
   "readInbox",
   "readLog",
   "readMessageBody",

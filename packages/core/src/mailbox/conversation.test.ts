@@ -1,0 +1,293 @@
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
+import { made } from "../../test-support/topology/topology-world.ts";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  reportedInAnswer,
+  sentAnswer,
+} from "../http-operations/http-operations.ts";
+import { positionId } from "../position-id/position-id.ts";
+import { topologyName } from "../topology-document/topology-names.ts";
+import type { ConversationRead } from "./conversation.ts";
+
+let world: HttpWorld;
+const owner = { person: "owner-login" };
+const viewer = { person: "viewer-login" };
+const scope = { caller: { kind: "person", id: "viewer" }, workspace: "one" } as const;
+const role = { topology: "build", role: "admin", person: "viewer" };
+const denied = { ok: false, error: { code: "mailbox_unknown" } };
+beforeEach(() => {
+  world = httpWorld();
+  world.host.identity.signIn(owner.person, "owner");
+  world.host.identity.signIn(viewer.person, "viewer");
+});
+afterEach(() => world.dispose());
+
+async function team(topology = "build") {
+  const document = { topology, teams: { app: { lead: { role: "lead" }, spare: { role: "worker" } } } };
+  const applied = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post("apply_topology", { commandId: `apply-${topology}`, baseVersion: 0, topology, document }, owner),
+    ),
+  );
+  const lead = applied.positions.find((p) => p.key === "app/lead")?.id;
+  const spare = applied.positions.find((p) => p.key === "app/spare")?.id;
+  if (!lead || !spare) throw new Error("Missing positions");
+  const bind = async (id: string, position = lead) => {
+    const { code } = issuedEnrolmentCodeAnswer.parse(
+      resultOf(await world.post("issue_enrolment_code", { commandId: `issue-${id}`, position, topology }, owner)),
+    );
+    return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: `join-${id}`, code })));
+  };
+  const first = await bind(topology);
+  const session = { authorization: `Bearer ${first.token}` };
+  resultOf(await world.post("bind_role", { ...role, topology, commandId: `bind-${topology}` }, owner));
+  const incoming = async (id: string) =>
+    sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          { commandId: id, topology, to: { kind: "person_role", role: "admin" }, kind: "inform", body: id },
+          session,
+        ),
+      ),
+    );
+  const outgoing = async (id: string, to: object = { kind: "position", position: lead }) =>
+    sentAnswer.parse(
+      resultOf(
+        await world.post(
+          "send",
+          { commandId: id, topology, to, kind: "inform", body: id, reference: "urn:test" },
+          { ...viewer, headers: { "politburo-sessions": "reads" } },
+        ),
+      ),
+    );
+  return { incoming, outgoing, lead, spare, bind, session };
+}
+
+function read(request: ConversationRead = scope, queries: string[] = []) {
+  return world.core((core, host) =>
+    core.readConversation(
+      {
+        storage: {
+          transaction: (work) =>
+            host.storage.transaction((tx) =>
+              work({
+                exec: async () => {
+                  throw new Error("Conversation wrote storage");
+                },
+                query: (sql, params) => {
+                  queries.push(sql);
+                  return tx.query(sql, params);
+                },
+              }),
+            ),
+        },
+      },
+      request,
+    ),
+  );
+}
+async function page(request: ConversationRead = scope, queries: string[] = []) {
+  const result = await read(request, queries);
+  if (!result.ok) throw new Error(result.error.code);
+  return result.value;
+}
+
+it("checks current workspace access ahead of every mail read, even after closure", async () => {
+  const queries: string[] = [];
+  expect(await read(scope, queries)).toEqual(denied);
+  const { incoming } = await team();
+  await incoming("private");
+  resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+  world.host.identity.ownDeployment(owner.person);
+  resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+  expect(await read(scope, queries)).toEqual(denied);
+  expect(queries.join(" ")).not.toMatch(/workspace_closed|inbox|message_bodies|MessageStored/);
+});
+
+it("shows the viewer’s copy alone and one send with its recorded deliveries across replay", async () => {
+  const { incoming, outgoing, lead, spare, bind, session } = await team();
+  resultOf(await world.post("bind_role", { ...role, person: "other-admin", commandId: "also" }, owner));
+  await incoming("shared");
+  await bind("spare", spare);
+  const sent = await outgoing("both", {
+    kind: "selection",
+    sessions: [lead, spare].map((position) => ({ position, generation: 1 })),
+  });
+  const latest = (await page()).entries.at(-1);
+  if (latest?.direction !== "outgoing") throw new Error("Missing send");
+  const copy = latest.deliveries.find(({ recipient }) => recipient.kind === "session" && recipient.position === lead);
+  if (!copy) throw new Error("Missing lead copy");
+  const request = { topology: "build", delivery: copy.delivery };
+  resultOf(await world.post("fetch", request, session));
+  resultOf(await world.post("ack_receipt", { ...request, commandId: "received" }, session));
+  await bind("new");
+  await world.core((core, host, context) =>
+    core.runDue(host, {
+      context,
+      passedOver: (mark) => {
+        throw mark.error;
+      },
+    }),
+  );
+  const before = await world.log();
+  const queries: string[] = [];
+  const answer = await page(scope, queries);
+  expect(answer.entries).toMatchObject([
+    {
+      direction: "incoming",
+      body: "shared",
+      sender: { position: lead, generation: 1 },
+      otherRecipients: 1,
+      state: "created",
+    },
+    {
+      direction: "outgoing",
+      message: sent.message,
+      body: "both",
+      reference: "urn:test",
+      deliveries: expect.arrayContaining([
+        expect.objectContaining({
+          recipient: { kind: "session", position: lead, generation: 1 },
+          state: "returned",
+          reason: "session_replaced",
+          taken: true,
+          returnedGeneration: 1,
+        }),
+        expect.objectContaining({ recipient: { kind: "session", position: spare, generation: 1 }, state: "created" }),
+      ]),
+    },
+  ]);
+  expect(JSON.stringify(answer)).not.toContain("other-admin");
+  expect(queries.filter((q) => q.includes("FROM message_bodies"))).toHaveLength(2);
+  expect(await world.log()).toEqual(before);
+  await world.core((core, host, context) =>
+    host.storage.transaction((tx) => core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now })),
+  );
+  expect(await page()).toEqual(answer);
+  expect((await page({ ...scope, position: made(positionId(spare)) })).entries).toMatchObject([{ body: "both" }]);
+  expect((await page({ ...scope, caller: { kind: "person", id: "owner" } })).entries).toEqual([]);
+});
+
+it("retains the sending topology and position address after retirement and a role change", async () => {
+  const { outgoing, spare } = await team();
+  await outgoing("sent", { kind: "position", position: spare });
+  resultOf(
+    await world.post(
+      "apply_topology",
+      {
+        topology: "build",
+        commandId: "retire",
+        baseVersion: 1,
+        document: { topology: "build", teams: { app: { lead: { role: "lead" } } } },
+      },
+      owner,
+    ),
+  );
+  await team("other");
+  resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+  world.host.identity.ownDeployment(owner.person);
+  resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+  const request = { ...scope, topology: made(topologyName("build")) };
+  const answer = await page(request);
+  expect(answer).toMatchObject({
+    closedAt: 10000,
+    admissionTopology: "other",
+    entries: [
+      {
+        topology: "build",
+        body: "sent",
+        deliveries: [
+          { state: "returned", reason: "no_session", taken: false, recipient: { kind: "position", position: spare } },
+        ],
+      },
+    ],
+  });
+  await world.core((core, host, context) =>
+    host.storage.transaction((tx) => core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now })),
+  );
+  expect(await page(request)).toEqual(answer);
+});
+
+it("keeps a buffered match and scopes both Older boundaries at equal times", async () => {
+  const { incoming, outgoing, spare } = await team();
+  await incoming("first");
+  await outgoing("second");
+  await incoming("third");
+  const { older, entries } = await page({ ...scope, limit: 1 });
+  expect(entries.map((e) => e.body)).toEqual(["third"]);
+  if (!older) throw new Error("Missing cursor");
+  await outgoing("late");
+  expect((await page({ ...scope, before: older })).entries.map((e) => e.body)).toEqual(["first", "second"]);
+  for (const changed of [
+    { workspace: "other" },
+    { caller: { kind: "person", id: "owner" } as const },
+    { topology: made(topologyName("build")) },
+    { position: made(positionId(spare)) },
+  ]) {
+    expect(await read({ ...scope, ...changed, before: older })).toEqual(denied);
+  }
+  expect(await read({ ...scope, before: { ...older, incoming: -1 } })).toEqual(denied);
+  expect(await read({ ...scope, limit: 0 })).toEqual(denied);
+});
+
+// Seed just the send candidates that the position filter must discard.
+// They deliberately have no bodies or delivery rows. Looking up either
+// before filtering would fail this read.
+async function unrelated(count: number) {
+  await world.core((_, host) =>
+    host.storage.transaction((tx) =>
+      tx.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+   INSERT INTO events (stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload)
+   SELECT 'message','unrelated-'||i,1,type,v,asserted_by,occurred_at,recorded_at,'other-'||i,payload
+   FROM events CROSS JOIN n WHERE sequence=(SELECT MAX(sequence) FROM events WHERE type='MessageStored')`,
+        [count],
+      ),
+    ),
+  );
+}
+
+it.each([498, 499])(
+  "scans up to five sparse batches without losing the older incoming copy (%i extra)",
+  async (extra) => {
+    const { incoming, outgoing, lead, spare } = await team();
+    await incoming("match");
+    await outgoing("miss", { kind: "position", position: spare });
+    await unrelated(extra);
+    const request = { ...scope, position: made(positionId(lead)) };
+    const queries: string[] = [];
+    const first = await page(request, queries);
+    expect(queries.filter((sql) => sql.includes("type='MessageStored'"))).toHaveLength(5);
+    if (extra === 499) {
+      expect(first.entries).toEqual([]);
+      expect(queries.some((q) => q.includes("message_bodies"))).toBe(false);
+      if (!first.older) throw new Error("Missing sparse cursor");
+      expect((await page({ ...request, before: first.older })).entries).toMatchObject([{ body: "match" }]);
+    } else {
+      expect(first.entries).toMatchObject([{ body: "match" }]);
+      expect(first.older).toBeUndefined();
+    }
+  },
+);
+
+it("limits materialized messages and bodies to 50, even for a larger request", async () => {
+  const { incoming } = await team();
+  // A position may have at most 50 untaken copies per recipient. A person
+  // can receive the next one after acknowledging the first.
+  const sent = await incoming("first");
+  const request = { topology: "build", delivery: sent.deliveries[0] };
+  resultOf(await world.post("fetch", request, viewer));
+  resultOf(await world.post("ack_receipt", { ...request, commandId: "received" }, viewer));
+  for (let i = 1; i <= 50; i++) await incoming(`entry-${i}`);
+  const queries: string[] = [];
+  const answer = await page({ ...scope, limit: 51 }, queries);
+  expect(answer.entries).toHaveLength(50);
+  expect(queries.filter((q) => q.includes("FROM message_bodies"))).toHaveLength(50);
+  if (!answer.older) throw new Error("No next page");
+  expect((await page({ ...scope, before: answer.older })).entries).toMatchObject([
+    { body: "first", state: "receipt_acked" },
+  ]);
+});

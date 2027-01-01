@@ -663,3 +663,41 @@ it.each([false, true])(
     expect(await cost(checkProbe)).toEqual(probeCost);
   },
 );
+
+it("indexes 100,000 events in one opening for a person's conversation", async () => {
+  const workspace = "conversation-step";
+  const stub = env.WORKSPACE.getByName(workspace);
+  const at = instant(1000);
+  if (!at.ok) throw new Error(at.error.code);
+  const previous = SCHEMA_STEPS.slice(0, 32);
+  const next = SCHEMA_STEPS.slice(0, 33);
+  expect(next).toHaveLength(33);
+  // Fill the real log with alternating synthetic payloads. Only the sender
+  // path is inspected by the step. No projection or model reads this log.
+  await runInDurableObject(stub, async ({ storage }, state) => {
+    await migrate(storage, { steps: previous, at: at.value });
+    for (let first = 1; first <= 100_000; first += 1000) {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i+1 FROM n WHERE i < ?)
+        INSERT INTO events SELECT i, CASE WHEN i%2 THEN 'message' ELSE 'delivery' END,
+          'id-'||i, 1, CASE WHEN i%2 THEN 'MessageStored' ELSE 'DeliveryCreated' END,
+          4, '{"kind":"control_plane"}', 1000, 1000, 'send-'||i,
+          json_object('sender',json_object('kind','person','person','viewer'),'padding',printf('%0400d',i)) FROM n`,
+        first,
+        first + 999,
+      );
+    }
+  });
+  const counts = await countRows(workspace);
+  const start = Date.now();
+  await runInDurableObject(stub, async ({ storage }) => migrate(storage, { steps: next, at: at.value }));
+  // The Workers clock advances on I/O.
+  await scheduler.wait(1);
+  const elapsed = Date.now() - start;
+  expect(elapsed).toBeLessThanOrEqual(5000);
+  expect(counts.written()).toBe(50_003);
+  expect(counts.read()).toBeGreaterThanOrEqual(100_000);
+  await runInDurableObject(stub, async ({ storage }) => {
+    await expect(migrate(storage, { steps: previous, at: at.value })).rejects.toThrow(/code holds 32/);
+  });
+}, 30_000);

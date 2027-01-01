@@ -598,4 +598,13 @@ END`,
       "CREATE INDEX inbox_collection ON inbox (mailbox, recipient_generation, collect_by, sequence) WHERE +collect_by IS NOT NULL AND state IN ('created', 'handed_over')",
     ],
   },
+  {
+    step: 33,
+    name: "person_sent",
+    // Every released MessageStored carries the sending person here, including
+    // replies and multicast. One index entry per send, whatever its fan-out.
+    statements: [
+      "CREATE INDEX person_sent ON events(json_extract(payload,'$.sender.person'), sequence) WHERE type='MessageStored' AND json_extract(payload,'$.sender.kind')='person'",
+    ],
+  },
 ];

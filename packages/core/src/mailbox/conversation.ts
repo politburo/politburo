@@ -1,0 +1,215 @@
+import { Delivery } from "../delivery/delivery.ts";
+import { EVENT_COLUMNS, parseEventRow } from "../event-store/event-row.ts";
+import { lastEvent } from "../event-store/event-store.ts";
+import type { Caller } from "../identity/identity.ts";
+import { type InboxEntry, personalCopies, personalOutcomes, type SentEntry } from "../inbox/inbox.ts";
+import { Message, type MessageStoredPayload } from "../message/message.ts";
+import { readMessageBody } from "../message-body/message-body.ts";
+import { type MessageId, messageId } from "../message-id/message-id.ts";
+import { parseEvent } from "../model/model.ts";
+import type { PositionId } from "../position-id/position-id.ts";
+import { err, ok, type Result } from "../result/result.ts";
+import { admissionTopology } from "../role-bindings/role-holder.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
+import type { StorageTransaction } from "../storage/storage.ts";
+import type { Instant } from "../time/time.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
+import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
+import type { MailboxHost } from "./mailbox.ts";
+
+/** Inclusive log boundaries for the next page. Zero means that side is exhausted. */
+export type ConversationCursor = { readonly scope: string; readonly incoming: number; readonly outgoing: number };
+export type ConversationRead = {
+  readonly caller: Extract<Caller, { kind: "person" }>;
+  readonly workspace: string;
+  readonly topology?: TopologyName;
+  readonly position?: PositionId;
+  readonly before?: ConversationCursor;
+  readonly limit?: number;
+};
+
+type Common = {
+  readonly message: MessageId;
+  readonly topology: TopologyName;
+  readonly sequence: number;
+  readonly createdAt: Instant;
+};
+type Incoming = Common &
+  Omit<InboxEntry, "cursor"> & { readonly direction: "incoming"; readonly otherRecipients: number };
+type Outgoing = Common & { readonly direction: "outgoing"; readonly payload: MessageStoredPayload };
+type Candidate = Incoming | Outgoing;
+type Outcome = SentEntry & { readonly taken?: boolean; readonly returnedGeneration?: number };
+export type ConversationEntry = { readonly body: string } & (
+  | Incoming
+  | (Omit<Outgoing, "payload"> &
+      Pick<MessageStoredPayload, "to" | "kind" | "sender" | "reference"> & { readonly deliveries: readonly Outcome[] })
+);
+export type Conversation = {
+  readonly admissionTopology: TopologyName;
+  readonly closedAt?: Instant;
+  readonly entries: readonly ConversationEntry[];
+  readonly older?: ConversationCursor;
+};
+
+const BATCH = 100;
+const MAX_BATCHES = 5;
+const MAX_PAGE = 50;
+
+// Keep the predicate identical to step 33. Changing a JSON path requires a
+// migration and a read of each released version through the new index.
+export const PERSON_SENDS: string = `SELECT ${EVENT_COLUMNS} FROM events
+ WHERE type='MessageStored' AND json_extract(payload,'$.sender.kind')='person'
+ AND json_extract(payload,'$.sender.person')=? AND sequence<=?
+ ORDER BY sequence DESC LIMIT ?`;
+
+async function outgoingRows(
+  tx: StorageTransaction,
+  read: { readonly person: string; readonly through: number },
+): Promise<Outgoing[]> {
+  const rows = await tx.query(PERSON_SENDS, [read.person, read.through, BATCH]);
+  return rows.map((row) => {
+    const event = parseEvent(Message, parseEventRow(row));
+    const { payload, sequence, occurredAt } = event;
+    const id = messageId(event.stream.id);
+    if (
+      !id.ok ||
+      event.stream.kind !== Message.streamKind ||
+      payload.sender.kind !== "person" ||
+      payload.sender.person !== read.person
+    )
+      throw new Error("Inconsistent personal send");
+    const topology = payload.stamp === undefined ? payload.deliveries[0]?.stamp.topology : payload.stamp.topology;
+    if (topology === undefined) throw new Error("Missing send topology");
+    return { direction: "outgoing", payload, message: id.value, topology, sequence, createdAt: occurredAt };
+  });
+}
+
+async function incomingRows(
+  tx: StorageTransaction,
+  read: { readonly person: string; readonly through: number },
+): Promise<Incoming[]> {
+  const rows = await personalCopies(tx, { ...read, limit: BATCH });
+  return rows.map(({ entry, topology, otherRecipients }) => {
+    const { cursor, ...copy } = entry;
+    return {
+      ...copy,
+      sequence: cursor,
+      direction: "incoming",
+      topology,
+      otherRecipients,
+    };
+  });
+}
+
+function matches(entry: Candidate, request: ConversationRead): boolean {
+  if (request.topology !== undefined && entry.topology !== request.topology) return false;
+  const position = request.position;
+  if (position === undefined) return true;
+  if (entry.direction === "incoming") return entry.sender.kind === "position" && entry.sender.position === position;
+  return entry.payload.deliveries.some(
+    ({ recipient }) => recipient.kind !== "person" && recipient.position === position,
+  );
+}
+
+async function display(tx: StorageTransaction, entry: Candidate): Promise<ConversationEntry> {
+  const body = await readMessageBody(tx, entry.message);
+  if (body === undefined) throw new Error("Missing conversation body");
+  if (entry.direction === "incoming") return { ...entry, body };
+  const { payload, ...common } = entry;
+  const { sender, to, kind, reference } = payload;
+  const deliveries: Outcome[] = [];
+  if (sender.kind !== "person") throw new Error("Missing personal sender");
+  const outcomes = await personalOutcomes(tx, {
+    person: sender.person,
+    message: entry.message,
+    deliveries: payload.deliveries.map((item) => item.delivery),
+  });
+  for (const { delivery } of payload.deliveries) {
+    const copy = outcomes.get(delivery);
+    if (!copy) throw new Error("Missing delivery of a personal send");
+    if (copy.state !== "returned") {
+      deliveries.push(copy);
+      continue;
+    }
+    // The inbox owns the state and reason. The return event alone says
+    // whether a generation took the copy before it went back.
+    const last = await lastEvent(tx, Delivery.stream(delivery));
+    const event = last === undefined ? undefined : parseEvent(Delivery, last);
+    if (event?.type !== "DeliveryReturned" || event.payload.message !== entry.message)
+      throw new Error("Missing personal return");
+    const returned = event.payload.recipient;
+    deliveries.push({
+      ...copy,
+      ...(returned.kind === "position"
+        ? { taken: false }
+        : { taken: returned.taken, returnedGeneration: returned.generation }),
+    });
+  }
+  return { ...common, body, sender, to, kind, ...(reference === undefined ? {} : { reference }), deliveries };
+}
+
+function valid(n: number): boolean {
+  return Number.isSafeInteger(n) && n >= 0;
+}
+
+/**
+ * Read With me in one workspace. A send and its copies commit together, so
+ * no other send falls between their log positions. Merge newest first and
+ * reverse only the displayed page. A buffered row stays at its own boundary.
+ */
+export async function readConversation(
+  host: MailboxHost,
+  request: ConversationRead,
+): Promise<Result<Conversation, { readonly code: "mailbox_unknown" }>> {
+  const { caller, workspace, topology, position, before } = request;
+  const scope = await sha256Hex(JSON.stringify(["conversation", workspace, caller.id, topology, position]));
+  const limit = Math.min(request.limit ?? MAX_PAGE, MAX_PAGE);
+  return host.storage.transaction(async (tx) => {
+    const admitted = await admissionTopology(tx, caller.id);
+    if (
+      admitted === undefined ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      (before !== undefined && (before.scope !== scope || !valid(before.incoming) || !valid(before.outgoing)))
+    )
+      return err({ code: "mailbox_unknown" });
+    const closed = await readWorkspaceClosed(tx);
+    const entries: ConversationEntry[] = [];
+    let incoming = before?.incoming ?? Number.MAX_SAFE_INTEGER;
+    let outgoing = before?.outgoing ?? Number.MAX_SAFE_INTEGER;
+    for (let batch = 0; batch < MAX_BATCHES; batch++) {
+      const received = await incomingRows(tx, { person: caller.id, through: incoming });
+      const sent = await outgoingRows(tx, { person: caller.id, through: outgoing });
+      // Stop as soon as the next row on either side is unknown. Never
+      // advance the other side past a row we have not examined.
+      let i = 0;
+      let j = 0;
+      while (entries.length < limit) {
+        const a = received[i];
+        const b = sent[j];
+        if ((!a && !b) || i === BATCH || j === BATCH) break;
+        const item = a && (!b || a.sequence > b.sequence) ? a : b;
+        if (!item) throw new Error("Missing conversation candidate");
+        if (item.direction === "incoming") i++;
+        else j++;
+        if (matches(item, request)) entries.push(await display(tx, item));
+      }
+      incoming = next(received, i);
+      outgoing = next(sent, j);
+      if (entries.length > 0 || (!incoming && !outgoing)) break;
+    }
+    return ok({
+      admissionTopology: admitted,
+      ...closed,
+      entries: entries.reverse(),
+      ...(incoming || outgoing ? { older: { scope, incoming, outgoing } } : {}),
+    });
+  });
+}
+
+function next(rows: readonly Candidate[], consumed: number): number {
+  const buffered = rows[consumed];
+  if (buffered) return buffered.sequence;
+  const last = rows.at(-1);
+  return last && rows.length === BATCH ? last.sequence - 1 : 0;
+}

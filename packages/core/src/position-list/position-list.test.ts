@@ -532,6 +532,7 @@ describe("rebuilding the position list", () => {
     // and the list at version 1. The next open runs the step, which adds the columns empty, and then rebuilds.
     await world.unopened((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX person_sent", []);
         await tx.exec("DROP INDEX inbox_collection", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);
