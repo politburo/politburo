@@ -34,7 +34,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px 10px;
+  gap: 8px 10px;
 }
 .reply-kind {
   display: flex;
@@ -70,6 +70,9 @@
   border-radius: 16px;
   padding: 10px 12px;
 }
+.composer details input {
+  margin-top: 8px;
+}
 .reply-line {
   display: flex;
   width: 100%;
@@ -82,6 +85,9 @@
   min-width: 0;
   font-size: var(--text-size);
   max-height: 24dvh;
+}
+.composer textarea[rows="1"] {
+  resize: none;
 }
 .composer .reply-send {
   display: grid;
@@ -128,8 +134,14 @@
   font-weight: 600;
 }
 .composer .reply-discard {
-  margin-left: auto;
-  min-height: 30px;
+  margin-right: auto;
+  min-height: 32px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-quiet);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .cannot-reply {
   text-align: center;

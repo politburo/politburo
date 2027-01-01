@@ -8,7 +8,20 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
   test.setTimeout(150000);
   if (!baseURL) throw new Error("Missing gallery");
   const pages = new Map<string, string>();
-  for (const state of ["thread", "write", "direct", "long", "reference", "pending", "retry", "refused", "sent"]) {
+  for (const state of [
+    "replaced",
+    "person",
+    "returned",
+    "thread",
+    "write",
+    "direct",
+    "long",
+    "reference",
+    "pending",
+    "retry",
+    "refused",
+    "sent",
+  ]) {
     const url = state === "thread" ? "/gallery/inbox/thread" : `/gallery/reply/${state}`;
     const response = await request.get(url, { maxRedirects: 0 });
     const html = await response.text();
@@ -16,7 +29,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
       response.status() !== 200 ||
       response.headers()["set-cookie"] ||
       /https?:|\/sign-in|pb1\.|browser-test|(?:csrf|command|id)" value="[^"]|authorization:|set-cookie:/i.test(html) ||
-      !html.includes("dispatch")
+      !html.includes("Signed in as viewer")
     )
       throw new Error("Unexpected reply fixture");
     pages.set(state, html);
@@ -104,9 +117,22 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
         await next("Check result", "retry");
         await next("Retry identical reply", "sent");
         await expect(text).toHaveValue("");
-        await open("long");
-        await open("refused");
         if (record) await page.close();
+        if (viewport.width === 390) {
+          const extra = record ? await context.newPage() : page;
+          for (const name of record ? ["long", "refused", "replaced", "person", "returned"] : ["long", "refused"]) {
+            state = name;
+            await extra.goto("/gallery/inbox/thread");
+            if (name === "person" || name === "returned") {
+              await expect(extra.locator(".composer")).toHaveCount(0);
+              await expect(extra.locator(".cannot-reply")).toBeVisible();
+            } else await expect(extra.locator("textarea")).toHaveAttribute("rows", "1");
+            await extra.locator(".mail-detail").evaluate((pane) => {
+              pane.scrollTop = pane.scrollHeight;
+            });
+            await capture(name, extra);
+          }
+        }
       } finally {
         await context.close();
       }
@@ -117,6 +143,30 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
         encodeJourney(source, staging, "reply");
       }
     }
+  }
+  const noScript = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    javaScriptEnabled: false,
+    serviceWorkers: "block",
+    colorScheme: "light",
+  });
+  try {
+    await noScript.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== baseURL) return route.abort();
+      if (url.pathname === "/gallery.css") return route.fulfill({ contentType: "text/css", body: css });
+      if (url.pathname !== "/gallery/reply/write") return route.abort();
+      return route.fulfill({ contentType: "text/html", body: pages.get("write") ?? "" });
+    });
+    const page = await noScript.newPage();
+    await page.goto("/gallery/reply/write");
+    await expect(page.locator("textarea")).toHaveAttribute("rows", "3");
+    const file = "reply-noscript-390-light.png";
+    await page.screenshot({ path: join(staging, file) });
+    files.push(file);
+  } finally {
+    await noScript.close();
   }
   checkEvidence(staging, [...files, "reply.webm", "reply.gif"]);
   renameSync(staging, info.outputPath("shown"));

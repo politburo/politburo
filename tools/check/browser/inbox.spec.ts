@@ -136,6 +136,9 @@ for (const enabled of [true, false]) {
       const button = (name: string) => page.getByRole("button", { name, exact: true });
       const send = button("Send reply");
       await expect(write).toHaveAttribute("rows", enabled ? "1" : "3");
+      await expect(write).toHaveCSS("resize", enabled ? "none" : "vertical");
+      await expect(page.locator("#selected-copy details")).toContainText("Position ID");
+      await expect(page.locator(".composer")).not.toContainText("Position ID");
       await expect(page.getByRole("radio", { name: "Inform" })).toBeChecked();
       const directive = page.getByRole("radio", { name: "Ask for work" });
       await directive.press("Space");
@@ -143,6 +146,12 @@ for (const enabled of [true, false]) {
       await page.getByText("Add a reference").press("Enter");
       const reference = page.getByRole("textbox", { name: "Reference (optional)" });
       await reference.fill("incomplete");
+      if (enabled) {
+        const discard = await button("Discard draft").boundingBox();
+        const submit = await send.boundingBox();
+        if (!discard || !submit) throw new Error("Missing controls");
+        expect(discard.x + discard.width).toBeLessThan(submit.x);
+      }
       await send.press("Enter");
       await expect(reference).toHaveAttribute("aria-invalid", "true");
       if (enabled) await expect(reference).toBeFocused();
@@ -155,7 +164,8 @@ for (const enabled of [true, false]) {
           `${origin}/workspaces?reply=1`,
           async (route) => {
             if (commit) {
-              const results = await Promise.all([route.fetch(), route.fetch()]);
+              const headers = await route.request().allHeaders();
+              const results = await Promise.all([route.fetch({ headers }), route.fetch({ headers })]);
               for (const result of results) expect(result.status()).toBe(200);
             }
             await route.fulfill({ contentType: "text/html", body: "Connection lost" });
@@ -250,8 +260,8 @@ for (const enabled of [true, false]) {
       await expect(detail.getByRole("heading", { name: "lead", exact: true })).toBeVisible();
       await expect(detail.locator(".thread-item")).toHaveCount(2);
       await expect(detail).not.toContainText("Unrelated copy");
-      await expect(detail.locator("details").first()).toContainText("Session generation 1");
-      await expect(detail.locator("details").last()).toContainText("Session generation 2");
+      await expect(detail.locator(".thread-item details").first()).toContainText("Session generation 1");
+      await expect(detail.locator(".thread-item details").last()).toContainText("Session generation 2");
       await detail.getByRole("button", { name: "Mark new messages received" }).click();
       await expect(detail.getByRole("status")).toContainText("1 message marked received");
       // Let the inbox controller finish restoring focus before moving it to the link.

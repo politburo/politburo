@@ -112,7 +112,7 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
           </button>
         )}
       </div>
-      <p class="reply-warning" role="status"></p>
+      <p class="reply-warning" aria-live="polite"></p>
     </form>
   );
 }
