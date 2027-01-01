@@ -615,6 +615,10 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       );
 
       expect(columns).toEqual([
+        // Step 33 adds person_sent. SQLite reports a null column name for
+        // its sender expression. Neither key participates in uniqueness.
+        { is_unique: 0, origin: "c", seqno: 0, name: null },
+        { is_unique: 0, origin: "c", seqno: 1, name: "sequence" },
         { is_unique: 1, origin: "u", seqno: 0, name: "stream_kind" },
         { is_unique: 1, origin: "u", seqno: 1, name: "stream_id" },
         { is_unique: 1, origin: "u", seqno: 2, name: "stream_version" },

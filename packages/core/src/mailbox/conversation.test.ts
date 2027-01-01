@@ -186,11 +186,12 @@ it("retains the sending topology and position address after retirement and a rol
       owner,
     ),
   );
-  await team("other");
+  const other = await team("other");
+  await other.outgoing("elsewhere");
   resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
   world.host.identity.ownDeployment(owner.person);
   resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
-  const request = { ...scope, topology: made(topologyName("build")) };
+  const request = { ...scope, topology: made(topologyName("build")), limit: 1 };
   const answer = await page(request);
   expect(answer).toMatchObject({
     closedAt: 10000,
@@ -230,6 +231,7 @@ it("keeps a buffered match and scopes both Older boundaries at equal times", asy
     expect(await read({ ...scope, ...changed, before: older })).toEqual(denied);
   }
   expect(await read({ ...scope, before: { ...older, incoming: -1 } })).toEqual(denied);
+  expect(await read({ ...scope, before: { ...older, outgoing: -1 } })).toEqual(denied);
   expect(await read({ ...scope, limit: 0 })).toEqual(denied);
 });
 
