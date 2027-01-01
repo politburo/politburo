@@ -30,7 +30,7 @@ The first version left out the following features. These were the original worka
 | Wake by routine fire | If a listener dies, a person restarts that session |
 | Re-applying a topology over a running one | First apply and additive changes only |
 | MCP surface | Agents call the CLI through their shell, run from the repository checkout; bootstrap (17) lets them run it from npm in any repository |
-| Web view and sign-in | [Signed-out landing and link recovery](decisions/702-landing.md) built in #702. The CLI with the owner token |
+| Web view and sign-in | The CLI with the owner token |
 
 Assignments and claims are not left out but dropped (23 Dec 2026, [#295](https://github.com/politburo/politburo/issues/295)): Politburo keeps mail and topology, never the state of work. The lead gives out the work item in the system of record and names it in a directive; the system of record shows who has it.
 
@@ -72,6 +72,7 @@ flowchart TB
   W["12 Wake<br/>receipt timeout, routine fire, fire budget"]
   R --> Export["#676 Recover the current topology, built"]
   R["13 Topology re-apply<br/>apply that adds positions and changes grants, plan, charter handover, a session told its charter changed, standing directives built; an apply that retires a position nothing holds, and a retired position answered as retired, built; step 8a of the drain built (a draining position judged at its last version, its token narrowed, its codes refused, the lists and the plan showing it, the header that tells its session to hand over), 8b built (a hand-over and an owner's end of a drain, a retired session told to stop, the CLI's hand-over and end-drain), 8c's event built, and its return at both ends of a drain, and a receive that gives returns to a client that reads them; the CLI that shows a return built; an apply that removes any position, with its mail returned, built; done"]
+  V --> Landing["#702 Signed-out landing and link recovery, built"]
   V["14 Web view and sign-in<br/>Host serves the web package at a shared or separate address. Gallery, browser checks and evidence, send id binding, atomic reply, sign-in pages, CLI sign-in, private passkey registration and sign-in, and personal inbox read through closure built"]
   Dir["15 Directory, descriptors, usage"]
   X["16 Search, timed delivery, bridges"]
@@ -178,6 +179,7 @@ These do not block the minimum version, but will surface while it is built.
 - **What if new mail pushes the selected row off the page?** [Read that delivery by id](decisions/633-selected-delivery.md) after checking the viewer’s current role.
 - **Can loading the inbox acknowledge mail?** [#633 step 1](decisions/633-personal-inbox.md) reads mail without handing it over or acknowledging receipt. Only a deliberate action can do that.
 - **What if another tab already received the message?** [#633 part 3](decisions/633-choose-delivery.md) accepts the choice without another event, even after processing.
+- **When does a visitor see a warning?** [Answered by #702](decisions/702-landing.md). Only an unusable link brings the warning. A missing or stale session opens the plain landing page.
 - **Must the web view share the API address?** [Answered by #692](decisions/692-web-origin.md). A deployment can set a separate web origin before registering passkeys.
 - **How can a reviewer see a sign-in journey safely?** [Fixed browser examples](decisions/680-safe-recording.md) and [evidence on the pull request](decisions/680-evidence-ref.md), #680, 31 Dec 2026.
 - **How does the CLI open a link without handing the browser a credential?** [Answered by #631](decisions/631-launcher.md), 31 Dec 2026. Only the short-lived link goes to the launcher.

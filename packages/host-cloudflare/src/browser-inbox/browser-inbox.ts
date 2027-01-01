@@ -5,10 +5,10 @@ import {
   type InboxView,
   inboxPage,
   inboxPath,
+  landingPage,
   PAGE_HEADERS,
   readInbox,
   readScope,
-  signInPage,
 } from "@politburo/web";
 import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "../web-view/bundled-assets.ts";
@@ -31,8 +31,8 @@ const encoder = new TextEncoder();
 function refuse(status: number): Response {
   return new Response(null, { status, headers: PAGE_HEADERS });
 }
-function again(): Response {
-  return signInPage({ kind: "again" }, assets);
+function signedOut(): Response {
+  return landingPage("signed-out", assets);
 }
 
 // A fresh id for every displayed choice. Bind the exact form and both topologies
@@ -96,7 +96,7 @@ async function choose(
   if (!id.ok) return refuse(403);
   const scope = readScope(url.searchParams);
   if (!scope) return refuse(400);
-  if ((await directory.session())?.id !== session.id) return again();
+  if ((await directory.session())?.id !== session.id) return signedOut();
   let location: string;
   try {
     const chosen = await directory.workspaces.getByName(workspace.value).chooseMail({
@@ -116,7 +116,7 @@ async function choose(
 
 export async function serveInbox(request: Request, directory: Directory): Promise<Response> {
   const session = await directory.session();
-  if (!session) return again();
+  if (!session) return signedOut();
   if (request.method === "POST") return choose(request, { directory, session });
   if (request.method !== "GET") return refuse(405);
   const params = new URL(request.url).searchParams;
@@ -171,7 +171,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
     selection = page.answers.get(selectedName)?.selection ?? "unavailable";
   } else if (params.get("notice") === "uncertain") selection = "uncertain";
   else if (params.has("notice")) selection = "unavailable";
-  if ((await directory.session())?.id !== session.id || turns.get(session.id) !== turn) return again();
+  if ((await directory.session())?.id !== session.id || turns.get(session.id) !== turn) return signedOut();
   // Narrowing the list does not revoke earlier admissions elsewhere.
   // Retain only scheduling hints, never rows or counts from another page.
   const outside = (names: readonly string[] = []) =>

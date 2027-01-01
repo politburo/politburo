@@ -30,6 +30,7 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   const url = new URL(request.url);
   const { pathname } = url;
   const origin = webOrigin(env, url);
+  if (pathname === "/workspaces" && url.origin !== origin) return failure(403);
   const cookie = request.headers.get("cookie") ?? "";
   const landing = () => landingPage(pathname === "/workspaces" ? "signed-out" : "landing", assets);
   const root = pathname === "/" && (request.method === "GET" || request.method === "HEAD");
@@ -72,7 +73,6 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
     return Response.json({ path: `/sign-in?token=${encodeURIComponent(token.reveal())}` }, { headers: PAGE_HEADERS });
   }
   if (pathname === "/workspaces") {
-    if (url.origin !== origin) return failure(403);
     if (request.method !== "GET" && request.method !== "POST") return failure(405);
     if (request.method === "POST" && request.headers.get("origin") !== origin) return failure(403);
     const headers = new Headers({ cookie });
