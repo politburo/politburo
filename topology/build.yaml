@@ -1,4 +1,4 @@
-# One team with a lead, five builders, a reviewer and a designer.
+# One lead, two numbered builders, a pool of up to five builders, a reviewer and a designer.
 # The reviewer and designer hold the same worker role as the builders.
 # Each session gets its duties in its brief.
 # The core's test support applies this file, so a change to it is a change to
@@ -7,7 +7,7 @@ topology: build
 teams:
   politburo:
     lead: { role: lead }
-    builders: { role: worker, count: 5 }
+    builders: { role: worker, count: 2 }
     builders-pool: { role: worker, up_to: 5 }
     reviewer: { role: worker }
     designer: { role: worker }
