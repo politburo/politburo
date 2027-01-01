@@ -346,12 +346,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     // be a mistyped domain or one the Worker does not yet serve: the owner token goes with the question. So a
     // Worker taken over is not asked, and a Worker that does not exist has no version to ask and is sent no token.
     if (secrets.kind === "listed" && before?.address !== undefined && existsSync(tokenPath)) {
-      // The root on a split deployment redirects to the web address. Ask an API path instead.
-      const deployed = await deployedVersion({
-        io,
-        address: before.webDomain === undefined ? before.address : `${before.address}/d`,
-        tokenPath,
-      });
+      const deployed = await deployedVersion({ io, address: before.address, tokenPath });
       if (deployed !== undefined && compareReleaseVersions(io.version, deployed) < 0 && !parsed.older) {
         io.err(
           `This package is ${io.version}, older than ${deployed}, the version the Worker says it runs. Give --older only to deploy it all the same.`,
@@ -927,7 +922,9 @@ async function deployedVersion({
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), VERSION_WAIT_MS);
   try {
-    const answer = await io.fetch(`${address}/`, {
+    // Another machine may have moved pages since the last run here. An API path
+    // still tells the owner the version when the root redirects to the web view.
+    const answer = await io.fetch(`${address}/d/`, {
       headers: { authorization: `Owner ${token}` },
       signal: stop.signal,
       redirect: "manual",
