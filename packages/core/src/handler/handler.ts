@@ -256,6 +256,7 @@ export async function handle<C extends Command, E extends DomainError & JsonObje
       await projectEvents(tx, { projectors: PROJECTORS, events: result.value });
       await handler.writeIndexes?.(tx, { command, context, events: result.value });
       await handler.storeContent?.(tx, command, context);
+      if (result.value.length) await tx.commandEvents?.(result.value);
     } else {
       await handler.writeRefusalIndexes?.(tx, { command, context, error: result.error });
     }

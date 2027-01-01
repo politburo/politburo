@@ -190,11 +190,13 @@ async function markDue(workspace: string, marked: { readonly at: number; readonl
 /**
  * The marks of returns and drains, which these tests are about. A send also
  * marks its recipient's unread mail to be judged (#14, step 2, change 3), a
- * mark these tests leave to the core's own.
+ * mark these tests leave to the core’s own. The membership alarm has a separate suite.
  */
 async function marks(workspace: string): Promise<readonly unknown[]> {
   return runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
-    instance.storage.transaction((tx) => tx.query("SELECT kind, stream_id FROM due WHERE kind <> 'unasked'", [])),
+    instance.storage.transaction((tx) =>
+      tx.query("SELECT kind, stream_id FROM due WHERE kind NOT IN ('unasked','membership')", []),
+    ),
   );
 }
 
@@ -318,7 +320,7 @@ describe("the workspace object's alarm", () => {
     await runInDurableObject(env.WORKSPACE.getByName(workspace), (instance) =>
       instance.storage.transaction((tx) =>
         tx.exec(
-          "CREATE TRIGGER refuse_clear BEFORE DELETE ON due BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+          "CREATE TRIGGER refuse_clear BEFORE DELETE ON due WHEN OLD.kind='returns' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
           [],
         ),
       ),

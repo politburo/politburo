@@ -45,7 +45,7 @@ export class ObjectWake implements Wake {
   }
 
   callAt(at: Instant): Promise<void> {
-    return this.#storage.transaction((txn) => ask(txn, at));
+    return this.#storage.transaction((txn) => askInTransaction(txn, at));
   }
 
   /**
@@ -89,7 +89,7 @@ type WakeStorage = Pick<
   "get" | "put" | "delete" | "getAlarm" | "setAlarm" | "deleteAlarm" | "rollback"
 >;
 
-async function ask(storage: WakeStorage, at: Instant): Promise<void> {
+export async function askInTransaction(storage: WakeStorage, at: Instant): Promise<void> {
   // While an alarm's call has not settled, the time waiting is its retry,
   // which would absorb a later ask; the ask is kept beside it so the
   // settle puts it in the retry's place.
