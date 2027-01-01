@@ -61,6 +61,9 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
             <details class="mail-help">
               <summary>Help</summary>
               <p>Signed in as {m.person}</p>
+              <p>
+                <a href="/passkeys">Manage passkeys</a>
+              </p>
               <p>Opening a New message records receipt. Marking it done is a separate action.</p>
               <p>The unread count covers only workspaces that answered.</p>
             </details>

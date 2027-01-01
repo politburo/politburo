@@ -16,7 +16,9 @@ async function openSettings(page: Page) {
   }
   await page.getByRole("button", { name: "Continue" }).click();
   await expect.poll(() => page.url() === `${web}/workspaces`).toBe(true);
-  await page.goto(`${web}/passkeys`);
+  await page.getByText("Help", { exact: true }).click();
+  await page.getByRole("link", { name: "Manage passkeys" }).click();
+  await expect.poll(() => page.url() === `${web}/passkeys`).toBe(true);
   await expect(page.getByRole("heading", { name: "Manage passkeys" })).toBeVisible();
 }
 
