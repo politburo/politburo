@@ -101,6 +101,7 @@ function attemptsFrom(items: readonly string[]): Attempt[] | undefined {
 }
 
 export async function submitConversation(input: {
+  readonly signedOut: () => Response;
   readonly directory: Directory;
   readonly session: Session;
   readonly url: URL;
@@ -149,7 +150,8 @@ export async function submitConversation(input: {
   // Serial requests keep the batch bounded and each receipt independent.
   for (const attempt of attempts) {
     const id = commandId(`web-${attempt.nonce}`);
-    if (!id.ok || (await directory.session())?.id !== session.id) return failed();
+    if (!id.ok) return failed();
+    if ((await directory.session())?.id !== session.id) return input.signedOut();
     const request = {
       caller: { kind: "person" as const, person: session.person },
       topology: admission.value,

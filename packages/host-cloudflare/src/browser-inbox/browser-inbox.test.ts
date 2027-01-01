@@ -373,6 +373,43 @@ it("requires a fresh selection and matching session, admission, history and reco
   expect(chooseMail).toHaveBeenCalledTimes(2);
 });
 
+it("stops on the signed-out page if the session expires between receipts", async () => {
+  const { read, post, inboxFor, chooseMail, session } = fixture(["known"]);
+  const viewer = { id: crypto.randomUUID(), person: "viewer" };
+  session.mockResolvedValue(viewer);
+  inboxFor.mockResolvedValue(withThread());
+  const form = threadForm(await read(selectedPath), "Mark new messages received");
+  session.mockResolvedValueOnce(viewer).mockResolvedValueOnce(viewer).mockResolvedValueOnce(undefined);
+  const response = await post(form.body, form.path);
+  expect(response.status).toBe(401);
+  const page = await response.text();
+  expect(page).toContain("One team of coding agents");
+  expect(page).not.toContain("Open a new link");
+  expect(page).not.toContain("A private copy");
+  expect(chooseMail).toHaveBeenCalledTimes(1);
+  expect(chooseMail).toHaveBeenCalledWith(expect.objectContaining({ delivery: "unread" }));
+});
+
+it("accepts a full page and a pinned New copy at 8192 bytes and refuses another byte", async () => {
+  const { read, post, inboxFor, chooseMail } = fixture(["known"]);
+  const data = withThread();
+  const entries = Array.from({ length: 50 }, (_, i) => incoming(`item-${i}`, i + 20));
+  inboxFor.mockResolvedValue({
+    ...data,
+    selection: { ...data.selection, entry },
+    conversation: { ...data.conversation, entries },
+  });
+  const form = threadForm(await read(selectedPath), "Mark new messages received");
+  const body = form.body.toString().padEnd(8192, "&");
+  expect(body.length).toBe(8192);
+  expect((await post(body, form.path)).status).toBe(303);
+  expect(chooseMail).toHaveBeenCalledTimes(51);
+  for (const { delivery } of [entry, ...entries])
+    expect(chooseMail).toHaveBeenCalledWith(expect.objectContaining({ delivery }));
+  expect((await post(`${body}&`, form.path)).status).toBe(400);
+  expect(chooseMail).toHaveBeenCalledTimes(51);
+});
+
 it("expires and evicts bounded reports without replaying any command", async () => {
   const { read, post, inboxFor, chooseMail, reports } = fixture(["known"]);
   inboxFor.mockResolvedValue(withThread());
@@ -380,12 +417,16 @@ it("expires and evicts bounded reports without replaying any command", async () 
   const url = redirect(await post(form.body, form.path));
   const record = { binding: "other", action: "receive" as const, count: 1, failures: [] };
   expect(() => reports.save({ ...record, count: 52 })).toThrow("Invalid receipt report");
-  for (let n = 0; n < 64; n++) reports.save(record);
+  for (let n = 0; n < 63; n++) reports.save(record);
+  expect((await read(url)).includes("2 messages marked received.")).toBe(true);
+  reports.save(record);
   expect((await read(url)).includes("Result unconfirmed")).toBe(true);
-  const next = redirect(await post(form.body, form.path));
   vi.useFakeTimers();
   try {
-    vi.advanceTimersByTime(300001);
+    const next = redirect(await post(form.body, form.path));
+    vi.advanceTimersByTime(299999);
+    expect((await read(next)).includes("2 messages marked received.")).toBe(true);
+    vi.advanceTimersByTime(1);
     expect((await read(next)).includes("Result unconfirmed")).toBe(true);
     expect(chooseMail).toHaveBeenCalledTimes(4);
   } finally {

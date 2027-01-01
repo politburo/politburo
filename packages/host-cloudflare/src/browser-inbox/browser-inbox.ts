@@ -54,7 +54,12 @@ async function choose(
   if (!bytes) return refuse(400);
   if (url.searchParams.has("conversation")) {
     if (bytes.length > 8192) return refuse(400);
-    return submitConversation({ ...context, url, form: new URLSearchParams(new TextDecoder().decode(bytes)) });
+    return submitConversation({
+      ...context,
+      signedOut,
+      url,
+      form: new URLSearchParams(new TextDecoder().decode(bytes)),
+    });
   }
   if (bytes.length > 512) return refuse(400);
   const form = new URLSearchParams(new TextDecoder().decode(bytes));

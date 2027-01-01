@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { checkEvidence } from "../evidence.ts";
+import { checkEvidence, checkSample } from "../evidence.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 const states = [
@@ -37,6 +37,10 @@ test("With me shows the bulk action, individual retry and separate Done without 
       throw new Error("Unexpected conversation example");
     pages.set(state, html);
   }
+  const response = await request.get("/gallery/sample/signed-out", { maxRedirects: 0 });
+  expect(response.status()).toBe(401);
+  const signedOut = await response.text();
+  checkSample(signedOut);
   const css = await (await request.get("/gallery.css")).text();
   const files: string[] = [];
   const staging = info.outputPath("staging");
@@ -75,6 +79,8 @@ test("With me shows the bulk action, individual retry and separate Done without 
           if (url.pathname === "/workspaces") {
             const post = route.request().method() === "POST";
             if (post && route.request().postData() !== "command=&csrf=") return route.abort();
+            if (post && steps.length === 0)
+              return route.fulfill({ status: 401, contentType: "text/html", body: signedOut });
             const state = post ? steps.shift() : "received";
             return state
               ? route.fulfill({ status: 303, headers: { location: `/gallery/inbox/${state}` } })
@@ -116,8 +122,17 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await expect(page.locator("#selected-copy strong")).toHaveText("Done with message");
           await page.getByRole("link", { name: "Back to inbox" }).press("Enter");
           await expect(page.locator(".coverage")).toContainText("0 unread");
+          if (record) await page.waitForTimeout(1600);
+          await page.goto("/thread");
+          await page.getByRole("button", { name: /Mark new/ }).focus();
+          if (record) await page.waitForTimeout(1500);
+          await page.keyboard.press("Enter");
+          await expect(page.getByRole("region", { name: "Sign in" })).toBeVisible();
+          const name = `expired-390-${colorScheme}.png`;
+          files.push(name);
+          await page.screenshot({ path: join(staging, name), fullPage: true });
           if (record) {
-            await page.waitForTimeout(1600);
+            await page.waitForTimeout(2400);
             await page.close();
             page = await context.newPage();
           }
