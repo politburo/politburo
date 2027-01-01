@@ -276,6 +276,7 @@ export {
   type RevokeStandingInviteRequest,
   type RoleBindingAnswer,
   type RoleBindingRequest,
+  readReplyOutcome,
   receivedAnswer,
   receiveRequest,
   replyRequest,
@@ -454,7 +455,13 @@ export {
   type SendReading,
   type SendRefusal,
 } from "./message/message.ts";
-export { replyMessage, type SendHost, type SentMessage, sendMessage } from "./message/message-handlers.ts";
+export {
+  type ReplyOutcome,
+  replyMessage,
+  type SendHost,
+  type SentMessage,
+  sendMessage,
+} from "./message/message-handlers.ts";
 export type { ReplyError, ReplyMessage } from "./message/reply.ts";
 export {
   MESSAGE_BODY_MAX_BYTES,

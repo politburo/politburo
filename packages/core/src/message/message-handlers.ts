@@ -312,6 +312,44 @@ export async function replyMessage(
   return notifySent(host, { command, events: handled.value });
 }
 
+export type ReplyOutcome = { readonly closedAt?: Instant } & (
+  | { readonly kind: "unknown" | "changed" }
+  | { readonly kind: "refused"; readonly error: ReplyError }
+  | { readonly kind: "sent"; readonly message: MessageId; readonly deliveries: readonly DeliveryId[] }
+);
+
+/** The command id has the reply route's person scope. Never run the handler or its notifications here. */
+export async function storedReplyOutcome(
+  host: Pick<Host, "storage">,
+  command: ReplyMessage & { readonly sender: Extract<MessageSender, { kind: "person" }> },
+): Promise<ReplyOutcome | undefined> {
+  return host.storage.transaction(async (tx) => {
+    const { model } = await load(tx, RoleBindings, command.topology);
+    if (model.rolesOf(command.sender.person).length === 0) return undefined;
+    const closed = await readWorkspaceClosed(tx);
+    const record = await readOutcome(tx, command.commandId);
+    if (record?.commandName !== "ReplyMessage" || record.fingerprint === undefined)
+      return { ...closed, kind: "unknown" };
+    if (record.fingerprint !== (await sendFingerprint(command))) return { ...closed, kind: "changed" };
+    const stored = record.outcome;
+    if (stored.kind === "error") {
+      const { sender, ...error } = replyRefusal.parse(stored.error);
+      if (!sameSender(sender, command.sender)) throw sentByAnother(command);
+      return { ...closed, kind: "refused", error };
+    }
+    if (stored.kind !== "events") throw new Error("A successful reply recorded no events");
+    const events = await readLog(tx, { after: stored.first - 1, limit: stored.last - stored.first + 1 });
+    const sent = outcome(events, command.source);
+    if (!sameSender(sent.sender, command.sender)) throw sentByAnother(command);
+    return {
+      ...closed,
+      kind: "sent",
+      message: sent.message,
+      deliveries: sent.deliveries.map(({ delivery }) => delivery),
+    };
+  });
+}
+
 async function wakeRefused(
   host: SendHost,
   { command, refusal }: { readonly command: Outgoing; readonly refusal: ReplyRefusal },

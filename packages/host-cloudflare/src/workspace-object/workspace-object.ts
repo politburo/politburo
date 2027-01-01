@@ -20,9 +20,12 @@ import {
   type PersonalInbox,
   type PersonalInboxRead,
   previewWorkspaceRemoval,
+  type ReplyOutcome,
+  type ReplyRequest,
   readConversation,
   readPersonalDelivery,
   readPersonalInbox,
+  readReplyOutcome,
   removeFromWorkspace,
   runDue,
   Secret,
@@ -267,6 +270,17 @@ export class WorkspaceObject extends DurableObject {
       return answer.value;
     }
     return { ...answer.value, selection: selected.value, conversation: thread.value };
+  }
+
+  /** Private RPC. The directory supplies the verified caller and the workspace reviewed with this draft. */
+  async replyOutcomeFor(request: {
+    readonly workspace: string;
+    readonly caller: PersonalInboxRead["caller"];
+    readonly input: ReplyRequest;
+  }): Promise<ReplyOutcome | undefined> {
+    if (request.workspace !== this.#workspace() || !(await topologyApplied(this.storage))) return undefined;
+    await openWorkspace(this.storage, { at: callContext().now });
+    return readReplyOutcome(this, request);
   }
 
   async chooseMail(command: ChooseDelivery): Promise<boolean> {

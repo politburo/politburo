@@ -202,6 +202,7 @@ const VALUES = [
   "readPersonalDelivery",
   "readPersonalInbox",
   "readPositionList",
+  "readReplyOutcome",
   "readStream",
   "reassignRole",
   "rebuildProjector",

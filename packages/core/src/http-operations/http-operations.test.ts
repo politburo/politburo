@@ -159,9 +159,10 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "readInbox",
   "readMessageBody",
   "readOpenDeliveries",
-  // Internal workspace reads for the combined inbox and the selected delivery. No public route.
+  // Internal workspace reads for the inbox, selected delivery and reply outcome. No public route.
   "readPersonalDelivery",
   "readPersonalInbox",
+  "readReplyOutcome",
   "readPositionList",
   // Presence, computed from a last contact when asked: listing positions computes it, as wake will.
   "presenceOf",
