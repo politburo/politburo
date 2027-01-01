@@ -152,8 +152,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
     }
   }
   // The browser job reserves journey.webm for its sign-in check.
-  for (const ext of ["gif", "webm"])
-    renameSync(join(staging, `journey.${ext}`), join(staging, `conversation.${ext}`));
+  for (const ext of ["gif", "webm"]) renameSync(join(staging, `journey.${ext}`), join(staging, `conversation.${ext}`));
   checkEvidence(staging, [...files, "conversation.gif", "conversation.webm"]);
   renameSync(staging, info.outputPath("shown"));
 });
