@@ -93,12 +93,15 @@ test("keyboard focus survives a delayed inbox frame on a fixed example", async (
         await capture("chosen");
         await page.clock.runFor(32);
         await capture("frame");
-        expect.soft(await send.evaluate((el) => document.activeElement === el)).toBe(true);
+        const focused = await send.evaluate((el) => document.activeElement === el);
+        expect.soft(focused).toBe(true);
         await page.keyboard.press("Enter");
+        // On the old page focus was lost and Enter left the draft visible.
+        // Otherwise wait for navigation before counting intercepted requests.
+        if (focused) await expect(page.locator(".composer")).toHaveAttribute("data-state", "sent");
         await page.clock.runFor(32);
         await capture("enter");
         expect.soft(posts).toBe(1);
-        if (posts) await expect(page.locator(".composer")).toHaveAttribute("data-state", "sent");
       } finally {
         await context.close();
       }
