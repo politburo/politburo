@@ -2,6 +2,7 @@ import { Secret } from "@politburo/core";
 import { PAGE_HEADERS, signInPage } from "@politburo/web";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { readBody } from "../request-body/request-body.ts";
+import { webOrigin } from "../web-origin/web-origin.ts";
 import { BUNDLED_ASSETS } from "./bundled-assets.ts";
 import { matchesForm, preSession } from "./pre-session.ts";
 
@@ -27,7 +28,8 @@ export async function serveSignIn(request: Request, env: Cloudflare.Env): Promis
 
 async function answer(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
-  const { origin, pathname } = url;
+  const { pathname } = url;
+  const origin = webOrigin(env, url);
   if (url.protocol !== "https:" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") return failure(400);
   const again = () => signInPage({ kind: "again" }, assets);
   if (pathname === "/sign-in" && request.method === "GET") {
