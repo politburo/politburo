@@ -127,7 +127,8 @@ flowchart TB
   SelectedMail --> InboxPage["#633 Browser inbox, built"]
   InboxPage --> ImmutableInbox["#634 1B Immutable Inbox, built"]
   K --> PageHints["#635 part 1 Page hints contract, built"]
-  PageHints --> V
+  PageHints --> LiveUpdates["#635 Live inbox updates"]
+  V --> LiveUpdates
   InboxPage --> ReadingList["#633 Compact reading list, built"]
   ReadingList --> ConversationPage["#633 With me and receipts, built"]
   ConversationPage --> ConversationNames["#633 Show position keys on both sides, built"]
