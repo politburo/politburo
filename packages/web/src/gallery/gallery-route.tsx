@@ -2,7 +2,7 @@ import { Secret } from "@politburo/core";
 import type { Hono } from "hono";
 import { type WebHost, webApp } from "../app/web-app.ts";
 import { Gallery } from "../design-system/gallery.tsx";
-import { inboxPage, reloadInboxPage } from "../inbox/inbox-route.tsx";
+import { inboxPage, recoveryPage, reloadInboxPage } from "../inbox/inbox-route.tsx";
 import { inboxPath } from "../inbox/query.ts";
 import { passkeysPage } from "../passkeys/passkeys-route.tsx";
 import type { SignIn } from "../sign-in/sign-in-presenter.ts";
@@ -23,6 +23,11 @@ export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
   const older = sampleInbox("older");
   app.get("/gallery/reply/reload", () => reloadInboxPage(inboxPath(older.scope), host.assetPaths));
+  app.get("/gallery/reply/scoped-unavailable", () => {
+    const recovery = sampleReply("unavailable").recovery;
+    if (!recovery) throw new Error("Missing pending example");
+    return recoveryPage({ person: older.person, scope: older.scope, recovery }, host.assetPaths);
+  });
   for (const state of ["write", "reference", "pending", "retry", "sent"] as const)
     app.get(`/gallery/reply/scoped-${state}`, () =>
       inboxPage(

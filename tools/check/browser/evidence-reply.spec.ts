@@ -45,7 +45,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     "refused",
     "sent",
   ]) {
-    const scoped = ["write", "reference", "pending", "retry", "sent"].includes(state);
+    const scoped = ["write", "reference", "pending", "retry", "sent", "unavailable"].includes(state);
     const url =
       state === "thread" || state === "older"
         ? `/gallery/inbox/${state}`
@@ -255,10 +255,30 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     colorScheme: "light",
   });
   try {
+    const actions: string[] = [];
     await noScript.route("**/*", (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== baseURL) return route.abort();
       if (url.pathname === "/gallery.css") return route.fulfill({ contentType: "text/css", body: css });
+      if (url.pathname === "/workspaces" && route.request().method() === "POST") {
+        const form = new URLSearchParams(route.request().postData() ?? "");
+        const action = form.get("action");
+        if (
+          (action !== "send" && action !== "check") ||
+          form.get("body") !== "Please print the cover on matte paper." ||
+          form.get("kind") !== "direct" ||
+          form.get("reference") !== "urn:print:17" ||
+          url.searchParams.get("workspace") !== "shop" ||
+          url.searchParams.get("topology") !== "orders" ||
+          !url.searchParams.has("before")
+        )
+          return route.abort();
+        actions.push(action);
+        return route.fulfill({
+          contentType: "text/html",
+          body: pages.get(action === "send" ? "unavailable" : "confirmed") ?? "",
+        });
+      }
       if (url.pathname !== "/gallery/reply/write") return route.abort();
       return route.fulfill({ contentType: "text/html", body: pages.get("write") ?? "" });
     });
@@ -268,6 +288,20 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     const file = "reply-noscript-390-light.png";
     encodeReplyStill(await page.screenshot(), join(staging, file));
     files.push(file);
+    await page.locator("textarea").fill("Please print the cover on matte paper.");
+    await page.getByRole("radio", { name: "Ask for work" }).check();
+    await page.getByText("Add a reference").click();
+    await page.getByRole("textbox", { name: "Reference (optional)" }).fill("urn:print:17");
+    await page.getByRole("button", { name: "Send reply", exact: true }).click();
+    const check = page.getByRole("button", { name: "Check result" });
+    await expect(check).toBeVisible();
+    await expect(page.locator(".thread-item,.reply-edit")).toHaveCount(0);
+    const pending = "reply-overlap-390-light.png";
+    encodeReplyStill(await page.screenshot(), join(staging, pending));
+    files.push(pending);
+    await check.click();
+    await expect(page.locator(".reply-result")).toContainText("Reply sent.");
+    expect(actions).toEqual(["send", "check"]);
   } finally {
     await noScript.close();
   }

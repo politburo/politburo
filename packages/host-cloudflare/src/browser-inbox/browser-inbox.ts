@@ -10,6 +10,7 @@ import {
   readHistory,
   readInbox,
   readScope,
+  recoveryPage,
   reloadInboxPage,
 } from "@politburo/web";
 import { readBody } from "../request-body/request-body.ts";
@@ -251,7 +252,7 @@ async function render(
         })
       : undefined;
   const recovery =
-    !exchange && attempt && ["pending", "retry", "sent", "refused"].includes(attempt.state)
+    attempt && ["pending", "retry", "sent", "refused"].includes(attempt.state)
       ? await unavailableReply(session, attempt, everything)
       : undefined;
   const current = await directory.session();
@@ -260,6 +261,9 @@ async function render(
   // Offer a GET using only checked navigation fields, never replay the POST.
   if (turns.get(session.id) !== turn) {
     const sent = params.get("sent");
+    // A confirmed redirect already has a safe GET. An inline answer may
+    // be the only copy of the signed attempt in a tab without script.
+    if (recovery && !sent) return recoveryPage({ scope, person: session.person, recovery }, assets);
     const target = workspaceId(selectedName);
     return reloadInboxPage(
       inboxPath(scope, {
@@ -290,7 +294,7 @@ async function render(
       unconfirmed: progress.unconfirmed,
       ...(selection ? { selection } : {}),
       ...(exchange ? { exchange } : {}),
-      ...(recovery ? { recovery, selection: "unavailable" as const } : {}),
+      ...(!exchange && recovery ? { recovery, selection: "unavailable" as const } : {}),
     },
     assets,
   );

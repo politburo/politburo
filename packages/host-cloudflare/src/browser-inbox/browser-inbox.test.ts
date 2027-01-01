@@ -918,3 +918,71 @@ it("expires a waiting reply after five minutes without replay or draft content",
     vi.useRealTimers();
   }
 });
+
+function backFromUnavailable(html: string) {
+  const path = html.match(/class="mail-back" href="([^"]+)"/)?.[1];
+  if (!path) throw new Error("Missing Back");
+  const url = new URL(path.replaceAll("&amp;", "&"), origin);
+  expect(url.searchParams.get("workspace")).toBe("known");
+  expect(url.searchParams.get("topology")).toBe("original");
+  expect(url.searchParams.get("before")).toBe(boundary);
+  return url.search;
+}
+it.each(["correction", "eviction"])("keeps Back scoped after %s when the mailbox refuses the refresh", async (mode) => {
+  const { inboxFor, read, post, reports, refused, sendReply } = fixture();
+  inboxFor.mockResolvedValue(withThread());
+  const { body, path } = replyForm(await read(selectedPath + filtered));
+  inboxFor.mockResolvedValueOnce(undefined);
+  let html: string;
+  if (mode === "correction") {
+    body.set("reference", "bad");
+    html = await (await post(body, path)).text();
+  } else {
+    const response = await post(body, path);
+    for (let i = 0; i < 64; i++) reports.save({ action: "done", binding: "other", count: 1, failures: [] });
+    html = await read(new URL(response.headers.get("location") ?? "", origin).search);
+  }
+  expect(html.includes("A private copy") || html.includes("Unconfirmed · known")).toBe(false);
+  await read(backFromUnavailable(html));
+  expect(refused).not.toHaveBeenCalled();
+  expect(sendReply).toHaveBeenCalledTimes(mode === "correction" ? 0 : 1);
+});
+it("keeps the exact no-script attempt checkable when another tab supersedes Send", async () => {
+  const { read, post, inboxFor, sendReply, replyOutcomeFor, refused, turns } = fixture();
+  inboxFor.mockResolvedValue(withThread());
+  const { path, body } = replyForm(await read(selectedPath + filtered));
+  const start = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  inboxFor.mockImplementationOnce(async () => {
+    start.resolve();
+    await resume.promise;
+    return withThread();
+  });
+  sendReply.mockResolvedValueOnce("unconfirmed");
+  replyOutcomeFor.mockResolvedValueOnce(undefined);
+  const sending = post(body, path);
+  await start.promise;
+  inboxFor.mockResolvedValueOnce(undefined);
+  await read(selectedPath + filtered);
+  const latest = [...turns.values()][0];
+  resume.resolve();
+  const stale = await (await sending).text();
+  expect([...turns.values()][0] === latest).toBe(true);
+  expect(
+    stale.includes("A private copy") || stale.includes("Send reply") || stale.includes("Retry identical reply"),
+  ).toBe(false);
+  expect(stale.includes("Check result")).toBe(true);
+  expect(replyForm(stale).path).toBe(path);
+  const check = composer(stale);
+  check.set("action", "check");
+  replyOutcomeFor.mockResolvedValueOnce({
+    kind: "sent",
+    message: checked(messageId("sent")),
+    deliveries: [checked(deliveryId("delivered"))],
+  });
+  const result = await (await post(check, path)).text();
+  expect(result.includes("Reply sent.")).toBe(true);
+  expect(replyOutcomeFor.mock.calls[1]).toEqual(sendReply.mock.calls[0]);
+  expect(sendReply).toHaveBeenCalledTimes(1);
+  expect(refused).not.toHaveBeenCalled();
+});

@@ -21,15 +21,20 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
   const today = now.toISOString().slice(0, 10);
   const { page, selection } = view;
   const allowed = new Set([...page.admitted, ...view.unconfirmed]);
-  // Recovery is bound to the submitted source even when its inbox just stopped answering.
-  if (view.recovery && view.scope.workspace) allowed.add(view.scope.workspace);
   const permitted = (boundaries: Scope["before"]) => new Map([...boundaries].filter(([name]) => allowed.has(name)));
   const scope: Scope = {
     before: permitted(view.scope.before),
     ...(view.scope.topology ? { topology: view.scope.topology } : {}),
     ...(view.scope.workspace && allowed.has(view.scope.workspace) ? { workspace: view.scope.workspace } : {}),
   };
-  const back = inboxPath(scope);
+  // A supplied filter narrows navigation even after a refusal. It does not
+  // put the name in the workspace picker, counts or unconfirmed list.
+  const filter = view.scope.workspace;
+  const cursor = filter && view.scope.before.get(filter);
+  const navigation: Scope = filter
+    ? { ...scope, workspace: filter, before: new Map(cursor ? [[filter, cursor]] : []) }
+    : scope;
+  const back = inboxPath(navigation);
   const rows = page.entries.map((entry, i) => {
     const mail = letter(entry, { closed: page.answers.get(entry.workspace)?.closedAt !== undefined, today });
     const to = entry.state === "returned" ? visibleLine(shortName(entry.key)) : undefined;
@@ -58,7 +63,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
     workspaces: page.admitted,
     topology: scope.topology ?? "",
     workspace: scope.workspace ?? "",
-    retry: inboxPath(scope, { retry: "1" }),
+    retry: inboxPath(navigation, { retry: "1" }),
     back,
     rows,
     unconfirmed: view.unconfirmed,
@@ -67,7 +72,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
       ? {}
       : { empty: page.admitted.length ? "No matching mail in workspaces that answered" : "Couldn’t load mail" }),
     ...(selected ? { selected } : {}),
-    ...(view.recovery ? { recovery: { ...view.recovery, action: inboxPath(scope, { reply: "1" }) } } : {}),
+    ...(view.recovery ? { recovery: { ...view.recovery, action: inboxPath(navigation, { reply: "1" }) } } : {}),
     ...(view.exchange && typeof selected === "object"
       ? { thread: presentConversation(view.exchange, { scope, selected, today }) }
       : {}),
