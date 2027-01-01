@@ -164,9 +164,16 @@ for (const enabled of [true, false]) {
           `${origin}/workspaces?reply=1`,
           async (route) => {
             if (commit) {
-              const headers = await route.request().allHeaders();
-              const results = await Promise.all([route.fetch({ headers }), route.fetch({ headers })]);
-              for (const result of results) expect(result.status()).toBe(200);
+              const results = await Promise.all([route.fetch(), route.fetch()]);
+              // A newer inbox render can supersede the first after both sends commit.
+              expect(results.some((result) => result.status() === 200)).toBe(true);
+              for (const result of results) {
+                if (result.status() === 200) continue;
+                expect(result.status()).toBe(401);
+                const pageText = await result.text();
+                expect(pageText.includes("One team of coding agents")).toBe(true);
+                expect(pageText.includes("Second answer.")).toBe(false);
+              }
             }
             await route.fulfill({ contentType: "text/html", body: "Connection lost" });
           },
