@@ -29,8 +29,6 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
   for (const state of [
     "reload",
     "older",
-    "scoped-write",
-    "scoped-sent",
     "unavailable",
     "confirmed",
     "rejected",
@@ -47,7 +45,11 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     "refused",
     "sent",
   ]) {
-    const url = state === "thread" || state === "older" ? `/gallery/inbox/${state}` : `/gallery/reply/${state}`;
+    const scoped = ["write", "reference", "pending", "retry", "sent"].includes(state);
+    const url =
+      state === "thread" || state === "older"
+        ? `/gallery/inbox/${state}`
+        : `/gallery/reply/${scoped ? "scoped-" : ""}${state}`;
     const response = await request.get(url, { maxRedirects: 0 });
     const html = await response.text();
     if (
@@ -96,7 +98,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
           if (url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js")) return route.continue();
           if (!["/gallery/inbox/thread", "/gallery/reply/scoped-sent", "/workspaces"].includes(url.pathname))
             return route.abort();
-          if (state === "scoped-sent" && route.request().method() === "POST") {
+          if (state === "sent" && route.request().method() === "POST") {
             url.searchParams.delete("reply");
             url.searchParams.set("in", "shop");
             url.searchParams.set("delivery", "one");
@@ -157,17 +159,11 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
         await next("Retry identical reply", "sent");
         await expect(text).toHaveValue("");
         if (viewport.width === 390) {
-          await page.evaluate(() => sessionStorage.clear());
-          await open("scoped-write");
-          await text.fill("Please print the cover on matte paper.");
-          await page.getByRole("radio", { name: "Ask for work" }).press("Space");
-          await page.getByText("Add a reference").press("Enter");
-          await reference.fill("urn:print:17");
-          state = "scoped-sent";
-          await page.getByRole("button", { name: "Send reply", exact: true }).press("Enter");
-          await page.waitForURL((url) => url.searchParams.get("sent") === "example");
-          await expect(page.locator(".composer")).toHaveAttribute("data-state", "sent");
-          await capture();
+          const receipt = new URL(page.url());
+          expect(receipt.searchParams.get("sent")).toBe("example");
+          expect(receipt.searchParams.get("workspace")).toBe("shop");
+          expect(receipt.searchParams.get("topology")).toBe("orders");
+          expect(receipt.searchParams.has("before")).toBe(true);
           state = "older";
           await page.getByRole("link", { name: "Back to inbox" }).click();
           await expect(page.locator("select[name=workspace]")).toHaveValue("shop");

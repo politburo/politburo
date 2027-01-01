@@ -23,7 +23,7 @@ export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
   const older = sampleInbox("older");
   app.get("/gallery/reply/reload", () => reloadInboxPage(inboxPath(older.scope), host.assetPaths));
-  for (const state of ["write", "sent"] as const)
+  for (const state of ["write", "reference", "pending", "retry", "sent"] as const)
     app.get(`/gallery/reply/scoped-${state}`, () =>
       inboxPage(
         { ...sampleReply(state), scope: older.scope, page: older.page, choices: older.choices },
