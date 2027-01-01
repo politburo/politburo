@@ -5,6 +5,7 @@ import { Gallery } from "../design-system/gallery.tsx";
 import { inboxPage } from "../inbox/inbox-route.tsx";
 import type { SignIn } from "../sign-in/sign-in-presenter.ts";
 import { signInPage } from "../sign-in/sign-in-route.tsx";
+import { landingPage } from "../welcome/welcome-route.tsx";
 import { inboxSamples, sampleInbox } from "./inbox-samples.ts";
 
 // The recorder only needs fixed page states. No session, cookie or redeemable link.
@@ -18,6 +19,8 @@ const samples: Record<string, SignIn> = {
 /** The development entry point adds fixtures to a fresh app. No deployed route imports it. */
 export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
+  app.get("/gallery/sample/landing", () => landingPage("landing", host.assetPaths));
+  app.get("/gallery/sample/recovery", () => landingPage("again", host.assetPaths));
   for (const theme of ["light", "dark"] as const) {
     app.get(`/gallery/${theme}`, (context) =>
       context.html(`<!doctype html>${<Gallery assets={host.assetPaths} theme={theme} />}`),

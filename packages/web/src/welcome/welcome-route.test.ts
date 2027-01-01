@@ -14,7 +14,7 @@ describe("the page anyone may see", () => {
     expect(response.headers.get("content-type")).toMatch(/^text\/html/);
     const page = await response.text();
     expect(page.startsWith('<!doctype html><html lang="en">')).toBe(true);
-    expect(page).toContain("<h1>Politburo</h1>");
+    expect(page).toContain("<h1>One team of coding agents, across labs and accounts</h1>");
     expect(page).toContain("<code>politburo web</code>");
     expect(page).toContain('href="https://github.com/politburo/politburo"');
   });

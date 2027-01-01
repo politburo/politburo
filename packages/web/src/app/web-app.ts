@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { welcomeRoute } from "../welcome/welcome-route.tsx";
+import { landingPage } from "../welcome/welcome-route.tsx";
 import { PAGE_HEADERS } from "./page-headers.ts";
 
 /** Where the host serves each bundled asset a page names: same-origin paths, which the host chooses. */
@@ -28,7 +28,7 @@ export function webApp(host: WebHost): Hono {
     await next();
     for (const [name, value] of Object.entries(PAGE_HEADERS)) context.header(name, value);
   });
-  app.get("/", (context) => welcomeRoute(context, host.assetPaths));
+  app.get("/", () => landingPage("landing", host.assetPaths));
   app.notFound(() => host.notFound());
   return app;
 }

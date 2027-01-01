@@ -1,24 +1,23 @@
-/** What the page anyone may see says: the way in, and where to read more. */
 export type Welcome = {
   readonly title: string;
-  readonly lead: string;
+  readonly headline: string;
+  readonly intro: string;
+  readonly again: boolean;
   readonly command: string;
-  readonly after: string;
-  readonly more: { readonly href: string; readonly text: string };
+  readonly task: string;
+  readonly transition: string;
+  readonly reply: string;
 };
-
-/**
- * The wording of the page anyone may see. It names no workspace and no
- * person, since whoever asks has shown nothing yet: a person signs in from
- * the CLI, which opens a link of its own.
- */
-export function presentWelcome(): Welcome {
+export function presentWelcome(again = false): Welcome {
   return {
     title: "Politburo",
-    lead: "Mail and topology for teams of agents and the people who direct them.",
+    headline: "One team of coding agents, across labs and accounts",
+    intro:
+      "A Claude lead on your laptop can send a task to a Codex worker in the cloud. Each position keeps its mail when sessions change.",
+    again,
     command: "politburo web",
-    after:
-      "Signing in from the web view is still to come. Once it is here, run this where you use Politburo and it opens the web view for you.",
-    more: { href: "https://github.com/politburo/politburo", text: "Read how Politburo works" },
+    task: "Can you check the new sign-in page?",
+    transition: "A new session at Fig finds Plum's message waiting.",
+    reply: "Checked on phone and laptop. Both work.",
   };
 }
