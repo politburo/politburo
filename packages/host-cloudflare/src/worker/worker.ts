@@ -4,8 +4,9 @@ import { directoryMissingFor, withDirectoryMissing } from "../directory-told/dir
 import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse } from "../host-answer/host-answer.ts";
 import { hostVersionFor, withHostVersion } from "../host-version/host-version.ts";
 import { callObject } from "../object-call/object-call.ts";
+import { webOrigin } from "../web-origin/web-origin.ts";
 import { serveSignIn } from "../web-view/sign-in.ts";
-import { serveWebView } from "../web-view/web-view.ts";
+import { isWebAsset, serveWebView } from "../web-view/web-view.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 
 // The workspace, then the core's own path, which starts at /v1/. What follows
@@ -55,6 +56,25 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
     let version: string | undefined;
     let directoryMissing: boolean;
     try {
+      if (env.WEB_ORIGIN !== undefined) {
+        const url = new URL(request.url);
+        const origin = webOrigin(env, url);
+        const api = API_PATH.test(url.pathname) || url.pathname === "/sign-in/link";
+        if (url.origin === origin && api) return routeUnknown();
+        if (url.origin !== origin && !api) {
+          if ((request.method !== "GET" && request.method !== "HEAD") || isWebAsset(url.pathname))
+            return routeUnknown();
+          // A path beginning with // would replace the authority if resolved as a relative URL.
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: origin + url.pathname + url.search,
+              "Cache-Control": "private, no-store",
+              "Referrer-Policy": "no-referrer",
+            },
+          });
+        }
+      }
       version = await hostVersionFor({ request, env });
       directoryMissing = await directoryMissingFor({ request, env });
     } catch (error) {

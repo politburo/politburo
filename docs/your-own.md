@@ -104,7 +104,11 @@ A person can be told in a chat channel of mail that waits with no session asking
 
 Run one of the two, not both, and choose the address you mean to keep: it is part of every session's state, so moving the server later means every session reports in again. Your account's own subdomain stands where this shows `example-account`. Any warning Wrangler gave comes on standard error, between these lines. Now copy the owner token from the file named after “the owner token in” into your password manager, and delete the file, as the secrets above say.
 
-[Passkeys](decisions/632-directory.md) are planned. They will be tied to the exact hostname of the web view. After a hostname change, sign in with a new link from `politburo web` and add your passkeys again.
+**Optional separate web address.** The commands above serve pages and the API together. With a host package that supports `--web-domain` (check `deploy --help`), add `--web-domain app.example.org` to either command to give the browser its own site. Choose a different hostname in a zone on the same account. This confines the storage cleared at sign-in to that origin.
+
+Keep `POLITBURO_URL` at the API address. The command saves both addresses for upgrades, adds the second custom domain and sets `WEB_ORIGIN` to `https://app.example.org`. The CLI still opens the link at the API address. The browser follows it to the web address and submits Continue there.
+
+[Passkeys](decisions/632-directory.md) are planned. Choose the web hostname before registering them. They will be tied to that hostname and will stop working if it changes. After a hostname change, sign in with a new link from `politburo web` and add your passkeys again.
 
 **What goes wrong.** A domain must be a zone in the same Cloudflare account as the Worker. If Wrangler is not signed in, the command stops at its first step, saying it could not list the Worker's secrets, with Wrangler's own words after; sign in and run it again. A name that a Worker in the account already has is refused, since this machine keeps no deployment of it: choose another name, or give `--take-over` if that Worker is one you mean to replace. A run that stops partway says what it left, whether the settings are kept, the Worker deployed and each secret set, and the same command run again finishes it, never making a second secret.
 

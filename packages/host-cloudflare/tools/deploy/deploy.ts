@@ -33,6 +33,7 @@ type Kept = {
   readonly ownerPersonId: string;
   readonly holdLimitMs?: number;
   readonly domain?: string;
+  readonly webDomain?: string;
   readonly observability: Readonly<Record<string, unknown>>;
   /** The address the Worker answers at, once a deploy has said it. */
   readonly address?: string;
@@ -67,7 +68,11 @@ export type DeployIo = {
   ) => Promise<WranglerRun>;
   readonly fetch: (
     url: string,
-    init: { readonly headers: Readonly<Record<string, string>>; readonly signal: AbortSignal },
+    init: {
+      readonly redirect: "manual";
+      readonly headers: Readonly<Record<string, string>>;
+      readonly signal: AbortSignal;
+    },
   ) => Promise<Response>;
   readonly randomBytes: (count: number) => Uint8Array;
 };
@@ -75,6 +80,7 @@ export type DeployIo = {
 const OPTIONS = {
   name: { type: "string" },
   domain: { type: "string" },
+  "web-domain": { type: "string" },
   "owner-person-id": { type: "string" },
   "hold-limit-ms": { type: "string" },
   "owner-token-file": { type: "string" },
@@ -96,6 +102,7 @@ const HELP: { readonly [Option in keyof typeof OPTIONS]: { readonly value?: stri
     value: "<host>",
     line: "Serve it on a domain of your own, a zone in the same account, not the account's workers.dev address.",
   },
+  "web-domain": { value: "<host>", line: "Serve browser pages on a separate domain in the same account." },
   "owner-person-id": {
     value: "<id>",
     line: "The person id the owner token stands for: owner, unless you give another.",
@@ -224,6 +231,14 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     return 1;
   }
   const domain = parsed.domain ?? before?.domain;
+  const webDomain = parsed.webDomain ?? before?.webDomain;
+  if (
+    webDomain !== undefined &&
+    (webDomain === domain || (domain === undefined && before?.address === `https://${webDomain}`))
+  ) {
+    io.err("Choose a --web-domain different from the API address.");
+    return 1;
+  }
   const holdLimitMs = parsed.holdLimitMs ?? before?.holdLimitMs;
   // The address is kept only once a deploy to it has worked: a later run sends the owner token there, and a
   // domain whose deploy failed serves no deployment. Until then the address an earlier deploy recorded stays.
@@ -234,6 +249,7 @@ async function deployWith({ io, parsed }: { readonly io: DeployIo; readonly pars
     ownerPersonId: parsed.ownerPersonId ?? before?.ownerPersonId ?? "owner",
     ...(holdLimitMs === undefined ? {} : { holdLimitMs }),
     ...(domain === undefined ? {} : { domain }),
+    ...(webDomain === undefined ? {} : { webDomain }),
     observability: { ...(before?.observability ?? OBSERVABILITY), redact_query_string: true },
     ...(address === undefined ? {} : { address }),
     ...(before?.version === undefined ? {} : { version: before.version }),
@@ -544,6 +560,7 @@ async function dryRun({
 type Options = {
   readonly name: string;
   readonly domain?: string;
+  readonly webDomain?: string;
   readonly ownerPersonId?: string;
   readonly holdLimitMs?: number;
   readonly ownerTokenFile?: string;
@@ -573,6 +590,8 @@ function parse(args: readonly string[]): Parsed {
   }
   if (values.help === true) return { kind: "help" };
   const { name, domain } = values;
+  const webDomain = values["web-domain"];
+  if (webDomain !== undefined && !DOMAIN.test(webDomain)) return refused("--web-domain is not a host name.");
   const person = values["owner-person-id"];
   const hold = values["hold-limit-ms"];
   const tokenFile = values["owner-token-file"];
@@ -594,6 +613,7 @@ function parse(args: readonly string[]): Parsed {
     kind: "options",
     name,
     ...(domain === undefined ? {} : { domain }),
+    ...(webDomain === undefined ? {} : { webDomain }),
     ...(person === undefined ? {} : { ownerPersonId: person }),
     ...(holdLimitMs === undefined ? {} : { holdLimitMs }),
     ...(tokenFile === undefined ? {} : { ownerTokenFile: tokenFile }),
@@ -718,6 +738,7 @@ function readKept(path: string, name: string): Kept | undefined | string {
     ownerPersonId,
     holdLimitMs,
     domain,
+    webDomain,
     observability = { enabled: false },
     address,
     version,
@@ -736,6 +757,7 @@ function readKept(path: string, name: string): Kept | undefined | string {
         holdLimitMs >= HOLD_LIMIT.min &&
         holdLimitMs <= HOLD_LIMIT.max)
     ) ||
+    !absent(webDomain, (value) => DOMAIN.test(value)) ||
     !absent(domain, (value) => DOMAIN.test(value)) ||
     !absent(address, (value) => ADDRESS.test(value)) ||
     !absent(version, isReleaseVersion) ||
@@ -750,6 +772,7 @@ function readKept(path: string, name: string): Kept | undefined | string {
     name,
     ownerPersonId,
     ...(typeof holdLimitMs === "number" ? { holdLimitMs } : {}),
+    ...(typeof webDomain === "string" ? { webDomain } : {}),
     ...(typeof domain === "string" ? { domain } : {}),
     observability: Object.fromEntries(Object.entries(observability)),
     ...(typeof address === "string" ? { address } : {}),
@@ -791,6 +814,9 @@ function writeConfig({
     throw new Error("dist/worker-settings.json is not an object");
   const own: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(settings));
   const vars = typeof own.vars === "object" && own.vars !== null ? own.vars : {};
+  const routes = [kept.domain, kept.webDomain].flatMap((pattern) =>
+    pattern === undefined ? [] : [{ pattern, custom_domain: true }],
+  );
   const config = {
     ...own,
     name: kept.name,
@@ -802,12 +828,12 @@ function writeConfig({
     vars: {
       ...vars,
       OWNER_PERSON_ID: kept.ownerPersonId,
+      ...(kept.webDomain === undefined ? {} : { WEB_ORIGIN: `https://${kept.webDomain}` }),
       ...(kept.holdLimitMs === undefined ? {} : { RECEIVE_HOLD_LIMIT_MS: String(kept.holdLimitMs) }),
     },
     observability: kept.observability,
-    ...(kept.domain === undefined
-      ? { workers_dev: true }
-      : { workers_dev: false, routes: [{ pattern: kept.domain, custom_domain: true }] }),
+    workers_dev: kept.domain === undefined,
+    ...(routes.length === 0 ? {} : { routes }),
   };
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const path = join(folder, "wrangler.json");
@@ -896,9 +922,12 @@ async function deployedVersion({
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), VERSION_WAIT_MS);
   try {
-    const answer = await io.fetch(`${address}/`, {
+    // Another machine may have moved pages since the last run here. An API path
+    // still tells the owner the version when the root redirects to the web view.
+    const answer = await io.fetch(`${address}/d/`, {
       headers: { authorization: `Owner ${token}` },
       signal: stop.signal,
+      redirect: "manual",
     });
     await answer.body?.cancel();
     const version = answer.headers.get("politburo-host-version");

@@ -23,6 +23,8 @@ declare global {
       readonly RECEIVE_HOLD_LIMIT_MS?: string;
       /** Secret. The https address of the webhook a person is told through, which takes a POST of `{"text": "..."}`. Absent: nobody is told. */
       readonly TELL_WEBHOOK_URL?: string;
+      /** Serve browser pages only here when the deployment has a separate web address. */
+      readonly WEB_ORIGIN?: string;
       /** Setting. The host's version, which a published package's settings will name (#375), told to the owner alone. Absent: told to nobody. */
       readonly HOST_VERSION?: string;
     }

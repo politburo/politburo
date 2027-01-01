@@ -10,6 +10,11 @@ const ASSETS: ReadonlyMap<string, BundledAsset> = new Map(
   Object.values(BUNDLED_ASSETS).map((asset) => [asset.path, asset]),
 );
 
+/** Assets are served only at the web address and never redirected. */
+export function isWebAsset(path: string): boolean {
+  return ASSETS.has(path);
+}
+
 // The web view holds nothing between requests, so one app serves them all.
 const WEB = webApp({
   assetPaths: { stylesheet: BUNDLED_ASSETS.stylesheet.path, turbo: BUNDLED_ASSETS.turbo.path },
