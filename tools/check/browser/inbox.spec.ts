@@ -949,3 +949,27 @@ for (const javaScriptEnabled of [true, false]) {
     });
   });
 }
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe("inbox keyboard journey", () => {
+    test.use({ javaScriptEnabled });
+    test(`retry, receive and return with script ${javaScriptEnabled}`, async ({ page }) => {
+      let posts = 0;
+      await page.route("**/workspaces**", (route) => {
+        const post = route.request().method() === "POST";
+        if (post) posts++;
+        const state = post ? "selected" : posts ? "received" : "filled";
+        return route.fulfill({ status: 303, headers: { location: `/gallery/inbox/${state}` } });
+      });
+      await page.goto("/gallery/inbox/partial");
+      await expect(page.locator(".coverage")).toContainText("Unconfirmed · studio");
+      await page.getByRole("link", { name: "Retry" }).press("Enter");
+      await expect(page.locator(".coverage")).toContainText("1 unread · Known workspaces");
+      await page.getByRole("button", { name: /Open and receive/ }).press("Enter");
+      await expect(page.locator(".mail-detail")).toContainText("Received");
+      await page.getByRole("link", { name: "Back to inbox" }).press("Enter");
+      await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+      expect(posts).toBe(1);
+    });
+  });
+}

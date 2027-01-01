@@ -548,3 +548,17 @@ it("does not let a late failure overwrite a newer refusal", async () => {
     expect(await instance.browserWorkspaces(first)).toMatchObject({ workspaces: [], unconfirmed: [] });
   });
 });
+
+it("keeps the deployment warning out of an ordinary person's inbox Help", async () => {
+  const stub = directory();
+  const { id } = await stub.addPerson({ name: "Reader", workspaces: 0 });
+  const issued = await link(stub, await personRequest(id, 1));
+  const opened = await stub.redeemBrowserLink(request(issued.reveal()));
+  const session = withCookie(opened);
+  expect(await stub.browserViewer(session)).toBe(id);
+  const response = await stub.browserInbox(withCookie(opened));
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  expect(html.includes("The unread count covers only workspaces that answered.")).toBe(true);
+  expect(html.includes("Older workspaces")).toBe(false);
+});

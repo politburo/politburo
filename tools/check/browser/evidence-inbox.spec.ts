@@ -17,6 +17,9 @@ const states = [
   "returned",
   "empty",
   "error",
+  "reader",
+  "revoked",
+  "discovering",
   "uncertain",
   "unavailable",
 ];
@@ -113,6 +116,14 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             await expect(page.locator(".coverage")).toContainText("1 unread subtotal · Coverage incomplete");
             await expect(page.locator(".coverage")).toContainText("Unconfirmed · studio");
           }
+          if (state === "discovering") {
+            await expect(page.locator(".coverage")).toContainText("0 unread subtotal · Coverage incomplete");
+            await expect(page.locator("body")).not.toContainText("studio");
+          }
+          if (state === "revoked") {
+            await expect(page.locator(".mail-detail")).toContainText("This message is unavailable.");
+            await expect(page.locator(".mail-back")).toHaveAttribute("href", /before=shop/);
+          }
           if (state === "error") await expect(page.locator(".coverage")).not.toContainText("unread");
           if (state === "filtered") await expect(page.getByRole("link", { name: "Older" })).toBeVisible();
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -157,6 +168,10 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           } else await page.goto(`/${state}`);
           if (state === "many-selected" && viewport.width === 1366)
             await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
+          if (state === "reader") {
+            await page.getByText("Help", { exact: true }).click();
+            await expect(page.locator(".mail-help")).not.toContainText("Older workspaces");
+          }
           await capture(state);
           if (state === "many" && viewport === phone) {
             await page.emulateMedia({ forcedColors: "active" });
@@ -169,6 +184,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           }
           if (state === "empty") {
             await page.getByText("Help", { exact: true }).click();
+            await expect(page.locator(".mail-help")).toContainText("Older workspaces");
             await capture("help");
           }
         }

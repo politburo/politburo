@@ -73,6 +73,8 @@ const returned: PersonalMail = {
 export const inboxSamples: readonly string[] = [
   "partial",
   "revoked",
+  "discovering",
+  "reader",
   "filled",
   "empty",
   "error",
@@ -101,6 +103,7 @@ export const inboxSamples: readonly string[] = [
   "thread-missing",
 ];
 export function sampleInbox(state: string): InboxView {
+  if (state === "reader") return { ...sampleInbox("empty"), owner: false };
   if (state === "revoked") {
     const { scope, person } = sampleInbox("older");
     const inbox = new Inbox({ scope, settled: true, candidates: new Map([["shop", "hint"]]) });
@@ -114,7 +117,8 @@ export function sampleInbox(state: string): InboxView {
   }
   if (state.startsWith("thread")) return sampleConversation(state);
   const many = state === "many" || state === "many-selected";
-  const empty = state === "empty";
+  const discovering = state === "discovering";
+  const empty = state === "empty" || discovering;
   const received = state === "selected" || state === "received";
   const entry: PersonalMail = {
     ...example,
@@ -132,8 +136,8 @@ export function sampleInbox(state: string): InboxView {
   const names = single ? [entry.workspace] : [entry.workspace, "studio"];
   let inbox = new Inbox({
     scope: { before: new Map() },
-    settled: true,
-    candidates: new Map(names.map((name) => [name, "hint"])),
+    settled: !discovering,
+    candidates: new Map(names.map((name) => [name, discovering ? "unchecked" : "hint"])),
   });
   if (state !== "error") {
     inbox = inbox.withAnswer(entry.workspace, {
@@ -159,7 +163,7 @@ export function sampleInbox(state: string): InboxView {
       unread: many ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
       more: state === "filtered",
     });
-    if (!single && state !== "partial")
+    if (!single && !discovering && state !== "partial")
       inbox = inbox.withAnswer("studio", {
         entries: empty
           ? []
