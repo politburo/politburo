@@ -317,23 +317,35 @@ if (mode === "hour" || mode === "short")
       await sleep(quiet + duration - performance.now());
       const end = performance.now();
       console.log("SAMPLE quiet", end - quiet, JSON.stringify(metrics.take()));
-      for (const held of holds) {
-        expect(held.socket.readyState).toBe(WebSocket.OPEN);
-        held.socket.close();
+      for (const held of holds) expect(held.socket.readyState).toBe(WebSocket.OPEN);
+      // First contact after silence is the actual send. A pool eviction
+      // before delivery fails when the object has already become inactive.
+      for (const phase of ["recovery", "forced"]) {
+        const startPhase = performance.now();
+        const expected = phase === "recovery" ? 1 : 2;
+        for (const row of rows) {
+          for (const page of row.pages) expect(page.messages).toHaveLength(expected - 1);
+          const stub = workspace(row.name);
+          if (phase === "forced") {
+            // This probe is outside both quiet and natural recovery.
+            await runInDurableObject(stub, async (_, state) => {
+              expect(state.getWebSockets(PAGE_TAG)).toHaveLength(row.pages.length);
+            });
+            await evictDurableObject(stub);
+          }
+          await row.agent.send(phase);
+          if (row.pages.length)
+            await expect.poll(() => row.pages.every((page) => page.messages.length === expected)).toBe(true);
+          for (const page of row.pages) expect(page.messages).toEqual(Array(expected).fill("changed"));
+          const id = await directory.browserViewer(upgrade());
+          if (!id) throw new Error("Viewer missing after quiet interval");
+          const read = await stub.inboxFor({ caller: { kind: "person", id } });
+          expect(read?.entries).toHaveLength(expected);
+          metrics.flush();
+        }
+        console.log(`SAMPLE ${phase}`, performance.now() - startPhase, JSON.stringify(metrics.take()));
       }
-      for (const row of rows) {
-        for (const page of row.pages) expect(page.messages).toHaveLength(0);
-        await evictDurableObject(workspace(row.name));
-        await row.agent.send("recovery");
-        if (row.pages.length) await expect.poll(() => row.pages.every((page) => page.messages.length === 1)).toBe(true);
-        for (const page of row.pages) expect(page.messages).toEqual(["changed"]);
-        const id = await directory.browserViewer(upgrade());
-        if (!id) throw new Error("Viewer missing after quiet interval");
-        const read = await workspace(row.name).inboxFor({ caller: { kind: "person", id } });
-        expect(read?.entries).toHaveLength(1);
-        metrics.flush();
-      }
-      console.log("SAMPLE recovery", performance.now() - end, JSON.stringify(metrics.take()));
+      for (const held of holds) held.socket.close();
       for (const row of rows) for (const page of row.pages) page.socket.close();
       metrics.finish();
     },
