@@ -182,6 +182,30 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
   ],
   BROWSER_TABLES,
   PASSKEY_TABLES,
+  // #634 step 2. Hints are keyed by immutable person id, including people
+  // outside the directory. A membership report can be empty at revision zero.
+  [
+    `CREATE TABLE inbox_membership (
+      person TEXT NOT NULL CHECK (length(person) > 0),
+      workspace TEXT NOT NULL REFERENCES workspaces(name),
+      PRIMARY KEY (person, workspace)
+    ) STRICT`,
+    "CREATE INDEX inbox_by_workspace ON inbox_membership (workspace, person)",
+    `CREATE TABLE inbox_report (
+      workspace TEXT PRIMARY KEY REFERENCES workspaces(name),
+      state TEXT NOT NULL,
+      revision INTEGER,
+      CHECK ((state IN ('pending', 'absent') AND revision IS NULL)
+          OR (state = 'reported' AND revision IS NOT NULL AND revision >= 0))
+    ) STRICT`,
+    "CREATE INDEX inbox_pending ON inbox_report (workspace) WHERE state = 'pending'",
+    `CREATE TABLE inbox_fill (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      after_name TEXT,
+      retry_after TEXT,
+      scanned INTEGER NOT NULL CHECK (scanned IN (0, 1))
+    ) STRICT`,
+  ],
 ];
 
 /**
