@@ -90,6 +90,7 @@ export class Inbox {
 
 // A crossed list cannot supply a scoped count. A selected message is a separate read.
 function matches(answer: Contribution, name: string, scope: Scope): boolean {
+  if (answer.selection && answer.selection.entry.workspace !== name) return false;
   return answer.entries.every(
     (row) => row.workspace === name && (scope.topology === undefined || row.topology === scope.topology),
   );

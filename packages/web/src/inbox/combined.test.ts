@@ -170,7 +170,7 @@ it("replaces rows and counts, deduplicates within a workspace and clears detail 
     admitted: ["b"],
     count: { kind: "subtotal", unread: 1 },
   });
-  const refused = next.withAnswer("a", undefined).page();
+  const refused = first.withAnswer("a", undefined).page();
   expect(refused).toMatchObject({ admitted: ["b"], missing: [], count: { kind: "known", unread: 1 } });
   expect(refused.answers.has("a")).toBe(false);
   expect(refused.retry.before.has("a")).toBe(false);
@@ -192,7 +192,12 @@ it("limits candidates and starts to the workspace and requires scoped rows for t
     kind: "unavailable",
   });
   expect(inbox.withAnswer("a", answer("b", 3)).page().entries).toEqual([]);
-  const page = inbox.withAnswer("a", answer("a", 3)).page();
+  const selected = (workspace: string) => ({
+    ...answer("a", 3),
+    selection: { admissionTopology: topology, entry: { ...wrong, workspace } },
+  });
+  expect(inbox.withAnswer("a", selected("b")).page().answers.size).toBe(0);
+  const page = inbox.withAnswer("a", selected("a")).page();
   expect(page.retry).toEqual({ workspace: "a", topology, before: new Map([["a", row.cursor]]) });
   expect(page.count).toEqual({ kind: "known", unread: 1 });
   expect(page.admitted).toEqual(["a"]);
