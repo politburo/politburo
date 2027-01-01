@@ -135,6 +135,8 @@ Every delivery keeps the one meaning it had. The cost, where today is better: wo
 
 An apply that converts `count: 5` into a group in place, reading each bound `builders-N` as a session of the group, is not proposed. It would give old deliveries a new meaning after the fact, which is what #332 warned against.
 
+**This project’s move on 1 Jan 2027.** Four builders had already joined `builders-pool` when the owners removed the five numbered positions in two batches. Builders 3 and 5 handed over. Builder 4’s session was gone, so the owners terminated it in the apply. Its 17 uncollected deliveries went back and seven taken deliveries stayed. Builders 1 and 2 reported no unfinished work and handed over. One taken delivery stayed with each. Ask a departing session what work remains. It cannot list every delivery it ever took.
+
 ## Older CLIs and servers, and a rollback
 
 **How older clients describe a return.** With a generation, an older `sent` can describe `owner_ended` as an owner ending a drain even when a group session never drained. Read the reason as an owner or admin ending that session. Clients predating the group return reader may also lack wording for `replaced`. Standing replacement in a group waits for step 9.
@@ -160,7 +162,7 @@ Each leaves something that runs, and each new event version is a change of its o
 7. **A join and a session's end, in one release,** as two steps: 7a ([#585](https://github.com/politburo/politburo/issues/585), built), the join, refused as `group_joins_closed`, and 7b ([#586](https://github.com/politburo/politburo/issues/586), built 31 Dec 2026), a session's end in a group, which opens joins. Step 7a rebuilds `position_names` from the log, including names of retired positions. Together they are the role invite to a group, `group_positions`, `group_full`, `issue-code --group`, an apply carrying a group's open positions under `kept`, an enrolment code refused for a group's position, an apply that removes a group with open positions refused as `group_not_empty` until sub-issue 8, a send to a group's position refused as `client_too_old_for_group` from a request without `politburo-sessions: reads`, `hand-over` for any session in a group, `end-session` for an owner, and the retirement with its returns carrying `taken`. Step 7b keeps the version 4 writer from #628 for every return.
 8. **Lowering a ceiling and removing a group with open positions** in `plan` and `apply`: the drain, `--terminate` and the hash over a group's open positions. [Built 31 Dec 2026](../decisions/587-group-removal.md).
 9. **A standing join to a group,** by the three rules above, with [owners told of each join](../decisions/588-join-notices.md). Built in #588.
-10. **The [group guide](../your-own.md#run-a-group)** covers role invite joins, hand-over and ending a session (#589). [Moving this project’s team](#moving-a-running-team) and recording the run remain a [separate change](../decisions/589-guide.md).
+10. **The [group guide](../your-own.md#run-a-group)** covers role invite joins, hand-over and ending a session (#589). The owners [moved this project’s team](#moving-a-running-team) after the guide as [planned](../decisions/589-guide.md).
 
 ## Words
 

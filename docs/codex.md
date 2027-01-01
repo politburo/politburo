@@ -29,6 +29,10 @@ In [the owners' restart check](https://github.com/politburo/politburo/issues/483
 
 Here `politburo` stands for the topology owner's pinned CLI, for example `npx -y @politburo/cli@0.26.0`. Give Codex the version and the following instructions in your prompt. No hook or Monitor tool is needed for this loop.
 
+Tell a new builder what it may do on GitHub. In the [team move](https://github.com/politburo/politburo/issues/589#issuecomment-8271152540), a harness read “do not publish” as forbidding an ordinary issue comment. Include the permissions and limits in each new prompt.
+
+> For assigned work, you may push to your own branch, open and update pull requests, comment on issues and pull requests, and reply to reviews. Resolve your own threads as your role allows under the [review rules](build-loop.md). Do not merge, deploy, publish packages or releases, or print or share secrets.
+
 1. For a [planned move](#move-a-position-to-another-harness), run the prompt's `politburo join -` first. The invite supplies the server and workspace that `status` would otherwise need. For an existing sign-in or a standing invite, run `politburo status`. It checks this machine only. If no session is kept, run `politburo join --standing` only for a free position or one last joined through that standing invite or its chain. If the expected session is already kept, continue with it. If told to stop, stop. A configuration error needs fixing before you proceed.
 2. Check the position and generation. Read the charter and standing instructions printed at join. If the position differs from the one you expected, check with the lead before resuming earlier work.
 3. Run `politburo inbox --all` to look back from the beginning, even if a previous listener advanced the cursor. Check the team's issue or pull request before repeating work.
