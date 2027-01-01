@@ -1,6 +1,3 @@
-import { DirectoryObject } from "../directory-object/directory-object.ts";
-import { WorkspaceObject } from "../workspace-object/workspace-object.ts";
-
 function counts() {
   return { instances: 0, events: 0, alarms: 0, closes: 0, requests: 0, storage: 0, sql: 0, read: 0, written: 0, ms: 0 };
 }
@@ -9,7 +6,10 @@ type Cursor = SqlStorageCursor<Record<string, SqlStorageValue>>;
 
 // Only installed during the opt-in local run. Wrap each fresh instance on
 // its first entry, so an eviction cannot silently lose the SQL counters.
-export function instrument(): { flush: () => void; finish: () => void; take: () => Record<string, Counts> } {
+export function instrument(
+  workspace: object,
+  directory: object,
+): { flush: () => void; finish: () => void; take: () => Record<string, Counts> } {
   const seen = new WeakSet<object>();
   const undo: (() => void)[] = [];
   const data = new Map<string, Counts>();
@@ -86,8 +86,8 @@ export function instrument(): { flush: () => void; finish: () => void; take: () 
       });
     }
   }
-  install(WorkspaceObject.prototype, (state) => state.id.name?.split("-").slice(0, 3).join("-") ?? "unknown");
-  install(DirectoryObject.prototype, () => "directory");
+  install(workspace, (state) => state.id.name?.split("-").slice(0, 3).join("-") ?? "unknown");
+  install(directory, () => "directory");
   function flush() {
     for (const [c, cursor] of cursors) {
       c.sql++;

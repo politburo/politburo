@@ -8,9 +8,10 @@ import {
   Secret,
 } from "@politburo/core";
 import { expect, it } from "vitest";
-import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
+import { DIRECTORY_NAME, DirectoryObject } from "../directory-object/directory-object.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { HOLD_FOR_HEADER, markForHold } from "../receive-hold/receive-hold.ts";
+import { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { PAGE_CAP, PAGE_TAG } from "./page-sockets.ts";
 import { instrument } from "./sample.test-support.ts";
 
@@ -271,7 +272,7 @@ if (mode === "hour" || mode === "short")
     "samples quiet page sockets",
     async () => {
       const hour = mode === "hour";
-      const metrics = instrument();
+      const metrics = instrument(WorkspaceObject.prototype, DirectoryObject.prototype);
       const start = performance.now();
       const { upgrade, directory } = await session();
       const rows = [];
