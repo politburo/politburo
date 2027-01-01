@@ -109,6 +109,18 @@ it("allows previews, checks the exact origin and consumes only on Continue", asy
   expect((await send("/d/v1/list_people", { method: "POST", headers: { cookie }, body: "{}" })).ok).toBe(false);
 });
 
+it("offers recovery when the pre-session expires between preview and Continue", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const form = await preview(await issue());
+  vi.setSystemTime(Date.now() + 301000);
+  const result = await submit({ ...form, cookie: "" }, { origin });
+  expect(result.status).toBe(403);
+  expect(result.headers.has("set-cookie")).toBe(false);
+  const recovery = await result.text();
+  expect(recovery.includes("Open a new link")).toBe(true);
+  for (const value of new URLSearchParams(form.body).values()) expect(recovery.includes(value)).toBe(false);
+});
+
 it("leaves an expired link unusable", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const path = await issue();

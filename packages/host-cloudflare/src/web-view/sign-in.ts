@@ -94,7 +94,11 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   params.delete("csrf");
   const token = tokenFrom(params);
   if (!token) return again();
-  if (!(await matchesForm(request, { token, csrf: proofs[0] ?? null }))) return failure(403);
+  if (!(await matchesForm(request, { token, csrf: proofs[0] ?? null }))) {
+    // The pre-session can expire while Continue is open. Never redeem an unverified form.
+    const recovery = again();
+    return new Response(recovery.body, { status: 403, headers: recovery.headers });
+  }
   const result = await directory.redeemBrowserLink(
     new Request(origin, { headers: { authorization: token.reveal(), cookie } }),
   );

@@ -5,7 +5,7 @@ import { checkEvidence, checkSample, encodeJourney } from "../evidence.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
-test("landing and used-link recovery without script", async ({ browser, request, baseURL }, info) => {
+test("landing and expired-form recovery without script", async ({ browser, request, baseURL }, info) => {
   test.setTimeout(150000);
   if (!baseURL) throw new Error("Missing gallery");
   const staging = info.outputPath("staging");
@@ -20,6 +20,8 @@ test("landing and used-link recovery without script", async ({ browser, request,
     checkSample(html);
     pages.set(url, html);
   }
+  const recovery = pages.get(`${baseURL}/gallery/sample/recovery`);
+  if (!recovery) throw new Error("Missing recovery page");
   const style = await request.get("/gallery.css", { maxRedirects: 0 });
   expect(style.status()).toBe(200);
   const css = await style.text();
@@ -53,7 +55,7 @@ test("landing and used-link recovery without script", async ({ browser, request,
               body: narrow ? `${css}\n:root { --text-size:32px;--text-small:26px; }` : css,
             });
           if (url === `${baseURL}/sign-in` && req.method() === "POST" && req.postData() === "token=&csrf=")
-            return route.fulfill({ status: 303, headers: { location: "/gallery/sample/recovery" } });
+            return route.fulfill({ status: 403, contentType: "text/html", body: recovery });
           const html = pages.get(url);
           if (req.method() !== "GET" || !html) return route.abort();
           return route.fulfill({ contentType: "text/html", body: html });
