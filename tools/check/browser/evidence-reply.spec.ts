@@ -27,6 +27,10 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
   if (!baseURL) throw new Error("Missing gallery");
   const pages = new Map<string, string>();
   for (const state of [
+    "reload",
+    "older",
+    "scoped-write",
+    "scoped-sent",
     "unavailable",
     "confirmed",
     "rejected",
@@ -43,14 +47,14 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     "refused",
     "sent",
   ]) {
-    const url = state === "thread" ? "/gallery/inbox/thread" : `/gallery/reply/${state}`;
+    const url = state === "thread" || state === "older" ? `/gallery/inbox/${state}` : `/gallery/reply/${state}`;
     const response = await request.get(url, { maxRedirects: 0 });
     const html = await response.text();
     if (
-      response.status() !== 200 ||
+      response.status() !== (state === "reload" ? 409 : 200) ||
       response.headers()["set-cookie"] ||
       /https?:|\/sign-in|pb1\.|browser-test|(?:csrf|command|id)" value="[^"]|authorization:|set-cookie:/i.test(html) ||
-      !html.includes("Signed in as viewer")
+      !(state === "reload" ? html.includes("Reload inbox") : html.includes("Signed in as viewer"))
     )
       throw new Error("Unexpected reply fixture");
     pages.set(state, html);
@@ -90,7 +94,18 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
             });
           if (url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js")) return route.continue();
           if (!["/gallery/inbox/thread", "/workspaces"].includes(url.pathname)) return route.abort();
-          return route.fulfill({ contentType: "text/html", body: pages.get(state) ?? "" });
+          if (state === "scoped-sent" && route.request().method() === "POST") {
+            url.searchParams.delete("reply");
+            url.searchParams.set("in", "shop");
+            url.searchParams.set("delivery", "one");
+            url.searchParams.set("sent", "example");
+            return route.fulfill({ status: 303, headers: { location: url.pathname + url.search } });
+          }
+          return route.fulfill({
+            status: state === "reload" ? 409 : 200,
+            contentType: "text/html",
+            body: pages.get(state) ?? "",
+          });
         });
         const capture = async (name = state, target = page) => {
           if (name !== "thread") {
@@ -139,6 +154,32 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
         await next("Check result", "retry");
         await next("Retry identical reply", "sent");
         await expect(text).toHaveValue("");
+        if (viewport.width === 390) {
+          await open("scoped-write");
+          await text.fill("Please print the cover on matte paper.");
+          await page.getByRole("radio", { name: "Ask for work" }).press("Space");
+          await page.getByText("Add a reference").press("Enter");
+          await reference.fill("urn:print:17");
+          state = "scoped-sent";
+          await page.getByRole("button", { name: "Send reply", exact: true }).press("Enter");
+          await page.waitForURL((url) => url.searchParams.get("sent") === "example");
+          await expect(page.locator(".composer")).toHaveAttribute("data-state", "sent");
+          await capture();
+          state = "older";
+          await page.getByRole("link", { name: "Back to inbox" }).click();
+          await expect(page.locator("select[name=workspace]")).toHaveValue("shop");
+          await expect(page.locator("input[name=topology]")).toHaveValue("orders");
+          expect(new URL(page.url()).searchParams.has("before")).toBe(true);
+          await capture();
+        }
+        state = "reload";
+        await page.goto("/gallery/inbox/thread");
+        const reload = page.getByRole("link", { name: "Reload inbox" });
+        await reload.focus();
+        await capture();
+        state = "older";
+        await reload.press("Enter");
+        await expect(page.locator("select[name=workspace]")).toHaveValue("shop");
         if (record) await page.close();
         if (viewport.width === 390) {
           const extra = record ? await context.newPage() : page;

@@ -52,9 +52,18 @@ describe("the check workflow's parts", () => {
     expect(at(WORKFLOW, "jobs", "browser", "permissions")).toBeUndefined();
     expect(at(steps("browser")[0], "with", "persist-credentials")).toBe(false);
     expect(at(WORKFLOW, "jobs", "browser", "continue-on-error")).toBeUndefined();
+    const timings = steps("browser").filter((step) => at(step, "with", "name") === "reply-timings");
+    expect(timings).toHaveLength(1);
+    expect(at(timings[0], "uses")).toBe(at(steps("browser").at(-1), "uses"));
+    expect(at(timings[0], "with")).toEqual({
+      name: "reply-timings",
+      path: "test-results/gallery/*/reply-timings.json",
+      "if-no-files-found": "ignore",
+      "retention-days": 7,
+    });
     for (const step of steps("browser")) {
       expect(at(step, "continue-on-error")).toBeUndefined();
-      expect(at(step, "if")).toBeUndefined();
+      expect(at(step, "if")).toBe(step === timings[0] ? "failure()" : undefined);
     }
     expect(at(steps("browser").at(-1), "with")).toMatchObject({
       path: [

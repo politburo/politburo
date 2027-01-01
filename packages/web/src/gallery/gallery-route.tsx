@@ -2,7 +2,8 @@ import { Secret } from "@politburo/core";
 import type { Hono } from "hono";
 import { type WebHost, webApp } from "../app/web-app.ts";
 import { Gallery } from "../design-system/gallery.tsx";
-import { inboxPage } from "../inbox/inbox-route.tsx";
+import { inboxPage, reloadInboxPage } from "../inbox/inbox-route.tsx";
+import { inboxPath } from "../inbox/query.ts";
 import { passkeysPage } from "../passkeys/passkeys-route.tsx";
 import type { SignIn } from "../sign-in/sign-in-presenter.ts";
 import { signInPage } from "../sign-in/sign-in-route.tsx";
@@ -20,6 +21,15 @@ const samples: Record<string, SignIn> = {
 /** The development entry point adds fixtures to a fresh app. No deployed route imports it. */
 export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
+  const older = sampleInbox("older");
+  app.get("/gallery/reply/reload", () => reloadInboxPage(inboxPath(older.scope), host.assetPaths));
+  for (const state of ["write", "sent"] as const)
+    app.get(`/gallery/reply/scoped-${state}`, () =>
+      inboxPage(
+        { ...sampleReply(state), scope: older.scope, page: older.page, choices: older.choices },
+        host.assetPaths,
+      ),
+    );
   for (const state of replySamples)
     app.get(`/gallery/reply/${state}`, () => inboxPage(sampleReply(state), host.assetPaths));
   for (const state of ["empty", "saved"]) {

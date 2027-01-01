@@ -15,6 +15,7 @@ export type ReplyView = {
   readonly reference: string;
   readonly fresh: boolean;
   readonly readOnly?: boolean;
+  readonly action?: string;
 };
 export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element {
   if (m.readOnly)
@@ -29,11 +30,13 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
         <p class={m.state === "sent" ? "reply-receipt" : "reply-error"} role="status">
           {m.notice}
         </p>
-        <div class="reply-pending">
-          <div class="own-message bubble">
-            <Body text={m.body} />
+        {m.body && (
+          <div class="reply-pending">
+            <div class="own-message bubble">
+              <Body text={m.body} />
+            </div>
           </div>
-        </div>
+        )}
       </section>
     );
   const pending = m.state === "pending" || m.state === "retry";
@@ -43,7 +46,7 @@ export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element 
     <form
       class="composer"
       method="post"
-      action="/workspaces?reply=1"
+      action={m.action ?? "/workspaces?reply=1"}
       data-controller="reply"
       data-draft={m.draft}
       data-state={m.state}
