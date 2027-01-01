@@ -698,6 +698,25 @@ describe("enrol's endings", () => {
         expect(again.stdout.includes("binding claim")).toBe(false);
         expect(report.stdout.includes("binding claim")).toBe(false);
         expect(JSON.parse(machineStatus.stdout).ownListener).toBe(process.pid);
+        // An enrol-only home does not remember the server named by flags.
+        const flags = ["enrol", "--url", server.url, "--workspace", "acme"];
+        const bare = { ...env, POLITBURO_URL: "", POLITBURO_WORKSPACE: "" };
+        const lost = await cli(flags, { env: bare, outputClosed: true });
+        expect(lost.exit).toBe(EXIT.fault);
+        expect.soft(lost.stderr).toContain("same code and options");
+        expect.soft(lost.stderr).not.toContain("new binding claim");
+        const retry = await cli(flags, { env: bare });
+        expect(retry.exit).toBe(EXIT.ok);
+        expect.soft(retry.stdout).not.toContain("binding claim");
+        expect.soft(retry.stdout).toContain("set POLITBURO_URL and POLITBURO_WORKSPACE");
+        const command = /`politburo (join --again --position [^`]+)`/.exec(retry.stdout)?.[1];
+        if (!command) throw new Error("Missing return command");
+        const read = await cli(command.split(" "), {
+          env: { ...bare, POLITBURO_URL: server.url, POLITBURO_WORKSPACE: "acme" },
+        });
+        expect(read.exit).toBe(EXIT.ok);
+        expect(read.stdout.includes("Standing instructions")).toBe(true);
+        for (const result of [lost, retry, read]) expect((result.stdout + result.stderr).includes(first)).toBe(false);
       } else {
         expect(JSON.parse(machineReport.stderr).error.code).toBe("session_at_work");
       }

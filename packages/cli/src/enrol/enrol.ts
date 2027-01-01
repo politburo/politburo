@@ -172,7 +172,11 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
   // JSON on standard error beside any warning, since standard output holds the answer alone.
   let output = "";
   if (redeemed.ownListener !== undefined) {
-    const advice = ownListenerLine(io.cli, state.position, redeemed.ownListener);
+    const settings =
+      options.value.url !== undefined || options.value.workspace !== undefined
+        ? `Before running join --again, set ${ENV.url} and ${ENV.workspace} to the server and workspace used for this enrolment. `
+        : "";
+    const advice = settings + ownListenerLine(io.cli, state.position, redeemed.ownListener);
     if (json) io.stderr(`${JSON.stringify({ ownListener: redeemed.ownListener, advice })}\n`);
     else output = `${advice}\n`;
   }
@@ -186,12 +190,13 @@ export async function enrol(io: PrintingIo, args: readonly string[]): Promise<Ex
   // Not `join --again`, which prints no binding claim, and finds no server
   // where enrol was given its own by --url and --workspace, since enrol keeps
   // no record of where it reported in. The code's command id is kept, so enrol
-  // run again with it gives this session back with a new claim.
+  // run again with it gives this session back without a claim if its listener still runs.
+  const recovery = redeemed.ownListener === undefined ? ", which gives this session back with a new binding claim" : "";
   const printed = await printAnswer(io, {
     text: output,
     json,
     taken: {
-      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} enrol again with the same code and options to print what it says, which gives this session back with a new binding claim.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: run ${io.cli} enrol again with the same code and options to print what it says${recovery}.`,
       fields: { position: state.position },
     },
   });

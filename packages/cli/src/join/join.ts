@@ -350,7 +350,7 @@ async function printJoined(
     text: output,
     json: false,
     taken: {
-      said: `the session reported in as position ${positionName(state)}, and its state was kept: ${joinAgain(io.cli, { by, rerun, position: state.position })}.`,
+      said: `the session reported in as position ${positionName(state)}, and its state was kept: ${joinAgain(io.cli, { by, rerun, position: state.position, ownListener: redeemed.ownListener !== undefined })}.`,
       fields: { position: state.position },
     },
   });
@@ -428,12 +428,12 @@ function joinAgain(
     readonly by: "invite" | "standing";
     readonly rerun: "given_back" | "not_promised";
     readonly position: string;
+    readonly ownListener: boolean;
   },
 ): string {
-  if (given.by === "invite")
-    return `run ${cli} join again with the same invite to print what it says, which gives this session back with a new binding claim`;
-  if (given.rerun === "given_back")
-    return `run \`${cli} join --standing\` again to print what it says, which gives this session back with a new binding claim`;
+  const recovery = given.ownListener ? "" : ", which gives this session back with a new binding claim";
+  if (given.by === "invite") return `run ${cli} join again with the same invite to print what it says${recovery}`;
+  if (given.rerun === "given_back") return `run \`${cli} join --standing\` again to print what it says${recovery}`;
   return `run \`${sessionCommand(cli, "join --again", given.position)}\` to print what it says`;
 }
 
