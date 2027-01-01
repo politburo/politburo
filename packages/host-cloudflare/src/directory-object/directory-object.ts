@@ -265,6 +265,28 @@ export class DirectoryObject extends DurableObject {
     });
   }
 
+  async registrationOptions(request: Request): Promise<Response> {
+    const { registrationOptions } = await import("../browser-sign-in/passkeys.ts");
+    return this.#open(() => registrationOptions({ sql: this.ctx.storage.sql, env: this.env }, request));
+  }
+
+  async registerPasskey(request: Request): Promise<Response> {
+    const { registrationBody, registerPasskey } = await import("../browser-sign-in/passkeys.ts");
+    const body = await registrationBody(request);
+    if (!body) return new Response(null, { status: 400 });
+    return this.#open(() => registerPasskey({ sql: this.ctx.storage.sql, env: this.env }, { request, body }));
+  }
+
+  async listPasskeys(request: Request): Promise<readonly { readonly id: string; readonly name: string }[] | undefined> {
+    const { listPasskeys } = await import("../browser-sign-in/passkeys.ts");
+    return this.#open(() => listPasskeys({ sql: this.ctx.storage.sql, env: this.env }, request));
+  }
+
+  async removePasskey(request: Request, id: string): Promise<boolean> {
+    const { removePasskey } = await import("../browser-sign-in/passkeys.ts");
+    return this.#open(() => removePasskey({ sql: this.ctx.storage.sql, env: this.env }, { request, id }));
+  }
+
   // Only a scheduling hint. Eviction starts discovery over. Bound the number of
   // interrupted searches, and never trust a cached admission on the next call.
   readonly #searches = new Map<string, { readonly progress: Progress | undefined }>();
@@ -771,6 +793,8 @@ export class DirectoryObject extends DurableObject {
     // second pass, after the directory no longer admits the person.
     await tx.exec("DELETE FROM browser_link WHERE subject = ?", [person.id]);
     await tx.exec("DELETE FROM browser_session WHERE userId = ?", [person.id]);
+    await tx.exec("DELETE FROM browser_challenge WHERE subject = ?", [person.id]);
+    await tx.exec("DELETE FROM browser_passkey WHERE userId = ?", [person.id]);
     return generation;
   }
 
