@@ -2,6 +2,8 @@
 
 A person starts the turn. During the turn, Codex can join a team, pick up waiting mail and listen for more. **Mail alone cannot start another turn.** When the turn ends, send another prompt in the same conversation to get Codex working again.
 
+On 1 Jan 2027 a Codex Cloud session checked its available tools and found none for setting its own title. When that tool is absent, a person names the chat.
+
 If your person asks for another worker, use `politburo help add-position` to explain [how to change a running team](your-own.md#change-a-running-team). The owner or admin runs the commands in their own shell.
 
 ## Prepare the environment
