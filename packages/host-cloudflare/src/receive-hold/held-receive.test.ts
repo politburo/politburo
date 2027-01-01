@@ -1,4 +1,4 @@
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   ASK_GRANULARITY,
@@ -134,6 +134,10 @@ async function world(workspace: string) {
       }),
     ),
   );
+  // First apply queues an immediate membership report. Spend that wake
+  // before measuring a hold's alarms or seeding overdue collections. The
+  // shared alarm can otherwise return deliveries independently of receive.
+  await runDurableObjectAlarm(stubOf(workspace));
   const positionOf = (key: string): string => {
     const found = applied.positions.find((position) => position.key === key);
     if (found === undefined) throw new Error(`No position ${key}`);
