@@ -14,6 +14,8 @@ import { discover, type Progress } from "../browser-sign-in/discovery.ts";
 import { BROWSER_TABLES, PASSKEY_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
+import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
+import type { MembershipReport } from "../workspace-object/membership-report.ts";
 
 /** The name the deployment's one directory is got by. */
 export const DIRECTORY_NAME = "deployment";
@@ -253,9 +255,8 @@ export type WorkspaceClaim =
  * secret: a person's token is computed from their id and generation, never
  * stored.
  *
- * The workspaces' objects reach it by RPC, and only for a person's request,
- * never a session's. Its `fetch` answers 404 `route_unknown`: nothing reaches
- * it over HTTP.
+ * Workspace objects reach it by RPC. Membership reports are internal
+ * discovery hints. Its `fetch` answers 404 `route_unknown`.
  */
 export class DirectoryObject extends DurableObject {
   readonly storage: Storage;
@@ -415,6 +416,55 @@ export class DirectoryObject extends DurableObject {
       const [row] = await tx.query("SELECT maker, opened FROM workspaces WHERE name = ?", [name]);
       return row === undefined ? undefined : workspaceOf(row);
     });
+  }
+
+  /**
+   * Only the workspace's own snapshot supplies its name. Return the revision
+   * now held here, including on a retry after a lost acknowledgement.
+   * A routing hint never changes who made the workspace or who may read it.
+   */
+  async receiveMembership({ workspace, revision, people }: MembershipReport): Promise<number> {
+    if (typeof workspace !== "string" || !workspaceId(workspace).ok) throw new Error("Invalid membership workspace");
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid membership revision");
+    return this.#open(async (tx) => {
+      const [known] = await tx.query(
+        "SELECT revision FROM workspaces LEFT JOIN inbox_report ON workspace = name WHERE name = ?",
+        [workspace],
+      );
+      if (known === undefined) {
+        await tx.exec("INSERT INTO workspaces (name) VALUES (?)", [workspace]);
+      } else if (known.revision !== null) {
+        const held = known.revision;
+        if (typeof held !== "number" || !Number.isSafeInteger(held) || held < 0)
+          throw new Error("Invalid stored membership revision");
+        if (held >= revision) return held;
+      }
+
+      // SQLite would silently replace an unpaired surrogate in an immutable id.
+      if (!Array.isArray(people) || people.some((id) => typeof id !== "string" || !id.length || !id.isWellFormed()))
+        throw new Error("Invalid membership person id");
+      const additions = new Set<string>(people);
+      for (const { person } of await tx.query("SELECT person FROM inbox_membership WHERE workspace = ?", [workspace])) {
+        if (typeof person !== "string") throw new Error("Invalid stored membership id");
+        if (!additions.delete(person))
+          await tx.exec("DELETE FROM inbox_membership WHERE workspace = ? AND person = ?", [workspace, person]);
+      }
+      for (const person of additions)
+        await tx.exec("INSERT INTO inbox_membership (workspace, person) VALUES (?, ?)", [workspace, person]);
+      await tx.exec(
+        `INSERT INTO inbox_report (workspace, state, revision) VALUES (?, 'reported', ?)
+         ON CONFLICT (workspace) DO UPDATE SET state = 'reported', revision = excluded.revision`,
+        [workspace, revision],
+      );
+      return revision;
+    });
+  }
+
+  /** A probe may have started before an initial report reached the directory. */
+  async confirmMembershipAbsent(workspace: WorkspaceId): Promise<void> {
+    await this.#open((tx) =>
+      tx.exec("UPDATE inbox_report SET state = 'absent' WHERE workspace = ? AND state = 'pending'", [workspace]),
+    );
   }
 
   /**
