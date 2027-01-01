@@ -90,6 +90,30 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
   }
 }
 
+// Each reply still gets its own palette. Keep the full viewport, focus
+// indicators and text size while leaving room for the complete recordings.
+export function encodeReplyStill(image: Buffer, path: string): void {
+  execFileSync(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-i",
+      "pipe:0",
+      "-filter_complex",
+      "split[a][b];[a]palettegen=max_colors=256:reserve_transparent=0[p];[b][p]paletteuse=dither=none",
+      "-pix_fmt",
+      "pal8",
+      "-compression_level",
+      "9",
+      "-frames:v",
+      "1",
+      path,
+    ],
+    { input: image },
+  );
+}
+
 export function encodeJourney(
   source: string,
   staging: string,
@@ -102,11 +126,11 @@ export function encodeJourney(
     "-i",
     source,
     "-vf",
-    name === "reply" ? "fps=3" : "fps=8",
+    "fps=8",
     "-c:v",
     "libvpx-vp9",
     "-crf",
-    name === "reply" ? "40" : "24",
+    "24",
     "-b:v",
     "0",
     "-speed",
@@ -117,12 +141,7 @@ export function encodeJourney(
   ]);
   // Keep the existing sign-in GIF at phone resolution and four frames
   // per second. The separate landing preview has more full-page stills.
-  const preview =
-    name === "reply"
-      ? "fps=1,scale=128:-2:flags=lanczos"
-      : name === "journey"
-        ? "fps=4"
-        : "fps=2,scale=320:-2:flags=lanczos";
+  const preview = name === "journey" ? "fps=4" : "fps=2,scale=320:-2:flags=lanczos";
   execFileSync(
     "ffmpeg",
     [

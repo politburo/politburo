@@ -158,7 +158,28 @@ for (const enabled of [true, false]) {
       await expect(directive).toBeChecked();
       await expect(write).toHaveValue("On it.\nReady to print.");
       await reference.fill("urn:print:17");
-      if (enabled) await expect(page.locator("#reference-error")).toHaveCount(0);
+      if (enabled) {
+        await expect(page.locator("#reference-error")).toHaveCount(0);
+        await write.fill("Correction before discard");
+        await page.reload();
+        await expect(write).toHaveValue("Correction before discard");
+        await expect(reference).toHaveValue("urn:print:17");
+        await button("Discard draft").click();
+        await page.reload();
+        await expect(write).toHaveValue("");
+        await expect(reference).toHaveValue("");
+        await expect(reference).not.toHaveAttribute("aria-invalid");
+        await expect(page.locator("#reference-error")).toHaveCount(0);
+        await expect(page.getByRole("radio", { name: "Inform" })).toBeChecked();
+        // A different attempt on the same delivery still shows its own error.
+        await directive.press("Space");
+        await write.fill("On it.\nReady to print.");
+        await reference.fill("different");
+        await send.press("Enter");
+        await expect(reference).toHaveAttribute("aria-invalid", "true");
+        await expect(reference).toHaveValue("different");
+        await reference.fill("urn:print:17");
+      }
       const drop = async (commit: boolean) => {
         await page.route(
           `${origin}/workspaces?reply=1`,

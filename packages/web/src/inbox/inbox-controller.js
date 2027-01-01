@@ -105,7 +105,9 @@ class ReplyController extends Controller {
       const previous = form.dataset.previous;
       if (state === "sent" && saved?.id === previous) sessionStorage.removeItem(this.key);
       else if (state === "pending" || state === "retry") this.save(true);
-      else if (saved && (!saved.id || saved.id !== previous)) {
+      else if (saved?.discarded) {
+        if (saved.discarded === previous) this.emptyDraft();
+      } else if (saved && (!saved.id || saved.id !== previous)) {
         if (saved.reference !== this.fields.reference.value) this.clearReferenceError();
         this.fields.body.value = saved.body;
         this.fields.kind.value = saved.kind;
@@ -211,19 +213,28 @@ class ReplyController extends Controller {
   discard() {
     if (this.submitting) return;
     try {
-      sessionStorage.removeItem(this.key);
+      // A reloaded POST carries its original values. Remember only which
+      // rejected attempt was cleared, never its text or reference.
+      const { previous, state } = this.element.dataset;
+      if (previous && ["invalid", "reference", "refused"].includes(state))
+        sessionStorage.setItem(this.key, JSON.stringify({ discarded: previous }));
+      else sessionStorage.removeItem(this.key);
     } catch {
       this.warn();
       return;
     }
     this.element.querySelector(".reply-warning").textContent = "";
     window.onbeforeunload = null;
+    this.emptyDraft();
+    this.fields.body.focus();
+  }
+  emptyDraft() {
     this.clearReferenceError();
+    this.element.querySelector(".reply-error")?.remove();
     this.fields.body.value = "";
     this.fields.reference.value = "";
     this.fields.kind.value = "inform";
     this.resize();
-    this.fields.body.focus();
   }
 }
 const app = Application.start();

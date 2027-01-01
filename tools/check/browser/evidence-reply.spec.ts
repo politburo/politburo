@@ -1,7 +1,7 @@
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { checkEvidence, encodeJourney } from "../evidence.ts";
+import { checkEvidence, encodeJourney, encodeReplyStill } from "../evidence.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 test("send and recover a fixed reply inline without sign-in values", async ({ browser, baseURL, request }, info) => {
@@ -81,7 +81,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
           expect(await target.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
           if (viewport.width === 390 || (colorScheme === "light" && (name === "write" || name === "thread"))) {
             const file = `reply-${name}-${viewport.width}-${colorScheme}.png`;
-            await target.screenshot({ path: join(staging, file), fullPage: true });
+            encodeReplyStill(await target.screenshot({ fullPage: true }), join(staging, file));
             files.push(file);
           }
           if (record && target === page) await page.waitForTimeout(2350);
@@ -197,7 +197,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
     await page.goto("/gallery/reply/write");
     await expect(page.locator("textarea")).toHaveAttribute("rows", "3");
     const file = "reply-noscript-390-light.png";
-    await page.screenshot({ path: join(staging, file) });
+    encodeReplyStill(await page.screenshot(), join(staging, file));
     files.push(file);
   } finally {
     await noScript.close();
