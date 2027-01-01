@@ -178,6 +178,7 @@ describe("issuing a standing invite that replaces another", () => {
     // not recorded, the list at version 1 and the replacement's time where version 1 kept it.
     await world.within((host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX person_sent", []);
         await tx.exec("DROP INDEX inbox_collection", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);

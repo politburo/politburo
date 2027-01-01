@@ -587,6 +587,7 @@ describe("a workspace written before the ask was kept", () => {
     // As a workspace stood before step 10: no column for the ask, nor the step after it.
     await world.core((_core, host) =>
       host.storage.transaction(async (tx) => {
+        await tx.exec("DROP INDEX person_sent", []);
         await tx.exec("DROP INDEX inbox_collection", []);
         await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
         await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);

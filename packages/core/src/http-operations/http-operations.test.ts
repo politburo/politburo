@@ -155,6 +155,7 @@ const NOT_ROUTES: readonly CoreValue[] = [
   // Reads an operation makes: receive reads the inbox, report-in the open mail, fetch the body,
   // and listing positions the position list and when each was last heard from.
   "lastHeardFrom",
+  "readConversation",
   "readInbox",
   "readMessageBody",
   "readOpenDeliveries",

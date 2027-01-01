@@ -768,6 +768,45 @@ export async function readReturn(
   return { ...entry, sentAt, ...(reference === null ? {} : { reference }) };
 }
 
+/** One descending conversation batch, scoped to the person's own copies before any grouping. */
+export async function personalCopies(
+  tx: StorageTransaction,
+  read: { readonly person: string; readonly through: number; readonly limit: number },
+): Promise<
+  readonly { readonly entry: InboxEntry; readonly topology: TopologyName; readonly otherRecipients: number }[]
+> {
+  const rows = await tx.query(
+    `SELECT i.*, ${personalTopology} AS topology, o.others
+ FROM inbox i ${creation}
+ LEFT JOIN message_others o ON o.message=i.message_id
+ WHERE i.mailbox=? AND i.sequence<=? AND i.state<>'returned'
+ ORDER BY i.sequence DESC LIMIT ?`,
+    [mailboxKey({ kind: "person", person: read.person }), read.through, read.limit],
+  );
+  return rows.map((row) => {
+    const entry = parseRow(row);
+    if (entry.recipient.kind !== "person" || entry.recipient.person !== read.person)
+      throw new Error("Inconsistent personal copy");
+    return {
+      entry,
+      topology: storedTopologyName.parse(row.topology),
+      otherRecipients: z.int().nonnegative().parse(row.others),
+    };
+  });
+}
+
+/** Seek the copies a person's message recorded, including returns, in one query per displayed send. */
+export async function personalOutcomes(
+  tx: StorageTransaction,
+  read: { readonly person: string; readonly message: MessageId; readonly deliveries: readonly DeliveryId[] },
+): Promise<ReadonlyMap<DeliveryId, SentEntry>> {
+  const rows = await tx.query(
+    `${SENT_SELECT} WHERE inbox.delivery_id IN (SELECT value FROM json_each(?)) AND inbox.message_id=? AND inbox.sender_mailbox=?`,
+    [JSON.stringify(read.deliveries), read.message, mailboxKey({ kind: "person", person: read.person })],
+  );
+  return new Map(rows.map(parseSentRow).map((copy) => [copy.delivery, copy]));
+}
+
 /** The most deliveries one read of a session's sent mail returns (#348). */
 export const SENT_PAGE_MAX = 20;
 

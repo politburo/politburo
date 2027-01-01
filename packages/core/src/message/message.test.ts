@@ -965,6 +965,7 @@ describe("sending the same command twice", () => {
     const refused = await world.send(empty, sendingAt(6000, "empty"));
     expect(refused).toEqual({ ok: false, error: { code: "message_body_empty" } });
     await world.inTransaction(async (_, tx) => {
+      await tx.exec("DROP INDEX person_sent", []);
       await tx.exec("DROP INDEX inbox_collection", []);
       await tx.exec("ALTER TABLE inbox DROP COLUMN collect_by", []);
       await tx.exec("ALTER TABLE command_outcomes DROP COLUMN request_fingerprint", []);

@@ -379,6 +379,13 @@ export {
   type PositionList,
   type PositionListError,
 } from "./list-positions/list-positions.ts";
+export {
+  type Conversation,
+  type ConversationCursor,
+  type ConversationEntry,
+  type ConversationRead,
+  readConversation,
+} from "./mailbox/conversation.ts";
 export { type FetchedSent, type FetchSent, fetchSent } from "./mailbox/fetch-sent.ts";
 export {
   ackProcessing,
