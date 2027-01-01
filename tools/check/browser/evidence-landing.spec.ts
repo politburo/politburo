@@ -94,7 +94,28 @@ test("landing and used-link recovery without script", async ({ browser, request,
       }
       if (record) {
         if (!video) throw new Error("Missing recording");
-        await video.saveAs(join(staging, "landing.webm"));
+        const source = info.outputPath("journey-source.webm");
+        await video.saveAs(source);
+        // Repeated still frames otherwise consume most of the evidence budget.
+        execFileSync("ffmpeg", [
+          "-v",
+          "error",
+          "-i",
+          source,
+          "-vf",
+          "fps=8",
+          "-c:v",
+          "libvpx-vp9",
+          "-crf",
+          "24",
+          "-b:v",
+          "0",
+          "-speed",
+          "4",
+          "-threads",
+          "2",
+          join(staging, "landing.webm"),
+        ]);
       }
     }
   }
@@ -106,7 +127,7 @@ test("landing and used-link recovery without script", async ({ browser, request,
       "-i",
       "landing.webm",
       "-filter_complex",
-      "fps=3,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none",
+      "fps=2,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
       "-loop",
       "0",
       "landing.gif",
