@@ -494,7 +494,7 @@ describe("the deployment's directory", () => {
         removed: false,
       });
     }
-    expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 8 }]);
+    expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 9 }]);
   });
 });
 
@@ -658,5 +658,97 @@ describe("a person's claim of a workspace's name (#470 part 5)", () => {
     expect(await stub.workspace("gil")).toEqual({ maker: person.id, opened: false });
     await stub.noteWorkspace("gil", "none", NOW + CLAIM_HOLDS_MS);
     expect(await stub.workspace("gil")).toEqual({ opened: false });
+  });
+});
+
+it("preserves nonempty role holder ids and requires a known workspace for both hints and reports", async () => {
+  const stub = newDirectory();
+  await stub.notedWorkspaces();
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    sql.exec("INSERT INTO workspaces(name) VALUES ('known')");
+    const add = (person: string, workspace: string) =>
+      sql.exec("INSERT INTO inbox_membership(person, workspace) VALUES (?, ?)", person, workspace);
+    expect(() => add("one", "unknown")).toThrow("FOREIGN KEY");
+    expect(() => sql.exec("INSERT INTO inbox_report(workspace, state) VALUES ('unknown','pending')")).toThrow(
+      "FOREIGN KEY",
+    );
+    expect(() => add("", "known")).toThrow("CHECK");
+    const id = "\u0000a";
+    add(id, "known");
+    expect(sql.exec("SELECT person FROM inbox_membership WHERE workspace = 'known'").one().person).toBe(id);
+  });
+});
+
+it("indexes viewer and reverse lookups and keeps a zero revision distinct from an unanswered name", async () => {
+  const stub = newDirectory();
+  await stub.notedWorkspaces();
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    expect(
+      sql.exec("SELECT name FROM pragma_table_info('inbox_membership') WHERE pk > 0 ORDER BY pk").toArray(),
+    ).toEqual([{ name: "person" }, { name: "workspace" }]);
+    expect(sql.exec("SELECT name FROM pragma_index_info('inbox_by_workspace') ORDER BY seqno").toArray()).toEqual([
+      { name: "workspace" },
+      { name: "person" },
+    ]);
+    expect(
+      sql.exec("SELECT partial FROM pragma_index_list('inbox_report') WHERE name = 'inbox_pending'").one().partial,
+    ).toBe(1);
+    sql.exec("INSERT INTO workspaces(name) VALUES ('a'), ('b'), ('c')");
+    sql.exec("INSERT INTO inbox_membership(person, workspace) VALUES ('one','a'), ('one','b'), ('two','a')");
+    expect(() => sql.exec("INSERT INTO inbox_membership VALUES ('one','a')")).toThrow("UNIQUE");
+    expect(
+      sql.exec("SELECT workspace FROM inbox_membership WHERE person = 'one' ORDER BY workspace").toArray(),
+    ).toEqual([{ workspace: "a" }, { workspace: "b" }]);
+    expect(
+      sql
+        .exec("SELECT person FROM inbox_membership INDEXED BY inbox_by_workspace WHERE workspace = 'a' ORDER BY person")
+        .toArray(),
+    ).toEqual([{ person: "one" }, { person: "two" }]);
+    const report = (status: string | null, revision: number | null) =>
+      sql.exec("INSERT INTO inbox_report(workspace, state, revision) VALUES ('a', ?, ?)", status, revision);
+    expect(() => report(null, 0)).toThrow("NOT NULL");
+    for (const [status, revision] of [
+      ["reported", null],
+      ["reported", -1],
+      ["pending", 0],
+      ["absent", 1],
+      ["unknown", null],
+    ] as const)
+      expect(() => report(status, revision)).toThrow("CHECK");
+    report("reported", 0);
+    sql.exec("INSERT INTO inbox_report(workspace, state) VALUES ('b','pending'), ('c','absent')");
+    expect(
+      sql
+        .exec(
+          "SELECT workspace FROM inbox_report INDEXED BY inbox_pending WHERE state = 'pending' AND workspace > 'a' ORDER BY workspace LIMIT 1",
+        )
+        .toArray(),
+    ).toEqual([{ workspace: "b" }]);
+    expect(sql.exec("SELECT revision FROM inbox_report WHERE workspace = 'a'").one().revision).toBe(0);
+    sql.exec("UPDATE inbox_report SET revision = 42 WHERE workspace = 'a'");
+    expect(sql.exec("SELECT revision FROM inbox_report WHERE workspace = 'a'").one().revision).toBe(42);
+    expect(() => report("reported", 43)).toThrow("UNIQUE");
+    const fill = (id: number, scanned: number | null) =>
+      sql.exec(
+        "INSERT INTO inbox_fill(singleton, after_name, retry_after, scanned) VALUES (?, 'c', NULL, ?)",
+        id,
+        scanned,
+      );
+    expect(() => fill(0, 0)).toThrow("CHECK");
+    expect(() => fill(2, 0)).toThrow("CHECK");
+    expect(() => fill(1, 2)).toThrow("CHECK");
+    expect(() => fill(1, null)).toThrow("NOT NULL");
+    fill(1, 0);
+    expect(sql.exec("SELECT retry_after FROM inbox_fill").one().retry_after).toBeNull();
+    sql.exec("UPDATE inbox_fill SET retry_after = 'b'");
+    expect(() => fill(1, 1)).toThrow("UNIQUE");
+    expect(sql.exec("SELECT * FROM inbox_fill").one()).toEqual({
+      singleton: 1,
+      after_name: "c",
+      retry_after: "b",
+      scanned: 0,
+    });
   });
 });

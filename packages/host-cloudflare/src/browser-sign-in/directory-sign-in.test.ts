@@ -193,6 +193,96 @@ it("stores a passkey only with its fingerprint and a unique credential id", asyn
   });
 });
 
+function restoreStepEight(sql: SqlStorage): void {
+  sql.exec("DROP TABLE inbox_fill");
+  sql.exec("DROP TABLE inbox_report");
+  sql.exec("DROP TABLE inbox_membership");
+  sql.exec("DELETE FROM directory_schema_steps WHERE step = 9");
+  expect(sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(8);
+}
+
+it("opens populated step eight without inferring memberships and refuses the previous opener", async () => {
+  const stub = directory();
+  const person = await stub.addPerson({ name: "Test", workspaces: 2, commandId: "add" });
+  await stub.setAllowance({ person: person.id, workspaces: 3, commandId: "change" });
+  const used = await link(stub, await personRequest(person.id, 1));
+  const opened = await stub.redeemBrowserLink(request(used.reveal()));
+  const spare = await link(stub, await personRequest(person.id, 1));
+  await runInDurableObject(stub, async (instance: DirectoryObject, state) => {
+    const sql = state.storage.sql;
+    restoreStepEight(sql);
+    sql.exec(
+      "INSERT INTO workspaces(name,maker,opened,claim_id,claimed_at) VALUES ('made',?,1,'claim',42),('noted',NULL,0,NULL,NULL)",
+      person.id,
+    );
+    sql.exec(
+      `INSERT INTO browser_passkey(id, publicKey, userId, credentialID, counter, deviceType, backedUp, fingerprint)
+      VALUES ('key','public',?,'first',3,'multiDevice',1,'stamp')`,
+      person.id,
+    );
+    sql.exec(`INSERT INTO browser_challenge(id, identifier, value, expiresAt, createdAt, updatedAt, origin, rpId, ceremony, binding)
+      VALUES ('challenge','first','value','2099','2027','2027','https://example.invalid','example.invalid','authentication','binding')`);
+    const previous = sql
+      .exec("SELECT statements FROM directory_schema_steps ORDER BY step")
+      .toArray()
+      .map((row) => JSON.parse(String(row.statements)));
+    expect(previous).toHaveLength(8);
+    const tables = [
+      "people",
+      "people_added",
+      "allowances_set",
+      "workspaces",
+      "browser_user",
+      "browser_session",
+      "browser_link",
+      "browser_passkey",
+      "browser_challenge",
+    ];
+    const rows = () =>
+      JSON.stringify(tables.map((table) => sql.exec(`SELECT * FROM ${table} ORDER BY rowid`).toArray()));
+    // Compare in place so a failed assertion never prints a session or link.
+    const before = rows();
+    for (let i = 0; i < 2; i++) {
+      expect(await instance.notedWorkspaces()).toEqual(["made", "noted"]);
+      expect(sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(9);
+      expect(rows() === before).toBe(true);
+      expect(
+        sql
+          .exec("SELECT statements FROM directory_schema_steps WHERE step <= 8 ORDER BY step")
+          .toArray()
+          .map((row) => JSON.parse(String(row.statements))),
+      ).toEqual(previous);
+      for (const table of ["inbox_membership", "inbox_report", "inbox_fill"]) {
+        expect(sql.exec(`SELECT count(*) AS n FROM ${table}`).one().n).toBe(0);
+      }
+    }
+    await instance.storage.transaction(async (tx) => {
+      await expect(openDirectorySchema(tx, previous)).rejects.toThrow("schema steps this code does not have");
+    });
+    expect(rows() === before).toBe(true);
+  });
+  expect(await stub.browserViewer(withCookie(opened))).toBe(person.id);
+  expect((await stub.redeemBrowserLink(request(spare.reveal()))).status).toBe(200);
+});
+
+it("rolls back the whole ninth step if its final table cannot be created", async () => {
+  const stub = directory();
+  await stub.addPerson({ name: "Test", workspaces: 1 });
+  await runInDurableObject(stub, async (instance: DirectoryObject, state) => {
+    const sql = state.storage.sql;
+    restoreStepEight(sql);
+    sql.exec("CREATE TABLE inbox_fill (existing TEXT) STRICT");
+    await expect(instance.notedWorkspaces()).rejects.toThrow("already exists");
+    expect(sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(8);
+    expect(sql.exec("SELECT name FROM sqlite_schema WHERE name LIKE 'inbox_%'").toArray()).toEqual([
+      { name: "inbox_fill" },
+    ]);
+    sql.exec("DROP TABLE inbox_fill");
+    expect(await instance.notedWorkspaces()).toEqual([]);
+    expect(sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(9);
+  });
+});
+
 it("upgrades populated step seven without spending a link or ending a session, and refuses rollback", async () => {
   const stub = directory();
   const person = await stub.addPerson({ name: "Test", workspaces: 1 });
@@ -201,6 +291,7 @@ it("upgrades populated step seven without spending a link or ending a session, a
   const opened = await stub.redeemBrowserLink(request(used.reveal()));
   await runInDurableObject(stub, (_instance, state) => {
     const sql = state.storage.sql;
+    restoreStepEight(sql);
     sql.exec("DROP TABLE browser_challenge");
     sql.exec("DROP TABLE browser_passkey");
     sql.exec("DELETE FROM directory_schema_steps WHERE step = 8");
@@ -214,7 +305,7 @@ it("upgrades populated step seven without spending a link or ending a session, a
   expect(await stub.browserViewer(withCookie(next))).toBe(person.id);
   await runInDurableObject(stub, async (instance: DirectoryObject, state) => {
     const sql = state.storage.sql;
-    expect(sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(8);
+    expect(sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(9);
     expect(sql.exec("SELECT count(*) AS n FROM browser_challenge").one().n).toBe(0);
     expect(sql.exec("SELECT count(*) AS n FROM browser_passkey").one().n).toBe(0);
     await instance.storage.transaction(async (tx) => {
@@ -238,6 +329,7 @@ it("upgrades step six with active, renewed and removed people, keeping existing 
   const current = await personRequest(kept.id, 2);
   await runInDurableObject(stub, (_instance, state) => {
     const sql = state.storage.sql;
+    restoreStepEight(sql);
     sql.exec("DROP TABLE browser_challenge");
     sql.exec("DROP TABLE browser_passkey");
     sql.exec("DROP TABLE browser_session");
@@ -254,7 +346,7 @@ it("upgrades step six with active, renewed and removed people, keeping existing 
   expect((await stub.issueBrowserLink(await personRequest(gone.id, 2))).status).toBe(401);
   await runInDurableObject(stub, (_instance, state) => {
     expect(state.storage.sql.exec("SELECT id FROM browser_user").toArray()).toEqual([{ id: kept.id }]);
-    expect(state.storage.sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(8);
+    expect(state.storage.sql.exec("SELECT max(step) AS step FROM directory_schema_steps").one().step).toBe(9);
   });
   await runInDurableObject(stub, async (instance: DirectoryObject) => {
     await instance.storage.transaction(async (tx) => {
