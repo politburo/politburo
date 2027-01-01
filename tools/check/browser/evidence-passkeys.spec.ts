@@ -83,10 +83,24 @@ test("passkey settings with blank forms and no device prompt", async ({ browser,
         await name.fill("Work laptop");
         await capture("named");
         await page.keyboard.press("Enter");
-        await expect(page.getByRole("status")).toContainText("Couldn’t add");
+        const status = page.getByRole("status");
+        await expect(status).toHaveAttribute("aria-live", "polite");
+        await expect(status).toHaveAttribute("data-error", "true");
+        await expect(status).toContainText("Couldn’t start registration");
         await capture("error");
         await page.goto("/gallery/passkeys/saved");
         await expect(name).toBeVisible();
+        const row = page.locator("summary");
+        await expect(row.locator("strong")).toHaveText("Work laptop");
+        await expect(row.locator("span")).toHaveText("Remove");
+        expect(
+          await row.evaluate((element) => {
+            const [label, action] = element.children;
+            return Boolean(
+              label && action && label.getBoundingClientRect().right <= action.getBoundingClientRect().left,
+            );
+          }),
+        ).toBe(true);
         await capture("saved");
         await page.keyboard.press("Tab");
         await page.keyboard.press("Tab");

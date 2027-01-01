@@ -13,17 +13,18 @@
   margin: 0;
   color: var(--text-quiet);
 }
-.passkeys .key-warning,
-.passkeys #not-removed {
-  background: var(--warning-ground);
-  color: var(--warning);
-  border-radius: var(--control-radius);
-  padding: 12px 14px;
-  margin-top: 16px;
+.passkeys .key-note {
+  margin-top: 14px;
+  font-size: var(--text-small);
 }
-.passkeys #not-removed:not(:target),
-.passkeys [role="status"]:empty {
+.passkeys [data-error="true"] {
+  color: var(--warning);
+}
+.passkeys #not-removed:not(:target) {
   display: none;
+}
+.passkeys [role="status"]:empty {
+  position: absolute;
 }
 .passkeys section {
   margin-top: 24px;
@@ -40,9 +41,16 @@
   border-top: 1px solid var(--rule);
 }
 .passkeys summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
   cursor: pointer;
   color: var(--link);
   padding-block: 12px;
+}
+.passkeys summary::-webkit-details-marker {
+  display: none;
 }
 .passkeys summary strong {
   color: var(--text);
@@ -78,8 +86,8 @@
   cursor: pointer;
 }
 .passkeys details button {
-  color: var(--warning);
-  background: var(--warning-ground);
+  color: var(--text);
+  background: var(--control);
 }
 .passkeys button:disabled {
   cursor: progress;

@@ -12,6 +12,9 @@ it("renders names as text and keeps removal usable without script", async () => 
   expect(html).toContain("&lt;script&gt;work&lt;/script&gt;");
   expect(html).toContain('action="/passkeys/remove"');
   expect(html).toContain("Confirm removal");
+  expect(html.indexOf("&lt;script&gt;")).toBeLessThan(html.indexOf(">Remove<"));
+  expect(html.indexOf("Confirm removal")).toBeLessThan(html.indexOf("Renewing"));
+  expect(html).toContain('role="status" aria-live="polite"');
   expect(html).toContain('src="/passkeys.js"');
   expect(html).toContain('content="no-cache"');
   expect(html).toContain("JavaScript");

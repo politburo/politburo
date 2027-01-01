@@ -15,10 +15,6 @@ export function PasskeySettings({ model }: { readonly model: PasskeySettingsProp
       <p>
         Signed in as <strong>{model.person}</strong>
       </p>
-      <p class="key-warning">
-        Renewing your token ends your sessions and passkeys. Use <code>politburo web</code> to sign in again and add new
-        passkeys.
-      </p>
       <section aria-labelledby="saved-keys">
         <h2 id="saved-keys">Your passkeys</h2>
         <p id="not-removed" role="alert">
@@ -32,7 +28,8 @@ export function PasskeySettings({ model }: { readonly model: PasskeySettingsProp
               <li>
                 <details>
                   <summary>
-                    Remove <strong>{name}</strong>
+                    <strong>{name}</strong>
+                    <span>Remove</span>
                   </summary>
                   <p>This removes the passkey from Politburo. You can still sign in with a CLI link.</p>
                   <form method="post" action="/passkeys/remove" autocomplete="off">
@@ -45,6 +42,10 @@ export function PasskeySettings({ model }: { readonly model: PasskeySettingsProp
             ))}
           </ul>
         )}
+        <p class="key-note">
+          Renewing your token ends your sessions and passkeys. Use <code>politburo web</code> to sign in again and add
+          new passkeys.
+        </p>
       </section>
       <section aria-labelledby="add-key">
         <h2 id="add-key">Add a passkey</h2>
@@ -61,7 +62,7 @@ export function PasskeySettings({ model }: { readonly model: PasskeySettingsProp
           <label for="passkey-name">Passkey name</label>
           <input id="passkey-name" name="name" required maxlength={64} placeholder="Work laptop" />
           <button type="submit">Add passkey</button>
-          <p role="status" data-passkeys-target="status"></p>
+          <p role="status" aria-live="polite" data-passkeys-target="status"></p>
         </form>
       </section>
     </div>
