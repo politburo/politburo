@@ -238,6 +238,20 @@ export class DirectoryObject extends DurableObject {
     this.storage = new DurableObjectStorageAdapter(ctx.storage);
   }
 
+  // Only scheduling hints survive between requests. No mail, counts or access decisions.
+  readonly #inboxes = new Map<string, { readonly progress: Progress | undefined }>();
+
+  async browserInbox(request: Request): Promise<Response> {
+    const { browserSession } = await import("../browser-sign-in/directory-sign-in.ts");
+    const { serveInbox } = await import("../browser-inbox/browser-inbox.ts");
+    return serveInbox(request, {
+      session: () => this.#open(() => browserSession({ sql: this.ctx.storage.sql, env: this.env }, request)),
+      candidates: () => this.notedWorkspaces(),
+      turns: this.#inboxes,
+      workspaces: this.env.WORKSPACE,
+    });
+  }
+
   override async fetch(_request: Request): Promise<Response> {
     return routeUnknown();
   }

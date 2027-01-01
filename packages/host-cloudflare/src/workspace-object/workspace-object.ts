@@ -2,7 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import {
   addDuration,
   type CallContext,
+  type ChooseDelivery,
+  chooseDelivery,
   commandId,
+  type DeliveryId,
   DUE_RETRY,
   type Host,
   holdsARoleHere,
@@ -10,7 +13,12 @@ import {
   instant,
   noProviders,
   openWorkspace,
+  type PersonalDelivery,
+  type PersonalInbox,
+  type PersonalInboxRead,
   previewWorkspaceRemoval,
+  readPersonalDelivery,
+  readPersonalInbox,
   removeFromWorkspace,
   runDue,
   Secret,
@@ -215,6 +223,32 @@ export class WorkspaceObject extends DurableObject {
   /** A held socket broken, as a close the Worker never sent: it holds no place from now on, as at a close. */
   override webSocketError(socket: WebSocket): void {
     if (socket.readyState === WebSocket.OPEN) socket.close(1011, "the hold's socket broke");
+  }
+
+  /** Private browser RPC. The directory supplies the person after checking the session. */
+  async inboxFor(request: Omit<PersonalInboxRead, "workspace">): Promise<PersonalInbox | undefined> {
+    if (!(await topologyApplied(this.storage))) return undefined;
+    await openWorkspace(this.storage, { at: callContext().now });
+    const answer = await readPersonalInbox(this, { ...request, workspace: this.#workspace() });
+    return answer.ok ? answer.value : undefined;
+  }
+
+  async selectedMail(person: string, delivery: DeliveryId): Promise<PersonalDelivery | undefined> {
+    if (!(await topologyApplied(this.storage))) return undefined;
+    await openWorkspace(this.storage, { at: callContext().now });
+    const answer = await readPersonalDelivery(this, {
+      caller: { kind: "person", id: person },
+      workspace: this.#workspace(),
+      delivery,
+    });
+    return answer.ok ? answer.value : undefined;
+  }
+
+  async chooseMail(command: ChooseDelivery): Promise<boolean> {
+    if (!(await topologyApplied(this.storage))) return false;
+    const context = callContext();
+    await openWorkspace(this.storage, { at: context.now });
+    return (await chooseDelivery(this, { command, context })).ok;
   }
 
   /** A directory hint alone proves neither that the workspace exists nor that the viewer belongs. */
