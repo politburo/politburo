@@ -601,6 +601,15 @@ it("keeps the verified key and original attempt across a lost response, mismatch
     form.set("action", action);
     return post(form, "/workspaces?reply=1");
   };
+  const recover = new URLSearchParams(draft);
+  recover.set("reference", "bad");
+  recover.set("attempt", draft.get("command")?.split(":").at(-1) ?? "");
+  replyOutcomeFor.mockResolvedValueOnce({ kind: "changed" });
+  expect((await (await submit(recover, "recover")).text()).includes('data-state="pending"')).toBe(true);
+  const correction = await (await submit(recover, "recover")).text();
+  expect(correction.includes('data-state="reference"')).toBe(true);
+  expect(correction.includes('value="bad"')).toBe(true);
+  expect(sendReply).not.toHaveBeenCalled();
   sendReply.mockRejectedValueOnce(new Error("Lost"));
   replyOutcomeFor.mockResolvedValueOnce(undefined);
   const lost = await (await submit(draft, "send")).text();
@@ -623,4 +632,19 @@ it("keeps the verified key and original attempt across a lost response, mismatch
   expect(refused.includes("Ready</textarea>")).toBe(true);
   expect(refused.includes("new session")).toBe(true);
   expect(composer(refused).get("command") === draft.get("command")).toBe(false);
+});
+
+it("keeps the encoded reply form bound at exactly 512 KiB", async () => {
+  const { read, post, inboxFor, sendReply } = fixture(["known"]);
+  inboxFor.mockResolvedValue(withThread());
+  const form = composer(await read(selectedPath));
+  form.set("kind", "inform");
+  form.set("action", "send");
+  form.set("reference", "");
+  form.set("body", "字".repeat(55000));
+  const path = "/workspaces?reply=1";
+  const exact = form.toString().padEnd(512 * 1024, "x");
+  expect((await post(exact, path)).status).toBe(200);
+  expect((await post(`${exact}x`, path)).status).toBe(400);
+  expect(sendReply).not.toHaveBeenCalled();
 });

@@ -126,6 +126,7 @@ class ReplyController extends Controller {
     if (pending || state !== "write") {
       form.dataset.focus = "yes";
       requestAnimationFrame(() => {
+        if (form.contains(document.activeElement)) return;
         const pane = form.closest(".mail-detail");
         pane.scrollTop = pane.scrollHeight;
         target.focus();
@@ -139,15 +140,15 @@ class ReplyController extends Controller {
     text.style.height = `${text.scrollHeight + 2}px`;
     this.element.querySelector(".reply-discard").hidden = !text.value && !this.fields.reference.value;
   }
-  warn() {
-    this.element.querySelector(".reply-warning").textContent =
-      "This tab can’t save the draft. Copy your message before leaving.";
+  warn(message = "This tab can’t save the draft. Copy your message before leaving.") {
+    this.element.querySelector(".reply-warning").textContent = message;
     window.onbeforeunload = (event) => {
       event.preventDefault();
       event.returnValue = true;
     };
   }
   save(pending = false) {
+    if (this.element.inert) return false;
     if (pending?.target === this.fields.reference) {
       this.fields.reference.removeAttribute("aria-invalid");
       this.fields.reference.removeAttribute("aria-describedby");
@@ -165,21 +166,53 @@ class ReplyController extends Controller {
           id: pending === true ? attempt.value || this.element.dataset.id : "",
         }),
       );
+      this.element.querySelector(".reply-warning").textContent = "";
+      window.onbeforeunload = null;
+      return true;
     } catch {
       this.warn();
+      return false;
     }
   }
-  submit() {
-    this.save(true);
-    window.onbeforeunload = null;
+  submit(event) {
+    const form = this.element;
+    if (form.inert) return event.preventDefault();
+    if (event.submitter?.value === "send") {
+      const { body, reference } = this.fields;
+      // Even all newlines (encoded as %0D%0A) plus a full reference leave
+      // room for the command and recovery id under the 512 KiB POST bound.
+      const tooLong = new TextEncoder().encode(body.value).length > 65536;
+      if (tooLong || reference.value.length > 2048) {
+        event.preventDefault();
+        this.element.querySelector(".reply-warning").textContent = tooLong
+          ? "Shorten the message to 64 KiB or less."
+          : "Shorten the reference to 2,048 characters or less.";
+        if (!tooLong) form.querySelector("details").open = true;
+        (tooLong ? body : reference).focus();
+        return;
+      }
+    }
+    if (!this.save(true)) {
+      event.preventDefault();
+      this.warn(
+        "Nothing was sent this time. Copy your message before leaving. Try again when this tab can save drafts.",
+      );
+      return;
+    }
+    // Inert keeps successful form controls in the POST while preventing
+    // edits, discard and another submit until navigation completes.
+    form.inert = true;
   }
   discard() {
+    if (this.element.inert) return;
     try {
       sessionStorage.removeItem(this.key);
     } catch {
       this.warn();
       return;
     }
+    this.element.querySelector(".reply-warning").textContent = "";
+    window.onbeforeunload = null;
     this.fields.body.value = "";
     this.fields.reference.value = "";
     this.fields.kind.value = "inform";

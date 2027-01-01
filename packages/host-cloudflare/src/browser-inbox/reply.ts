@@ -111,11 +111,16 @@ export async function submitReply(
     params,
     attempt: { source, id, state, notice, ...fields },
   });
-  if (action === "send") {
+  const preflight = () => {
     if (!measureBody(body).ok || body.includes("\0"))
       return show("invalid", "Enter a message of up to 64 KiB without null characters.");
     if (reference && !isMessageReference(reference))
       return show("reference", "Enter a valid reference or leave it blank.");
+    return undefined;
+  };
+  if (action === "send") {
+    const error = preflight();
+    if (error) return error;
   }
   const parsed = replyRequest.safeParse({
     body,
@@ -144,7 +149,8 @@ export async function submitReply(
   }
   const outcome = await object.replyOutcomeFor(request).catch(() => undefined);
   if (!outcome || outcome.kind === "changed") return show("pending", "Check the result before trying again.");
-  if (outcome.kind === "unknown") return show("retry", "No answer recorded yet. Try only this exact reply again.");
+  if (outcome.kind === "unknown")
+    return preflight() ?? show("retry", "No answer recorded yet. Try only this exact reply again.");
   if (outcome.kind === "sent")
     return show("sent", outcome.closedAt === undefined ? "Reply sent." : "Reply waiting for reopening.");
   if (outcome.kind !== "refused") return show("pending", "Check the result before trying again.");

@@ -188,6 +188,12 @@ for (const enabled of [true, false]) {
         await page.keyboard.press("Enter");
       };
       if (enabled) {
+        await reference.fill("bad");
+        await drop(false);
+        await expect(reference).toHaveAttribute("aria-invalid", "true");
+        await expect(reference).toBeFocused();
+        await expect(reference).toHaveValue("bad");
+        await reference.fill("urn:print:17");
         await drop(false);
         await expect(page.locator(".reply-pending")).toContainText("Ready to print.");
         await button("Retry identical reply").press("Enter");
@@ -490,4 +496,102 @@ test("With me opens at the chosen message below a long exchange", async ({ page 
   await expect(page.getByRole("link", { name: "Selected message" })).toHaveCount(0);
   await expect(chosen.locator("details")).toContainText("Session generation 2");
   await expect(chosen.locator("header")).not.toContainText("generation");
+});
+
+test("reply focus restoration respects a keyboard move to Retry before the next frame", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-01T12:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-01T12:01:00Z"));
+  await page.goto("/gallery/reply/retry");
+  await expect(page.locator(".composer")).toHaveAttribute("data-focus", "yes");
+  const check = page.getByRole("button", { name: "Check result" });
+  const retry = page.getByRole("button", { name: "Retry identical reply" });
+  await check.focus();
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await page.clock.runFor(32);
+  await expect(retry).toBeFocused();
+  const actions: (string | null)[] = [];
+  await page.route("**/workspaces?reply=1", async (route) => {
+    actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
+    await route.fulfill({ body: "Submitted" });
+  });
+  await page.keyboard.press("Enter");
+  await page.waitForURL("**/workspaces?reply=1");
+  expect(actions).toEqual(["retry"]);
+});
+
+test("a failed attempt save stops submission and leaves the draft editable", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  const field = page.locator(".composer textarea");
+  await field.fill("Keep this draft");
+  await page.locator(".composer").evaluate((form) => form.setAttribute("data-id", "example"));
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Full", "QuotaExceededError");
+    };
+  });
+  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(page.locator(".reply-warning")).toContainText("Nothing was sent");
+  await expect(field).toBeEditable();
+  await expect(field).toHaveValue("Keep this draft");
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("politburo.reply.write") ?? "null").id)).toBe("");
+});
+
+test("an oversized paste stays editable without an uncheckable attempt", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  const field = page.locator(".composer textarea");
+  await field.fill("字".repeat(60000));
+  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(page.locator(".reply-warning")).toContainText("64 KiB");
+  await expect(field).toBeEditable();
+  const limit = `${"字".repeat(21845)}x`;
+  await field.fill(`${limit}x`);
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(page.locator(".reply-warning")).toContainText("64 KiB");
+  await field.fill(limit);
+  await expect(page.locator(".reply-warning")).toBeEmpty();
+  await page.getByText("Add a reference").press("Enter");
+  const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+  await reference.fill("x".repeat(2049));
+  await page.getByText("Add a reference").press("Enter");
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await expect(reference).toBeFocused();
+  await expect(page.locator(".reply-warning")).toContainText("2,048");
+  await reference.fill(`urn:${"x".repeat(2044)}`);
+  await page.getByRole("button", { name: "Send reply" }).press("Enter");
+  await page.waitForURL("**/workspaces?reply=1");
+});
+
+test("a delayed send cannot lose its pending snapshot to editing or discard", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  await page.locator(".composer").evaluate((form) => form.setAttribute("data-id", "example"));
+  const field = page.locator(".composer textarea");
+  await field.fill("Exact text");
+  let release = () => {};
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/workspaces?reply=1", async (route) => {
+    await delay;
+    await route.fulfill({ contentType: "text/html", body: "Connection lost" });
+  });
+  const posted = page.waitForRequest("**/workspaces?reply=1");
+  await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
+  await posted;
+  try {
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.type("changed");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Space");
+  } finally {
+    release();
+  }
+  await expect(page.getByText("Connection lost")).toBeVisible();
+  await page.goto("/gallery/reply/write");
+  await expect(page.locator(".reply-pending")).toBeVisible();
+  await expect(page.locator(".reply-pending .body")).toHaveText("Exact text");
+  await expect(page.locator('[name="attempt"]')).toHaveValue("example");
 });

@@ -132,6 +132,27 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
             });
             await capture(name, extra);
           }
+          if (record) {
+            state = "write";
+            await extra.goto("/gallery/inbox/thread");
+            const draft = extra.locator(".composer textarea");
+            await expect(draft).toHaveAttribute("rows", "1");
+            const send = extra.getByRole("button", { name: "Send reply" });
+            const warning = extra.locator(".reply-warning");
+            await draft.fill("The proof is ready. ".repeat(3300));
+            await send.press("Enter");
+            await expect(warning).toContainText("64 KiB");
+            await capture("oversize", extra);
+            await draft.fill("Please print the cover on matte paper.");
+            await extra.evaluate(() => {
+              Storage.prototype.setItem = () => {
+                throw new DOMException("Full", "QuotaExceededError");
+              };
+            });
+            await send.press("Enter");
+            await expect(warning).toContainText("Nothing was sent");
+            await capture("storage", extra);
+          }
         }
       } finally {
         await context.close();
