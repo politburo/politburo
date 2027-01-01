@@ -12,12 +12,14 @@ export function Document({
   title,
   theme,
   disableSnapshots,
+  passkeyEntry,
   assets,
   children,
 }: {
   readonly title: string;
   readonly theme?: "light" | "dark";
   readonly disableSnapshots?: boolean;
+  readonly passkeyEntry?: boolean;
   readonly assets: AssetPaths;
   readonly children: Child;
 }): JSX.Element {
@@ -31,6 +33,7 @@ export function Document({
         <title>{visibleLine(title)}</title>
         <link rel="stylesheet" href={assets.stylesheet} />
         <script type="module" src={assets.turbo} />
+        {passkeyEntry && assets.passkeys && <script type="module" src={assets.passkeys} />}
       </head>
       <body>
         <main>{children}</main>

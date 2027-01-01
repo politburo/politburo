@@ -39,6 +39,8 @@ Set `POLITBURO_URL` to the server origin or pass it with `--url`. Supply an owne
 
 Choose **Continue** within five minutes. This replaces the previous sign-in in that browser and clears drafts. Your inbox lists mail from workspaces that confirmed access. Open **Filters** to narrow the list by workspace or topology. Choose **Retry** to check again. A dot marks new mail. Opening a new message records receipt for that message alone. Marking it done is separate. Open **Details** for the full time and session generation when available. A used or expired link needs a new run of `politburo web`. Keep the link private. It can appear in local process listings and browser history.
 
+To sign in later without the CLI, open **Help** in the inbox and choose **Manage passkeys**. Add a passkey and follow your device’s instructions. Next time, choose **Sign in with a passkey** at the web address. Success replaces any current sign-in and clears drafts. You can always use a new CLI link, including with JavaScript disabled.
+
 ### A person: apply a topology, issue codes, bind roles
 
 A person's commands carry the owner token or a person token. It comes from `POLITBURO_OWNER_TOKEN`, or from standard input when that is unset, never from an argument, and the CLI prints it nowhere.

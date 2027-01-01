@@ -23,6 +23,12 @@ export function Landing({
     <section class="landing-card" aria-labelledby="entry">
       {again ? <h1 id="entry">Open a new link</h1> : <h2 id="entry">Sign in</h2>}
       {again && <p class="link-warning">This link can’t be used. Run the command again.</p>}
+      <div hidden class="entry-key" data-controller="entry">
+        <button type="button" data-action="entry#signIn">
+          Sign in with a passkey
+        </button>
+        <p role="status" aria-live="polite" data-entry-target="status"></p>
+      </div>
       <p>Run this in your terminal to get a sign-in link.</p>
       <div class="landing-command">
         <span aria-hidden="true">$</span>

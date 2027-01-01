@@ -17,7 +17,11 @@ export function isWebAsset(path: string): boolean {
 
 // The web view holds nothing between requests, so one app serves them all.
 const WEB = webApp({
-  assetPaths: { stylesheet: BUNDLED_ASSETS.stylesheet.path, turbo: BUNDLED_ASSETS.turbo.path },
+  assetPaths: {
+    passkeys: BUNDLED_ASSETS.passkeys.path,
+    stylesheet: BUNDLED_ASSETS.stylesheet.path,
+    turbo: BUNDLED_ASSETS.turbo.path,
+  },
   notFound: routeUnknown,
 });
 

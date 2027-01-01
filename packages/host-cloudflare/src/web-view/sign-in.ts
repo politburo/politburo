@@ -6,7 +6,11 @@ import { webOrigin } from "../web-origin/web-origin.ts";
 import { BUNDLED_ASSETS } from "./bundled-assets.ts";
 import { matchesForm, preSession } from "./pre-session.ts";
 
-const assets = { stylesheet: BUNDLED_ASSETS.stylesheet.path, turbo: BUNDLED_ASSETS.turbo.path };
+const assets = {
+  passkeys: BUNDLED_ASSETS.passkeys.path,
+  stylesheet: BUNDLED_ASSETS.stylesheet.path,
+  turbo: BUNDLED_ASSETS.turbo.path,
+};
 
 function failure(status: number): Response {
   return new Response(null, { status, headers: PAGE_HEADERS });
@@ -40,6 +44,44 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   )
     return landing();
   if (url.protocol !== "https:" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") return failure(400);
+  if (pathname.startsWith("/sign-in/passkey/")) {
+    if (url.origin !== origin || url.search) return failure(403);
+    // Give the passkey button a separate form purpose, never a redeemable link.
+    const purpose = new Secret(`passkey-sign-in:${origin}`);
+    if (pathname === "/sign-in/passkey/form") {
+      if (request.method !== "GET") return failure(405);
+      const { cookies, csrf } = await preSession(request, purpose);
+      const response = Response.json({ proof: csrf.reveal() }, { headers: PAGE_HEADERS });
+      for (const item of cookies) response.headers.append("Set-Cookie", item.reveal());
+      return response;
+    }
+    if (request.method !== "POST") return failure(405);
+    if (request.headers.get("origin") !== origin) return failure(403);
+    if (request.headers.get("content-type") !== "application/json") return failure(400);
+    if (!(await matchesForm(request, { token: purpose, csrf: request.headers.get("x-passkey-proof") })))
+      return failure(403);
+    if (!env.DIRECTORY) return failure(503);
+    const directory = env.DIRECTORY.getByName(DIRECTORY_NAME);
+    const body = await readBody(request);
+    const headers = { cookie, origin };
+    if (pathname === "/sign-in/passkey/options") {
+      if (body?.length) return failure(400);
+      const result = await directory.authenticationOptions(new Request(origin, { method: "POST", headers }));
+      const challenge = result.headers.get("set-cookie");
+      if (!result.ok || !challenge) return failure(401);
+      return new Response(result.body, {
+        headers: { ...PAGE_HEADERS, "Content-Type": "application/json", "Set-Cookie": challenge },
+      });
+    }
+    if (pathname !== "/sign-in/passkey/complete" || !body) return failure(400);
+    const result = await directory.signInWithPasskey(new Request(origin, { method: "POST", headers, body }));
+    const session = result.headers.get("set-cookie");
+    if (!result.ok || !session) return failure(401);
+    return new Response(null, {
+      status: 204,
+      headers: { ...PAGE_HEADERS, "Set-Cookie": session, "Clear-Site-Data": '"storage"' },
+    });
+  }
   const again = () => signInPage({ kind: "again" }, assets);
   if (pathname === "/sign-in" && request.method === "GET") {
     const token = tokenFrom(url.searchParams);

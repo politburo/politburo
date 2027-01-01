@@ -92,3 +92,28 @@
 .passkeys button:disabled {
   cursor: progress;
 }
+
+.landing .entry-key {
+  /* The card grid already adds 0.5em on each side. */
+  margin-block: max(0px, 16px - 0.5em) max(0px, 24px - 0.5em);
+}
+.landing .entry-key button {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 10px 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.landing .entry-key button[aria-disabled="true"] {
+  cursor: progress;
+}
+.entry-key [role="status"]:not(:empty) {
+  margin-top: 8px;
+  color: var(--warning);
+}

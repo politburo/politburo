@@ -13,7 +13,7 @@ export function WelcomePage({
   readonly assets: AssetPaths;
 }): JSX.Element {
   return (
-    <Document disableSnapshots title={welcome.title} assets={assets}>
+    <Document passkeyEntry disableSnapshots title={welcome.title} assets={assets}>
       <Landing
         headline={welcome.headline}
         accent={welcome.accent}

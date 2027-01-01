@@ -1,5 +1,5 @@
 import { Application, Controller } from "./stimulus.js";
-import { startRegistration } from "./webauthn.js";
+import { startAuthentication, startRegistration } from "./webauthn.js";
 
 class PasskeysController extends Controller {
   static targets = ["form", "fallback", "status"];
@@ -51,4 +51,43 @@ class PasskeysController extends Controller {
     }
   }
 }
-Application.start().register("passkeys", PasskeysController);
+
+class EntryController extends Controller {
+  static targets = ["status"];
+
+  connect() {
+    if (window.isSecureContext && window.PublicKeyCredential && navigator.credentials?.get) this.element.hidden = false;
+  }
+
+  async signIn(event) {
+    const button = event.currentTarget;
+    if (button.ariaDisabled === "true") return;
+    button.ariaDisabled = "true";
+    this.statusTarget.textContent = "";
+    const request = { mode: "same-origin", redirect: "error", cache: "no-store" };
+    try {
+      const form = await fetch("/sign-in/passkey/form", request);
+      if (!form.ok) throw new Error();
+      const { proof } = await form.json();
+      const post = (action, body) =>
+        fetch(`/sign-in/passkey/${action}`, {
+          ...request,
+          method: "POST",
+          headers: { "content-type": "application/json", "x-passkey-proof": proof },
+          body,
+        });
+      const options = await post("options");
+      if (!options.ok) throw new Error();
+      const response = await startAuthentication({ optionsJSON: await options.json() });
+      const result = await post("complete", JSON.stringify({ response }));
+      if (result.status !== 204) throw new Error();
+      location.replace("/workspaces");
+    } catch {
+      this.statusTarget.textContent = "Couldn’t sign in with a passkey. Try again or use a CLI link.";
+      button.removeAttribute("aria-disabled");
+    }
+  }
+}
+const app = Application.start();
+app.register("passkeys", PasskeysController);
+app.register("entry", EntryController);

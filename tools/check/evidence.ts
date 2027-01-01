@@ -17,6 +17,7 @@ const allowed = new Set([
   "Politburo is open source.",
   "A Claude lead on your laptop can send a task to a Codex worker in the cloud. Each position keeps its mail when sessions change.",
   "Sign in",
+  "Sign in with a passkey",
   "This link can’t be used. Run the command again.",
   "Run this in your terminal to get a sign-in link.",
   "$",
@@ -89,7 +90,11 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
   }
 }
 
-export function encodeJourney(source: string, staging: string, name: "landing" | "journey" | "passkeys"): void {
+export function encodeJourney(
+  source: string,
+  staging: string,
+  name: "landing" | "journey" | "passkeys" | "entry",
+): void {
   // Repeated still frames otherwise consume most of the evidence budget.
   execFileSync("ffmpeg", [
     "-v",
