@@ -334,7 +334,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  gap: 4px 10px;
   border-bottom: 1px solid var(--rule);
   padding-bottom: 8px;
 }
@@ -342,7 +342,7 @@
   margin: 0;
 }
 .thread-bar > div {
-  flex: 1 1 9em;
+  flex: 1 1 6em;
 }
 .thread-bar form {
   margin-left: auto;
@@ -364,7 +364,7 @@
   border: 1px solid var(--rule);
   background: var(--card);
   color: var(--link);
-  padding: 5px 9px;
+  padding: 5px 4px;
   font: inherit;
   font-size: var(--small);
   overflow-wrap: anywhere;
@@ -386,9 +386,10 @@
   outline-color: var(--accent);
 }
 .thread footer {
+  margin-inline: 4px;
   display: flex;
   flex-wrap: wrap;
-  gap: 0 5px;
+  gap: 0 3px;
   align-items: baseline;
 }
 .thread .outgoing footer {
@@ -401,6 +402,8 @@
   flex-basis: 100%;
 }
 .thread .thread-item summary {
+  list-style: none;
+  text-decoration: underline;
   width: fit-content;
 }
 .thread .outgoing summary {

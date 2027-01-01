@@ -281,3 +281,13 @@ test("forced colors keep the New marker visible against the row", async ({ page 
   expect(colors[0]).not.toBe(colors[1]);
   expect(colors[0]).not.toBe(colors[2]);
 });
+
+test("With me opens at the chosen message below a long exchange", async ({ page }) => {
+  await page.goto("/gallery/inbox/thread-long");
+  const chosen = page.getByRole("article", { name: /Chosen message/ });
+  await expect(chosen).toBeFocused();
+  await expect(chosen).toBeInViewport();
+  await expect(page.getByRole("link", { name: "Selected message" })).toHaveCount(0);
+  await expect(chosen.locator("details")).toContainText("Session generation 2");
+  await expect(chosen.locator("header")).not.toContainText("generation");
+});
