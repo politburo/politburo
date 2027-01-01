@@ -3,6 +3,7 @@ import type { ReplyView } from "../design-system/reply.tsx";
 import type { InboxView } from "../inbox/inbox-presenter.ts";
 import { sampleInbox } from "./inbox-samples.ts";
 export const replySamples = [
+  "unavailable",
   "replaced",
   "person",
   "returned",
@@ -16,6 +17,11 @@ export const replySamples = [
   "sent",
 ] as const;
 export function sampleReply(state: (typeof replySamples)[number]): InboxView {
+  if (state === "unavailable") {
+    const recovery = sampleReply("pending").exchange?.reply;
+    if (!recovery) throw new Error("Missing pending example");
+    return { ...sampleInbox("empty"), selection: "unavailable", recovery };
+  }
   if (state === "returned") return sampleInbox("thread-returned");
   const inbox = sampleInbox("thread");
   const exchange = inbox.exchange;

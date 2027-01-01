@@ -581,7 +581,7 @@ it("offers one immediate reply only to the selected session, binding its generat
   expect((await read(selectedPath)).includes('class="composer"')).toBe(false);
 });
 it("keeps the verified key and original attempt across a lost response, mismatch and identical retry", async () => {
-  const { read, post, sendReply, replyOutcomeFor, inboxFor } = fixture(["known"]);
+  const { read, post, sendReply, replyOutcomeFor, inboxFor, session } = fixture(["known"]);
   const position = checked(positionId("f0989320-2879-4efa-a751-2d67b64f97e4"));
   const copy = { ...entry, sender: { ...entry.sender, position } };
   const data = withThread();
@@ -612,10 +612,30 @@ it("keeps the verified key and original attempt across a lost response, mismatch
   expect(sendReply).not.toHaveBeenCalled();
   sendReply.mockRejectedValueOnce(new Error("Lost"));
   replyOutcomeFor.mockResolvedValueOnce(undefined);
+  inboxFor.mockRejectedValueOnce(new Error("Offline"));
   const lost = await (await submit(draft, "send")).text();
+  expect(lost.includes("This message is unavailable")).toBe(true);
+  expect(lost.includes("Ready")).toBe(true);
+  expect(lost.includes("Check result")).toBe(true);
+  expect(lost.includes("A private copy")).toBe(false);
+  expect(lost.includes("Send reply")).toBe(false);
   expect(lost.includes("Send unconfirmed")).toBe(true);
   expect(lost.includes("Retry identical reply")).toBe(false);
   expect((await submit(composer(lost), "send")).status).toBe(403);
+  inboxFor.mockResolvedValueOnce(undefined);
+  replyOutcomeFor.mockResolvedValueOnce(undefined);
+  const denied = await (await submit(composer(lost), "check")).text();
+  expect(denied.includes("Check result")).toBe(true);
+  expect(denied.includes("Send reply")).toBe(false);
+  expect(denied.includes("A private copy")).toBe(false);
+  expect((await submit(composer(denied), "retry")).status).toBe(403);
+  const edited = composer(denied);
+  edited.set("body", "Changed");
+  expect((await submit(edited, "check")).status).toBe(403);
+  inboxFor.mockRejectedValueOnce(new Error("Offline"));
+  const missing = await (await submit(composer(denied), "check")).text();
+  expect(missing.includes("Check result")).toBe(true);
+  expect(missing.includes("Retry identical reply")).toBe(false);
   replyOutcomeFor.mockResolvedValueOnce({ kind: "changed" });
   const changed = await (await submit(composer(lost), "check")).text();
   expect(changed.includes("Retry identical reply")).toBe(false);
@@ -632,6 +652,14 @@ it("keeps the verified key and original attempt across a lost response, mismatch
   expect(refused.includes("Ready</textarea>")).toBe(true);
   expect(refused.includes("new session")).toBe(true);
   expect(composer(refused).get("command") === draft.get("command")).toBe(false);
+  replyOutcomeFor.mockImplementationOnce(async () => {
+    session.mockResolvedValue({ id: crypto.randomUUID(), person: "other" });
+    return undefined;
+  });
+  inboxFor.mockResolvedValueOnce(undefined);
+  const switched = await submit(composer(lost), "check");
+  expect(switched.status).toBe(401);
+  expect((await switched.text()).includes("Ready")).toBe(false);
 });
 
 it("keeps the encoded reply form bound at exactly 512 KiB", async () => {

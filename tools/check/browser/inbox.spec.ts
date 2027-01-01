@@ -595,3 +595,75 @@ test("a delayed send cannot lose its pending snapshot to editing or discard", as
   await expect(page.locator(".reply-pending .body")).toHaveText("Exact text");
   await expect(page.locator('[name="attempt"]')).toHaveValue("example");
 });
+
+test("stopping a held reply explains how to check the original attempt", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  await page.locator(".composer").evaluate((form) => form.setAttribute("data-id", "original"));
+  await page.locator(".composer textarea").fill("Check the proof");
+  const actions: (string | null)[] = [];
+  let release = () => {};
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/workspaces?reply=1", async (route) => {
+    actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
+    await delay;
+    await route.abort();
+  });
+  await page.evaluate(() =>
+    document.addEventListener("submit", () => setTimeout(() => window.stop(), 100), { once: true }),
+  );
+  const posted = page.waitForRequest("**/workspaces?reply=1");
+  await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
+  await posted;
+  try {
+    await expect(page.locator('.reply-warning[aria-live="polite"]')).toBeVisible();
+    await expect(page.locator(".reply-warning")).toContainText("Check result");
+    await expect(page.getByRole("button", { name: "Send reply" })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await page.goto("/gallery/reply/write");
+  await expect(page.getByRole("button", { name: "Check result" })).toBeFocused();
+  await expect(page.locator(".reply-pending .body")).toHaveText("Check the proof");
+  await expect(page.locator('[name="attempt"]')).toHaveValue("original");
+  expect(actions).toEqual(["send"]);
+});
+
+test("discard and reload clear stale reference errors while keeping newer corrections", async ({ page }) => {
+  await page.goto("/gallery/reply/reference");
+  const field = page.locator(".composer textarea");
+  const reference = page.getByRole("textbox", { name: "Reference (optional)" });
+  await expect(reference).toBeFocused();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await expect.soft(reference).not.toHaveAttribute("aria-invalid");
+  await expect.soft(reference).not.toHaveAttribute("aria-describedby");
+  await expect.soft(page.locator("#reference-error")).toHaveCount(0);
+  await field.fill("New wording");
+  await reference.fill("urn:corrected");
+  await page.reload();
+  await expect(field).toHaveValue("New wording");
+  await expect(reference).toHaveValue("urn:corrected");
+  await expect(page.locator("#reference-error")).toHaveCount(0);
+});
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe("unavailable reply refresh", () => {
+    test.use({ javaScriptEnabled });
+    test(`only the attempted reply can be checked with script ${javaScriptEnabled}`, async ({ page }) => {
+      await page.goto("/gallery/reply/unavailable");
+      await expect(page.locator(".reply-pending")).toContainText("Please print the cover");
+      await expect(page.locator(".thread-item")).toHaveCount(0);
+      await expect(page.locator(".reply-edit")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Retry identical reply" })).toHaveCount(0);
+      const check = page.getByRole("button", { name: "Check result" });
+      if (javaScriptEnabled) await expect(check).toBeFocused();
+      const posted = page.waitForRequest("**/workspaces?reply=1");
+      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Checked" }));
+      await check.press("Enter");
+      const form = new URLSearchParams((await posted).postData() ?? "");
+      expect(form.get("action")).toBe("check");
+      expect(form.get("body")).toBe("Please print the cover on matte paper.");
+    });
+  });
+}

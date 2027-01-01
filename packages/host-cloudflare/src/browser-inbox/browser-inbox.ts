@@ -17,7 +17,7 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { conversationView, submitConversation } from "./conversation.ts";
 import { proof } from "./form-proof.ts";
-import { type Attempt, submitReply } from "./reply.ts";
+import { type Attempt, checkOnly, submitReply } from "./reply.ts";
 import type { InboxReports } from "./reports.ts";
 
 const assets = {
@@ -209,7 +209,13 @@ async function render(
           },
         })
       : undefined;
-  if ((await directory.session())?.id !== session.id || turns.get(session.id) !== turn) return signedOut();
+  const recovery =
+    !exchange && attempt && (attempt.state === "pending" || attempt.state === "retry")
+      ? await checkOnly(session, attempt, everything)
+      : undefined;
+  const current = await directory.session();
+  if (current?.id !== session.id || current.person !== session.person || turns.get(session.id) !== turn)
+    return signedOut();
   // Narrowing the list does not revoke earlier admissions elsewhere.
   // Retain only scheduling hints, never rows or counts from another page.
   const outside = (names: readonly string[] = []) =>
@@ -230,6 +236,7 @@ async function render(
       unconfirmed: progress.unconfirmed,
       ...(selection ? { selection } : {}),
       ...(exchange ? { exchange } : {}),
+      ...(recovery ? { recovery, selection: "unavailable" as const } : {}),
     },
     assets,
   );

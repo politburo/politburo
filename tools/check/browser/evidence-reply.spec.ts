@@ -9,6 +9,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
   if (!baseURL) throw new Error("Missing gallery");
   const pages = new Map<string, string>();
   for (const state of [
+    "unavailable",
     "replaced",
     "person",
     "returned",
@@ -132,27 +133,39 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
             });
             await capture(name, extra);
           }
-          if (record) {
-            state = "write";
-            await extra.goto("/gallery/inbox/thread");
-            const draft = extra.locator(".composer textarea");
-            await expect(draft).toHaveAttribute("rows", "1");
-            const send = extra.getByRole("button", { name: "Send reply" });
-            const warning = extra.locator(".reply-warning");
-            await draft.fill("The proof is ready. ".repeat(3300));
-            await send.press("Enter");
-            await expect(warning).toContainText("64 KiB");
-            await capture("oversize", extra);
-            await draft.fill("Please print the cover on matte paper.");
-            await extra.evaluate(() => {
-              Storage.prototype.setItem = () => {
-                throw new DOMException("Full", "QuotaExceededError");
-              };
-            });
-            await send.press("Enter");
-            await expect(warning).toContainText("Nothing was sent");
-            await capture("storage", extra);
-          }
+          await extra.evaluate(() => sessionStorage.clear());
+          state = "unavailable";
+          await extra.goto("/gallery/inbox/thread");
+          await expect(extra.getByRole("button", { name: "Check result" })).toBeFocused();
+          await capture(state, extra);
+          state = "write";
+          await extra.goto("/gallery/inbox/thread");
+          const draft = extra.locator(".composer textarea");
+          await expect(draft).toHaveAttribute("rows", "1");
+          const send = extra.getByRole("button", { name: "Send reply" });
+          const warning = extra.locator(".reply-warning");
+          await draft.fill("Check the proof.");
+          await extra.evaluate(() => {
+            document.addEventListener("submit", (event) => event.preventDefault(), { once: true });
+          });
+          await send.press("Enter");
+          await expect(warning).toContainText("Check result");
+          await capture("waiting", extra);
+          await extra.goto("/gallery/inbox/thread");
+          await expect(draft).toHaveAttribute("rows", "1");
+          await draft.fill("The proof is ready. ".repeat(3300));
+          await send.press("Enter");
+          await expect(warning).toContainText("64 KiB");
+          await capture("oversize", extra);
+          await draft.fill("Please print the cover on matte paper.");
+          await extra.evaluate(() => {
+            Storage.prototype.setItem = () => {
+              throw new DOMException("Full", "QuotaExceededError");
+            };
+          });
+          await send.press("Enter");
+          await expect(warning).toContainText("Nothing was sent");
+          await capture("storage", extra);
         }
       } finally {
         await context.close();

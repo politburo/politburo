@@ -102,11 +102,11 @@ export function encodeJourney(
     "-i",
     source,
     "-vf",
-    name === "reply" ? "fps=4" : "fps=8",
+    name === "reply" ? "fps=3" : "fps=8",
     "-c:v",
     "libvpx-vp9",
     "-crf",
-    name === "reply" ? "36" : "24",
+    name === "reply" ? "40" : "24",
     "-b:v",
     "0",
     "-speed",
@@ -119,7 +119,7 @@ export function encodeJourney(
   // per second. The separate landing preview has more full-page stills.
   const preview =
     name === "reply"
-      ? "fps=1,scale=168:-2:flags=lanczos"
+      ? "fps=1,scale=128:-2:flags=lanczos"
       : name === "journey"
         ? "fps=4"
         : "fps=2,scale=320:-2:flags=lanczos";

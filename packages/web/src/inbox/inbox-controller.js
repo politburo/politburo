@@ -105,7 +105,8 @@ class ReplyController extends Controller {
       const previous = form.dataset.previous;
       if (state === "sent" && saved?.id === previous) sessionStorage.removeItem(this.key);
       else if (state === "pending" || state === "retry") this.save(true);
-      else if ((saved?.id && saved.id !== previous) || (state === "write" && saved)) {
+      else if (saved && (!saved.id || saved.id !== previous)) {
+        if (saved.reference !== this.fields.reference.value) this.clearReferenceError();
         this.fields.body.value = saved.body;
         this.fields.kind.value = saved.kind;
         this.fields.reference.value = saved.reference;
@@ -122,7 +123,7 @@ class ReplyController extends Controller {
     }
     this.resize();
     const pending = form.querySelector(".reply-pending:not([hidden]) button");
-    const target = pending ?? (state === "reference" ? this.fields.reference : write);
+    const target = pending ?? (this.fields.reference.hasAttribute("aria-invalid") ? this.fields.reference : write);
     if (pending || state !== "write") {
       form.dataset.focus = "yes";
       requestAnimationFrame(() => {
@@ -147,13 +148,14 @@ class ReplyController extends Controller {
       event.returnValue = true;
     };
   }
+  clearReferenceError() {
+    this.fields.reference.removeAttribute("aria-invalid");
+    this.fields.reference.removeAttribute("aria-describedby");
+    this.element.querySelector("#reference-error")?.remove();
+  }
   save(pending = false) {
-    if (this.element.inert) return false;
-    if (pending?.target === this.fields.reference) {
-      this.fields.reference.removeAttribute("aria-invalid");
-      this.fields.reference.removeAttribute("aria-describedby");
-      this.element.querySelector("#reference-error")?.remove();
-    }
+    if (this.submitting) return false;
+    if (pending?.target === this.fields.reference) this.clearReferenceError();
     this.resize();
     try {
       const { body, reference, kind, attempt } = this.fields;
@@ -176,7 +178,7 @@ class ReplyController extends Controller {
   }
   submit(event) {
     const form = this.element;
-    if (form.inert) return event.preventDefault();
+    if (this.submitting) return event.preventDefault();
     if (event.submitter?.value === "send") {
       const { body, reference } = this.fields;
       // Even all newlines (encoded as %0D%0A) plus a full reference leave
@@ -199,12 +201,15 @@ class ReplyController extends Controller {
       );
       return;
     }
-    // Inert keeps successful form controls in the POST while preventing
-    // edits, discard and another submit until navigation completes.
-    form.inert = true;
+    // Keep successful controls in the POST and the live region accessible
+    // even when the browser stops navigation before receiving the response.
+    this.submitting = true;
+    for (const group of form.querySelectorAll(".reply-edit, .reply-pending")) group.hidden = true;
+    form.querySelector(".reply-warning").textContent =
+      "Waiting for a response. If the page stops responding, reopen this conversation and choose Check result.";
   }
   discard() {
-    if (this.element.inert) return;
+    if (this.submitting) return;
     try {
       sessionStorage.removeItem(this.key);
     } catch {
@@ -213,6 +218,7 @@ class ReplyController extends Controller {
     }
     this.element.querySelector(".reply-warning").textContent = "";
     window.onbeforeunload = null;
+    this.clearReferenceError();
     this.fields.body.value = "";
     this.fields.reference.value = "";
     this.fields.kind.value = "inform";

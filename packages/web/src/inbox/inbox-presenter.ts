@@ -14,6 +14,7 @@ export type InboxView = {
   readonly unconfirmed: readonly string[];
   readonly choices: ReadonlyMap<PersonalMail, Choice>;
   readonly exchange?: ConversationView;
+  readonly recovery?: NonNullable<InboxProps["recovery"]>;
   readonly selection?: PersonalDelivery | "unavailable" | "uncertain";
 };
 export function presentInbox(view: InboxView, now: Date): InboxProps {
@@ -64,6 +65,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
       ? {}
       : { empty: page.admitted.length ? "No matching mail in workspaces that answered" : "Couldn’t load mail" }),
     ...(selected ? { selected } : {}),
+    ...(view.recovery ? { recovery: view.recovery } : {}),
     ...(view.exchange && typeof selected === "object"
       ? { thread: presentConversation(view.exchange, { scope, selected, today }) }
       : {}),

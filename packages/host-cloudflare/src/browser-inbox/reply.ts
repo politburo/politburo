@@ -24,6 +24,26 @@ export type Attempt = Fields & Pick<ReplyView, "notice" | "state"> & { source: s
 function seal(session: Session, command: string, state: string, fields: Fields) {
   return proof(session, ["reply-result", command, state, fields.kind, fields.body, fields.reference]);
 }
+// Only echo fields authenticated by submitReply. A failed mailbox read
+// cannot supply a label, a new target or permission for an identical retry.
+export async function checkOnly(session: Session, attempt: Attempt, everything: boolean): Promise<ReplyView> {
+  const { source, id, body, kind, reference } = attempt;
+  const command = [source, everything ? "all" : "one", id].join(":");
+  return {
+    body,
+    kind,
+    reference,
+    id,
+    command,
+    state: "pending",
+    label: "",
+    previous: id,
+    fresh: false,
+    notice: "Check the result before trying again.",
+    draft: (await proof(session, ["reply-tab", source])).reveal(),
+    csrf: await seal(session, command, "pending", attempt),
+  };
+}
 export async function replyFor(
   session: Session,
   exchange: Exchange,
