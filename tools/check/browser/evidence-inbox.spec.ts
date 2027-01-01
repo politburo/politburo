@@ -151,6 +151,11 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (state === "many-selected" && viewport.width === 1366)
             await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
           await capture(state);
+          if (state === "many" && viewport === phone) {
+            await page.emulateMedia({ forcedColors: "active" });
+            await capture("forced");
+            await page.emulateMedia({ forcedColors: "none" });
+          }
           if (state === "returned") {
             await page.locator(".mail-detail summary").click();
             await capture("details");

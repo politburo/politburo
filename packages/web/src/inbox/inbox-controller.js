@@ -57,14 +57,17 @@ class InboxController extends Controller {
 
   focusRow() {
     const heading = this.element.querySelector("#message");
-    if (heading) {
+    // Back can return to two panes with a previous message still open.
+    // A hidden list on a narrow screen cannot take focus.
+    const saved = history.state?.inboxFocus;
+    if (heading && (!saved || !this.element.querySelector(".mail-list")?.getClientRects().length)) {
       heading.focus({ preventScroll: true });
       heading.addEventListener("blur", () => heading.removeAttribute("autofocus"), { once: true });
       this.element.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
       return;
     }
     const [fragment, offset] = location.hash.slice(1).split(":");
-    const id = history.state?.inboxFocus || fragment;
+    const id = saved || fragment;
     if (!id) return;
     const target = document.getElementById(id);
     if (!target || !this.element.contains(target)) {

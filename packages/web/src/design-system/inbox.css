@@ -213,6 +213,12 @@
   border-radius: 50%;
   background: var(--accent);
 }
+@media (forced-colors: active) {
+  .new-dot {
+    box-sizing: border-box;
+    border: 4px solid CanvasText;
+  }
+}
 .mail-empty,
 .mail-detail [role="alert"],
 .no-selection {

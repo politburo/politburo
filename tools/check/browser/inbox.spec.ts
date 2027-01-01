@@ -184,3 +184,44 @@ test("40 rows show local times and switch panes without selecting", async ({ bro
     await context.close();
   }
 });
+
+test("Back from a second wide selection restores the row and list scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 640 });
+  await page.route("**/workspaces?*", (route) =>
+    route.fulfill({ status: 303, headers: { location: "/gallery/inbox/selected" } }),
+  );
+  await page.goto("/gallery/inbox/many-selected");
+  await expect(page.locator("#message")).toBeFocused();
+  const row = page.locator(".mail-row").nth(6).getByRole("button");
+  await row.focus();
+  const scroll = () => page.locator(".mail-list").evaluate((list) => list.scrollTop);
+  const offset = await scroll();
+  expect(offset).toBeGreaterThan(0);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/gallery\/inbox\/selected$/);
+  await expect(page.locator("#message")).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/gallery\/inbox\/many-selected$/);
+  await expect(row).toBeFocused();
+  await expect.poll(scroll).toBe(offset);
+});
+
+test("forced colors keep the New marker visible against the row", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/gallery/inbox/many");
+  const dot = page.locator(".new-dot").first();
+  await expect(dot).toBeVisible();
+  await expect(dot).toHaveCSS("border-top-style", "solid");
+  await expect(dot).toHaveCSS("border-top-width", "4px");
+  const colors = await dot.evaluate((node) => {
+    const row = node.closest(".mail-row");
+    if (!row) throw new Error("Missing row");
+    return [
+      getComputedStyle(node).borderTopColor,
+      getComputedStyle(row).backgroundColor,
+      getComputedStyle(node).backgroundColor,
+    ];
+  });
+  expect(colors[0]).not.toBe(colors[1]);
+  expect(colors[0]).not.toBe(colors[2]);
+});
