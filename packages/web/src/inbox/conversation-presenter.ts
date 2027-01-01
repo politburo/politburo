@@ -2,7 +2,7 @@ import { type DeliveryId, type InboxState, unreachable, visibleLine } from "@pol
 import type { ThreadItem, ThreadProps } from "../design-system/conversation.tsx";
 import type { MailProps } from "../design-system/mail.tsx";
 import type { BrowserEntry, ConversationView } from "./conversation.ts";
-import { mailTime, reasons } from "./mail-presenter.ts";
+import { mailTime, reasons, shortName } from "./mail-presenter.ts";
 import { historyValue, inboxPath, type Scope } from "./query.ts";
 
 type Sent = Extract<BrowserEntry, { direction: "outgoing" }>;
@@ -12,12 +12,12 @@ const status: Record<InboxState, string> = {
   receipt_acked: "Received",
   done: "Done with message",
 };
-function address(to: Sent["to"]): string {
+function address(to: Sent["to"], key = "Unknown position"): string {
   switch (to.kind) {
     case "position":
-      return to.position;
+      return key;
     case "session":
-      return `${to.position} · generation ${to.generation}`;
+      return `${key} · generation ${to.generation}`;
     case "person_role":
       return to.role;
     case "people":
@@ -33,7 +33,7 @@ function address(to: Sent["to"]): string {
   }
 }
 function outcome(copy: Sent["deliveries"][number]): string {
-  const target = copy.recipient.kind === "person" ? copy.recipient.person : address(copy.recipient);
+  const target = copy.recipient.kind === "person" ? copy.recipient.person : address(copy.recipient, copy.key);
   const generation =
     copy.returnedGeneration === undefined || copy.recipient.kind === "session"
       ? ""
@@ -88,7 +88,9 @@ export function presentConversation(
         {
           ...common,
           sender: "You",
-          from: visibleLine(`You → ${entry.to.kind === "session" ? entry.to.position : address(entry.to)}`),
+          from: visibleLine(
+            `You → ${entry.to.kind === "session" ? (entry.key ?? "Unknown position") : address(entry.to, entry.key)}`,
+          ),
           outgoing: true,
           status:
             entry.deliveries.length === 1 && entry.deliveries[0]?.state === "returned"
@@ -102,11 +104,13 @@ export function presentConversation(
         current,
       );
     }
-    const sender = entry.sender.kind === "person" ? entry.sender.person : entry.sender.position;
+    const sender = entry.sender.kind === "person" ? entry.sender.person : (entry.key ?? "Unknown position");
     return item(
       {
         ...common,
-        sender: current ? selected.sender : visibleLine(sender),
+        sender: current
+          ? selected.sender
+          : visibleLine(entry.sender.kind === "position" ? shortName(entry.key) : sender),
         from: current ? selected.from : visibleLine(`${sender} → you`),
         status: status[entry.state],
         ...(entry.sender.kind === "position" ? { generation: entry.sender.generation } : {}),

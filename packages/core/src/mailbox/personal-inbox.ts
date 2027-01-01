@@ -5,8 +5,6 @@ import { type InboxEntry, type PersonalRow, personalRow, personalRows, type Retu
 import { readMessageBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import { load } from "../model/model.ts";
-import { Position } from "../position/position.ts";
-import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { admissionTopology } from "../role-bindings/role-holder.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
@@ -15,6 +13,7 @@ import type { Instant } from "../time/time.ts";
 import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
 import type { MailboxHost } from "./mailbox.ts";
+import { positionKeys } from "./position-keys.ts";
 
 export type PersonalCursor = { readonly scope: string; readonly at: Instant; readonly sequence: number };
 
@@ -32,8 +31,9 @@ export type PersonalMail = {
   readonly workspace: string;
   readonly topology: TopologyName;
   readonly body: string;
+  readonly key?: PositionKey;
 } & (
-  | (Omit<InboxEntry, "cursor"> & { readonly key?: PositionKey })
+  | Omit<InboxEntry, "cursor">
   | (Omit<ReturnEntry, "cursor"> & {
       readonly state: "returned";
       readonly generation?: number;
@@ -122,7 +122,7 @@ function personalReader(
   tx: StorageTransaction,
   { workspace, scope }: { readonly workspace: string; readonly scope: string },
 ): (row: PersonalRow) => Promise<PersonalMail> {
-  const keys = new Map<PositionId, PositionKey>();
+  const keyFor = positionKeys(tx);
   const bodies = new Map<MessageId, string>();
   return async ({ item, at, sequence, topology }) => {
     const { message } = item.entry;
@@ -132,21 +132,14 @@ function personalReader(
       if (body === undefined) throw new Error("Missing body for personal mail");
       bodies.set(message, body);
     }
-    const common = { workspace, topology, body, cursor: { scope, at, sequence } };
-    if (item.kind === "incoming") {
-      const { sender } = item.entry;
-      let key: PositionKey | undefined;
-      if (sender.kind === "position") {
-        key = keys.get(sender.position);
-        if (key === undefined) {
-          const { state } = (await load(tx, Position, sender.position)).model;
-          if (state.status === "absent") throw new Error("Missing sender position");
-          key = state.key;
-          keys.set(sender.position, key);
-        }
-      }
-      return { ...item.entry, ...common, ...(key === undefined ? {} : { key }) };
-    }
+    const position =
+      item.kind === "incoming"
+        ? item.entry.sender.kind === "position"
+          ? item.entry.sender.position
+          : undefined
+        : item.entry.recipient;
+    const common = { workspace, topology, body, cursor: { scope, at, sequence }, ...(await keyFor(position)) };
+    if (item.kind === "incoming") return { ...item.entry, ...common };
     const { state } = (await load(tx, Delivery, item.entry.delivery)).model;
     if (state.status !== "returned" || state.message !== message) throw new Error("Missing return of personal mail");
     const { returned } = state;

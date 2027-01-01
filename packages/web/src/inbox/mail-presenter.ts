@@ -9,6 +9,10 @@ export const reasons = {
   replaced: "The session was replaced.",
   collection_expired: "The collection deadline passed.",
 };
+export function shortName(key: string | undefined): string {
+  return key?.split("/").at(-1) ?? "Unknown position";
+}
+
 export function letter(entry: PersonalMail, context: { readonly closed: boolean; readonly today: string }): MailProps {
   const { closed, today } = context;
   const returned = entry.state === "returned";
@@ -16,14 +20,14 @@ export function letter(entry: PersonalMail, context: { readonly closed: boolean;
     ? "You"
     : entry.sender.kind === "person"
       ? entry.sender.person
-      : (entry.key ?? entry.sender.position);
+      : (entry.key ?? "Unknown position");
   const generation = returned
     ? entry.generation
     : entry.sender.kind === "position"
       ? entry.sender.generation
       : undefined;
-  const from = returned ? `You → ${entry.recipient}` : `${sender} → you`;
-  const short = !returned && entry.sender.kind === "position" ? (sender.split("/").at(-1) ?? sender) : sender;
+  const from = returned ? `You → ${entry.key ?? "Unknown position"}` : `${sender} → you`;
+  const short = !returned && entry.sender.kind === "position" ? shortName(entry.key) : sender;
   return {
     id: `mail-${entry.workspace.length}-${entry.workspace}-${entry.delivery}`,
     from: visibleLine(from),

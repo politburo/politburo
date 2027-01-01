@@ -1,5 +1,14 @@
 import type { DeliveryId } from "@politburo/core";
-import { deliveryId, instant, messageId, type PersonalMail, positionId, Secret, topologyName } from "@politburo/core";
+import {
+  deliveryId,
+  instant,
+  messageId,
+  type PersonalMail,
+  parsePositionKey,
+  positionId,
+  Secret,
+  topologyName,
+} from "@politburo/core";
 import { CombinedInbox } from "../inbox/combined.ts";
 import type { BrowserEntry } from "../inbox/conversation.ts";
 import type { InboxView } from "../inbox/inbox-presenter.ts";
@@ -11,8 +20,10 @@ function checked<T>(result: { readonly ok: true; readonly value: T } | { readonl
 
 const topology = checked(topologyName("orders"));
 const at = checked(instant(1798795800000));
-const sender = checked(positionId("dispatch"));
+const sender = checked(positionId("2e224a19-b915-45db-9cbf-e5f55c493c4d"));
+const key = checked(parsePositionKey("app/dispatch"));
 const example = {
+  key,
   workspace: "shop",
   topology,
   delivery: checked(deliveryId("one")),
@@ -28,6 +39,7 @@ const example = {
   cursor: { scope: "a".repeat(64), at, sequence: 2 },
 } satisfies PersonalMail;
 const returned: PersonalMail = {
+  key,
   workspace: "studio",
   topology,
   delivery: checked(deliveryId("two")),
@@ -184,6 +196,7 @@ function sampleConversation(state: string): InboxView {
     },
     {
       direction: "outgoing",
+      key,
       sender: { kind: "person", person: "viewer" },
       kind: "inform",
       createdAt: checked(instant(at - 1800000)),
@@ -195,6 +208,7 @@ function sampleConversation(state: string): InboxView {
       deliveries: [
         {
           recipient,
+          key,
           delivery: checked(deliveryId("answer")),
           cursor: 2,
           message: checked(messageId("size")),
@@ -207,6 +221,7 @@ function sampleConversation(state: string): InboxView {
   ];
   const outgoing: BrowserEntry = {
     direction: "outgoing",
+    key,
     sender: returned.sender,
     kind: returned.kind,
     createdAt: at,
@@ -218,6 +233,7 @@ function sampleConversation(state: string): InboxView {
     deliveries: [
       {
         recipient,
+        key,
         delivery: returned.delivery,
         cursor: 3,
         message: returned.message,

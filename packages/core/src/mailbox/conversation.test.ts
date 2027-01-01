@@ -4,6 +4,7 @@ import { made } from "../../test-support/topology/topology-world.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
@@ -78,7 +79,7 @@ function read(request: ConversationRead = scope, queries: string[] = []) {
                   throw new Error("Conversation wrote storage");
                 },
                 query: (sql, params) => {
-                  queries.push(sql);
+                  queries.push(params[0] === "position" ? "position stream" : sql);
                   return tx.query(sql, params);
                 },
               }),
@@ -104,7 +105,7 @@ it("checks current workspace access ahead of every mail read, even after closure
   world.host.identity.ownDeployment(owner.person);
   resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
   expect(await read(scope, queries)).toEqual(denied);
-  expect(queries.join(" ")).not.toMatch(/workspace_closed|inbox|message_bodies|MessageStored/);
+  expect(queries.join(" ")).not.toMatch(/workspace_closed|inbox|message_bodies|MessageStored|position stream/);
 });
 
 it("shows the viewer’s copy alone and one send with its recorded deliveries across replay", async () => {
@@ -139,6 +140,7 @@ it("shows the viewer’s copy alone and one send with its recorded deliveries ac
     {
       direction: "incoming",
       body: "shared",
+      key: "app/lead",
       sender: { position: lead, generation: 1 },
       otherRecipients: 1,
       state: "created",
@@ -150,13 +152,18 @@ it("shows the viewer’s copy alone and one send with its recorded deliveries ac
       reference: "urn:test",
       deliveries: expect.arrayContaining([
         expect.objectContaining({
+          key: "app/lead",
           recipient: { kind: "session", position: lead, generation: 1 },
           state: "returned",
           reason: "session_replaced",
           taken: true,
           returnedGeneration: 1,
         }),
-        expect.objectContaining({ recipient: { kind: "session", position: spare, generation: 1 }, state: "created" }),
+        expect.objectContaining({
+          key: "app/spare",
+          recipient: { kind: "session", position: spare, generation: 1 },
+          state: "created",
+        }),
       ]),
     },
   ]);
@@ -169,6 +176,70 @@ it("shows the viewer’s copy alone and one send with its recorded deliveries ac
   expect(await page()).toEqual(answer);
   expect((await page({ ...scope, position: made(positionId(spare)) })).entries).toMatchObject([{ body: "both" }]);
   expect((await page({ ...scope, caller: { kind: "person", id: "owner" } })).entries).toEqual([]);
+});
+
+it("loads each named position once across incoming, direct and team mail", async () => {
+  const { incoming, outgoing, lead, bind, spare } = await team();
+  await bind("spare", spare);
+  await incoming("first");
+  await incoming("second");
+  await outgoing("direct", { kind: "session", position: lead, generation: 1 });
+  await outgoing("many", { kind: "team", team: "app" });
+  const queries: string[] = [];
+  expect((await page(scope, queries)).entries).toMatchObject([
+    { key: "app/lead" },
+    { key: "app/lead" },
+    { key: "app/lead", deliveries: [{ key: "app/lead" }] },
+    {
+      to: { kind: "team", team: "app" },
+      deliveries: expect.arrayContaining([
+        expect.objectContaining({ key: "app/lead" }),
+        expect.objectContaining({ key: "app/spare" }),
+      ]),
+    },
+  ]);
+  expect(queries.filter((q) => q === "position stream")).toHaveLength(2);
+});
+
+it("names the exact session recipients of a group send", async () => {
+  const { outgoing } = await team();
+  const topology = "build";
+  resultOf(
+    await world.post(
+      "apply_topology",
+      {
+        topology,
+        commandId: "pool",
+        baseVersion: 1,
+        document: {
+          topology,
+          teams: { app: { lead: { role: "lead" }, spare: { role: "worker" }, pool: { role: "worker", up_to: 2 } } },
+        },
+      },
+      owner,
+    ),
+  );
+  const group = "app/pool";
+  const join = async (id: string) => {
+    const { code } = issuedRoleInviteAnswer.parse(
+      resultOf(await world.post("issue_role_invite", { topology, commandId: `issue-${id}`, group }, owner)),
+    );
+    return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: id, code })));
+  };
+  const members = [await join("one"), await join("two")];
+  await outgoing("group", { kind: "group", group });
+  const queries: string[] = [];
+  expect((await page(scope, queries)).entries).toMatchObject([
+    {
+      to: { kind: "group", group },
+      deliveries: expect.arrayContaining(
+        members.map(({ position, key }) =>
+          expect.objectContaining({ key, recipient: { kind: "session", position, generation: 1 } }),
+        ),
+      ),
+    },
+  ]);
+  expect(queries.filter((q) => q === "position stream")).toHaveLength(2);
 });
 
 it("retains the sending topology and position address after retirement and a role change", async () => {
@@ -200,8 +271,15 @@ it("retains the sending topology and position address after retirement and a rol
       {
         topology: "build",
         body: "sent",
+        key: "app/spare",
         deliveries: [
-          { state: "returned", reason: "no_session", taken: false, recipient: { kind: "position", position: spare } },
+          {
+            key: "app/spare",
+            state: "returned",
+            reason: "no_session",
+            taken: false,
+            recipient: { kind: "position", position: spare },
+          },
         ],
       },
     ],
@@ -287,6 +365,7 @@ it("limits materialized messages and bodies to 50, even for a larger request", a
   const queries: string[] = [];
   const answer = await page({ ...scope, limit: 51 }, queries);
   expect(answer.entries).toHaveLength(50);
+  expect(queries.filter((q) => q === "position stream")).toHaveLength(1);
   expect(queries.filter((q) => q.includes("FROM message_bodies"))).toHaveLength(50);
   if (!answer.older) throw new Error("No next page");
   expect((await page({ ...scope, before: answer.older })).entries).toMatchObject([

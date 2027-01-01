@@ -3,7 +3,7 @@ import type { InboxProps } from "../design-system/inbox.tsx";
 import type { InboxPage } from "./combined.ts";
 import type { ConversationView } from "./conversation.ts";
 import { presentConversation } from "./conversation-presenter.ts";
-import { letter } from "./mail-presenter.ts";
+import { letter, shortName } from "./mail-presenter.ts";
 import { inboxPath, type Scope } from "./query.ts";
 
 export type Choice = { readonly command: string; readonly csrf: Secret<string> };
@@ -29,7 +29,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
   const back = inboxPath(scope);
   const rows = page.entries.map((entry, i) => {
     const mail = letter(entry, { closed: page.answers.get(entry.workspace)?.closedAt !== undefined, today });
-    const to = entry.state === "returned" ? visibleLine(entry.recipient) : undefined;
+    const to = entry.state === "returned" ? visibleLine(shortName(entry.key)) : undefined;
     const choice = view.choices.get(entry);
     const action = inboxPath(scope, { in: entry.workspace, delivery: entry.delivery });
     const label = mail.status === "New" ? "Open and receive · Opening this New message records receipt" : "Open";
