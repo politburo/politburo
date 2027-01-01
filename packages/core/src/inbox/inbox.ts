@@ -1269,6 +1269,23 @@ export type PersonalRow = {
 const personalTopology = "json_extract(e.payload, '$.stamp.topology')";
 const creation = "JOIN events e ON e.sequence = i.sequence";
 
+const incomingMail = `SELECT i.*, ${personalTopology} AS topology FROM inbox i ${creation}
+ WHERE i.mailbox = ? AND i.state != 'returned'`;
+const returnedMail = `SELECT r.*, i.created_at AS sent_at, ${personalTopology} AS topology FROM inbox_returns r JOIN inbox i ON i.delivery_id = r.delivery_id ${creation}
+ WHERE r.mailbox = ?`;
+
+/** Select by delivery and mailbox together. Only the sender sees a return. */
+export async function personalRow(
+  tx: StorageTransaction,
+  read: { readonly person: string; readonly delivery: DeliveryId },
+): Promise<PersonalRow | undefined> {
+  const params = [mailboxKey({ kind: "person", person: read.person }), read.delivery];
+  const [incoming] = await tx.query(`${incomingMail} AND i.delivery_id = ?`, params);
+  if (incoming !== undefined) return incomingRow(incoming, read.person);
+  const [returned] = await tx.query(`${returnedMail} AND r.delivery_id = ?`, params);
+  return returned === undefined ? undefined : returnedRow(returned, read.person);
+}
+
 /**
  * The creation stamp has carried topology since DeliveryCreated v1. A return
  * takes the topology of that same creation but its own time and sequence.
@@ -1294,40 +1311,43 @@ export async function personalRows(
   const unread = z.object({ unread: z.int().nonnegative() }).parse(count).unread;
   const params = [...scope, ...(read.before === undefined ? [] : [read.before.at, read.before.sequence]), read.limit];
   const entries = await tx.query(
-    `SELECT i.*, ${personalTopology} AS topology FROM inbox i ${creation}
- WHERE i.mailbox = ? AND i.state != 'returned'${filter}${read.before === undefined ? "" : " AND (i.created_at, i.sequence) < (?, ?)"}
+    `${incomingMail}${filter}${read.before === undefined ? "" : " AND (i.created_at, i.sequence) < (?, ?)"}
  ORDER BY i.created_at DESC, i.sequence DESC LIMIT ?`,
     params,
   );
   const returns = await tx.query(
-    `SELECT r.*, i.created_at AS sent_at, ${personalTopology} AS topology FROM inbox_returns r JOIN inbox i ON i.delivery_id = r.delivery_id ${creation}
- WHERE r.mailbox = ?${filter}${read.before === undefined ? "" : " AND (r.returned_at, r.sequence) < (?, ?)"}
+    `${returnedMail}${filter}${read.before === undefined ? "" : " AND (r.returned_at, r.sequence) < (?, ?)"}
  ORDER BY r.returned_at DESC, r.sequence DESC LIMIT ?`,
     params,
   );
-  const rows: PersonalRow[] = [];
-  for (const row of entries) {
-    const entry = parseRow(row);
-    if (entry.recipient.kind !== "person" || entry.recipient.person !== read.person)
-      throw new Error("Unexpected personal inbox recipient");
-    rows.push({
-      topology: storedTopologyName.parse(row.topology),
-      at: entry.createdAt,
-      sequence: entry.cursor,
-      item: { kind: "incoming", entry },
-    });
-  }
-  for (const row of returns) {
-    const entry = parseReturnRow(row);
-    if (entry.sender.kind !== "person" || entry.sender.person !== read.person)
-      throw new Error("Unexpected personal return sender");
-    rows.push({
-      topology: storedTopologyName.parse(row.topology),
-      at: entry.returnedAt,
-      sequence: entry.cursor,
-      item: { kind: "return", sentAt: storedInstant.parse(row.sent_at), entry },
-    });
-  }
+  const rows = [
+    ...entries.map((row) => incomingRow(row, read.person)),
+    ...returns.map((row) => returnedRow(row, read.person)),
+  ];
   rows.sort((a, b) => b.at - a.at || b.sequence - a.sequence);
   return { rows: rows.slice(0, read.limit), unread };
+}
+
+function incomingRow(row: StorageRow, person: string): PersonalRow {
+  const entry = parseRow(row);
+  if (entry.recipient.kind !== "person" || entry.recipient.person !== person)
+    throw new Error("Unexpected personal inbox recipient");
+  return {
+    topology: storedTopologyName.parse(row.topology),
+    at: entry.createdAt,
+    sequence: entry.cursor,
+    item: { kind: "incoming", entry },
+  };
+}
+
+function returnedRow(row: StorageRow, person: string): PersonalRow {
+  const entry = parseReturnRow(row);
+  if (entry.sender.kind !== "person" || entry.sender.person !== person)
+    throw new Error("Unexpected personal return sender");
+  return {
+    topology: storedTopologyName.parse(row.topology),
+    at: entry.returnedAt,
+    sequence: entry.cursor,
+    item: { kind: "return", sentAt: storedInstant.parse(row.sent_at), entry },
+  };
 }

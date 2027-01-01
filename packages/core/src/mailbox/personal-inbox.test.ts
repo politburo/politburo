@@ -64,23 +64,35 @@ async function bind(commandId = "add", topology = "build") {
   resultOf(await world.post("bind_role", { ...role, topology, commandId }, owner));
 }
 function read(request: PersonalInboxRead = scope, queries: string[] = []) {
-  return world.core((core, host) => {
-    const storage: Storage = {
-      transaction: (work) =>
-        host.storage.transaction((tx) =>
-          work({
-            exec: async () => {
-              throw new Error("Inbox read wrote storage");
-            },
-            query: (sql, params) => {
-              queries.push(sql);
-              return tx.query(sql, params);
-            },
-          }),
-        ),
-    };
-    return core.readPersonalInbox({ storage }, request);
-  });
+  return world.core((core, host) => core.readPersonalInbox({ storage: observed(host.storage, queries) }, request));
+}
+function observed(source: Storage, queries: string[]): Storage {
+  return {
+    transaction: (work) =>
+      source.transaction((tx) =>
+        work({
+          exec: async () => {
+            throw new Error("Inbox read wrote storage");
+          },
+          query: (sql, params) => {
+            queries.push(sql);
+            return tx.query(sql, params);
+          },
+        }),
+      ),
+  };
+}
+function select(delivery: string, { id = viewer.id, queries = [] }: { id?: string; queries?: string[] } = {}) {
+  return world.core((core, host) =>
+    core.readPersonalDelivery(
+      { storage: observed(host.storage, queries) },
+      {
+        workspace: scope.workspace,
+        caller: { kind: "person", id },
+        delivery: made(core.deliveryId(delivery)),
+      },
+    ),
+  );
 }
 async function page(request: PersonalInboxRead = scope) {
   const result = await read(request);
@@ -88,6 +100,21 @@ async function page(request: PersonalInboxRead = scope) {
   return result.value;
 }
 describe("a person's inbox without handover", () => {
+  it("hides other recipients and absent deliveries before reading bodies, and checks access again", async () => {
+    const { send } = await team();
+    await bind();
+    const other = await send("theirs", 10000, "owner");
+    const mine = await send("mine");
+    const refused = { ok: false, error: { code: "mailbox_unknown" } };
+    const queries: string[] = [];
+    expect(await select(other.deliveries[0] ?? "", { queries })).toEqual(refused);
+    expect(await select("absent", { queries })).toEqual(refused);
+    expect(queries.join(" ")).not.toMatch(/message_bodies/i);
+    resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+    const lost: string[] = [];
+    expect(await select(mine.deliveries[0] ?? "", { queries: lost })).toEqual(refused);
+    expect(lost.join(" ")).not.toMatch(/workspace_closed|inbox|message_bodies/i);
+  });
   it("refuses missing, forbidden and removed access even after closure before mail or counts", async () => {
     const queries: string[] = [];
     const refused = { ok: false, error: { code: "mailbox_unknown" } };
@@ -125,6 +152,17 @@ describe("a person's inbox without handover", () => {
     expect(await world.log()).toEqual(before);
     const [entry] = inbox.entries;
     if (!entry) throw new Error("Missing entry");
+    const selected = {
+      ok: true,
+      value: {
+        admissionTopology: "other",
+        closedAt: 11000,
+        entry: { topology: "build", body: "private", state: "created" },
+      },
+    };
+    expect(await select(entry.delivery)).toMatchObject(selected);
+    expect(await select(entry.delivery)).toMatchObject(selected);
+    expect(await world.log()).toEqual(before);
     expect(
       await world.core(
         (core, host, context) =>
@@ -142,6 +180,7 @@ describe("a person's inbox without handover", () => {
         12000,
       ),
     ).toEqual({ ok: true, value: undefined });
+    expect(await select(entry.delivery)).toMatchObject({ ok: true, value: { entry: { state: "receipt_acked" } } });
     expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "receipt_acked" }] });
   });
   it("lets a person acknowledge previously handed over mail while closed", async () => {
@@ -343,6 +382,14 @@ describe("a person's inbox without handover", () => {
     });
     const newest = await page({ ...scope, limit: 1 });
     expect(newest).toMatchObject({ more: true, entries: [{ state: "returned" }] });
+    const delivery = sent.deliveries[0] ?? "";
+    expect(await select(delivery)).toEqual({
+      ok: true,
+      value: { admissionTopology: "build", entry: newest.entries[0] },
+    });
+    const queries: string[] = [];
+    expect(await select(delivery, { id: "owner", queries })).toEqual({ ok: false, error: { code: "mailbox_unknown" } });
+    expect(queries.join(" ")).not.toMatch(/message_bodies/i);
     const before = newest.entries[0]?.cursor;
     if (!before) throw new Error("Missing return cursor");
     expect(await page({ ...scope, before })).toMatchObject({ more: false, entries: [{ body: "incoming" }] });
@@ -518,6 +565,9 @@ describe("a person's inbox without handover", () => {
         .sort(),
     ).toEqual([...sent.deliveries].sort());
     expect(queries.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(2);
+    for (const entry of result.value.entries.slice(1)) {
+      expect(await select(entry.delivery)).toEqual({ ok: true, value: { admissionTopology: "build", entry } });
+    }
   });
 
   it("caps each page at fifty and only loads displayed bodies", async () => {
@@ -532,6 +582,14 @@ describe("a person's inbox without handover", () => {
     expect(queries.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(50);
     const before = result.value.entries.at(-1)?.cursor;
     if (!before) throw new Error("Missing cursor");
-    expect(await page({ ...scope, before })).toMatchObject({ more: false, entries: [{ body: "mail-0" }] });
+    const older = await page({ ...scope, before });
+    expect(older).toMatchObject({ more: false, entries: [{ body: "mail-0" }] });
+    const selected: string[] = [];
+    expect(await select(older.entries[0]?.delivery ?? "", { queries: selected })).toEqual({
+      ok: true,
+      value: { admissionTopology: "build", entry: older.entries[0] },
+    });
+    expect(selected.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(1);
+    expect(selected.join(" ")).not.toMatch(/COUNT\(/i);
   }, 120000);
 });
