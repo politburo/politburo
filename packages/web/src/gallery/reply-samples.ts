@@ -4,6 +4,8 @@ import type { InboxView } from "../inbox/inbox-presenter.ts";
 import { sampleInbox } from "./inbox-samples.ts";
 export const replySamples = [
   "unavailable",
+  "confirmed",
+  "rejected",
   "replaced",
   "person",
   "returned",
@@ -17,10 +19,21 @@ export const replySamples = [
   "sent",
 ] as const;
 export function sampleReply(state: (typeof replySamples)[number]): InboxView {
-  if (state === "unavailable") {
+  if (state === "unavailable" || state === "confirmed" || state === "rejected") {
     const recovery = sampleReply("pending").exchange?.reply;
     if (!recovery) throw new Error("Missing pending example");
-    return { ...sampleInbox("empty"), selection: "unavailable", recovery };
+    const fallback = { ...sampleInbox("empty"), selection: "unavailable" as const };
+    if (state === "unavailable") return { ...fallback, recovery };
+    const sent = state === "confirmed";
+    return {
+      ...fallback,
+      recovery: {
+        ...recovery,
+        readOnly: true,
+        state: sent ? "sent" : "refused",
+        notice: sent ? "Reply sent." : "You don’t have permission to send this reply.",
+      },
+    };
   }
   if (state === "returned") return sampleInbox("thread-returned");
   const inbox = sampleInbox("thread");

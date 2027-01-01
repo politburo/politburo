@@ -636,6 +636,20 @@ it("keeps the verified key and original attempt across a lost response, mismatch
   const missing = await (await submit(composer(denied), "check")).text();
   expect(missing.includes("Check result")).toBe(true);
   expect(missing.includes("Retry identical reply")).toBe(false);
+  for (const outcome of [
+    { kind: "sent", message: checked(messageId("sent")), deliveries: [checked(deliveryId("delivered"))] },
+    { kind: "refused", error: { code: "message_recipient_session_not_current" } },
+  ] as const) {
+    replyOutcomeFor.mockResolvedValueOnce(outcome);
+    inboxFor.mockRejectedValueOnce(new Error("Offline"));
+    const result = await (await submit(composer(missing), "check")).text();
+    expect(result.includes(outcome.kind === "sent" ? "Reply sent." : "new session")).toBe(true);
+    expect(result.includes("Ready")).toBe(true);
+    expect(result.includes("A private copy")).toBe(false);
+    expect(result.includes("Send reply")).toBe(false);
+    expect(result.includes("Check result")).toBe(false);
+    expect(result.includes("Retry identical reply")).toBe(false);
+  }
   replyOutcomeFor.mockResolvedValueOnce({ kind: "changed" });
   const changed = await (await submit(composer(lost), "check")).text();
   expect(changed.includes("Retry identical reply")).toBe(false);

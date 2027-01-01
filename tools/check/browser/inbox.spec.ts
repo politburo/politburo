@@ -688,3 +688,52 @@ for (const javaScriptEnabled of [true, false]) {
     });
   });
 }
+
+test("checking an older pending reply preserves a newer draft or attempt", async ({ page }) => {
+  const sample = async (state: string) => {
+    const html = await (await page.request.get(`/gallery/reply/${state}`)).text();
+    return html
+      .replace(/data-draft="[^"]*"/, 'data-draft="write"')
+      .replace('data-id=""', 'data-id="older"')
+      .replace('data-previous=""', 'data-previous="older"');
+  };
+  const pending = await sample("pending");
+  await page.route("**/gallery/reply/pending", (route) => route.fulfill({ contentType: "text/html", body: pending }));
+  for (const id of ["", "newer"]) {
+    for (const outcome of ["confirmed", "rejected"]) {
+      await page.goto("/gallery/reply/write");
+      const newer = { body: "A later answer", kind: "direct", reference: "urn:later", id };
+      await page.evaluate((saved) => sessionStorage.setItem("politburo.reply.write", JSON.stringify(saved)), newer);
+      await page.goto("/gallery/reply/pending");
+      const check = page.getByRole("button", { name: "Check result" });
+      await expect(check).toBeFocused();
+      const read = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("politburo.reply.write") ?? "null"));
+      expect(await read()).toEqual(newer);
+      const result = await sample(outcome);
+      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ contentType: "text/html", body: result }), {
+        times: 1,
+      });
+      await check.press("Enter");
+      await expect(page.locator(".reply-result")).toContainText("Please print the cover");
+      expect(await read()).toEqual(newer);
+      await page.goto("/gallery/reply/write");
+      if (id) await expect(page.locator(".reply-pending .body")).toHaveText(newer.body);
+      else await expect(page.locator(".composer textarea")).toHaveValue(newer.body);
+    }
+  }
+});
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe("confirmed result without a conversation", () => {
+    test.use({ javaScriptEnabled });
+    test(`show the exact outcome read-only with script ${javaScriptEnabled}`, async ({ page }) => {
+      for (const state of ["confirmed", "rejected"]) {
+        await page.goto(`/gallery/reply/${state}`);
+        const result = page.locator(".reply-result");
+        await expect(result).toContainText("Please print the cover on matte paper.");
+        await expect(result).toContainText(state === "confirmed" ? "Reply sent." : "permission to send");
+        await expect(page.locator(".thread-item,form.composer,.reply-edit")).toHaveCount(0);
+      }
+    });
+  });
+}

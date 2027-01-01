@@ -17,7 +17,7 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { conversationView, submitConversation } from "./conversation.ts";
 import { proof } from "./form-proof.ts";
-import { type Attempt, checkOnly, submitReply } from "./reply.ts";
+import { type Attempt, submitReply, unavailableReply } from "./reply.ts";
 import type { InboxReports } from "./reports.ts";
 
 const assets = {
@@ -210,8 +210,8 @@ async function render(
         })
       : undefined;
   const recovery =
-    !exchange && attempt && (attempt.state === "pending" || attempt.state === "retry")
-      ? await checkOnly(session, attempt, everything)
+    !exchange && attempt && ["pending", "retry", "sent", "refused"].includes(attempt.state)
+      ? await unavailableReply(session, attempt, everything)
       : undefined;
   const current = await directory.session();
   if (current?.id !== session.id || current.person !== session.person || turns.get(session.id) !== turn)

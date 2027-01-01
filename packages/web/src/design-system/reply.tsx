@@ -14,8 +14,28 @@ export type ReplyView = {
   readonly body: string;
   readonly reference: string;
   readonly fresh: boolean;
+  readonly readOnly?: boolean;
 };
 export function Reply({ model: m }: { readonly model: ReplyView }): JSX.Element {
+  if (m.readOnly)
+    return (
+      <section
+        class="composer reply-result"
+        data-controller="reply"
+        data-state={m.state}
+        data-id={m.id}
+        data-draft={m.draft}
+      >
+        <p class={m.state === "sent" ? "reply-receipt" : "reply-error"} role="status">
+          {m.notice}
+        </p>
+        <div class="reply-pending">
+          <div class="own-message bubble">
+            <Body text={m.body} />
+          </div>
+        </div>
+      </section>
+    );
   const pending = m.state === "pending" || m.state === "retry";
   const invalid = m.state === "reference";
   const label = visibleLine(`Reply to ${m.label}`);

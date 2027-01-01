@@ -96,6 +96,18 @@ class ReplyController extends Controller {
   connect() {
     const form = this.element;
     this.key = `politburo.reply.${form.dataset.draft}`;
+    if (form.classList.contains("reply-result")) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+        if (saved && saved.id === form.dataset.id) {
+          if (form.dataset.state === "sent") sessionStorage.removeItem(this.key);
+          else sessionStorage.setItem(this.key, JSON.stringify({ ...saved, id: "" }));
+        }
+      } catch {
+        // The server-rendered result stays readable without tab storage.
+      }
+      return;
+    }
     this.fields = form.elements;
     const state = form.dataset.state;
     const write = form.querySelector("textarea");
@@ -161,6 +173,10 @@ class ReplyController extends Controller {
     this.resize();
     try {
       const { body, reference, kind, attempt } = this.fields;
+      // A replayed POST can describe an older attempt than the tab's
+      // current draft. Neither showing it nor checking it owns that draft.
+      const checking = attempt.value || ["pending", "retry"].includes(this.element.dataset.state);
+      if (pending === true && checking && sessionStorage.getItem(this.key) !== null) return true;
       sessionStorage.setItem(
         this.key,
         JSON.stringify({

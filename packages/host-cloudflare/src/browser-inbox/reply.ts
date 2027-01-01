@@ -26,20 +26,22 @@ function seal(session: Session, command: string, state: string, fields: Fields) 
 }
 // Only echo fields authenticated by submitReply. A failed mailbox read
 // cannot supply a label, a new target or permission for an identical retry.
-export async function checkOnly(session: Session, attempt: Attempt, everything: boolean): Promise<ReplyView> {
+export async function unavailableReply(session: Session, attempt: Attempt, everything: boolean): Promise<ReplyView> {
   const { source, id, body, kind, reference } = attempt;
   const command = [source, everything ? "all" : "one", id].join(":");
+  const confirmed = attempt.state === "sent" || attempt.state === "refused";
   return {
     body,
     kind,
     reference,
     id,
     command,
-    state: "pending",
+    state: confirmed ? attempt.state : "pending",
+    readOnly: confirmed,
     label: "",
     previous: id,
     fresh: false,
-    notice: "Check the result before trying again.",
+    notice: confirmed ? attempt.notice : "Check the result before trying again.",
     draft: (await proof(session, ["reply-tab", source])).reveal(),
     csrf: await seal(session, command, "pending", attempt),
   };

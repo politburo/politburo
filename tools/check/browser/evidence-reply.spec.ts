@@ -10,6 +10,8 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
   const pages = new Map<string, string>();
   for (const state of [
     "unavailable",
+    "confirmed",
+    "rejected",
     "replaced",
     "person",
     "returned",
@@ -138,6 +140,12 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
           await extra.goto("/gallery/inbox/thread");
           await expect(extra.getByRole("button", { name: "Check result" })).toBeFocused();
           await capture(state, extra);
+          for (const result of ["confirmed", "rejected"]) {
+            state = result;
+            await extra.goto("/gallery/inbox/thread");
+            await expect(extra.locator(".reply-result")).toBeVisible();
+            await capture(state, extra);
+          }
           state = "write";
           await extra.goto("/gallery/inbox/thread");
           const draft = extra.locator(".composer textarea");
