@@ -440,14 +440,26 @@
   min-width: 0;
 }
 .thread footer details[open] {
+  display: contents;
+}
+.thread footer details::details-content {
   flex-basis: 100%;
+  min-width: 0;
+}
+.thread .mail-facts {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.thread footer details[open] + form {
+  margin-inline-start: 0;
 }
 .thread .thread-item summary {
+  margin-inline-start: 5px;
   list-style: none;
   text-decoration: underline;
   width: fit-content;
 }
-.thread .outgoing summary {
+.thread .outgoing details:not([open]) summary {
   margin-inline-start: auto;
 }
 .thread-item ul {

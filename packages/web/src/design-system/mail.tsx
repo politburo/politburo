@@ -119,23 +119,24 @@ export function Message({
             Replies wait until then.{mail.reason && " This returned delivery won’t resume."}
           </p>
         )}
-        {thread && <span aria-hidden="true">·</span>}
         <details>
           <summary>Details</summary>
-          <div>{mail.where}</div>
-          {mail.others !== undefined && mail.others > 0 && <div>Other recipients: {mail.others}</div>}
-          {mail.outcomes && (
-            <ul>
-              {mail.outcomes.map((line, i) => (
-                <li key={i}>{line}</li>
-              ))}
-            </ul>
-          )}
-          {mail.generation !== undefined && <div>Session generation {mail.generation}</div>}
-          {mail.currentSenderRole && <div>Current sender role: {visibleLine(mail.currentSenderRole.name)}</div>}
-          {mail.role && <div>Received as {visibleLine(mail.role)}</div>}
-          <Time mail={mail} full />
-          {thread && !thread.current && thread.done}
+          <div class="mail-facts">
+            <div>{mail.where}</div>
+            {mail.others !== undefined && mail.others > 0 && <div>Other recipients: {mail.others}</div>}
+            {mail.outcomes && (
+              <ul>
+                {mail.outcomes.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            )}
+            {mail.generation !== undefined && <div>Session generation {mail.generation}</div>}
+            {mail.currentSenderRole && <div>Current sender role: {visibleLine(mail.currentSenderRole.name)}</div>}
+            {mail.role && <div>Received as {visibleLine(mail.role)}</div>}
+            <Time mail={mail} full />
+            {thread && !thread.current && thread.done}
+          </div>
         </details>
         {thread?.current && thread.done}
         {thread?.retry}

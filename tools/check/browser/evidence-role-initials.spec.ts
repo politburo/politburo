@@ -89,10 +89,27 @@ test("sender colours follow the same position through opening, Details and widen
         await expect(selected.locator(".mail-avatar")).toHaveCSS("background-color", colour);
         await expect(page.locator(".thread .mail-avatar")).toHaveText(["D", "D"]);
         if (record) await page.waitForTimeout(2000);
-        await selected.locator("summary").press("Enter");
+        const summary = selected.locator("summary");
+        const offset = () =>
+          summary.evaluate((el) => {
+            const time = el.closest("footer")?.querySelector("time");
+            if (!time) throw new Error("Missing status time");
+            return el.getBoundingClientRect().top - time.getBoundingClientRect().top;
+          });
+        const closedOffset = await offset();
+        await summary.press("Enter");
         await expect(selected.getByText("Current sender role: dispatch")).toBeVisible();
         await expect(selected.getByText("Session generation 2")).toBeVisible();
         await expect(selected.getByText("Received as owner")).toBeVisible();
+        expect(await offset()).toBeCloseTo(closedOffset, 0);
+        if (viewport.width !== 320) expect(await offset()).toBeLessThanOrEqual(0);
+        const gap = await summary.evaluate((el) => {
+          const facts = el.nextElementSibling;
+          if (!facts) throw new Error("Missing Details text");
+          return facts.getBoundingClientRect().top - el.getBoundingClientRect().bottom;
+        });
+        expect(gap).toBeGreaterThanOrEqual(6);
+        expect(gap).toBeLessThanOrEqual(8);
         expect(await selected.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
         if (viewport.width === 320) await selected.getByText("Received as owner").scrollIntoViewIfNeeded();
         await capture("details");
