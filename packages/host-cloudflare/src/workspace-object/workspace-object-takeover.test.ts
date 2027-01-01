@@ -1,8 +1,10 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { appendEvents, commandId, instant, openEventStore, RoleBindings } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { DirectoryUnavailable } from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
+import { membershipReport } from "./membership-report.ts";
 import type { WorkspaceObject } from "./workspace-object.ts";
 
 // Given a workspace whose owners the deployment's directory holds or has
@@ -176,5 +178,129 @@ describe("a workspace's takeover (#462 part 4)", () => {
         instance.storage.transaction((tx) => tx.query("SELECT 1 FROM events WHERE type = 'RoleReassigned'", [])),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("private workspace membership report (#634 part 1A)", () => {
+  const report = (name: string) => runInDurableObject(object(name), (_instance, state) => membershipReport(state));
+
+  it("distinguishes an absent workspace or object name from an empty event store", async () => {
+    const name = "membership-empty";
+    const now = instant(10);
+    if (!now.ok) throw new Error("Bad example time");
+    await runInDurableObject(object(name), async (instance, state) => {
+      const tables = () =>
+        state.storage.sql.exec("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").toArray();
+      const before = tables();
+      expect(await membershipReport(state)).toBeUndefined();
+      expect(tables()).toEqual(before);
+      await openEventStore(instance.storage, { at: now.value });
+      expect(await membershipReport(state)).toEqual({ workspace: name, revision: 0, people: [] });
+    });
+    await runInDurableObject(env.WORKSPACE.get(env.WORKSPACE.newUniqueId()), async (instance, state) => {
+      await openEventStore(instance.storage, { at: now.value });
+      expect(await membershipReport(state)).toBeUndefined();
+    });
+  });
+
+  it("uses the latest role sequence across topologies even when the distinct people stay the same", async () => {
+    const name = "membership-many";
+    const apply = async (topology: string) =>
+      expect(
+        await post(name, "apply_topology", {
+          topology,
+          commandId: `apply-${topology}`,
+          baseVersion: 0,
+          document: { ...TEAM, topology },
+        }),
+      ).toBe(200);
+    const check = async (...people: string[]) => {
+      const revision = await runInDurableObject(
+        object(name),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ sequence: number }>(
+              "SELECT sequence FROM events WHERE type IN ('RoleBound','RoleUnbound','RoleReassigned') ORDER BY sequence DESC LIMIT 1",
+            )
+            .one().sequence,
+      );
+      expect(await report(name)).toEqual({ workspace: name, revision, people: people.sort() });
+      return revision;
+    };
+    await apply("build");
+    const first = await check(OWNER_ID);
+    await apply("other");
+    expect(await check(OWNER_ID)).toBeGreaterThan(first);
+    const person = "p-membership";
+    const change = async (operation: "bind_role" | "unbind_role", topology: string, role: string) => {
+      const body = { person, role, topology, commandId: [operation, topology, role].join("-") };
+      expect(await post(name, operation, body)).toBe(200);
+    };
+    await change("bind_role", "build", "admin");
+    const admin = await check(person, OWNER_ID);
+    await change("bind_role", "build", "owner");
+    expect(await check(person, OWNER_ID)).toBeGreaterThan(admin);
+    await change("bind_role", "other", "admin");
+    await change("unbind_role", "build", "admin");
+    await change("unbind_role", "build", "owner");
+    const other = await check(person, OWNER_ID);
+    await change("unbind_role", "other", "admin");
+    expect(await check(OWNER_ID)).toBeGreaterThan(other);
+    const before = await report(name);
+    expect(
+      await post(name, "apply_topology", {
+        topology: "build",
+        commandId: "apply-again",
+        baseVersion: 1,
+        document: { ...TEAM, teams: { ...TEAM.teams, more: { lead: { role: "lead" } } } },
+      }),
+    ).toBe(200);
+    expect(await report(name)).toEqual(before);
+  });
+
+  it("replaces a removed owner on takeover and does not consult the directory", async () => {
+    const name = "membership-take",
+      person = "p-membership-take";
+    await ownedBy(name, person);
+    const before = await report(name);
+    expect(before?.people).toEqual([person]);
+    await inDirectory("UPDATE people SET removed = 1 WHERE id = ?", [person]);
+    expect(await report(name)).toEqual(before);
+    await object(name).remove({ run: "take-membership", maker: "someone_else" });
+    const after = await report(name);
+    expect(after?.people).toEqual([OWNER_ID]);
+    expect(after?.revision).toBeGreaterThan(before?.revision ?? 0);
+  });
+
+  it("reads earlier binding versions through the role fold", async () => {
+    const name = "membership-old";
+    await runInDurableObject(object(name), async (instance) => {
+      const time = instant(25),
+        command = commandId("legacy");
+      if (!time.ok || !command.ok) throw new Error("Bad example");
+      await openEventStore(instance.storage, { at: time.value });
+      const stream = { kind: RoleBindings.streamKind, id: "original" };
+      const actor = { kind: "person" as const, id: "a" };
+      const event = { stream, occurredAt: time.value, assertedBy: actor, commandId: command.value, v: 1 };
+      const result = await instance.storage.transaction((tx) =>
+        appendEvents(tx, {
+          stream,
+          expectedVersion: 0,
+          recordedAt: time.value,
+          events: [
+            {
+              ...event,
+              type: "RoleBound",
+              assertedBy: { kind: "control_plane" },
+              payload: { person: "a", role: "owner", boundBy: { kind: "control_plane" } },
+            },
+            { ...event, type: "RoleBound", payload: { person: "b", role: "owner", boundBy: actor } },
+            { ...event, type: "RoleUnbound", payload: { person: "b", role: "owner", unboundBy: actor } },
+          ],
+        }),
+      );
+      expect(result.ok).toBe(true);
+    });
+    expect(await report(name)).toEqual({ workspace: name, revision: 3, people: ["a"] });
   });
 });
