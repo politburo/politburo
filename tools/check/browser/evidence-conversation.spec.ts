@@ -179,9 +179,6 @@ test("With me shows the bulk action, individual retry and separate Done without 
           if (record) await page.waitForTimeout(1500);
           await page.keyboard.press("Enter");
           await expect(page.getByRole("region", { name: "Sign in" })).toBeVisible();
-          const name = `expired-390-${colorScheme}.png`;
-          files.push(name);
-          await page.screenshot({ path: join(staging, name), fullPage: true });
           if (record) {
             await page.waitForTimeout(2400);
             await page.close();
@@ -248,7 +245,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
             "-i",
             "conversation.webm",
             "-filter_complex",
-            "fps=2,scale=270:-1,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
+            "fps=2,scale=238:-1,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
             "-loop",
             "0",
             "conversation.gif",
