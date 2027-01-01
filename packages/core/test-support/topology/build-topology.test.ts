@@ -21,10 +21,11 @@ const FOUR_POSITIONS = {
   topology: "build",
   teams: { politburo: { lead: { role: "lead" }, builders: { role: "worker", count: 3 } } },
 };
-const KEPT_IDS = [
+const ORIGINAL_LEAD = { key: "politburo/lead", id: "position-4" };
+const ORIGINAL_BUILDERS = [
   { key: "politburo/builders-1", id: "position-1" },
   { key: "politburo/builders-2", id: "position-2" },
-  { key: "politburo/lead", id: "position-4" },
+  { key: "politburo/builders-3", id: "position-3" },
 ];
 
 let world: TopologyWorld;
@@ -34,7 +35,7 @@ beforeEach(() => {
 afterEach(() => world.dispose());
 
 describe("this project's topology, topology/build.yaml", () => {
-  it("applies with five positions and the built-in roles' grants for the team", async () => {
+  it("applies with three positions and the built-in roles' grants for the team", async () => {
     const document: unknown = parse(readFileSync(FILE, "utf8"));
     const build = made(topologyName("build"));
 
@@ -53,11 +54,9 @@ describe("this project's topology, topology/build.yaml", () => {
     const { state } = (await world.load(build)).model;
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
     expect(state.positions).toEqual([
-      { key: "politburo/builders-1", id: "position-1" },
-      { key: "politburo/builders-2", id: "position-2" },
-      { key: "politburo/designer", id: "position-3" },
-      { key: "politburo/lead", id: "position-4" },
-      { key: "politburo/reviewer", id: "position-5" },
+      { key: "politburo/designer", id: "position-1" },
+      { key: "politburo/lead", id: "position-2" },
+      { key: "politburo/reviewer", id: "position-3" },
     ]);
     expect(state.groups).toEqual([{ key: "politburo/builders-pool", ceiling: 5 }]);
     expect(state.document.groups).toEqual([
@@ -74,7 +73,7 @@ describe("this project's topology, topology/build.yaml", () => {
     ]);
   });
 
-  it("leaves five position streams, each opened by one PositionCreated", async () => {
+  it("leaves three position streams, each opened by one PositionCreated", async () => {
     await world.when(applyBuild(), at(5_000));
 
     const created = (await world.log()).filter((event) => event.stream.kind === "position");
@@ -82,8 +81,6 @@ describe("this project's topology, topology/build.yaml", () => {
       ["position-1", 1, "PositionCreated"],
       ["position-2", 1, "PositionCreated"],
       ["position-3", 1, "PositionCreated"],
-      ["position-4", 1, "PositionCreated"],
-      ["position-5", 1, "PositionCreated"],
     ]);
     const states: unknown[] = [];
     for (const {
@@ -99,21 +96,19 @@ describe("this project's topology, topology/build.yaml", () => {
       origin: { kind: "apply" },
     };
     expect(states).toEqual([
-      { ...position, key: "politburo/builders-1", role: "worker" },
-      { ...position, key: "politburo/builders-2", role: "worker" },
       { ...position, key: "politburo/designer", role: "worker" },
       { ...position, key: "politburo/lead", role: "lead" },
       { ...position, key: "politburo/reviewer", role: "worker" },
     ]);
   });
 
-  it("retires only builders 3 to 5 and keeps the pool when upgrading the preceding file", async () => {
+  it("retires the last two numbered builders and keeps the pool when upgrading the preceding file", async () => {
     const document = {
       topology: "build",
       teams: {
         politburo: {
           lead: { role: "lead" },
-          builders: { role: "worker", count: 5 },
+          builders: { role: "worker", count: 2 },
           "builders-pool": { role: "worker", up_to: 5 },
           reviewer: { role: "worker" },
           designer: { role: "worker" },
@@ -127,22 +122,19 @@ describe("this project's topology, topology/build.yaml", () => {
     const { state } = (await world.load(made(topologyName("build")))).model;
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
     expect(state.retired).toEqual([
-      { key: "politburo/builders-3", id: "position-3" },
-      { key: "politburo/builders-4", id: "position-4" },
-      { key: "politburo/builders-5", id: "position-5" },
-    ]);
-    expect(state.positions).toEqual([
       { key: "politburo/builders-1", id: "position-1" },
       { key: "politburo/builders-2", id: "position-2" },
-      { key: "politburo/designer", id: "position-6" },
-      { key: "politburo/lead", id: "position-7" },
-      { key: "politburo/reviewer", id: "position-8" },
+    ]);
+    expect(state.positions).toEqual([
+      { key: "politburo/designer", id: "position-3" },
+      { key: "politburo/lead", id: "position-4" },
+      { key: "politburo/reviewer", id: "position-5" },
     ]);
     expect(state.groups).toEqual([{ key: "politburo/builders-pool", ceiling: 5 }]);
     expect(state.groupsRetired).toEqual([]);
   });
 
-  it("keeps two builders and the lead when upgrading the original four positions", async () => {
+  it("keeps only the lead when upgrading the original four positions", async () => {
     await world.when(applyBuild({ document: FOUR_POSITIONS }), at(5_000));
     const before = await world.log();
 
@@ -157,15 +149,10 @@ describe("this project's topology, topology/build.yaml", () => {
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
     expect([state.version, state.positions, state.added, state.kept, state.retired]).toEqual([
       2,
-      [
-        ...KEPT_IDS.slice(0, 2),
-        { key: "politburo/designer", id: "added-1" },
-        KEPT_IDS[2],
-        { key: "politburo/reviewer", id: "added-2" },
-      ],
+      [{ key: "politburo/designer", id: "added-1" }, ORIGINAL_LEAD, { key: "politburo/reviewer", id: "added-2" }],
       ["politburo/designer", "politburo/reviewer"],
-      KEPT_IDS.map((entry) => entry.key),
-      [{ key: "politburo/builders-3", id: "position-3" }],
+      [ORIGINAL_LEAD.key],
+      ORIGINAL_BUILDERS,
     ]);
   });
 
@@ -217,16 +204,16 @@ describe("this project's topology, topology/build.yaml", () => {
       ["TopologyApplied", 7, "build"],
       ["PositionCreated", 2, "added-1"],
       ["PositionCreated", 2, "added-2"],
-      ...KEPT_IDS.map((entry) => ["PositionVersionApplied", 1, entry.id]),
-      ["PositionRetired", 2, "position-3"],
+      ["PositionVersionApplied", 1, ORIGINAL_LEAD.id],
+      ...ORIGINAL_BUILDERS.map((entry) => ["PositionRetired", 2, entry.id]),
     ]);
     const { state } = (await world.load(made(topologyName("build")))).model;
     if (state.status !== "applied") throw new Error("Expected the topology to be applied");
     expect([state.version, state.added, state.kept, state.retired]).toEqual([
       2,
       ["politburo/designer", "politburo/reviewer"],
-      KEPT_IDS.map((entry) => entry.key),
-      [{ key: "politburo/builders-3", id: "position-3" }],
+      [ORIGINAL_LEAD.key],
+      ORIGINAL_BUILDERS,
     ]);
   });
 
