@@ -277,7 +277,7 @@ After a lost answer say **Send unconfirmed**. Keep the submitted text, id and se
 
 ## Live changes and sleep
 
-Add one core [host interface](../../packages/core/src/host/host.ts) beside `Notify` for pages. After commit, tell the host whose view changed and what kind of change occurred. Include no content. A hint can be lost, late or repeated. Give the interface a silent default so a host without live connections still works by refresh. When the interface ships, update every statement of the count in both `AGENTS.md` files, the comment on `Host` and the host test name. Update the list and defaults in [Runtime and deployment](runtime-and-deployment.md) too.
+[PageHints](../decisions/635-page-hints.md) sits beside `Notify` in the core [host interface](../../packages/core/src/host/host.ts). After commit a caller can name the person whose view changed and the kind of change. A hint carries no content and can be lost, late or repeated. The [Cloudflare host](runtime-and-deployment.md) passes `silentPageHints`. This first step defines the contract. No operation sends hints yet and a reader can still refresh the page.
 
 **One inbox, several sockets.** The server gives the page a list of same-origin socket addresses for its authorised scope. On the current host each workspace has its own object, so the visible page opens one socket per workspace. Another host can supply one address for all of them. The same script follows the list on either host. Include a workspace identifier with a hint on a shared connection. Treat it only as a routing hint within the authorised scope. We ruled out a separate object for each person because every workspace would have to track who was watching and call out on each change.
 

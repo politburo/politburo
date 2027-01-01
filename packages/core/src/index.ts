@@ -480,6 +480,7 @@ export type {
 export { isMessageReference, MESSAGE_REFERENCE_MAX_LENGTH } from "./message-reference/message-reference.ts";
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
+export { type PageHint, type PageHints, silentPageHints } from "./page-hints/page-hints.ts";
 export {
   PEOPLE_OVER_POSITIONS,
   type PersonRoleGrant,

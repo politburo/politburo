@@ -13,6 +13,7 @@ import {
   reportedInAnswer,
   Secret,
   serveHttp,
+  silentPageHints,
   silentTellPeople,
   unavailableRunner,
 } from "@politburo/core";
@@ -47,6 +48,7 @@ async function post(stub: Stub, operation: string, authorization: string | undef
       storage: instance.storage,
       wake: new ObjectWake(state.storage),
       notify: instance.holds,
+      pageHints: silentPageHints,
       tellPeople: silentTellPeople,
       identity: new OwnerIdentity({
         token: new Secret("test-owner-token-for-tests-only-0001"),

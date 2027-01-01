@@ -234,6 +234,7 @@ const VALUES = [
   "sessionLink",
   "setAllowanceRequest",
   "silentNotify",
+  "silentPageHints",
   "silentTellPeople",
   "standingInviteField",
   "takeOver",
