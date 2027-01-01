@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { appendEvents, commandId, instant, openEventStore, RoleBindings } from "@politburo/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DirectoryUnavailable } from "../deployment-identity/deployment-identity.ts";
 import { DIRECTORY_NAME, type DirectoryObject } from "../directory-object/directory-object.ts";
 import { membershipReport } from "./membership-report.ts";
@@ -197,10 +197,12 @@ describe("private workspace membership report (#634 part 1A)", () => {
       await openEventStore(instance.storage, { at: now.value });
       expect(await membershipReport(state)).toEqual({ workspace: name, revision: 0, people: [] });
     });
-    await runInDurableObject(env.WORKSPACE.get(env.WORKSPACE.newUniqueId()), async (instance, state) => {
-      await openEventStore(instance.storage, { at: now.value });
-      expect(await membershipReport(state)).toBeUndefined();
-    });
+    for (const unnamedOrInvalid of [env.WORKSPACE.get(env.WORKSPACE.newUniqueId()), object("bad!name")]) {
+      await runInDurableObject(unnamedOrInvalid, async (instance, state) => {
+        await openEventStore(instance.storage, { at: now.value });
+        expect(await membershipReport(state)).toBeUndefined();
+      });
+    }
   });
 
   it("uses the latest role sequence across topologies even when the distinct people stay the same", async () => {
@@ -244,6 +246,20 @@ describe("private workspace membership report (#634 part 1A)", () => {
     await change("unbind_role", "build", "admin");
     await change("unbind_role", "build", "owner");
     const other = await check(person, OWNER_ID);
+    // A second transaction could see different bindings after the revision read.
+    await runInDurableObject(object(name), async (_instance, state) => {
+      const transaction = vi.spyOn(state.storage, "transaction");
+      try {
+        expect(await membershipReport(state)).toEqual({
+          workspace: name,
+          revision: other,
+          people: [person, OWNER_ID].sort(),
+        });
+        expect(transaction).toHaveBeenCalledTimes(1);
+      } finally {
+        transaction.mockRestore();
+      }
+    });
     await change("unbind_role", "other", "admin");
     expect(await check(OWNER_ID)).toBeGreaterThan(other);
     const before = await report(name);
