@@ -1,5 +1,6 @@
 import { Secret } from "@politburo/core";
 import { isOwnerRequest, OwnerIdentity } from "../owner-identity/owner-identity.ts";
+import type { PageReader } from "../page-sockets/page-sockets.ts";
 import { PersonTokenKey } from "../person-token/person-token.ts";
 import { DEPLOYMENT_SECRET_MIN_BYTES } from "../workspace-secrets/workspace-secrets.ts";
 import {
@@ -140,4 +141,16 @@ export async function boundSession(
   if (!binding) return undefined;
   const person = await admitted(directory, binding);
   return person ? { id, person, records, ...binding } : undefined;
+}
+
+/** Internal lookup only. The non-bearer row id cannot sign a browser in. */
+export async function pageReader(directory: Directory, id: string): Promise<PageReader | undefined> {
+  const binding = directory.sql
+    .exec<Binding & { expiresAt: string }>("SELECT subject,fingerprint,expiresAt FROM browser_session WHERE id = ?", id)
+    .toArray()[0];
+  if (!binding) return undefined;
+  const expiry = Date.parse(binding.expiresAt);
+  if (!(expiry > Date.now())) return undefined;
+  const person = await admitted(directory, binding);
+  return person && expiry > Date.now() ? { id, person, expiry } : undefined;
 }

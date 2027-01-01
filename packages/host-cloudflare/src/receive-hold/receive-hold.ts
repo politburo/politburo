@@ -1,5 +1,6 @@
 import { COLLECTION_BATCH, type Notify, type Served } from "@politburo/core";
 import { logNotice } from "../host-answer/host-answer.ts";
+import { PAGE_TAG } from "../page-sockets/page-sockets.ts";
 
 /**
  * The most receives one workspace object holds at once: one listener for
@@ -212,6 +213,7 @@ export class SocketHolds implements Notify {
     const now = this.#now();
     return sockets.filter((socket) => {
       if (socket.readyState !== WebSocket.OPEN) return false;
+      if (position === undefined && this.#sockets.getTags(socket).includes(PAGE_TAG)) return false;
       if (now < this.#until(socket)) return true;
       try {
         socket.close(1001, "the hold outlived its deadline");

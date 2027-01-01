@@ -1,6 +1,7 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 
+const sample = process.env.POLITBURO_PAGE_SAMPLE;
 const config: ViteUserConfig = defineConfig({
   // Tests run inside the Workers runtime, against real Durable Objects with
   // their built-in SQLite, configured by wrangler.jsonc. No account and no
@@ -23,7 +24,8 @@ const config: ViteUserConfig = defineConfig({
           // which needs a hold to outlast its wake by a margin (#514). Fake timers cannot stand in: a timer the test's clock
           // fires runs outside the object, which then cannot touch its
           // storage. The default and the bounds are tested without it.
-          RECEIVE_HOLD_LIMIT_MS: "5000",
+          RECEIVE_HOLD_LIMIT_MS: sample === "hour" ? "300000" : "5000",
+          PAGE_SAMPLE: sample === "hour" || sample === "short" ? sample : "",
         },
       },
     }),
