@@ -180,3 +180,29 @@ Before opening, ask `pragma_table_info('events')` for one column. When it exists
 The [local host measurements](../decisions/670-workspace-open.md) count SQL cursor reads. A complete warm open still issues ten statements and writes nothing. Eleven reads check projections and indexes. The named-table probe costs zero rows. The indexed event lookup reads one row with an applied topology and zero without one. The summary lookup reads one row, even on a miss. An active alarm also checks for a workspace table.
 
 Adding 64 unrelated tables and 64 indexes changed neither lookup cost. The tests also add a single table, index and migration step in turn, then measure again after the upgrade. A new projector or rebuild can still cost more. On the same local host, initial creation rose from 667 reads and 129 writes to 721 reads and 132 writes. A current step-32 workspace without a summary paid 46 reads and three writes on its first upgrade, compared with 43 reads and zero writes previously.
+
+## Page hints after commit
+
+Only after the command transaction commits. [The handler](../../packages/core/src/handler/handler.ts) considers the fresh decision and its policies together. A rollback, refusal, replay or empty decision sends nothing. A retry of the storage callback starts with a fresh collector. Each person receives at most one hint of each kind per commit. Two commands that return two deliveries can each give a hint.
+
+### Where changes come from
+
+| Write path | Audience in this workspace | Kind |
+| --- | --- | --- |
+| Send and reply, including every copy made by policy | The personal sender whose conversation changes and each personal recipient | Mail |
+| Hand over on receive, report-in, fetch, browser choice, bulk receipt or reply | The personal sender and recipient recorded on the delivery | Read |
+| Acknowledge receipt or processing, including choice, marking done and reply | Same parties, even while closed | Read |
+| Return on retirement, replacement, drain end or collection expiry | The original personal sender | Return |
+| First owner on apply, bind or unbind | The person gaining or losing the role | Access |
+| Reassign an owner on takeover, including after removal or reopening | Both the old and new owners | Access |
+| Close or reopen, including closure on removal | Current role holders in the workspace | Access |
+
+A reply can therefore give both a read and a mail hint. A position's handover or acknowledgement can change the sender’s visible delivery status. Only a person is a page audience. Listener notices to positions keep their own rules.
+
+Apply, hand-over, ending a drain or session, and group replacement can run return commands immediately. Expired mail can be returned during a mailbox operation or reply. The [due runner](../../packages/core/src/run-due/run-due.ts) also reaches collection expiry, expired drains, retired positions and replaced sessions. It passes the same page host through its storage and wake wrappers. A page failure never counts as a due-work failure.
+
+### Cost and failure
+
+[PageChanges](../../packages/core/src/handler/page-changes.ts) uses the already loaded delivery for a handover or acknowledgement and the fresh events for the other parties. It makes no writes. Only a change to workspace closure needs an extra read with hints enabled. It reads the role streams after commit. Storage alone or the silent default skips even that work. The [choice test](../../packages/core/src/mailbox/personal-inbox.test.ts) compares SQL statements and SQLite changes with and without hints for both a new receipt and an unchanged choice.
+
+A failed lookup or notification cannot undo a commit or change its answer. The core starts each notification independently, handles throws and rejections and never waits for delivery. The host manages the lifetime of asynchronous work. A stalled recipient cannot delay the next notification, a required wake or a command response. Late, missing or repeated hints never supply mail. [The host](../decisions/635-page-hints.md) must check access before routing, and the next read checks again. The contract itself requires no transport or event format change.
