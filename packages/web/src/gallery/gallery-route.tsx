@@ -1,6 +1,18 @@
+import { Secret } from "@politburo/core";
 import type { Hono } from "hono";
 import { type WebHost, webApp } from "../app/web-app.ts";
 import { Gallery } from "../design-system/gallery.tsx";
+
+import type { SignIn } from "../sign-in/sign-in-presenter.ts";
+import { signInPage } from "../sign-in/sign-in-route.tsx";
+
+// The recorder only needs fixed page states. No session, cookie or redeemable link.
+const samples: Record<string, SignIn> = {
+  continue: { kind: "continue", token: new Secret(""), csrf: new Secret("") },
+  expired: { kind: "again" },
+  partial: { kind: "signed-in", person: "viewer", workspaces: ["shop"], unconfirmed: ["studio"], retry: true },
+  confirmed: { kind: "signed-in", person: "viewer", workspaces: ["shop", "studio"], unconfirmed: [], retry: false },
+};
 
 /** The development entry point adds fixtures to a fresh app. No deployed route imports it. */
 export function galleryApp(host: WebHost): Hono {
@@ -9,6 +21,9 @@ export function galleryApp(host: WebHost): Hono {
     app.get(`/gallery/${theme}`, (context) =>
       context.html(`<!doctype html>${<Gallery assets={host.assetPaths} theme={theme} />}`),
     );
+  }
+  for (const [name, state] of Object.entries(samples)) {
+    app.get(`/gallery/sample/${name}`, () => signInPage(state, host.assetPaths));
   }
   return app;
 }

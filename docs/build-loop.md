@@ -24,6 +24,32 @@ When the team works through Politburo itself, the lead directs a team lead posit
    - Update any progress view kept outside the repository to say the same as the README and the plan.
    - If the host or the CLI's wire behaviour changed, deploy: staging, its smoke run, then production only once the maintainer has approved it and the deployed checks have passed for that exact commit, and its smoke run. Tell the team a deploy happened, since calls in flight are reset some minutes later.
 
+## Show page changes working
+
+Before marking a page change ready, put a **Shown working** section in the pull request description. Include the head commit. A change to a component, a style or what a form does counts. If a person sees and uses the same pages as before, say that in one line instead. After a push that changes a page, replace just this section with evidence from the new head.
+
+- Run the browser test against made-up data. Show each changed state at 390 × 844 in light and dark themes. Include matching before and after pictures where the state existed before. Use the same data and scroll position. Label the state, size and theme. Include empty, filled and error states where they differ. Check wrapping, focus and actions at 320 × 640 with double text size, and show 1366 × 768 where the layout differs.
+- Record the whole journey at reading speed. If the page works without script, show that too or name the test that covers it. Record only fixed examples in an isolated browser. Never put a real name, cookie, sign-in value or invite in a frame, path, trace or log. Inspect every file before sharing it. Treat the files as public even after the pull request closes.
+- In second review, open the pictures and watch the journey. Report which states and commit you checked and which test covers any omitted sign-in transition or no-script path. Missing, unreadable or stale evidence blocks review.
+
+### Make the sign-in example
+
+Install FFmpeg with GIF support and the [Playwright browser](design/web-view.md#checks-that-enforce-the-layers). After the frozen install, run the following from the repository root.
+
+```sh
+pnpm --filter @politburo/check browser evidence.spec.ts
+```
+
+Use only the files under `test-results/gallery/evidence-*/shown/`. The test checks the source of the fixed pages before recording, checks the files and enforces a 2 MB total before moving them there. A byte scan cannot read compressed pixels. Review the rendered files too. The read-only browser job keeps them for seven days in the gallery artifact. Use the artifact from the exact head or run the command at that commit.
+
+The [recorded test](../tools/check/browser/evidence.spec.ts) starts with an expired link, then opens a fresh example. It shows keyboard focus on Continue, partial results and a successful retry without script. The form has empty fields. The browser intercepts submission and serves a fixed response. The [unrecorded test](../tools/check/browser/sign-in.spec.ts) “Continue submits only to this origin and leaves a clean address” exercises redemption in both script modes. Never enable recording on it.
+
+### Put the files on the pull request
+
+Only the author attaches evidence. A job that runs pull request code has read access to the repository and never pushes or edits a pull request. Use a GitHub CLI that supports `gh pr edit --attach` and keep the rest of the description intact. Include the PNGs and the WebM. Check for partial uploads before retrying.
+
+Where uploads are refused, use [a separate evidence ref](decisions/680-evidence-ref.md). Make one parentless commit containing only the checked PNGs, GIF and WebM for this head. Push it to `refs/evidence/<number>`. Only if that ref is unavailable use the branch `evidence/<number>`. When replacing a previous set, verify the previous commit and use an explicit lease. Never base a code change on that commit. Embed the PNGs and GIF by full evidence commit hash and link the WebM for download. Verify the files signed out and check that no workflow ran for that hash. The lead keeps the separate ref and removes a fallback branch 30 days after the pull request closes, when its links may stop working.
+
 ## Rules of the loop
 
 - **A builder's model is set explicitly,** to one the maintainer has named. A builder started without one inherits the lead's model, which is the costliest.

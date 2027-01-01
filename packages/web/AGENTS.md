@@ -15,6 +15,8 @@ Rules for changing `@politburo/web`, the web view. The design is [docs/design/we
 - **Every function in a component's `.tsx` file is refused if it is `async`,** by `lint/web-no-async-component.grit`, whichever way it is declared; a route may await, since it runs the reads before rendering.
 - **enola leaves test files out of its graph,** so its breaches are written to a small repository with this checkout's `enola-intent.yaml`, on production-shaped paths.
 
+- **Show every changed page state** in [phone screenshots and a journey video](../../docs/build-loop.md#show-page-changes-working) made by the browser test with fixed data. Keep sign-in values out of recordings.
+
 ## Text and links
 
 - **Text from another party goes through the core's visible rules,** `visibleLine` and `visibleBody`, before it is rendered, and Hono's JSX escapes it. A component never sets `dangerouslySetInnerHTML` or builds markup from a string: `lint/web-no-inner-html.grit` refuses the one, as an attribute or a key in props, and `biome.json` bars Hono's `raw`, `html` and `hono/css`, and all of its JSX modules but the types `Child` and `JSX`, that would do the other. A route's `context.html()` and an element named through a variable are past the lint: [the design](../../docs/design/web-view.md#checks-that-enforce-the-layers) says what to look for.
