@@ -386,7 +386,8 @@
   align-items: center;
   min-height: 44px;
 }
-.thread button {
+.thread button,
+.composer button {
   min-height: 36px;
   max-width: 100%;
   border: 1px solid var(--rule);
