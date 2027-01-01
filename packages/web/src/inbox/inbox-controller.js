@@ -1,6 +1,14 @@
 // The asset builder substitutes the local, pinned module path.
 import { Application, Controller } from "./stimulus.js";
 
+// The browser can autofocus the selected message before the saved row is restored.
+function hasFocusChoice() {
+  const active = document.activeElement;
+  return (
+    active && active !== document.body && active !== document.documentElement && !active.matches("#message[autofocus]")
+  );
+}
+
 class InboxController extends Controller {
   remember(event) {
     // A fresh answer can insert mail above the row the reader can see.
@@ -57,13 +65,16 @@ class InboxController extends Controller {
 
   focusRow() {
     if (this.element.querySelector(".composer[data-focus]")) return;
+    const chosen = hasFocusChoice();
     const heading = this.element.querySelector("#message");
     // Back can return to two panes with a previous message still open.
     // A hidden list on a narrow screen cannot take focus.
     const saved = history.state?.inboxFocus;
     if (heading && (!saved || !this.element.querySelector(".mail-list")?.getClientRects().length)) {
-      heading.focus({ preventScroll: true });
-      heading.addEventListener("blur", () => heading.removeAttribute("autofocus"), { once: true });
+      if (!chosen) {
+        heading.focus({ preventScroll: true });
+        heading.addEventListener("blur", () => heading.removeAttribute("autofocus"), { once: true });
+      } else heading.removeAttribute("autofocus");
       this.element.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
       return;
     }
@@ -72,10 +83,10 @@ class InboxController extends Controller {
     if (!id) return;
     const target = document.getElementById(id);
     if (!target || !this.element.contains(target)) {
-      this.element.querySelector("#inbox")?.focus();
+      if (!chosen) this.element.querySelector("#inbox")?.focus();
       return;
     }
-    target.focus({ preventScroll: true });
+    if (!chosen) target.focus({ preventScroll: true });
     const top = history.state?.inboxTop ?? Number(offset);
     if (Number.isFinite(top)) target.closest(".mail-list")?.scrollBy(0, target.getBoundingClientRect().top - top);
     else target.scrollIntoView({ block: "center" });
@@ -141,7 +152,7 @@ class ReplyController extends Controller {
     if (pending || state !== "write") {
       form.dataset.focus = "yes";
       requestAnimationFrame(() => {
-        if (form.contains(document.activeElement)) return;
+        if (hasFocusChoice()) return;
         const pane = form.closest(".mail-detail");
         pane.scrollTop = pane.scrollHeight;
         target.focus();
