@@ -661,6 +661,25 @@ describe("a person's claim of a workspace's name (#470 part 5)", () => {
   });
 });
 
+it("preserves nonempty role holder ids and requires a known workspace for both hints and reports", async () => {
+  const stub = newDirectory();
+  await stub.notedWorkspaces();
+  await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    sql.exec("INSERT INTO workspaces(name) VALUES ('known')");
+    const add = (person: string, workspace: string) =>
+      sql.exec("INSERT INTO inbox_membership(person, workspace) VALUES (?, ?)", person, workspace);
+    expect(() => add("one", "unknown")).toThrow("FOREIGN KEY");
+    expect(() => sql.exec("INSERT INTO inbox_report(workspace, state) VALUES ('unknown','pending')")).toThrow(
+      "FOREIGN KEY",
+    );
+    expect(() => add("", "known")).toThrow("CHECK");
+    const id = "\u0000a";
+    add(id, "known");
+    expect(sql.exec("SELECT person FROM inbox_membership WHERE workspace = 'known'").one().person).toBe(id);
+  });
+});
+
 it("indexes viewer and reverse lookups and keeps a zero revision distinct from an unanswered name", async () => {
   const stub = newDirectory();
   await stub.notedWorkspaces();
@@ -708,16 +727,22 @@ it("indexes viewer and reverse lookups and keeps a zero revision distinct from a
         .toArray(),
     ).toEqual([{ workspace: "b" }]);
     expect(sql.exec("SELECT revision FROM inbox_report WHERE workspace = 'a'").one().revision).toBe(0);
-    const fill = (id: number, scanned: number) =>
+    sql.exec("UPDATE inbox_report SET revision = 42 WHERE workspace = 'a'");
+    expect(sql.exec("SELECT revision FROM inbox_report WHERE workspace = 'a'").one().revision).toBe(42);
+    expect(() => report("reported", 43)).toThrow("UNIQUE");
+    const fill = (id: number, scanned: number | null) =>
       sql.exec(
-        "INSERT INTO inbox_fill(singleton, after_name, retry_after, scanned) VALUES (?, 'c', 'b', ?)",
+        "INSERT INTO inbox_fill(singleton, after_name, retry_after, scanned) VALUES (?, 'c', NULL, ?)",
         id,
         scanned,
       );
     expect(() => fill(0, 0)).toThrow("CHECK");
     expect(() => fill(2, 0)).toThrow("CHECK");
     expect(() => fill(1, 2)).toThrow("CHECK");
+    expect(() => fill(1, null)).toThrow("NOT NULL");
     fill(1, 0);
+    expect(sql.exec("SELECT retry_after FROM inbox_fill").one().retry_after).toBeNull();
+    sql.exec("UPDATE inbox_fill SET retry_after = 'b'");
     expect(() => fill(1, 1)).toThrow("UNIQUE");
     expect(sql.exec("SELECT * FROM inbox_fill").one()).toEqual({
       singleton: 1,

@@ -184,9 +184,10 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
   PASSKEY_TABLES,
   // #634 step 2. Hints are keyed by immutable person id, including people
   // outside the directory. A membership report can be empty at revision zero.
+  // Compare with empty text directly. SQLite length stops at a leading NUL.
   [
     `CREATE TABLE inbox_membership (
-      person TEXT NOT NULL CHECK (length(person) > 0),
+      person TEXT NOT NULL CHECK (person <> ''),
       workspace TEXT NOT NULL REFERENCES workspaces(name),
       PRIMARY KEY (person, workspace)
     ) STRICT`,
