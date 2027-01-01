@@ -61,6 +61,12 @@ test("passkey entry and CLI fallback with no ceremony or sign-in values", async 
         });
         const button = page.getByRole("button", { name: "Sign in with a passkey" });
         const command = page.locator("code", { hasText: "politburo web" });
+        const expectKeyboardRing = async () => {
+          await expect(button).toBeFocused();
+          await expect(button).toHaveCSS("outline-style", "solid");
+          await expect(button).toHaveCSS("outline-width", "2px");
+          await expect(button).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+        };
         const capture = async (state: string) => {
           await expect(command).toBeVisible();
           await expect(button).toBeEnabled();
@@ -90,11 +96,11 @@ test("passkey entry and CLI fallback with no ceremony or sign-in values", async 
         await expect(button).toBeVisible();
         await expect(button).not.toBeFocused();
         await page.keyboard.press("Tab");
-        await expect(button).toBeFocused();
+        await expectKeyboardRing();
         await capture("landing");
         await page.keyboard.press("Enter");
         await expect(page.getByRole("status")).toContainText("Couldn’t sign in with a passkey");
-        await expect(button).toBeFocused();
+        await expectKeyboardRing();
         await capture("refused");
         await page.goto("/gallery/sample/recovery");
         await expect(button).toBeVisible();
