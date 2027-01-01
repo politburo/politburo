@@ -1,22 +1,53 @@
 import { load } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import type { PositionId } from "../position-id/position-id.ts";
+import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
-import type { PositionKey } from "../topology-document/topology-names.ts";
+import { Topology } from "../topology/topology.ts";
+import type { PositionKey, RoleName, TopologyName } from "../topology-document/topology-names.ts";
 
-// One cache per authorised read. A retired position keeps its own key,
-// even when a new position has since taken the same name.
-export function positionKeys(tx: StorageTransaction) {
-  const keys = new Map<PositionId, PositionKey>();
-  return async (id: PositionId | undefined): Promise<{ readonly key?: PositionKey }> => {
+export type MailPosition = {
+  readonly key?: PositionKey;
+  readonly currentSenderRole?: { readonly name: string; readonly index: number };
+};
+
+// A key survives retirement. Only a sender, never a recipient, can supply
+// a current role. Cache both allowed and denied lookups within this read.
+export function positionKeys(tx: StorageTransaction, viewer: string) {
+  const positions = new Map<PositionId, { key: PositionKey; bound?: { topology: TopologyName; role: RoleName } }>();
+  const orders = new Map<TopologyName, Map<RoleName, number>>();
+  async function roles(topology: TopologyName) {
+    const order = new Map<RoleName, number>();
+    const { model } = await load(tx, RoleBindings, topology);
+    if (!model.mayManage(viewer)) return order;
+    const { state } = (await load(tx, Topology, topology)).model;
+    if (state.status === "applied") {
+      state.document.roles.forEach(({ name }, index) => {
+        order.set(name, index);
+      });
+    }
+    return order;
+  }
+  return async (id: PositionId | undefined, sendingTopology?: TopologyName): Promise<MailPosition> => {
     if (id === undefined) return {};
-    let key = keys.get(id);
-    if (key === undefined) {
+    let position = positions.get(id);
+    if (!position) {
       const { state } = (await load(tx, Position, id)).model;
       if (state.status === "absent") throw new Error("Missing mail position");
-      key = state.key;
-      keys.set(id, key);
+      position =
+        state.status === "bound"
+          ? { key: state.key, bound: { topology: state.topology, role: state.role } }
+          : { key: state.key };
+      positions.set(id, position);
     }
-    return { key };
+    const { key, bound } = position;
+    if (!bound || bound.topology !== sendingTopology) return { key };
+    let order = orders.get(sendingTopology);
+    if (!order) {
+      order = await roles(sendingTopology);
+      orders.set(sendingTopology, order);
+    }
+    const index = order.get(bound.role);
+    return index === undefined ? { key } : { key, currentSenderRole: { name: bound.role, index } };
   };
 }

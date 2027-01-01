@@ -170,6 +170,34 @@
   font-size: calc(var(--row-type) * 0.73333);
   font-weight: 650;
 }
+.mail-avatar[data-role-colour] {
+  background: var(--role);
+  color: var(--page);
+}
+.mail-avatar[data-role-colour="1"] {
+  --role: var(--role-1);
+}
+.mail-avatar[data-role-colour="2"] {
+  --role: var(--role-2);
+}
+.mail-avatar[data-role-colour="3"] {
+  --role: var(--role-3);
+}
+.mail-avatar[data-role-colour="4"] {
+  --role: var(--role-4);
+}
+.mail-avatar[data-role-colour="5"] {
+  --role: var(--role-5);
+}
+.mail-avatar[data-role-colour="6"] {
+  --role: var(--role-6);
+}
+.mail-avatar[data-role-colour="7"] {
+  --role: var(--role-7);
+}
+.mail-avatar[data-role-colour="8"] {
+  --role: var(--role-8);
+}
 .mail-copy {
   min-width: 0;
   flex: 1;
@@ -358,7 +386,8 @@
   align-items: center;
   min-height: 44px;
 }
-.thread button {
+.thread button,
+.composer button {
   min-height: 36px;
   max-width: 100%;
   border: 1px solid var(--rule);
@@ -412,14 +441,26 @@
   min-width: 0;
 }
 .thread footer details[open] {
+  display: contents;
+}
+.thread footer details::details-content {
   flex-basis: 100%;
+  min-width: 0;
+}
+.thread .mail-facts {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.thread footer details[open] + form {
+  margin-inline-start: 0;
 }
 .thread .thread-item summary {
+  margin-inline-start: 5px;
   list-style: none;
   text-decoration: underline;
   width: fit-content;
 }
-.thread .outgoing summary {
+.thread .outgoing details:not([open]) summary {
   margin-inline-start: auto;
 }
 .thread-item ul {

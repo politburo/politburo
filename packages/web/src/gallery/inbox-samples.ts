@@ -24,6 +24,7 @@ const sender = checked(positionId("2e224a19-b915-45db-9cbf-e5f55c493c4d"));
 const key = checked(parsePositionKey("app/dispatch"));
 const example = {
   key,
+  currentSenderRole: { name: "dispatch", index: 0 },
   workspace: "shop",
   topology,
   delivery: checked(deliveryId("one")),
@@ -41,6 +42,7 @@ const example = {
 const press = {
   ...example,
   key: checked(parsePositionKey("print/press")),
+  currentSenderRole: { name: "printer", index: 1 },
   sender: { kind: "position", position: checked(positionId("b914c701-03ad-401a-945d-8cdb1b3d6307")), generation: 1 },
   delivery: checked(deliveryId("run")),
   message: checked(messageId("run")),
@@ -91,6 +93,7 @@ export const inboxSamples: readonly string[] = [
   "thread-older",
   "wide-inbox",
   "thread-wide",
+  "thread-wide-unmarked",
   "thread-wide-older",
   "thread-returned",
   "thread-long",
@@ -188,7 +191,7 @@ function sampleConversation(state: string): InboxView {
   const selected = view.selection;
   if (!selected || typeof selected === "string") throw new Error("Missing gallery selection");
   const everything = state.startsWith("thread-wide");
-  const done = everything || state === "thread-done";
+  const done = state === "thread-done" || (everything && state !== "thread-wide-unmarked");
   const selection =
     done && selected.entry.state !== "returned"
       ? { ...selected, entry: { ...selected.entry, state: "done" as const } }
@@ -275,7 +278,7 @@ function sampleConversation(state: string): InboxView {
   return {
     ...view,
     selection,
-    page: { ...view.page, unread: everything || (showFirst && !marked) ? 1 : 0 },
+    page: { ...view.page, unread: (everything ? 1 : 0) + (showFirst && !marked ? 1 : 0) },
     exchange: {
       selection,
       ...(everything ? { everything: true } : {}),

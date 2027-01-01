@@ -10,10 +10,10 @@ import { admissionTopology } from "../role-bindings/role-holder.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
-import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
+import type { TopologyName } from "../topology-document/topology-names.ts";
 import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
 import type { MailboxHost } from "./mailbox.ts";
-import { positionKeys } from "./position-keys.ts";
+import { type MailPosition, positionKeys } from "./position-keys.ts";
 
 export type PersonalCursor = { readonly scope: string; readonly at: Instant; readonly sequence: number };
 
@@ -26,22 +26,21 @@ export type PersonalInboxRead = {
   readonly limit?: number;
 };
 
-export type PersonalMail = {
+export type PersonalMail = MailPosition & {
   readonly cursor: PersonalCursor;
   readonly workspace: string;
   readonly topology: TopologyName;
   readonly body: string;
-  readonly key?: PositionKey;
 } & (
-  | Omit<InboxEntry, "cursor">
-  | (Omit<ReturnEntry, "cursor"> & {
-      readonly state: "returned";
-      readonly generation?: number;
-      readonly taken: boolean;
-      readonly reference?: string;
-      readonly sentAt: Instant;
-    })
-);
+    | Omit<InboxEntry, "cursor">
+    | (Omit<ReturnEntry, "cursor"> & {
+        readonly state: "returned";
+        readonly generation?: number;
+        readonly taken: boolean;
+        readonly reference?: string;
+        readonly sentAt: Instant;
+      })
+  );
 
 export type PersonalInbox = {
   readonly admissionTopology: TopologyName;
@@ -84,7 +83,7 @@ export async function readPersonalInbox(
       ...(before === undefined ? {} : { before }),
       limit: limit + 1,
     });
-    const entryFor = personalReader(tx, { workspace, scope });
+    const entryFor = personalReader(tx, { workspace, scope, caller });
     const entries: PersonalMail[] = [];
     for (const row of rows.slice(0, limit)) entries.push(await entryFor(row));
     return ok({ admissionTopology: admitted, ...closed, entries, more: rows.length > limit, unread });
@@ -107,7 +106,7 @@ export async function readPersonalDelivery(
     const closed = await readWorkspaceClosed(tx);
     const row = await personalRow(tx, { person: caller.id, delivery });
     if (row === undefined) return err({ code: "mailbox_unknown" });
-    const entryFor = personalReader(tx, { workspace, scope });
+    const entryFor = personalReader(tx, { workspace, scope, caller });
     const entry = await entryFor(row);
     return ok({ admissionTopology: admitted, ...closed, entry });
   });
@@ -120,9 +119,9 @@ function personalScope({ workspace, caller, topology }: PersonalInboxRead): Prom
 // Keep the caches within the transaction. Several returns can share one body.
 function personalReader(
   tx: StorageTransaction,
-  { workspace, scope }: { readonly workspace: string; readonly scope: string },
+  { workspace, scope, caller }: Pick<PersonalInboxRead, "workspace" | "caller"> & { readonly scope: string },
 ): (row: PersonalRow) => Promise<PersonalMail> {
-  const keyFor = positionKeys(tx);
+  const keyFor = positionKeys(tx, caller.id);
   const bodies = new Map<MessageId, string>();
   return async ({ item, at, sequence, topology }) => {
     const { message } = item.entry;
@@ -138,7 +137,13 @@ function personalReader(
           ? item.entry.sender.position
           : undefined
         : item.entry.recipient;
-    const common = { workspace, topology, body, cursor: { scope, at, sequence }, ...(await keyFor(position)) };
+    const common = {
+      workspace,
+      topology,
+      body,
+      cursor: { scope, at, sequence },
+      ...(await keyFor(position, item.kind === "incoming" ? topology : undefined)),
+    };
     if (item.kind === "incoming") return { ...item.entry, ...common };
     const { state } = (await load(tx, Delivery, item.entry.delivery)).model;
     if (state.status !== "returned" || state.message !== message) throw new Error("Missing return of personal mail");

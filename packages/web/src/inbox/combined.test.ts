@@ -2,6 +2,7 @@ import { deliveryId, instant, messageId, type PersonalInbox, type PersonalMail, 
 import { afterEach, expect, it, vi } from "vitest";
 import { CombinedInbox } from "./combined.ts";
 import { presentInbox } from "./inbox-presenter.ts";
+import { letter } from "./mail-presenter.ts";
 import { readInbox } from "./reader.ts";
 
 function checked<T>(value: { ok: true; value: T } | { ok: false }): T {
@@ -110,4 +111,12 @@ it("uses the same UTC day for all row labels across midnight", () => {
     new Date(midnight),
   );
   expect(model.rows.map((row) => row.mail.shortTime)).toEqual(["00:00", "Yesterday", "2026-12-30"]);
+});
+
+it("keeps a person sender neutral even when the recipient has a role", () => {
+  const [entry] = answer("a", 10).entries;
+  if (!entry) throw new Error("Missing person sender");
+  const mail = letter(entry, { closed: false, today: "2027-01-01" });
+  expect(mail).toMatchObject({ sender: "Alex", role: "owner" });
+  expect(mail).not.toHaveProperty("currentSenderRole");
 });

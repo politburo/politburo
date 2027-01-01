@@ -1,7 +1,25 @@
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { checkEvidence, encodeJourney, encodeReplyStill } from "../evidence.ts";
+
+function checkResultStyle(button: Locator) {
+  return button.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return [
+      style.backgroundColor,
+      style.color,
+      style.border,
+      style.borderRadius,
+      style.padding,
+      style.font,
+      style.minHeight,
+      style.cursor,
+      style.width,
+      style.height,
+    ];
+  });
+}
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 test("send and recover a fixed reply inline without sign-in values", async ({ browser, baseURL, request }, info) => {
@@ -117,6 +135,7 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
         await reference.fill("urn:print:17");
         await capture("direct");
         await next("Send reply", "pending");
+        const inConversation = await checkResultStyle(page.getByRole("button", { name: "Check result" }));
         await next("Check result", "retry");
         await next("Retry identical reply", "sent");
         await expect(text).toHaveValue("");
@@ -138,7 +157,9 @@ test("send and recover a fixed reply inline without sign-in values", async ({ br
           await extra.evaluate(() => sessionStorage.clear());
           state = "unavailable";
           await extra.goto("/gallery/inbox/thread");
-          await expect(extra.getByRole("button", { name: "Check result" })).toBeFocused();
+          const checkResult = extra.getByRole("button", { name: "Check result" });
+          await expect(checkResult).toBeFocused();
+          expect(await checkResultStyle(checkResult)).toEqual(inConversation);
           await capture(state, extra);
           for (const result of ["confirmed", "rejected"]) {
             state = result;
