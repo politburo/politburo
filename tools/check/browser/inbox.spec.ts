@@ -115,7 +115,7 @@ for (const enabled of [true, false]) {
         .click();
       const thread = page.locator(".thread");
       await expect(thread.locator(".thread-item")).toHaveCount(3);
-      expect((await page.locator("body").innerText()).includes(position)).toBe(false);
+      expect((await page.locator("body").allInnerTexts()).some((text) => text.includes(position))).toBe(false);
       await expect(thread.locator("article header")).toHaveText(["app/lead → you", "app/lead → you", "You → app/lead"]);
       await expect(thread.locator(".mail-avatar")).toHaveText(["L", "L"]);
       await expect(thread.locator("details").first()).toContainText("Session generation 1");

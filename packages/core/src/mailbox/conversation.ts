@@ -13,9 +13,10 @@ import { admissionTopology } from "../role-bindings/role-holder.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
 import type { Instant } from "../time/time.ts";
-import type { TopologyName } from "../topology-document/topology-names.ts";
+import type { PositionKey, TopologyName } from "../topology-document/topology-names.ts";
 import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index.ts";
 import type { MailboxHost } from "./mailbox.ts";
+import { positionKeys } from "./position-keys.ts";
 
 /** Inclusive log boundaries for the next page. Zero means that side is exhausted. */
 export type ConversationCursor = { readonly scope: string; readonly incoming: number; readonly outgoing: number };
@@ -38,8 +39,12 @@ type Incoming = Common &
   Omit<InboxEntry, "cursor"> & { readonly direction: "incoming"; readonly otherRecipients: number };
 type Outgoing = Common & { readonly direction: "outgoing"; readonly payload: MessageStoredPayload };
 type Candidate = Incoming | Outgoing;
-type Outcome = SentEntry & { readonly taken?: boolean; readonly returnedGeneration?: number };
-export type ConversationEntry = { readonly body: string } & (
+type Outcome = SentEntry & {
+  readonly key?: PositionKey;
+  readonly taken?: boolean;
+  readonly returnedGeneration?: number;
+};
+export type ConversationEntry = { readonly body: string; readonly key?: PositionKey } & (
   | Incoming
   | (Omit<Outgoing, "payload"> &
       Pick<MessageStoredPayload, "to" | "kind" | "sender" | "reference"> & { readonly deliveries: readonly Outcome[] })
@@ -111,10 +116,15 @@ function matches(entry: Candidate, request: ConversationRead): boolean {
   );
 }
 
-async function display(tx: StorageTransaction, entry: Candidate): Promise<ConversationEntry> {
+async function display(
+  tx: StorageTransaction,
+  entry: Candidate,
+  keyFor: ReturnType<typeof positionKeys>,
+): Promise<ConversationEntry> {
   const body = await readMessageBody(tx, entry.message);
   if (body === undefined) throw new Error("Missing conversation body");
-  if (entry.direction === "incoming") return { ...entry, body };
+  if (entry.direction === "incoming")
+    return { ...entry, body, ...(await keyFor(entry.sender.kind === "position" ? entry.sender.position : undefined)) };
   const { payload, ...common } = entry;
   const { sender, to, kind, reference } = payload;
   const deliveries: Outcome[] = [];
@@ -127,8 +137,9 @@ async function display(tx: StorageTransaction, entry: Candidate): Promise<Conver
   for (const { delivery } of payload.deliveries) {
     const copy = outcomes.get(delivery);
     if (!copy) throw new Error("Missing delivery of a personal send");
+    const name = await keyFor(copy.recipient.kind === "person" ? undefined : copy.recipient.position);
     if (copy.state !== "returned") {
-      deliveries.push(copy);
+      deliveries.push({ ...copy, ...name });
       continue;
     }
     // The inbox owns the state and reason. The return event alone says
@@ -140,12 +151,22 @@ async function display(tx: StorageTransaction, entry: Candidate): Promise<Conver
     const returned = event.payload.recipient;
     deliveries.push({
       ...copy,
+      ...name,
       ...(returned.kind === "position"
         ? { taken: false }
         : { taken: returned.taken, returnedGeneration: returned.generation }),
     });
   }
-  return { ...common, body, sender, to, kind, ...(reference === undefined ? {} : { reference }), deliveries };
+  return {
+    ...common,
+    body,
+    sender,
+    ...(await keyFor(to.kind === "position" || to.kind === "session" ? to.position : undefined)),
+    to,
+    kind,
+    ...(reference === undefined ? {} : { reference }),
+    deliveries,
+  };
 }
 
 function valid(n: number): boolean {
@@ -174,6 +195,7 @@ export async function readConversation(
     )
       return err({ code: "mailbox_unknown" });
     const closed = await readWorkspaceClosed(tx);
+    const keyFor = positionKeys(tx);
     const entries: ConversationEntry[] = [];
     let incoming = before?.incoming ?? Number.MAX_SAFE_INTEGER;
     let outgoing = before?.outgoing ?? Number.MAX_SAFE_INTEGER;
@@ -192,7 +214,7 @@ export async function readConversation(
         if (!item) throw new Error("Missing conversation candidate");
         if (item.direction === "incoming") i++;
         else j++;
-        if (matches(item, request)) entries.push(await display(tx, item));
+        if (matches(item, request)) entries.push(await display(tx, item, keyFor));
       }
       incoming = next(received, i);
       outgoing = next(sent, j);
