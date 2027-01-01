@@ -14,7 +14,7 @@ import { discover, type Progress } from "../browser-sign-in/discovery.ts";
 import { BROWSER_TABLES, PASSKEY_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
 import { routeUnknown } from "../host-answer/host-answer.ts";
-import { type WorkspaceId, workspaceId } from "../workspace-id/workspace-id.ts";
+import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { MembershipReport } from "../workspace-object/membership-report.ts";
 
 /** The name the deployment's one directory is got by. */
@@ -458,13 +458,6 @@ export class DirectoryObject extends DurableObject {
       );
       return revision;
     });
-  }
-
-  /** A probe may have started before an initial report reached the directory. */
-  async confirmMembershipAbsent(workspace: WorkspaceId): Promise<void> {
-    await this.#open((tx) =>
-      tx.exec("UPDATE inbox_report SET state = 'absent' WHERE workspace = ? AND state = 'pending'", [workspace]),
-    );
   }
 
   /**

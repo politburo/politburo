@@ -105,22 +105,13 @@ it("writes just the changed pairs and one watermark, keeping other workspaces an
   ]);
 });
 
-it("settles only pending absences and accepts a first report even after a confirmed absence", async () => {
+it("accepts an initial report for a pending name or one previously confirmed absent", async () => {
   const stub = directory();
   await stub.noteWorkspace(shop);
   await stub.noteWorkspace(studio);
-  await sql(stub, "INSERT INTO inbox_report(workspace,state) VALUES ('shop','pending'),('studio','pending')");
-  await stub.confirmMembershipAbsent(shop);
-  await stub.confirmMembershipAbsent(name("unknown"));
-  expect(await stub.workspace("unknown")).toBeUndefined();
-  expect(await reports(stub)).toEqual([
-    { workspace: shop, state: "absent", revision: null },
-    { workspace: studio, state: "pending", revision: null },
-  ]);
-  await stub.receiveMembership({ workspace: shop, revision: 0, people: [] });
-  await stub.receiveMembership({ workspace: studio, revision: 1, people: ["guest"] });
-  await stub.confirmMembershipAbsent(studio);
-  await stub.confirmMembershipAbsent(shop);
+  await sql(stub, "INSERT INTO inbox_report(workspace,state) VALUES ('shop','absent'),('studio','pending')");
+  expect(await stub.receiveMembership({ workspace: shop, revision: 0, people: [] })).toBe(0);
+  expect(await stub.receiveMembership({ workspace: studio, revision: 1, people: ["guest"] })).toBe(1);
   expect(await reports(stub)).toEqual([
     { workspace: shop, state: "reported", revision: 0 },
     { workspace: studio, state: "reported", revision: 1 },
