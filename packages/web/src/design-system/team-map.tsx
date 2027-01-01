@@ -29,12 +29,14 @@ export function TeamMap({
           {team.map(({ name, role, lab, location }) => (
             <div key={name} class="team-position">
               <span class="team-initial">{name[0]}</span>
-              <strong>
-                {name} · {role}
-              </strong>
-              <small>
-                {lab} · {location}
-              </small>
+              <div>
+                <strong>
+                  {name} · {role}
+                </strong>
+                <small>
+                  {lab} · {location}
+                </small>
+              </div>
             </div>
           ))}
         </div>

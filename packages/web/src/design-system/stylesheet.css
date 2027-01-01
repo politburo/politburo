@@ -295,11 +295,15 @@ a {
   margin: 1.5em auto;
 }
 .team-position {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.52em;
   background: var(--card);
   padding: 0.8em 0.45em;
   border: 1px solid var(--rule);
   border-radius: var(--control-radius);
-  text-align: center;
+  text-align: left;
   position: relative;
 }
 .team-position:first-child {
@@ -311,7 +315,7 @@ a {
 .team-initial {
   display: grid;
   place-items: center;
-  margin: 0 auto 0.4em;
+  flex: none;
   width: 2em;
   height: 2em;
   border-radius: 50%;
@@ -405,8 +409,18 @@ a {
   .team-map {
     padding: 16px;
   }
+}
+@media (max-width: 1000px) {
+  .team-position {
+    gap: 0.35em;
+    padding-inline: 0.3em;
+  }
+  .team-initial {
+    width: 1.7em;
+    height: 1.7em;
+  }
   .team-tree {
-    font-size: 0.9em;
+    font-size: 0.86em;
   }
 }
 @media (max-width: 370px) {

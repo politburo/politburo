@@ -18,8 +18,8 @@ export function presentWelcome(again = false): Welcome {
       "A Claude lead on your laptop can send a task to a Codex worker in the cloud. Each position keeps its mail when sessions change.",
     again,
     command: "politburo web",
-    task: "Can you check the menu on a phone?",
+    task: "Can you check the fix on a phone?",
     transition: "A new session at Fig finds Plum's message waiting.",
-    reply: "Checked. The menu opens and closes.",
+    reply: "Yes. The menu fits now, even with large text.",
   };
 }
