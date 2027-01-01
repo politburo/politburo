@@ -6,7 +6,7 @@ import { clearDue, collectionDueAt, DUE_RETRY, markDueUnlessMarked, postponeDue 
 import { type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import { countGoingBack, type GoingBack, INBOX_PAGE_MAX, readGoingBack } from "../inbox/inbox.ts";
 import { type MessageSender, storedPositionId } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
@@ -93,7 +93,7 @@ const expireHandler: Handler<ReturnUncollected, ReturnError> = {
 
 /** Finish overdue mail even when the alarm is late. A stale mark cannot undo a receipt. */
 export async function expireCollection(
-  host: Pick<Host, "storage"> & Partial<Pick<Host, "notify">>,
+  host: PageHost & Partial<Pick<Host, "notify">>,
   { delivery, context }: { readonly delivery: DeliveryId; readonly context: CallContext },
 ): Promise<void> {
   const position = await host.storage.transaction(async (tx) => {
@@ -114,7 +114,7 @@ export async function expireCollection(
     return state.recipient.position;
   });
   if (position === undefined) return;
-  const handled = await handle(host.storage, {
+  const handled = await handle(host, {
     handler: expireHandler,
     command: { commandId: newCommandId(context), delivery, position, limited: true },
     context,
@@ -185,12 +185,12 @@ function endedBy(read: {
  * apply that retired it, sent again; a session's hand-over over HTTP does
  * not, since its token stops first.
  * Once each return has committed, it tells the host's notify that the
- * sender's position has mail, a person being never notified, as a send does
- * for its recipient; a run again tells them again, a notice being a hint.
+ * sender's position has mail. A run can notify a position again. A fresh
+ * return to a person can instead hint the sender’s page.
  * Gives the deliveries it returned.
  */
 export async function returnUncollected(
-  host: Pick<Host, "storage" | "notify">,
+  host: PageHost & Pick<Host, "notify">,
   call: { readonly position: PositionId; readonly context: CallContext },
 ): Promise<readonly DeliveryId[]> {
   const { position, context } = call;
@@ -203,13 +203,13 @@ export async function returnUncollected(
 // One command each, with an id from the call context, passing over a delivery
 // another run returned between the read and its command.
 async function returnEach(
-  host: Pick<Host, "storage" | "notify">,
+  host: PageHost & Pick<Host, "notify">,
   call: { readonly position: PositionId; readonly deliveries: readonly Returning[]; readonly context: CallContext },
 ): Promise<readonly DeliveryId[]> {
   const { position, deliveries, context } = call;
   const returned: DeliveryId[] = [];
   for (const { delivery, limited } of deliveries) {
-    const handled = await handle(host.storage, {
+    const handled = await handle(host, {
       handler: returnHandler,
       command: { commandId: newCommandId(context), delivery, position, limited },
       context,
@@ -305,7 +305,7 @@ function newCommandId(context: CallContext): CommandId {
  * takes the mark away. Gives the deliveries it returned.
  */
 export async function returnReplacedSessionMail(
-  host: Pick<Host, "storage" | "notify">,
+  host: PageHost & Pick<Host, "notify">,
   call: { readonly position: PositionId; readonly context: CallContext },
 ): Promise<readonly DeliveryId[]> {
   const { position, context } = call;

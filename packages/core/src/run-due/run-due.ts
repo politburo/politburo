@@ -3,7 +3,7 @@ import { expireCollection, returnReplacedSessionMail, returnUncollected } from "
 import { expireDrain } from "../drain-end/drain-end.ts";
 import { DUE_PAGE, DUE_RETRY, type Due, type DueKind, earliestDue, postponeDue, readDue } from "../due/due.ts";
 import type { CallContext } from "../handler/call-context.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import type { Notify } from "../notify/notify.ts";
 import type { PositionId } from "../position-id/position-id.ts";
 import { WAKE_ANSWER_WAIT } from "../providers/providers.ts";
@@ -74,7 +74,7 @@ import { readWorkspaceClosed } from "../workspace-closing/workspace-closed-index
  * before it. The next run reads the close and runs nothing.
  */
 export async function runDue(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
+  host: DueHost,
   call: { readonly context: CallContext; readonly passedOver: (mark: PassedOver) => void },
 ): Promise<void> {
   const { context, passedOver } = call;
@@ -200,7 +200,7 @@ export type PassedOver =
   | { readonly kind: Exclude<DueKind, "collection">; readonly position: PositionId; readonly error: unknown };
 
 async function run(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
+  host: DueHost,
   task: {
     readonly work: Due;
     readonly context: CallContext;
@@ -253,6 +253,8 @@ async function run(
   }
 }
 
+type DueHost = PageHost & Pick<Host, "notify" | "wake" | "tellPeople" | "providers">;
+
 /** Whether a host part the work was given has failed it since the work began. */
 type HostFaults = { met: boolean };
 
@@ -263,10 +265,7 @@ type HostFaults = { met: boolean };
 // so a channel that is down ends no run. Providers are given as they are too: a provider that fails is the
 // failure of its `wake` mark, whose request then expires at its `wake_answer` mark. A transaction whose own work threw is not the store's failure, so
 // a fault the work raises inside one stays the mark's own.
-function watched(
-  host: Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers">,
-  seen: HostFaults,
-): Pick<Host, "storage" | "notify" | "wake" | "tellPeople" | "providers"> {
+function watched(host: DueHost, seen: HostFaults): DueHost {
   const storage: Storage = {
     transaction: async (work) => {
       // The work's own error, kept to tell it by identity: a store that fails
@@ -291,7 +290,14 @@ function watched(
     mailWaiting: (position) => noted(() => host.notify.mailWaiting(position), seen),
   };
   const wake: Wake = { callAt: (at) => noted(() => host.wake.callAt(at), seen) };
-  return { storage, notify, wake, tellPeople: host.tellPeople, providers: host.providers };
+  return {
+    storage,
+    notify,
+    wake,
+    ...(host.pageHints ? { pageHints: host.pageHints } : {}),
+    tellPeople: host.tellPeople,
+    providers: host.providers,
+  };
 }
 
 function watchedTransaction(tx: StorageTransaction, seen: HostFaults): StorageTransaction {

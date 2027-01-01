@@ -7,7 +7,7 @@ import { indexGroupPositions, openPositions } from "../group-positions/group-pos
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, type ModelLoader } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import type { PersonSignIn } from "../identity/identity.ts";
 import { lastHeardFrom } from "../last-heard/last-heard.ts";
 import { load, parseEvent } from "../model/model.ts";
@@ -112,7 +112,7 @@ export type StandingInviteHost = Pick<Host, "storage" | "secrets">;
 export type StandingInviteRevokeHost = Pick<Host, "storage">;
 
 /** What joining by one needs of the host: its storage, and its identity, which says whether the issuer still signs in. */
-export type StandingInviteJoinHost = Pick<Host, "storage" | "identity" | "wake" | "notify">;
+export type StandingInviteJoinHost = PageHost & Pick<Host, "identity" | "wake" | "notify">;
 
 /** A standing invite as issued: its id, which names its stream, what it covers, its expiry, and its text. */
 export type IssuedStandingInvite = {

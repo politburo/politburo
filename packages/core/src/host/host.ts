@@ -29,3 +29,6 @@ export interface Host {
   readonly runner: Runner;
   readonly providers: Providers;
 }
+
+/** Callers without live pages may keep supplying storage alone. */
+export type PageHost = Pick<Host, "storage"> & Partial<Pick<Host, "pageHints">>;

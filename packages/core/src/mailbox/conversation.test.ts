@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { made } from "../../test-support/topology/topology-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
@@ -423,4 +423,164 @@ it("checks permission per recorded topology once, even for a filtered history af
   expect(queries.filter((q) => q === "role-bindings stream")).toHaveLength(1);
   expect(queries).not.toContain("topology stream");
   expect((await page()).entries.map((e) => e.currentSenderRole?.name)).toEqual([undefined, undefined, "lead"]);
+});
+
+it("hints one reader per change and commit across mail, handover, receipt, returns and access", async () => {
+  const { incoming, outgoing, lead, bind, session } = await team();
+  const hints = () => world.host.pageHints.sent;
+  expect(hints()).toEqual([
+    { person: "owner", kind: "access" },
+    { person: "viewer", kind: "access" },
+  ]);
+  const sent = await incoming("incoming");
+  await incoming("incoming");
+  expect(hints().slice(2)).toEqual([{ person: "viewer", kind: "mail" }]);
+  const request = { topology: "build", delivery: sent.deliveries[0] };
+  resultOf(await world.post("fetch", request, viewer));
+  resultOf(await world.post("ack_receipt", { ...request, commandId: "read" }, viewer));
+  const out = await outgoing("forward", { kind: "session", position: lead, generation: 1 });
+  resultOf(await world.post("fetch", { topology: "build", delivery: out.deliveries[0] }, session));
+  await bind("again");
+  await world.core((core, host, context) =>
+    core.runDue(host, {
+      context,
+      passedOver: (mark) => {
+        throw mark.error;
+      },
+    }),
+  );
+  expect(hints().slice(3)).toEqual(
+    ["read", "read", "mail", "read", "return"].map((kind) => ({ person: "viewer", kind })),
+  );
+  resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+  world.host.identity.ownDeployment(owner.person);
+  resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+  expect(hints().slice(-2)).toEqual([
+    { person: "viewer", kind: "access" },
+    { person: "owner", kind: "access" },
+  ]);
+});
+
+it("keeps a committed delivery readable after the page host fails", async () => {
+  const { incoming } = await team();
+  let calls = 0;
+  world.host.pageHints.changed = async () => {
+    calls++;
+    throw new Error("offline");
+  };
+  await incoming("delivered");
+  await incoming("delivered");
+  expect(calls).toBe(1);
+  expect((await page()).entries).toHaveLength(1);
+});
+
+it("rechecks access when a page acts twice on a late hint", async () => {
+  const { incoming } = await team();
+  const queued = world.host.pageHints.sent.length;
+  await incoming("delayed");
+  const hint = world.host.pageHints.sent[queued];
+  expect(hint).toEqual({ person: "viewer", kind: "mail" });
+  if (!hint) throw new Error("Missing notice");
+  const refresh = () => read({ ...scope, caller: { kind: "person", id: hint.person } });
+  // Ignore the notice. An ordinary read already sees the committed mail.
+  expect((await page()).entries).toHaveLength(1);
+  resultOf(await world.post("unbind_role", { ...role, commandId: "revoke" }, owner));
+  const before = await world.log();
+  expect(await refresh()).toEqual(denied);
+  expect(await refresh()).toEqual(denied);
+  expect(await world.log()).toEqual(before);
+});
+
+it("reopens and wakes despite a stalled first page and a throwing second page", async () => {
+  await team();
+  world.host.identity.ownDeployment(owner.person);
+  resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+  const prior = world.host.wake.asked.length;
+  const readers: string[] = [];
+  let release = () => {};
+  const stalled = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  world.host.pageHints.changed = ({ person }) => {
+    readers.push(person);
+    if (readers.length === 1) return stalled;
+    throw new Error("unavailable");
+  };
+  let completed = false;
+  const opening = world.post("open_workspace", { commandId: "open" }, owner).then((answer) => {
+    resultOf(answer);
+    completed = true;
+  });
+  try {
+    await vi.waitFor(() => expect(readers.length).toBeGreaterThan(0), { timeout: 5000 });
+    await vi.waitFor(() => expect(completed).toBe(true));
+    expect(readers.sort()).toEqual(["owner", "viewer"]);
+    expect(world.host.wake.asked.length).toBeGreaterThan(prior);
+  } finally {
+    release();
+    await opening;
+  }
+});
+
+it("passes page hints through the narrow report-in host when a new session collects mail", async () => {
+  const { outgoing, spare } = await team();
+  const { code } = issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await world.post("issue_enrolment_code", { commandId: "issue-spare", topology: "build", position: spare }, owner),
+    ),
+  );
+  await outgoing("waiting", { kind: "position", position: spare });
+  const prior = world.host.pageHints.sent.length;
+  await world.core(async (core, host, context) => {
+    const result = await core.reportIn(
+      { storage: host.storage, secrets: host.secrets, pageHints: host.pageHints },
+      { context, command: { commandId: command("spare"), code: new core.Secret(code) }, returns: "given" },
+    );
+    expect(result.ok).toBe(true);
+  });
+  expect(world.host.pageHints.sent.slice(prior)).toEqual([{ person: "viewer", kind: "read" }]);
+});
+
+it("expires two personal sends despite a rejected first hint and gives neither hint twice", async () => {
+  const { lead } = await team();
+  for (const id of ["early", "later"]) {
+    resultOf(
+      await world.post(
+        "send",
+        {
+          commandId: id,
+          topology: "build",
+          kind: "inform",
+          to: { kind: "position", position: lead },
+          body: id,
+          collectWithin: 900000,
+        },
+        viewer,
+      ),
+    );
+  }
+  const attempts: unknown[] = [];
+  world.host.pageHints.changed = async (hint) => {
+    attempts.push(hint);
+    if (attempts.length === 1) throw new Error("unavailable");
+  };
+  const alarm = () =>
+    world.core(
+      (core, host, context) =>
+        core.runDue(host, {
+          context,
+          passedOver: (mark) => {
+            throw mark.error;
+          },
+        }),
+      920000,
+    );
+  await alarm();
+  expect(attempts).toEqual([
+    { person: "viewer", kind: "return" },
+    { person: "viewer", kind: "return" },
+  ]);
+  await alarm();
+  expect(attempts).toHaveLength(2);
+  expect((await world.log()).filter((event) => event.type === "DeliveryReturned")).toHaveLength(2);
 });

@@ -10,7 +10,7 @@ import { openGroupIds, openPositions } from "../group-positions/group-positions.
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import { isRecipient, judgeCaller, readCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { storeMessageBody } from "../message-body/message-body.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
@@ -58,9 +58,9 @@ import { sendFingerprint } from "./send-fingerprint.ts";
 /**
  * What a send needs of the host: its storage, the notify that tells a waiting
  * listener it has mail, and the wake that runs the judging of a position's
- * unread mail once it falls due.
+ * unread mail once it falls due. It can also hint personal pages.
  */
-export type SendHost = Pick<Host, "storage" | "notify" | "wake">;
+export type SendHost = PageHost & Pick<Host, "notify" | "wake">;
 
 /**
  * A message stored: its id, and the id of each of its deliveries, one per
@@ -244,7 +244,7 @@ function recipientPositions(events: readonly StoredEvent[]): readonly PositionId
 
 /**
  * Sends a message, and tells the host's notify that each position it reached
- * has mail, after the send has committed. A person is never notified.
+ * has mail after commit. Only fresh sends give personal page hints.
  *
  * An identical retry returns the same message and deliveries, or the same
  * refusal. A changed request is refused for ids bound since #641. A retry
@@ -276,7 +276,7 @@ export async function sendMessage(
   const { command, context } = call;
   const message = messageId(context.newId());
   if (!message.ok) throw new Error(`The call context gave a new id that does not parse: ${message.error.code}`);
-  const handled = await handle(host.storage, {
+  const handled = await handle(host, {
     handler: sendMessageHandler,
     command: { ...command, message: message.value },
     context,
@@ -297,7 +297,7 @@ export async function replyMessage(
   const { command, context } = call;
   const message = messageId(context.newId());
   if (!message.ok) throw new Error(`The call context gave a new id that does not parse: ${message.error.code}`);
-  const handled = await handle(host.storage, {
+  const handled = await handle(host, {
     handler: replyHandler(command),
     command: { ...command, message: message.value },
     context,

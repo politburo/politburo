@@ -153,7 +153,7 @@ export {
   type ModelLoader,
   type Policy,
 } from "./handler/handler.ts";
-export type { Host } from "./host/host.ts";
+export type { Host, PageHost } from "./host/host.ts";
 export {
   type BoundaryRefusal,
   REFUSALS,

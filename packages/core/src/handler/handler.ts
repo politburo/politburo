@@ -1,8 +1,10 @@
 import { z } from "zod";
 import type { CommandId, NewEvent, StoredEvent, StreamRef } from "../event/event.ts";
 import { appendEvents, readLog } from "../event-store/event-store.ts";
+import type { PageHost } from "../host/host.ts";
 import type { JsonObject } from "../json/json.ts";
 import { type EventBody, type Loaded, load, type ModelClass, parseEvent } from "../model/model.ts";
+import { silentPageHints } from "../page-hints/page-hints.ts";
 import { projectEvents } from "../projection/projection.ts";
 import { PROJECTORS } from "../projectors/projectors.ts";
 import { type DomainError, err, ok, type Result } from "../result/result.ts";
@@ -10,6 +12,7 @@ import type { Storage, StorageTransaction } from "../storage/storage.ts";
 import { unreachable } from "../unreachable/unreachable.ts";
 import type { CallContext } from "./call-context.ts";
 import { type CommandOutcome, type RecordedOutcome, readOutcome, recordOutcome } from "./command-outcome.ts";
+import { PageChanges } from "./page-changes.ts";
 
 /** What every command carries: the id that makes handling it twice change nothing. */
 export type Command = { readonly commandId: CommandId };
@@ -195,18 +198,25 @@ export interface Policy<Body extends EventBody = EventBody> {
  * command's content, if it has any: see {@link Handler.writeIndexes} and
  * {@link Handler.storeContent}.
  *
+ * Pass the host for commands that affect pages. A fresh commit can then
+ * hint each reader once per kind. Passing storage alone leaves pages silent.
+ *
  * Throws, as bugs in the handler or a policy: a load of a stream not declared
  * as read, an event for a stream not declared as written or not loaded, an
  * event that does not carry the command's id, a policy's refusal, and a
  * command id already used by a command of another name.
  */
 export async function handle<C extends Command, E extends DomainError & JsonObject>(
-  storage: Storage,
+  source: Storage | PageHost,
   call: { readonly handler: Handler<C, E>; readonly command: C; readonly context: CallContext },
 ): Promise<Result<readonly StoredEvent[], E>> {
   const { handler, command, context } = call;
   const fingerprint = handler.request ? await handler.request.fingerprint(command) : undefined;
-  return storage.transaction(async (tx) => {
+  const storage = "transaction" in source ? source : source.storage;
+  const hints = "transaction" in source ? undefined : source.pageHints;
+  let changes: PageChanges | undefined;
+  const outcome = await storage.transaction(async (tx) => {
+    changes = undefined;
     const earlier = await readOutcome(tx, command.commandId);
     if (earlier !== undefined) {
       // Old outcomes lack the request. Preserve their original replay checks.
@@ -221,14 +231,20 @@ export async function handle<C extends Command, E extends DomainError & JsonObje
       return replay(tx, { handler, command, earlier });
     }
 
+    if (hints && hints !== silentPageHints) changes = new PageChanges();
     const declared = handler.streams(command);
     const expanded = handler.expandReads
       ? await handler.expandReads(new StreamAccess(tx, handler.name, declared), command)
       : [];
-    const streams = new StreamAccess(tx, handler.name, {
-      reads: [...declared.reads, ...expanded],
-      writes: declared.writes,
-    });
+    const streams = new StreamAccess(
+      tx,
+      handler.name,
+      {
+        reads: [...declared.reads, ...expanded],
+        writes: declared.writes,
+      },
+      changes,
+    );
     const decided = await handler.decide(streams, command, context, expanded);
     // The error is parsed as a retry will parse it, so what is stored and
     // returned now is what a retry returns, and an error a retry could not
@@ -252,6 +268,14 @@ export async function handle<C extends Command, E extends DomainError & JsonObje
     });
     return result;
   });
+  if (changes && hints && outcome.ok) {
+    try {
+      await changes.committed(storage, hints, outcome.value);
+    } catch {
+      // The command has committed. A lost hint cannot change its outcome.
+    }
+  }
+  return outcome;
 }
 
 /** Appends a decision's events, then runs the handler's policies on them and appends theirs. */
@@ -307,10 +331,12 @@ class StreamAccess implements ModelLoader {
   readonly #tx: StorageTransaction;
   readonly #handler: string;
   readonly #declared: DeclaredStreams;
+  readonly #changes: PageChanges | undefined;
   // The version each stream was loaded at, advanced as events are appended.
   readonly #versions = new Map<string, number>();
 
-  constructor(tx: StorageTransaction, handler: string, declared: DeclaredStreams) {
+  constructor(tx: StorageTransaction, handler: string, declared: DeclaredStreams, changes?: PageChanges) {
+    this.#changes = changes;
     this.#tx = tx;
     this.#handler = handler;
     this.#declared = declared;
@@ -323,6 +349,7 @@ class StreamAccess implements ModelLoader {
     }
     const loaded = await load(this.#tx, model, id);
     this.#versions.set(key(stream), loaded.version);
+    this.#changes?.loaded(id, loaded.model);
     return loaded;
   }
 

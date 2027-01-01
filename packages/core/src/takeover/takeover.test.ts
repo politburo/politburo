@@ -147,6 +147,10 @@ describe("taking over (#462 part 4)", () => {
 
     expect(await takenOver()).toEqual([{ topology: "build", from: "ada", reason: "removed" }]);
     expect(await reassigned()).toEqual([{ role: "owner", from: "ada", to: OWNER, reason: "removed" }]);
+    expect(world.host.pageHints.sent.slice(-2)).toEqual([
+      { person: "ada", kind: "access" },
+      { person: OWNER, kind: "access" },
+    ]);
     expect(await needed()).toEqual([]);
   });
 

@@ -1155,7 +1155,7 @@ const bindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
     const { commandId: _given, ...named } = input;
     // The person alone: `bindRole` replays by command id and checks nothing against the stored outcome.
     const stored = await byOwner(call);
-    return handle(host.storage, {
+    return handle(host, {
       handler: bindRole,
       command: { commandId: stored, ...named, boundBy: caller },
       context,
@@ -1181,7 +1181,7 @@ const unbindRoleRoute: Route<CallerRefusal | RoleBindingsError> = route({
             unboundBy: caller.id,
           })
         : [];
-    return handle(host.storage, {
+    return handle(host, {
       handler: unbindRole,
       command: { commandId: stored, ...named, unboundBy: caller, counting },
       context,
