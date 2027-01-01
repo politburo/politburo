@@ -209,7 +209,9 @@ export class WorkspaceObject extends DurableObject {
    * too, so the socket holds no place under the caps from now on.
    */
   override webSocketClose(socket: WebSocket): void {
-    if (socket.readyState === WebSocket.OPEN) socket.close(1000, "the Worker ended the hold");
+    // A peer close puts a hibernatable socket in CLOSING before this
+    // callback. It still needs our close frame to finish the handshake.
+    socket.close(1000, "the Worker ended the hold");
   }
 
   /** A held socket broken, as a close the Worker never sent: it holds no place from now on, as at a close. */
