@@ -607,4 +607,17 @@ END`,
       "CREATE INDEX person_sent ON events(json_extract(payload,'$.sender.person'), sequence) WHERE type='MessageStored' AND json_extract(payload,'$.sender.kind')='person'",
     ],
   },
+  {
+    step: 34,
+    name: "membership_report",
+    // No row until a producer knows the object's own workspace name.
+    // Revision zero is a valid initial snapshot, distinct from no report.
+    statements: [
+      `CREATE TABLE membership_report (
+  only INTEGER PRIMARY KEY CHECK (only = 1),
+  workspace TEXT NOT NULL CHECK (length(workspace) > 0),
+  scheduled_revision INTEGER NOT NULL CHECK (typeof(scheduled_revision) = 'integer' AND scheduled_revision >= 0)
+) WITHOUT ROWID`,
+    ],
+  },
 ];
