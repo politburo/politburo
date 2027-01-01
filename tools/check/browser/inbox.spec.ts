@@ -54,9 +54,10 @@ for (const enabled of [true, false]) {
         throw new Error("Example sign-in failed");
       });
       await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText("Filters", { exact: true }).click();
       await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
       await page.getByRole("button", { name: "Filter" }).click();
-      await expect(page.getByRole("status")).toContainText("2 unread in workspaces that answered");
+      await expect(page.getByRole("status")).toContainText("2 unread · Coverage incomplete");
       const list = page.url();
       const open = page.getByRole("button", { name: /Open and receive/ }).first();
       const action = await open.locator("..").getAttribute("action");
@@ -67,7 +68,7 @@ for (const enabled of [true, false]) {
       await page.setViewportSize({ width: 1366, height: 768 });
       await expect(page.getByRole("heading", { name: "Message", exact: true })).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByRole("status")).toContainText("2 unread in workspaces that answered");
+      await expect(page.getByRole("status")).toContainText("2 unread · Coverage incomplete");
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
@@ -77,7 +78,7 @@ for (const enabled of [true, false]) {
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.goBack();
       await expect(page).toHaveURL(list);
-      await expect(page.getByRole("status")).toContainText("1 unread in workspaces that answered");
+      await expect(page.getByRole("status")).toContainText("1 unread · Coverage incomplete");
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });
@@ -85,7 +86,7 @@ for (const enabled of [true, false]) {
 }
 
 test("repeated Retry fetches fresh answers and keeps the visible row on recovery", async ({ page, request }) => {
-  await page.setViewportSize({ width: 390, height: 660 });
+  await page.setViewportSize({ width: 390, height: 165 });
   const filled = await (await request.get("/gallery/inbox/recovered")).text();
   let reads = 0;
   await page.route("**/workspaces?*", (route) => {
@@ -94,7 +95,7 @@ test("repeated Retry fetches fresh answers and keeps the visible row on recovery
   });
   await page.goto("/gallery/inbox/partial");
   for (let i = 1; i <= 2; i++) {
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator(".mail-list").evaluate((list) => list.scrollTo(0, 0));
     const first = page.locator(".mail-row .mail-action").first();
     const action = page.locator(`#${await first.getAttribute("id")}`);
     const top = () => action.evaluate((el) => Math.round(el.getBoundingClientRect().top));
@@ -107,39 +108,123 @@ test("repeated Retry fetches fresh answers and keeps the visible row on recovery
   }
 });
 
-for (const lost of [false, true]) {
-  test(`keyboard Back from a scrolled lower row restores ${lost ? "the heading after lost access" : "row focus and scroll"}`, async ({
-    page,
-    request,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 440 });
-    const sample = async (name: string) => (await request.get(`/gallery/inbox/${name}`)).text();
-    const [filled, detail, error] = await Promise.all([sample("filled"), sample("returned"), sample("error")]);
-    const list = `/workspaces?topology=orders&before=shop:${"a".repeat(64)}:1798795900000:9`;
-    let opened = false;
-    await page.route("**/workspaces?*", (route) => {
-      const selected = new URL(route.request().url()).searchParams.has("delivery");
-      if (selected) opened = true;
-      return route.fulfill({ contentType: "text/html", body: selected ? detail : opened && lost ? error : filled });
+for (const width of [390, 1366])
+  for (const lost of [false, true]) {
+    test(`keyboard Back from a scrolled lower row at ${width}px restores ${lost ? "the heading after lost access" : "row focus and scroll"}`, async ({
+      page,
+      request,
+    }) => {
+      await page.setViewportSize({ width, height: 640 });
+      const sample = async (name: string) => (await request.get(`/gallery/inbox/${name}`)).text();
+      const [filled, error] = await Promise.all([sample("many"), sample("error")]);
+      const list = `/workspaces?topology=orders&before=shop:${"a".repeat(64)}:1798795900000:9`;
+      let opened = false;
+      await page.route("**/workspaces?*", (route) => {
+        if (route.request().method() === "POST") {
+          opened = true;
+          return route.fulfill({ status: 303, headers: { location: "/gallery/inbox/many-selected" } });
+        }
+        return route.fulfill({ contentType: "text/html", body: opened && lost ? error : filled });
+      });
+      await page.goto(list);
+      const row = page
+        .locator(".mail-row")
+        .nth(32)
+        .getByRole("button", { name: /Open ·/ });
+      await row.focus();
+      const offset = await page.evaluate(() => document.querySelector(".mail-list")?.scrollTop ?? 0);
+      expect(offset).toBeGreaterThan(0);
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#message")).toBeFocused();
+      if (width > 1000) await expect(page.locator('[aria-current="true"]')).toBeInViewport();
+      await page.goBack();
+      await expect(page).toHaveURL((url) => url.pathname + url.search === list);
+      if (lost) {
+        await expect(page.locator("#inbox")).toBeFocused();
+        await expect(page.locator(".mail-row")).toHaveCount(0);
+      } else {
+        await expect(row).toBeFocused();
+        await expect.poll(() => page.evaluate(() => document.querySelector(".mail-list")?.scrollTop ?? 0)).toBe(offset);
+      }
     });
-    await page.goto(list);
-    const row = page
-      .locator(".mail-row")
-      .last()
-      .getByRole("link", { name: /Open ·/ });
-    await row.focus();
-    const offset = await page.evaluate(() => window.scrollY);
-    expect(offset).toBeGreaterThan(0);
-    await page.keyboard.press("Enter");
-    await expect(page.locator("#message")).toBeFocused();
-    await page.goBack();
-    await expect(page).toHaveURL((url) => url.pathname + url.search === list);
-    if (lost) {
-      await expect(page.locator("#inbox")).toBeFocused();
-      await expect(page.locator(".mail-row")).toHaveCount(0);
-    } else {
-      await expect(row).toBeFocused();
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
-    }
+  }
+
+test("40 rows show local times and switch panes without selecting", async ({ browser, baseURL }) => {
+  if (!baseURL) throw new Error("Missing gallery");
+  const context = await browser.newContext({
+    baseURL,
+    timezoneId: "America/Los_Angeles",
+    viewport: { width: 1366, height: 768 },
   });
-}
+  try {
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date("2027-01-01T11:00:00Z"));
+    await page.goto("/gallery/inbox/many");
+    const rows = page.locator(".mail-row");
+    await expect(rows).toHaveCount(40);
+    await expect(rows.first().locator("time")).toHaveText("01:30");
+    await expect(rows.first().getByRole("button")).toHaveAccessibleDescription(
+      "01:30 Check the cover before printing. The proof is ready.",
+    );
+    await expect(rows.nth(2).locator("time")).toHaveText("Yesterday");
+    await expect(rows.last().locator("time")).toContainText("2026");
+    await expect(page.locator(".no-selection")).toBeVisible();
+    await page.setViewportSize({ width: 1000, height: 768 });
+    await expect(page.locator(".no-selection")).toBeHidden();
+    await expect(page.locator("#message")).toHaveCount(0);
+    await page.goto("/gallery/inbox/selected");
+    await expect(page.locator("#message")).toBeFocused();
+    await expect(page.locator("#message")).toHaveCSS("outline-style", "none");
+    await page.setViewportSize({ width: 1001, height: 768 });
+    await expect(page.locator(".mail-list")).toBeVisible();
+    await page.route("**/gallery.css", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: `${await response.text()}\n:root{--text-size:32px}` });
+    });
+    await page.reload();
+    await expect(page.locator(".mail-list")).toBeHidden();
+  } finally {
+    await context.close();
+  }
+});
+
+test("Back from a second wide selection restores the row and list scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 640 });
+  await page.route("**/workspaces?*", (route) =>
+    route.fulfill({ status: 303, headers: { location: "/gallery/inbox/selected" } }),
+  );
+  await page.goto("/gallery/inbox/many-selected");
+  await expect(page.locator("#message")).toBeFocused();
+  const row = page.locator(".mail-row").nth(6).getByRole("button");
+  await row.focus();
+  const scroll = () => page.locator(".mail-list").evaluate((list) => list.scrollTop);
+  const offset = await scroll();
+  expect(offset).toBeGreaterThan(0);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/gallery\/inbox\/selected$/);
+  await expect(page.locator("#message")).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/gallery\/inbox\/many-selected$/);
+  await expect(row).toBeFocused();
+  await expect.poll(scroll).toBe(offset);
+});
+
+test("forced colors keep the New marker visible against the row", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/gallery/inbox/many");
+  const dot = page.locator(".new-dot").first();
+  await expect(dot).toBeVisible();
+  await expect(dot).toHaveCSS("border-top-style", "solid");
+  await expect(dot).toHaveCSS("border-top-width", "4px");
+  const colors = await dot.evaluate((node) => {
+    const row = node.closest(".mail-row");
+    if (!row) throw new Error("Missing row");
+    return [
+      getComputedStyle(node).borderTopColor,
+      getComputedStyle(row).backgroundColor,
+      getComputedStyle(node).backgroundColor,
+    ];
+  });
+  expect(colors[0]).not.toBe(colors[1]);
+  expect(colors[0]).not.toBe(colors[2]);
+});

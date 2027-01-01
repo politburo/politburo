@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { checkEvidence, checkSample } from "../evidence.ts";
+import { checkEvidence } from "../evidence.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
@@ -11,6 +11,8 @@ const states = [
   "filled",
   "filtered",
   "older",
+  "many",
+  "many-selected",
   "selected",
   "returned",
   "empty",
@@ -24,13 +26,12 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
   test.setTimeout(120000);
   if (!baseURL) throw new Error("Missing gallery");
   const pages = new Map<string, string>();
-  for (const state of [...states, "received", "before-partial", "before-confirmed", "long"]) {
-    const path = state.startsWith("before-") ? `/gallery/sample/${state.slice(7)}` : `/gallery/inbox/${state}`;
+  for (const state of [...states, "received", "long"]) {
+    const path = `/gallery/inbox/${state}`;
     const response = await request.get(path, { maxRedirects: 0 });
     expect(response.status()).toBe(200);
     const html = await response.text();
-    if (state.startsWith("before-")) checkSample(html);
-    else if (
+    if (
       /https?:|\/sign-in|pb1\.|browser-test|(?:csrf|command)" value="[^"]|authorization:|set-cookie:/i.test(html) ||
       !html.includes("Signed in as viewer")
     )
@@ -91,15 +92,31 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             "font-size",
             viewport.width === 320 ? "32px" : viewport.width === 390 ? "16px" : "15px",
           );
+          if (state === "filled") {
+            const returned = page.getByRole("link", { name: /^Open · To dispatch · studio/ });
+            await expect(returned).toHaveAccessibleDescription(/UTC Please hold the print run until tomorrow\./);
+            const incoming = page.getByRole("button", { name: /Open and receive/ });
+            await expect(incoming).toHaveAccessibleName(/Opening this New message records receipt/);
+            await expect(incoming).toHaveAccessibleDescription(/UTC The proof is ready\./);
+            await expect(returned.locator(".mail-sender")).toHaveText("To dispatch");
+            await expect(returned.locator(".mail-avatar")).toHaveText("D");
+            await expect(returned.locator("button, a")).toHaveCount(0);
+          }
+          if (state === "returned") {
+            await expect(page.locator(".mail-detail header")).toContainText("You → dispatch");
+            await expect(page.locator(".mail-detail .mail-avatar")).toHaveText("Y");
+          }
+          if (state === "many") await expect(page.locator("time").first()).toContainText("UTC");
+          if (state === "many") await expect(page.locator(".mail-row")).toHaveCount(40);
           if (state === "empty")
-            await expect(page.locator(".coverage")).toContainText("0 unread in workspaces that answered");
+            await expect(page.locator(".coverage")).toContainText("0 unread · Coverage incomplete");
           if (state === "error") await expect(page.locator(".coverage")).not.toContainText("unread");
           if (state === "filtered") await expect(page.getByRole("link", { name: "Older" })).toBeVisible();
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
           if (
             state === "long" ||
             (viewport.width === 320 && !["filtered", "selected"].includes(state)) ||
-            (viewport.width === 1366 && !["filled", "selected"].includes(state))
+            (viewport.width === 1366 && !["filled", "selected", "many", "many-selected"].includes(state))
           )
             return;
           const name = `${state}-${viewport.width}${viewport.width === 320 ? "-double" : ""}-${colorScheme}.png`;
@@ -133,9 +150,24 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (state === "older") {
             await page.getByRole("link", { name: "Older" }).click();
             await expect(page).toHaveURL(`${baseURL}/gallery/inbox/older`);
-            await expect(page.locator(".coverage")).toContainText("2 unread in workspaces that answered");
+            await expect(page.locator(".coverage")).toContainText("2 unread · Coverage incomplete");
           } else await page.goto(`/${state}`);
+          if (state === "many-selected" && viewport.width === 1366)
+            await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
           await capture(state);
+          if (state === "many" && viewport === phone) {
+            await page.emulateMedia({ forcedColors: "active" });
+            await capture("forced");
+            await page.emulateMedia({ forcedColors: "none" });
+          }
+          if (state === "returned") {
+            await page.locator(".mail-detail summary").click();
+            await capture("details");
+          }
+          if (state === "empty") {
+            await page.getByText("Help", { exact: true }).click();
+            await capture("help");
+          }
         }
       } finally {
         await context.close();

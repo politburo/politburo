@@ -1,6 +1,6 @@
 import { type Secret, visibleLine } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
-import { type MailProps, Message } from "./mail.tsx";
+import { type MailProps, Message, Preview } from "./mail.tsx";
 
 type Row = {
   readonly mail: MailProps;
@@ -11,6 +11,7 @@ type Row = {
 export type InboxProps = {
   readonly person: string;
   readonly unread: number;
+  readonly warning: boolean;
   readonly workspaces: readonly string[];
   readonly topology: string;
   readonly workspace: string;
@@ -24,18 +25,19 @@ export type InboxProps = {
 };
 function Open({ item }: { readonly item: Row }): JSX.Element {
   const { mail, action, name, choice } = item;
+  const description = `time-${mail.id} first-${mail.id} second-${mail.id}`;
   if (!choice)
     return (
-      <a class="mail-action" id={mail.id} href={action} aria-label={name}>
-        Open
+      <a class="mail-action" id={mail.id} href={action} aria-label={name} aria-describedby={description}>
+        <Preview mail={mail} />
       </a>
     );
   return (
     <form method="post" action={action}>
       <input type="hidden" name="command" value={choice.command} />
       <input type="hidden" name="csrf" value={choice.csrf.reveal()} />
-      <button id={mail.id} class="mail-action" aria-label={name} type="submit">
-        {mail.status === "New" ? "Open and receive" : "Open"}
+      <button id={mail.id} class="mail-action" aria-label={name} aria-describedby={description} type="submit">
+        <Preview mail={mail} />
       </button>
     </form>
   );
@@ -50,100 +52,98 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
       data-selected={selected !== undefined ? "yes" : "no"}
       data-turbo="false"
     >
-      <section class="mail-list" aria-labelledby="inbox">
-        <header>
-          <small>Signed in as {m.person}</small>
-          <h1 id="inbox" tabindex={-1}>
-            Inbox
-          </h1>
-        </header>
-        <div class="coverage">
-          <a data-retry="" href={m.retry}>
-            Retry
-          </a>
-          <strong>Inbox coverage incomplete</strong>
-          {m.workspaces.length > 0 && (
-            <div role="status">
-              <b>{m.unread}</b> unread in workspaces that answered
-            </div>
+      <div class="mail-panes">
+        <section class="mail-list" aria-labelledby="inbox">
+          <header class="mail-header">
+            <h1 id="inbox" tabindex={-1}>
+              Inbox
+            </h1>
+            <details class="mail-help">
+              <summary>Help</summary>
+              <p>Signed in as {m.person}</p>
+              <p>Opening a New message records receipt. Marking it done is a separate action.</p>
+              <p>The unread count covers only workspaces that answered.</p>
+            </details>
+            <details class="mail-options" open={Boolean(m.workspace || m.topology)}>
+              <summary>Filters</summary>
+              <form action="/workspaces" method="get" class="mail-filters">
+                <label>
+                  Workspace
+                  <select name="workspace">
+                    <option value="">All workspaces</option>
+                    {m.workspace && !m.workspaces.includes(m.workspace) && (
+                      <option selected value={m.workspace}>
+                        Unconfirmed · {visibleLine(m.workspace)}
+                      </option>
+                    )}
+                    {m.workspaces.map((name) => (
+                      <option key={name} value={name} selected={name === m.workspace}>
+                        {visibleLine(name)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Topology
+                  <input
+                    name="topology"
+                    value={m.topology}
+                    maxlength={64}
+                    placeholder="All topologies"
+                    pattern={"[A-Za-z0-9][A-Za-z0-9_\\-]*"}
+                  />
+                </label>
+                <button type="submit">Filter</button>
+                <a href="/workspaces">Clear filters</a>
+              </form>
+            </details>
+          </header>
+          <div class={m.warning ? "coverage warning" : "coverage"}>
+            <span role="status">{m.workspaces.length > 0 && `${m.unread} unread · `}Coverage incomplete</span>
+            <a data-retry="" href={m.retry}>
+              Retry
+            </a>
+            {m.unconfirmed.length > 0 && (
+              <span>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</span>
+            )}
+          </div>
+          {m.empty && (
+            <p role="status" class="mail-empty">
+              {m.empty}
+            </p>
           )}
-          {m.unconfirmed.length > 0 && <p>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</p>}
-        </div>
-        <form action="/workspaces" method="get" class="mail-filters">
-          <label>
-            Workspace
-            <select name="workspace">
-              <option value="">All workspaces</option>
-              {m.workspace && !m.workspaces.includes(m.workspace) && (
-                <option selected value={m.workspace}>
-                  Unconfirmed · {visibleLine(m.workspace)}
-                </option>
-              )}
-              {m.workspaces.map((name) => (
-                <option key={name} value={name} selected={name === m.workspace}>
-                  {visibleLine(name)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Topology
-            <input
-              name="topology"
-              value={m.topology}
-              maxlength={64}
-              placeholder="All topologies"
-              pattern={"[A-Za-z0-9][A-Za-z0-9_\\-]*"}
-            />
-          </label>
-          <button type="submit">Filter</button>
-          <a href="/workspaces">Clear filters</a>
-        </form>
-        <p class="mail-hint">Opening a New message records receipt. Marking it done is a separate action.</p>
-        {m.empty && (
-          <p role="status" class="mail-empty">
-            {m.empty}
-          </p>
-        )}
-        {m.rows.map((item) => (
-          <article
-            key={item.mail.id}
-            class="mail-row"
-            aria-current={typeof selected === "object" && selected.id === item.mail.id ? "true" : undefined}
-          >
-            <Message mail={item.mail} />
-            <Open item={item} />
-          </article>
-        ))}
-        {m.older && (
-          <a class="mail-action" href={m.older}>
-            Older
-          </a>
-        )}
-      </section>
-      {selected !== undefined && (
-        <section class="mail-detail" aria-labelledby="message">
-          <a href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>Back to inbox</a>
-          <h1 tabindex={-1} autofocus id="message">
-            Message
-          </h1>
-          {typeof selected === "string" ? (
-            <p role="alert">{selected}</p>
-          ) : (
-            <>
-              <article class={selected.reason ? "own-message" : "incoming"}>
-                <Message mail={selected} />
-              </article>
-              {selected.closed && (
-                <p>
-                  Closed workspace. People can still read and choose mail. Sessions can collect it when the workspace
-                  reopens. Replies wait until then.{selected.reason && " This returned delivery won’t resume."}
-                </p>
-              )}
-            </>
+          {m.rows.map((item) => (
+            <article
+              key={item.mail.id}
+              class="mail-row"
+              data-new={item.mail.status === "New" ? "yes" : "no"}
+              aria-current={typeof selected === "object" && selected.id === item.mail.id ? "true" : undefined}
+            >
+              <Open item={item} />
+            </article>
+          ))}
+          {m.older && (
+            <a class="mail-action" href={m.older}>
+              Older
+            </a>
           )}
         </section>
-      )}
+        {selected !== undefined ? (
+          <section class="mail-detail" aria-labelledby="message">
+            <div class="message-inner">
+              <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
+                Back to inbox
+              </a>
+              <h1 tabindex={-1} autofocus id="message">
+                Message
+              </h1>
+              {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
+            </div>
+          </section>
+        ) : (
+          <div class="no-selection">Choose a message to read it here.</div>
+        )}
+      </div>
     </div>
   );
 }

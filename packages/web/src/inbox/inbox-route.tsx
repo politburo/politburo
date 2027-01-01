@@ -4,7 +4,7 @@ import { Document } from "../design-system/document.tsx";
 import { Inbox } from "../design-system/inbox.tsx";
 import { type InboxView, presentInbox } from "./inbox-presenter.ts";
 export function inboxPage(view: InboxView, assets: AssetPaths): Response {
-  const model = presentInbox(view);
+  const model = presentInbox(view, new Date());
   const page = (
     <Document
       disableSnapshots

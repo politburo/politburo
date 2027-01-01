@@ -26,17 +26,48 @@ class InboxController extends Controller {
   }
 
   connect() {
+    const now = new Date();
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const date = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+    const full = new Intl.DateTimeFormat(undefined, {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    });
+    for (const node of this.element.querySelectorAll("time[datetime]")) {
+      const stamp = new Date(node.dateTime);
+      const day = stamp.toDateString();
+      node.textContent =
+        node.dataset.full === "yes"
+          ? full.format(stamp)
+          : day === now.toDateString()
+            ? clock.format(stamp)
+            : day === yesterday.toDateString()
+              ? "Yesterday"
+              : date.format(stamp);
+    }
     requestAnimationFrame(() => this.focusRow());
   }
 
   focusRow() {
     const heading = this.element.querySelector("#message");
-    if (heading) {
-      heading.focus();
+    // Back can return to two panes with a previous message still open.
+    // A hidden list on a narrow screen cannot take focus.
+    const saved = history.state?.inboxFocus;
+    if (heading && (!saved || !this.element.querySelector(".mail-list")?.getClientRects().length)) {
+      heading.focus({ preventScroll: true });
+      heading.addEventListener("blur", () => heading.removeAttribute("autofocus"), { once: true });
+      this.element.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
       return;
     }
     const [fragment, offset] = location.hash.slice(1).split(":");
-    const id = history.state?.inboxFocus || fragment;
+    const id = saved || fragment;
     if (!id) return;
     const target = document.getElementById(id);
     if (!target || !this.element.contains(target)) {
@@ -45,7 +76,7 @@ class InboxController extends Controller {
     }
     target.focus({ preventScroll: true });
     const top = history.state?.inboxTop ?? Number(offset);
-    if (Number.isFinite(top)) window.scrollBy(0, target.getBoundingClientRect().top - top);
+    if (Number.isFinite(top)) target.closest(".mail-list")?.scrollBy(0, target.getBoundingClientRect().top - top);
     else target.scrollIntoView({ block: "center" });
   }
 

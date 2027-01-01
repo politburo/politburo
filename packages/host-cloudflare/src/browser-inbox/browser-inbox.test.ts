@@ -78,7 +78,7 @@ it("drops an unbound name and never discloses unchecked names or their submitted
   expect(retry).toContain("Unconfirmed · known");
   expect(retry).not.toContain("A private copy");
   expect(retry).toContain("Couldn’t load mail");
-  expect(retry).not.toContain("unread in workspaces that answered");
+  expect(retry).not.toContain(" unread · ");
   inboxFor.mockResolvedValueOnce(undefined);
   expect(await read("?retry=1")).not.toContain("known");
   expect(await read("?retry=1")).not.toContain("known");

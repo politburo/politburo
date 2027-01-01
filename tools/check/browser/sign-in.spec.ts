@@ -63,6 +63,7 @@ for (const enabled of [true, false]) {
       await Promise.all(tabs.map((tab) => tab.goto(`${origin}/open-test-link`)));
       for (const tab of tabs) {
         await tab.getByRole("button", { name: "Continue" }).click();
+        await tab.getByText("Help", { exact: true }).click();
         await expect(tab.getByText("Signed in as browser-test")).toBeVisible();
       }
     });
@@ -116,9 +117,11 @@ for (const enabled of [true, false]) {
       expect(submitted.headers().origin === origin).toBe(true);
       expect(submitted.headers().referer === `${origin}/`).toBe(true);
       await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
+      await page.getByText("Help", { exact: true }).click();
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
+      await page.getByText("Filters", { exact: true }).click();
       await expect(page.getByRole("option", { name: "browser-scope" })).toHaveCount(1);
-      await expect(page.getByText("Inbox coverage incomplete")).toBeVisible();
+      await expect(page.getByText("Coverage incomplete")).toBeVisible();
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       await open();
       await page.getByRole("button", { name: "Continue" }).click();
@@ -129,6 +132,7 @@ for (const enabled of [true, false]) {
       await page.evaluate(() => sessionStorage.setItem("draft", "before-switch"));
       await page.getByRole("button", { name: "Continue" }).click();
       await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
+      await page.getByText("Help", { exact: true }).click();
       await expect(page.getByText(`Signed in as ${viewer.person}`)).toBeVisible();
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       expect((await page.content()).includes("browser-scope")).toBe(false);
