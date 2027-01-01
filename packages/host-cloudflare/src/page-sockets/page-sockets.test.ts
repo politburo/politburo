@@ -343,7 +343,13 @@ if (mode === "hour" || mode === "short")
           expect(read?.entries).toHaveLength(expected);
           metrics.flush();
         }
-        console.log(`SAMPLE ${phase}`, performance.now() - startPhase, JSON.stringify(metrics.take()));
+        const totals = metrics.take();
+        console.log(`SAMPLE ${phase}`, performance.now() - startPhase, JSON.stringify(totals));
+        if (phase === "forced") {
+          for (const size of hour ? [1, 5, 50] : [1])
+            for (const tabs of [0, 1, 10])
+              expect(totals[`sample-${size}-${tabs}`]?.instances).toBeGreaterThanOrEqual(size);
+        }
       }
       for (const held of holds) held.socket.close();
       for (const row of rows) for (const page of row.pages) page.socket.close();
