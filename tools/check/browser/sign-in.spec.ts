@@ -108,8 +108,8 @@ for (const enabled of [true, false]) {
       expect(submitted.headers().referer === `${origin}/`).toBe(true);
       await expect.poll(() => page.url() === `${origin}/workspaces`).toBe(true);
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
-      await expect(page.getByText("browser-scope", { exact: true })).toBeVisible();
-      await expect(page.getByText("This list is incomplete.")).toBeVisible();
+      await expect(page.getByRole("option", { name: "browser-scope" })).toHaveCount(1);
+      await expect(page.getByText("Inbox coverage incomplete")).toBeVisible();
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       await open();
       await page.getByRole("button", { name: "Continue" }).click();

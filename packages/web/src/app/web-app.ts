@@ -6,6 +6,7 @@ import { PAGE_HEADERS } from "./page-headers.ts";
 export type AssetPaths = {
   readonly stylesheet: string;
   readonly turbo: string;
+  readonly inbox?: string;
 };
 
 /**

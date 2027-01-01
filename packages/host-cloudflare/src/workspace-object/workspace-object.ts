@@ -2,7 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import {
   addDuration,
   type CallContext,
+  type ChooseDelivery,
+  chooseDelivery,
   commandId,
+  type DeliveryId,
   DUE_RETRY,
   type Host,
   holdsARoleHere,
@@ -10,7 +13,12 @@ import {
   instant,
   noProviders,
   openWorkspace,
+  type PersonalDelivery,
+  type PersonalInbox,
+  type PersonalInboxRead,
   previewWorkspaceRemoval,
+  readPersonalDelivery,
+  readPersonalInbox,
   removeFromWorkspace,
   runDue,
   Secret,
@@ -217,6 +225,33 @@ export class WorkspaceObject extends DurableObject {
   /** A held socket broken, as a close the Worker never sent: it holds no place from now on, as at a close. */
   override webSocketError(socket: WebSocket): void {
     if (socket.readyState === WebSocket.OPEN) socket.close(1011, "the hold's socket broke");
+  }
+
+  /** Private browser RPC. The directory supplies the person after checking the session. */
+  async inboxFor(
+    request: Omit<PersonalInboxRead, "workspace"> & { readonly delivery?: DeliveryId },
+  ): Promise<(PersonalInbox & { readonly selection?: PersonalDelivery }) | undefined> {
+    if (!(await topologyApplied(this.storage))) return undefined;
+    await openWorkspace(this.storage, { at: callContext().now });
+    const workspace = this.#workspace();
+    const { delivery, ...read } = request;
+    const answer = await readPersonalInbox(this, { ...read, workspace });
+    if (!answer.ok) return undefined;
+    if (!delivery) return answer.value;
+    // Keep a lookup outside the displayed slice under the same RPC deadline.
+    const selected = await readPersonalDelivery(this, { workspace, caller: read.caller, delivery });
+    if (!selected.ok) {
+      if (!(await this.storage.transaction((tx) => holdsARoleHere(tx, read.caller.id)))) return undefined;
+      return answer.value;
+    }
+    return { ...answer.value, selection: selected.value };
+  }
+
+  async chooseMail(command: ChooseDelivery): Promise<boolean> {
+    if (!(await topologyApplied(this.storage))) return false;
+    const context = callContext();
+    await openWorkspace(this.storage, { at: context.now });
+    return (await chooseDelivery(this, { command, context })).ok;
   }
 
   /** A directory hint alone proves neither that the workspace exists nor that the viewer belongs. */
