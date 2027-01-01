@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { made } from "../../test-support/topology/topology-world.ts";
+import { command, made } from "../../test-support/topology/topology-world.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
@@ -88,7 +88,7 @@ async function page(request: PersonalInboxRead = scope) {
   return result.value;
 }
 describe("a person's inbox without handover", () => {
-  it("refuses missing, forbidden, removed and closed access before mail or counts", async () => {
+  it("refuses missing, forbidden and removed access even after closure before mail or counts", async () => {
     const queries: string[] = [];
     const refused = { ok: false, error: { code: "mailbox_unknown" } };
     expect(await read(scope, queries)).toEqual(refused);
@@ -98,12 +98,104 @@ describe("a person's inbox without handover", () => {
     await send("private");
     resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
     expect(await read(scope, queries)).toEqual(refused);
-    await bind("again");
-    expect((await page()).unread).toBe(1);
+
     world.host.identity.ownDeployment(owner.person);
     resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
     expect(await read(scope, queries)).toEqual(refused);
-    expect(queries.join(" ")).not.toMatch(/inbox|message_bodies/i);
+    expect(queries.join(" ")).not.toMatch(/workspace_closed|inbox|message_bodies/i);
+  });
+  it("reads and chooses through a remaining role while closed, preserving the original stamp", async () => {
+    const { send } = await team();
+    await bind();
+    await send("private");
+    await team("other");
+    await bind("other", "other");
+    resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+    expect(await page()).not.toHaveProperty("closedAt");
+    world.host.identity.ownDeployment(owner.person);
+    resultOf(await world.post("close_workspace", { commandId: "close" }, { ...owner, now: 11000 }));
+    const before = await world.log();
+    const inbox = await page({ ...scope, topology: made(topologyName("build")) });
+    expect(inbox).toMatchObject({
+      closedAt: 11000,
+      admissionTopology: "other",
+      unread: 1,
+      entries: [{ body: "private", topology: "build", state: "created" }],
+    });
+    expect(await world.log()).toEqual(before);
+    const [entry] = inbox.entries;
+    if (!entry) throw new Error("Missing entry");
+    expect(
+      await world.core(
+        (core, host, context) =>
+          core.chooseDelivery(host, {
+            context,
+            command: {
+              commandId: command("choose"),
+              caller: { kind: "person", person: viewer.id },
+              delivery: entry.delivery,
+              topology: inbox.admissionTopology,
+              expectedTopology: entry.topology,
+              route: "choose",
+            },
+          }),
+        12000,
+      ),
+    ).toEqual({ ok: true, value: undefined });
+    expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "receipt_acked" }] });
+  });
+  it("lets a person acknowledge previously handed over mail while closed", async () => {
+    const { send } = await team();
+    await bind();
+    const sent = await send("incoming");
+    const mail = { topology: "build", delivery: sent.deliveries[0] };
+    const from = { person: "test-viewer" };
+    resultOf(await world.post("fetch", mail, from));
+    world.host.identity.ownDeployment(owner.person);
+    resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+    resultOf(await world.post("ack_receipt", { ...mail, commandId: "ack" }, from));
+    expect(await page()).toMatchObject({ closedAt: 10000, unread: 0, entries: [{ state: "receipt_acked" }] });
+  });
+  it("keeps a reply waiting without waking work or letting the session collect until reopening", async () => {
+    const { lead, send, session } = await team();
+    await bind();
+    const sent = await send("source");
+    world.host.identity.ownDeployment(owner.person);
+    resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+    const asked = world.host.wake.asked.length;
+    const notices = world.host.notify.sent;
+    const reply = async () =>
+      sentAnswer.parse(
+        resultOf(
+          await world.post(
+            "reply",
+            {
+              topology: "build",
+              commandId: "answer",
+              source: sent.deliveries[0],
+              to: { kind: "session", position: lead, generation: 1 },
+              kind: "inform",
+              body: "answer",
+            },
+            { person: "test-viewer" },
+          ),
+        ),
+      );
+    const answer = await reply();
+    expect(answer).toMatchObject({ closedAt: 10000 });
+    expect(await reply()).toEqual(answer);
+    expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "receipt_acked" }] });
+    const mail = { topology: "build", delivery: answer.deliveries[0] };
+    expect(await world.post("fetch", mail, session)).toMatchObject({
+      status: 403,
+      body: { error: { code: "workspace_closed", stop: true } },
+    });
+    expect(world.host.wake.asked).toHaveLength(asked);
+    expect(world.host.notify.sent).toEqual(notices);
+    resultOf(await world.post("open_workspace", { commandId: "open" }, owner));
+    expect(await page()).not.toHaveProperty("closedAt");
+    expect(await reply()).toEqual({ message: answer.message, deliveries: answer.deliveries });
+    expect(resultOf(await world.post("fetch", mail, session))).toMatchObject({ body: "answer" });
   });
   it("reads New, handed over, received and done with the original sender after replacement", async () => {
     const { lead, send, report } = await team();
