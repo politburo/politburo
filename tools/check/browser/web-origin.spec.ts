@@ -24,6 +24,7 @@ for (const enabled of [true, false]) {
       const submitted = await post;
       expect(submitted.url() === `${web}/sign-in`).toBe(true);
       expect(submitted.headers().origin === web).toBe(true);
+      await page.getByText("Help", { exact: true }).click();
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
       expect(page.url() === `${web}/workspaces`).toBe(true);
       expect((await context.cookies(api)).length).toBe(0);

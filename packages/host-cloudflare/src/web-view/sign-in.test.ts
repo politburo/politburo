@@ -253,8 +253,8 @@ it("opens an incomplete inbox and rejects a forged choice", async () => {
   const cookie = signed.headers.get("set-cookie")?.split(";")[0];
   if (!cookie) throw new Error("Expected a session");
   const html = await (await send("/workspaces", { headers: { cookie } })).text();
-  expect(html.includes("Inbox coverage incomplete")).toBe(true);
-  expect(html.includes("unread in workspaces that answered")).toBe(false);
+  expect(html.includes("Coverage incomplete")).toBe(true);
+  expect(html.includes(" unread · ")).toBe(false);
   expect(html.includes("Couldn’t load mail")).toBe(true);
   const post = (source: string) =>
     send("/workspaces", {

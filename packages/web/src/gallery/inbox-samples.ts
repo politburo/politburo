@@ -57,6 +57,7 @@ export const inboxSamples: readonly string[] = [
   "filtered",
   "older",
   "long",
+  "many",
 ];
 export function sampleInbox(state: string): InboxView {
   const empty = state === "empty";
@@ -73,15 +74,31 @@ export function sampleInbox(state: string): InboxView {
       : {}),
     ...(state === "long" ? { body: "W".repeat(16000), workspace: "s".repeat(64) } : {}),
   };
-  let inbox = new CombinedInbox([entry.workspace, "studio"]);
+  const single = ["filtered", "older", "long", "many"].includes(state);
+  let inbox = new CombinedInbox(single ? [entry.workspace] : [entry.workspace, "studio"]);
   if (state !== "error") {
     inbox = inbox.withAnswer(entry.workspace, {
-      entries: empty ? [] : [entry],
+      entries: empty
+        ? []
+        : state === "many"
+          ? Array.from({ length: 40 }, (_, i) => ({
+              ...entry,
+              delivery: checked(deliveryId(`copy-${i}`)),
+              body:
+                [
+                  "Check the cover before printing.\nThe proof is ready.",
+                  "The binding is finished.\nPlease confirm the paper size.",
+                  "Order received.\nWe can deliver on Friday.",
+                ][i % 3] ?? entry.body,
+              cursor: { ...entry.cursor, sequence: 40 - i, at: checked(instant(at - i * 3600000)) },
+              state: i < 3 ? ("created" as const) : ("receipt_acked" as const),
+            }))
+          : [entry],
       admissionTopology: topology,
-      unread: received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
+      unread: state === "many" ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
       more: state === "filtered",
     });
-    if (!["partial", "filtered", "older", "long"].includes(state))
+    if (!single && state !== "partial")
       inbox = inbox.withAnswer("studio", {
         entries: empty
           ? []
@@ -111,7 +128,12 @@ export function sampleInbox(state: string): InboxView {
       ...(["filtered", "older"].includes(state) ? { workspace: "shop", topology } : {}),
     },
     page: inbox.page(),
-    choices: new Map([[entry, { command: "", csrf: new Secret("") }]]),
+    choices: new Map(
+      inbox
+        .page()
+        .entries.filter((mail) => mail.state !== "returned")
+        .map((mail) => [mail, { command: "", csrf: new Secret("") }]),
+    ),
     unconfirmed: state === "partial" ? ["studio"] : [],
     ...(selection ? { selection } : {}),
   };

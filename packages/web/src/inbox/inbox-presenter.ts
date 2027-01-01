@@ -24,19 +24,26 @@ const reasons = {
 };
 function letter(entry: PersonalMail, closed: boolean): MailProps {
   const returned = entry.state === "returned";
-  const from = returned
-    ? `You → ${entry.recipient}${entry.generation === undefined ? "" : ` · generation ${entry.generation}`}`
+  const sender = returned
+    ? "You"
     : entry.sender.kind === "person"
-      ? `${entry.sender.person} → you`
-      : `${entry.key ?? entry.sender.position} · generation ${entry.sender.generation} → you`;
+      ? entry.sender.person
+      : (entry.key ?? entry.sender.position);
+  const generation = returned
+    ? entry.generation
+    : entry.sender.kind === "position"
+      ? entry.sender.generation
+      : undefined;
+  const from = returned ? `You → ${entry.recipient}` : `${sender} → you`;
+  const short = !returned && entry.sender.kind === "position" ? (sender.split("/").at(-1) ?? sender) : sender;
   const time = new Date(entry.cursor.at);
   return {
     id: `mail-${entry.workspace.length}-${entry.workspace}-${entry.delivery}`,
     from: visibleLine(from),
+    sender: visibleLine(short),
+    ...(generation === undefined ? {} : { generation }),
     where: visibleLine(`${entry.workspace} / ${entry.topology}`),
-    time: Number.isFinite(time.valueOf())
-      ? `${time.toISOString().slice(0, 16).replace("T", " ")} UTC`
-      : "Time unavailable",
+    time: Number.isFinite(time.valueOf()) ? time.toISOString() : "",
     status: returned
       ? "Returned"
       : entry.state === "done"
@@ -69,7 +76,7 @@ export function presentInbox(view: InboxView): InboxProps {
     const mail = letter(entry, page.answers.get(entry.workspace)?.closedAt !== undefined);
     const choice = view.choices.get(entry);
     const action = inboxPath(scope, { in: entry.workspace, delivery: entry.delivery });
-    const label = mail.status === "New" ? "Open and receive" : "Open";
+    const label = mail.status === "New" ? "Open and receive · Opening this New message records receipt" : "Open";
     return {
       mail,
       name: `${label} · ${mail.from} · ${mail.where} · ${i + 1}`,
@@ -88,6 +95,7 @@ export function presentInbox(view: InboxView): InboxProps {
   return {
     person: visibleLine(view.person),
     unread: page.unread,
+    warning: page.missing.length > 0 || !page.admitted.length,
     workspaces: page.admitted,
     topology: scope.topology ?? "",
     workspace: scope.workspace ?? "",
