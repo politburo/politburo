@@ -79,7 +79,13 @@ import {
 import type { MailboxCaller, ReceiveCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { type MailboxToken, mailboxTokenFor } from "../mailbox-token/mailbox-token.ts";
 import type { SendError, SendMessage } from "../message/message.ts";
-import { replyMessage, type SentMessage, sendMessage } from "../message/message-handlers.ts";
+import {
+  type ReplyOutcome,
+  replyMessage,
+  type SentMessage,
+  sendMessage,
+  storedReplyOutcome,
+} from "../message/message-handlers.ts";
 import type { ReplyError, ReplyMessage } from "../message/reply.ts";
 import { type MessageId, messageId } from "../message-id/message-id.ts";
 import { type MessageKind, storedMessageKind } from "../message-kind/message-kind.ts";
@@ -1292,6 +1298,18 @@ const sendRoute = messageRoute<SendRequest, SendError | InvalidLimit>(sendReques
   return sendMessage(host, call);
 });
 const replyRoute = messageRoute<ReplyRequest, ReplyError>(replyRequest, replyMessage);
+
+/** Private read for the browser. The caller is the person the directory verified. */
+export async function readReplyOutcome(
+  host: Pick<Host, "storage">,
+  { caller, input }: { readonly caller: PersonCaller; readonly input: ReplyRequest },
+): Promise<ReplyOutcome | undefined> {
+  return storedReplyOutcome(host, {
+    ...input,
+    commandId: await byOwner({ operation: "reply", caller, input }),
+    sender: { kind: "person", person: caller.id },
+  });
+}
 
 /** Send and reply have the same caller, command scope, session checks and answer. */
 function messageRoute<I extends SendRequest | ReplyRequest, E extends ReplyError | InvalidLimit>(

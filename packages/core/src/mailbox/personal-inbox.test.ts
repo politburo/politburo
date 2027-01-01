@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
+import { deliveryId } from "../delivery-id/delivery-id.ts";
 import {
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  type ReplyRequest,
+  replyRequest,
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
@@ -592,4 +595,74 @@ describe("a person's inbox without handover", () => {
     expect(selected.filter((sql) => sql.includes("FROM message_bodies"))).toHaveLength(1);
     expect(selected.join(" ")).not.toMatch(/COUNT\(/i);
   }, 120000);
+});
+
+describe("a person's reply outcome", () => {
+  async function prepare() {
+    const { lead, send } = await team();
+    await bind();
+    const sent = await send("question");
+    return replyRequest.parse({
+      topology: "build",
+      commandId: "answer",
+      source: sent.deliveries[0],
+      to: { kind: "session", position: lead, generation: 1 },
+      kind: "inform",
+      body: "Answer",
+    });
+  }
+
+  function lookup(input: ReplyRequest, id: string = viewer.id, queries: string[] = []) {
+    return world.core((core, host) =>
+      core.readReplyOutcome({ storage: observed(host.storage, queries) }, { caller: { kind: "person", id }, input }),
+    );
+  }
+
+  it("reads only the exact reply and person, even while closed, without writing or waking", async () => {
+    const input = await prepare();
+    expect(await lookup(input)).toEqual({ kind: "unknown" });
+    const answer = sentAnswer.parse(resultOf(await world.post("reply", input, { person: "test-viewer" })));
+    if (input.to.kind !== "session") throw new Error("Expected a session target");
+    const known = { kind: "sent", ...answer };
+    const wakes = world.host.wake.asked.length;
+    const notices = world.host.notify.sent.length;
+    expect(await lookup(input)).toEqual(known);
+    expect(await lookup(input, "owner")).toEqual({ kind: "unknown" });
+    expect(await lookup({ ...input, commandId: command("other") })).toEqual({ kind: "unknown" });
+    for (const edit of [
+      { body: "Answer " },
+      { to: { ...input.to, generation: 2 } },
+      { reference: "urn:edit" },
+      { source: made(deliveryId("other")) },
+      { kind: "direct" as const },
+      { to: { kind: "person" as const } },
+    ]) {
+      expect(await lookup({ ...input, ...edit })).toEqual({ kind: "changed" });
+    }
+    expect(world.host.wake.asked).toHaveLength(wakes);
+    expect(world.host.notify.sent).toHaveLength(notices);
+    world.host.identity.ownDeployment(owner.person);
+    resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+    expect(await lookup(input)).toEqual({ ...known, closedAt: 10000 });
+    resultOf(await world.post("open_workspace", { commandId: "open" }, owner));
+    expect(await lookup(input)).toEqual(known);
+    resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+    await team("prod");
+    await bind("other-role", "prod");
+    const queries: string[] = [];
+    expect(await lookup(input, viewer.id, queries)).toBeUndefined();
+    expect(queries.join(" ")).not.toMatch(/command_outcomes|workspace_closed/i);
+    await bind("restore");
+    expect(await lookup(input)).toEqual(known);
+  });
+
+  it("distinguishes a recorded refusal from a changed request and a missing answer", async () => {
+    const input = { ...(await prepare()), to: { kind: "person" as const } };
+    expect(await world.post("reply", input, { person: "test-viewer" })).toMatchObject({
+      body: { error: { code: "reply_target_mismatch" } },
+    });
+    expect(await lookup(input)).toEqual({ kind: "refused", error: { code: "reply_target_mismatch" } });
+    expect(await lookup({ ...input, body: "new" })).toEqual({ kind: "changed" });
+    expect(await lookup(input, "owner")).toEqual({ kind: "unknown" });
+  });
 });
