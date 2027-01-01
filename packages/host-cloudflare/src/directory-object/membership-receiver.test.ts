@@ -109,7 +109,7 @@ it("accepts an initial report for a pending name or one previously confirmed abs
   const stub = directory();
   await stub.noteWorkspace(shop);
   await stub.noteWorkspace(studio);
-  await sql(stub, "INSERT INTO inbox_report(workspace,state) VALUES ('shop','absent'),('studio','pending')");
+  await sql(stub, "UPDATE inbox_report SET state='absent' WHERE workspace='shop'");
   expect(await stub.receiveMembership({ workspace: shop, revision: 0, people: [] })).toBe(0);
   expect(await stub.receiveMembership({ workspace: studio, revision: 1, people: ["guest"] })).toBe(1);
   expect(await reports(stub)).toEqual([

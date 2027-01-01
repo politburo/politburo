@@ -5,7 +5,6 @@ import {
   type RaisesLimits,
   Secret,
   type SqlValue,
-  type Storage,
   type StorageRow,
   type StorageTransaction,
   unreachable,
@@ -14,9 +13,10 @@ import { InboxReports } from "../browser-inbox/reports.ts";
 import { discover, type Progress } from "../browser-sign-in/discovery.ts";
 import { BROWSER_TABLES, PASSKEY_TABLES } from "../browser-sign-in/schema.ts";
 import { DurableObjectStorageAdapter } from "../durable-object-storage/durable-object-storage.ts";
-import { routeUnknown } from "../host-answer/host-answer.ts";
+import { logFault, routeUnknown } from "../host-answer/host-answer.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { MembershipReport } from "../workspace-object/membership-report.ts";
+import { NEXT_MS, needsFill, notePending, probeBatch, RETRY_MS, takeBatch } from "./membership-fill.ts";
 
 /** The name the deployment's one directory is got by. */
 export const DIRECTORY_NAME = "deployment";
@@ -260,7 +260,7 @@ export type WorkspaceClaim =
  * discovery hints. Its `fetch` answers 404 `route_unknown`.
  */
 export class DirectoryObject extends DurableObject {
-  readonly storage: Storage;
+  readonly storage: DurableObjectStorageAdapter;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
@@ -483,19 +483,19 @@ export class DirectoryObject extends DurableObject {
         await this.noteOpened(name);
         return;
       case undefined:
-        await this.#open((tx) =>
+        await this.#note(name, (tx) =>
           tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]),
         );
         return;
       case "none":
         if (now === undefined) {
-          await this.#open((tx) =>
+          await this.#note(name, (tx) =>
             tx.exec("INSERT INTO workspaces (name) VALUES (?) ON CONFLICT (name) DO NOTHING", [name]),
           );
           return;
         }
         checkTime(now);
-        await this.#open((tx) => this.#noteNone(tx, { name, now }));
+        await this.#note(name, (tx) => this.#noteNone(tx, { name, now }));
         return;
       default:
         // Over RPC a caller may send any value the types would refuse, which throws here.
@@ -518,7 +518,7 @@ export class DirectoryObject extends DurableObject {
   async noteOpened(name: string, first?: FirstApply): Promise<void> {
     checkWorkspaceName(name);
     if (first === undefined) {
-      await this.#open((tx) =>
+      await this.#note(name, (tx) =>
         tx.exec(
           "INSERT INTO workspaces (name, opened) VALUES (?, 1) ON CONFLICT (name) DO UPDATE SET opened = 1, released = 0",
           [name],
@@ -528,7 +528,7 @@ export class DirectoryObject extends DurableObject {
     }
     const maker = first.by === "owner" ? null : first.person;
     if (maker !== null && maker.length === 0) throw new Error("A workspace's maker is not an empty id");
-    await this.#open((tx) =>
+    await this.#note(name, (tx) =>
       tx.exec(
         "INSERT INTO workspaces (name, maker, opened) VALUES (?, ?, 1) ON CONFLICT (name) DO UPDATE SET maker = CASE WHEN opened = 0 THEN excluded.maker ELSE maker END, opened = 1, released = 0",
         [name, maker],
@@ -599,6 +599,7 @@ export class DirectoryObject extends DurableObject {
         "INSERT INTO workspaces (name, maker, opened, claim_id, claimed_at, released) VALUES (?, ?, 0, ?, ?, 0) ON CONFLICT (name) DO UPDATE SET maker = excluded.maker, claim_id = excluded.claim_id, claimed_at = excluded.claimed_at, released = 0",
         [name, person, claimId, now],
       );
+      await notePending(tx, name);
       return { kind: "claimed" };
     });
   }
@@ -911,11 +912,47 @@ export class DirectoryObject extends DurableObject {
     return generation;
   }
 
+  // An insert behind the scan cursor must join the same durable queue.
+  async #note(name: string, work: (tx: StorageTransaction) => Promise<void>): Promise<void> {
+    await this.#open(async (tx) => {
+      await work(tx);
+      await notePending(tx, name);
+    });
+  }
+
   // Brings the schema up to date in the same transaction as the work.
   async #open<T>(work: (tx: StorageTransaction) => Promise<T>): Promise<T> {
-    return this.storage.transaction(async (tx) => {
+    const { value, unfinished } = await this.storage.transaction(async (tx) => {
       await openDirectorySchema(tx, SCHEMA_STEPS);
-      return work(tx);
+      const value = await work(tx);
+      return { value, unfinished: await needsFill(tx) };
+    });
+    // Arm separately. A failed alarm write must not roll back the request.
+    if (unfinished) {
+      try {
+        if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + NEXT_MS);
+      } catch (error) {
+        logFault("arming directory membership discovery", error);
+      }
+    }
+    return value;
+  }
+
+  override async alarm(): Promise<void> {
+    const batch = await this.storage.transaction(async (tx, native) => {
+      await openDirectorySchema(tx, SCHEMA_STEPS);
+      if (!(await needsFill(tx))) return;
+      await native.setAlarm(Date.now() + RETRY_MS);
+      return takeBatch(tx);
+    });
+    if (!batch) return;
+    const absent = await probeBatch(batch.names, (name) => this.env.WORKSPACE.getByName(name).prepareMembership());
+    await this.storage.transaction(async (tx, native) => {
+      for (const name of absent) {
+        await tx.exec("UPDATE inbox_report SET state='absent' WHERE workspace=? AND state='pending'", [name]);
+      }
+      if (!(await needsFill(tx))) await native.deleteAlarm();
+      else if (batch.next) await native.setAlarm(Date.now() + NEXT_MS);
     });
   }
 }

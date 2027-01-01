@@ -332,6 +332,13 @@ export class WorkspaceObject extends DurableObject {
     return result.ok || result.error.code === "delivery_processing_already_acked";
   }
 
+  /** Private directory probe. The normal open schedules the report. */
+  async prepareMembership(): Promise<"absent" | "pending"> {
+    if (!(await topologyApplied(this.storage))) return "absent";
+    await this.#openWorkspace(callContext().now);
+    return "pending";
+  }
+
   /** A directory hint alone proves neither that the workspace exists nor that the viewer belongs. */
   async admitsViewer(person: string): Promise<boolean> {
     if (!(await topologyApplied(this.storage))) return false;
