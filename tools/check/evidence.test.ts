@@ -14,6 +14,7 @@ it("refuses sign-in data before rendering without repeating it", () => {
     '<a href="/sign-in?token=private">',
     "<p>gallery-proof</p>",
     "<p>private</p>",
+    '<a href="https://github.com/politburo/politburo?private">Repository</a>',
   ])
     expect(() => checkSample(html)).toThrow("Unexpected sign-in data in fixture");
 });

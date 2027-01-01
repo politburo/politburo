@@ -170,3 +170,266 @@ a {
   color: var(--on-accent);
   cursor: pointer;
 }
+
+/* The signed-out page and its example team. */
+.landing {
+  width: min(68rem, 90%);
+  margin: auto;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+.landing header,
+.landing footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.landing header {
+  gap: 0.55em;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-size: 1.35em;
+  padding: clamp(20px, 5vh, 56px) 0;
+}
+.team-mark {
+  display: grid;
+  grid-template-columns: repeat(2, 0.5em);
+  gap: 0.11em;
+  transform: rotate(-12deg);
+}
+.team-mark i {
+  height: 0.5em;
+  background: var(--accent);
+  border-radius: 35%;
+}
+.team-mark i:first-child {
+  grid-column: span 2;
+  width: 0.5em;
+  justify-self: center;
+}
+.landing-grid {
+  margin: auto 0;
+  display: grid;
+  align-items: center;
+  gap: clamp(24px, 7vw, 100px);
+  grid-template-columns: minmax(0, 1.03fr) minmax(0, 1fr);
+}
+.landing-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75em;
+  min-width: 0;
+}
+.landing h1 {
+  font-size: clamp(2.25em, 4.1vw, 3.45em);
+  font-weight: 680;
+  line-height: 1.09;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+  margin: 0;
+}
+.landing p {
+  margin: 0;
+}
+.landing-intro p {
+  color: var(--text-quiet);
+  font-size: 1.13em;
+  line-height: 1.55;
+  margin-top: 1em;
+  max-width: 45ch;
+}
+.landing-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5em;
+  padding: clamp(16px, 2vw, 26px);
+  border: 1px solid var(--rule);
+  border-radius: var(--card-radius);
+  background: var(--card);
+}
+.landing-card h2 {
+  font-size: 1.3em;
+  margin: 0;
+}
+.landing-command {
+  background: var(--well);
+  border-radius: var(--control-radius);
+  padding: 0.85em 1em;
+  font-size: 1.05em;
+  margin: 0.15em 0;
+}
+.landing-command span {
+  margin-right: 0.7em;
+  color: var(--text-quiet);
+  user-select: none;
+}
+.landing-command code {
+  font-size: 1em;
+  font-weight: 600;
+}
+.landing .access-note {
+  color: var(--text-quiet);
+  font-size: 0.95em;
+}
+.link-warning {
+  color: var(--warning);
+  background: var(--warning-ground);
+  border-radius: var(--control-radius);
+  padding: 0.65em 0.8em;
+}
+.team-map {
+  margin: 0;
+  background: var(--well);
+  border-radius: var(--dialog-radius);
+  padding: clamp(20px, 3vw, 42px);
+  min-width: 0;
+}
+.team-label {
+  font-size: 0.83em;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-weight: 650;
+  color: var(--text-quiet);
+}
+.team-tree {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2em 4%;
+  position: relative;
+  margin: 1.5em auto;
+}
+.team-position {
+  background: var(--card);
+  padding: 0.8em 0.45em;
+  border: 1px solid var(--rule);
+  border-radius: var(--control-radius);
+  text-align: center;
+  position: relative;
+}
+.team-position:first-child {
+  grid-column: 1 / -1;
+  width: 48%;
+  box-sizing: border-box;
+  justify-self: center;
+  color: var(--role-1);
+}
+.team-position:nth-child(2) {
+  color: var(--role-2);
+}
+.team-position:last-child {
+  color: var(--role-3);
+}
+.team-position small {
+  display: block;
+  margin-top: 0.18em;
+  font-size: 0.9em;
+}
+.team-position:first-child::after,
+.team-tree::before {
+  content: "";
+  position: absolute;
+}
+.team-position:first-child::after {
+  height: 1em;
+  top: 100%;
+  left: 50%;
+  border-left: 1px solid var(--text-quiet);
+}
+.team-tree::before {
+  top: 50%;
+  left: 24%;
+  right: 24%;
+  height: 1em;
+  border: 1px solid var(--text-quiet);
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+}
+.example-mail {
+  border-top: 1px solid var(--rule);
+  padding-top: 1.5em;
+}
+.example-mail strong {
+  font-size: 0.9em;
+}
+.task,
+.reply {
+  width: fit-content;
+  max-width: 85%;
+  padding: 0.8em 1.1em;
+  border-radius: var(--bubble-radius);
+}
+.task {
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-bottom-left-radius: var(--bubble-corner);
+}
+.task strong {
+  color: var(--role-1);
+}
+.reply {
+  margin-left: auto;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-bottom-right-radius: var(--bubble-corner);
+}
+.example-mail .session-change {
+  margin: 1.3em auto;
+  text-align: center;
+  color: var(--text-quiet);
+  font-size: 0.93em;
+  text-wrap: balance;
+}
+.landing footer {
+  gap: 0.7em 2em;
+  padding: clamp(28px, 6vh, 68px) 0;
+  font-size: 0.92em;
+}
+.landing footer a {
+  text-underline-offset: 0.18em;
+}
+@media (max-width: 840px) {
+  .landing {
+    max-width: 34rem;
+  }
+  .landing-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .landing-copy {
+    gap: 1.3em;
+  }
+  .landing-intro p {
+    font-size: 1em;
+  }
+  .landing-again .landing-card {
+    order: -1;
+  }
+  .team-map {
+    padding: 16px;
+  }
+  .team-tree {
+    font-size: 0.9em;
+  }
+}
+@media (max-width: 370px) {
+  .landing h1 {
+    font-size: 1.85em;
+  }
+  .team-tree {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.65em;
+  }
+  .team-position:first-child {
+    width: 100%;
+  }
+  .team-tree::before,
+  .team-position:first-child::after {
+    display: none;
+  }
+  .landing-command {
+    padding: 0.6em;
+  }
+}

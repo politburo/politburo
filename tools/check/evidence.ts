@@ -8,9 +8,33 @@ const allowed = new Set([
   "Sign in to Politburo",
   "Continue",
   "Open a new link",
+  "One team of coding agents, across labs and accounts",
+  "A Claude lead on your laptop can send a task to a Codex worker in the cloud. Each position keeps its mail when sessions change.",
+  "Sign in",
+  "This link can’t be used. Run the command again.",
+  "Run this in your terminal",
+  "$",
+  "politburo web",
+  "The link works once, for five minutes.",
+  "For access, ask the server owner.",
+  "Example team",
+  "Plum · Lead",
+  "Claude · Laptop",
+  "Fig · Worker",
+  "Codex · Cloud",
+  "Lime · Worker",
+  "Claude · Cloud",
+  "Plum → Fig",
+  "Can you check the new sign-in page?",
+  "A new session at Fig finds Plum&#39;s message waiting.",
+  "Fig → Plum",
+  "Checked on phone and laptop. Both work.",
+  "Why use Politburo?",
+  "(github.com)",
+  "Run your own",
+  "Repository",
   "Retry",
   "Continue only if you opened this link yourself. This replaces the current sign-in and clears drafts.",
-  "This link or session is no longer valid. Request another link from the CLI.",
   "Your workspaces",
   "Signed in as viewer",
   "This list is incomplete.",
@@ -23,11 +47,16 @@ const allowed = new Set([
 // Check the source before rendering. Compressed images cannot be checked by searching
 // their bytes alone. Never show the offending text or filename in an error.
 export function checkSample(html: string): void {
+  // Only the three fixed footer destinations are allowed in a recording.
+  const checked = html
+    .replaceAll('href="https://github.com/politburo/politburo"', "")
+    .replaceAll('href="https://github.com/politburo/politburo#why-use-it"', "")
+    .replaceAll('href="https://github.com/politburo/politburo/blob/main/docs/your-own.md"', "");
   const text = html.split(/<[^>]*>/).map((part) => part.trim());
   if (
     text.some((part) => part && !allowed.has(part)) ||
     /<input\b(?![^>]* value="")|\bvalue\s*=(?!"")|\/sign-in[/?#]|pb1\.|gallery-(?:proof|example)|browser-test|https?:\/\//i.test(
-      html,
+      checked,
     )
   )
     throw new Error("Unexpected sign-in data in fixture");

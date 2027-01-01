@@ -113,7 +113,7 @@ test("sign-in evidence from fixed pages without script", async ({ browser, reque
       "-i",
       "journey.webm",
       "-filter_complex",
-      "fps=8,split[a][b];[a]palettegen[p];[b][p]paletteuse",
+      "fps=4,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none",
       "-loop",
       "0",
       "journey.gif",

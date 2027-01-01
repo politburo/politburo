@@ -36,7 +36,7 @@ export function Landing({
           <section class="landing-card" aria-labelledby="entry">
             <h2 id="entry">{again ? "Open a new link" : "Sign in"}</h2>
             {again && <p class="link-warning">This link can’t be used. Run the command again.</p>}
-            <p>In the terminal where you use Politburo, run</p>
+            <p>Run this in your terminal</p>
             <div class="landing-command">
               <span aria-hidden="true">$</span>
               <code>{command}</code>
