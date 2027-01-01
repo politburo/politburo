@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  isPersonId,
   PERSON_WORKSPACES_MAX,
   type RaisesLimits,
   Secret,
@@ -426,6 +427,10 @@ export class DirectoryObject extends DurableObject {
   async receiveMembership({ workspace, revision, people }: MembershipReport): Promise<number> {
     if (typeof workspace !== "string" || !workspaceId(workspace).ok) throw new Error("Invalid membership workspace");
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid membership revision");
+    if (!Array.isArray(people)) throw new Error("Invalid membership list");
+    for (const person of people) {
+      if (typeof person !== "string" || !isPersonId(person)) throw new Error("Invalid membership person id");
+    }
     return this.#open(async (tx) => {
       const [known] = await tx.query(
         "SELECT revision FROM workspaces LEFT JOIN inbox_report ON workspace = name WHERE name = ?",
@@ -440,9 +445,6 @@ export class DirectoryObject extends DurableObject {
         if (held >= revision) return held;
       }
 
-      // SQLite would silently replace an unpaired surrogate in an immutable id.
-      if (!Array.isArray(people) || people.some((id) => typeof id !== "string" || !id.length || !id.isWellFormed()))
-        throw new Error("Invalid membership person id");
       const additions = new Set<string>(people);
       for (const { person } of await tx.query("SELECT person FROM inbox_membership WHERE workspace = ?", [workspace])) {
         if (typeof person !== "string") throw new Error("Invalid stored membership id");

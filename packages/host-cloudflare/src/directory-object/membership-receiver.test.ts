@@ -170,3 +170,39 @@ it("rejects an invalid revision or person before a malformed snapshot can settle
   expect(await pairs(stub)).toEqual([]);
   expect(await reports(stub)).toEqual([]);
 });
+
+it("rejects 257 UTF-16 units without advancing and accepts a corrected retry at 256", async () => {
+  const stub = directory();
+  const valid = `a\0${"😀".repeat(127)}`;
+  expect(valid.length).toBe(256);
+  await stub.receiveMembership({ workspace: shop, revision: 1, people: ["kept"] });
+  const before = await sql(stub, "SELECT * FROM workspaces");
+  await runInDurableObject(stub, async (instance: DirectoryObject) => {
+    const invalid = { workspace: shop, revision: 2, people: ["other", `${valid}x`] };
+    await expect(instance.receiveMembership(invalid)).rejects.toThrow(/person/);
+    await expect(instance.receiveMembership({ ...invalid, workspace: studio })).rejects.toThrow(/person/);
+  });
+  expect(await sql(stub, "SELECT * FROM workspaces")).toEqual(before);
+  expect(await reports(stub)).toEqual([{ workspace: shop, state: "reported", revision: 1 }]);
+  expect(await pairs(stub)).toEqual([{ workspace: shop, person: "kept" }]);
+  expect(await stub.receiveMembership({ workspace: shop, revision: 2, people: [valid] })).toBe(2);
+  await evictDurableObject(stub);
+  expect(await pairs(stub)).toEqual([{ workspace: shop, person: valid }]);
+  expect(await reports(stub)).toEqual([{ workspace: shop, state: "reported", revision: 2 }]);
+});
+
+it("rejects empty and malformed workspace names at the RPC boundary without changing the directory", async () => {
+  const stub = directory();
+  await stub.receiveMembership({ workspace: shop, revision: 1, people: ["kept"] });
+  const before = await sql(stub, "SELECT * FROM workspaces");
+  await runInDurableObject(stub, async (instance: DirectoryObject) => {
+    // An RPC caller can send text that did not pass the WorkspaceId constructor.
+    for (const workspace of ["", "bad/name"]) {
+      const call = Reflect.apply(instance.receiveMembership, instance, [{ workspace, revision: 2, people: ["other"] }]);
+      await expect(call).rejects.toThrow(/workspace/);
+    }
+  });
+  expect(await sql(stub, "SELECT * FROM workspaces")).toEqual(before);
+  expect(await reports(stub)).toEqual([{ workspace: shop, state: "reported", revision: 1 }]);
+  expect(await pairs(stub)).toEqual([{ workspace: shop, person: "kept" }]);
+});
