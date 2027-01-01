@@ -134,6 +134,102 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(SCHEMA_STEPS.map((step) => step.step)).toEqual(SCHEMA_STEPS.map((_step, index) => index + 1));
     });
 
+    it("upgrades a populated step 33 without scheduling a membership report and refuses the old opener", async () => {
+      const storage = open();
+      const earlier = { steps: SCHEMA_STEPS.slice(0, 33), at: OPENED_AT };
+      await migrate(storage, earlier);
+      const stream = { kind: "role-bindings", id: "build" };
+      const actor = { kind: "control_plane" } as const;
+      made(
+        await append(storage, stream, 0, [
+          {
+            type: "RoleBound",
+            v: 1,
+            stream,
+            commandId: COMMAND,
+            assertedBy: actor,
+            occurredAt: OCCURRED_AT,
+            payload: { person: "owner", role: "owner", boundBy: actor },
+          },
+        ]),
+      );
+      await storage.transaction((tx) =>
+        tx.exec("INSERT INTO due (kind,stream_id,due_at) VALUES (?,?,?)", ["existing", "build", RECORDED_AT]),
+      );
+      const history = await rows(storage, RECORDED_SQL);
+      const events = await wholeLog(storage);
+      const due = await rows(storage, "SELECT * FROM due");
+      const report = "SELECT * FROM membership_report";
+      expect(history).toHaveLength(33);
+      expect(await rows(storage, "SELECT name FROM sqlite_schema WHERE name='membership_report'")).toEqual([]);
+      await openEventStore(storage, { at: LATER });
+      expect(await rows(storage, report)).toEqual([]);
+      expect((await rows(storage, RECORDED_SQL)).slice(0, 33)).toEqual(history);
+      await expect(migrate(storage, earlier)).rejects.toThrow(/code holds 33/);
+      await openEventStore(storage, { at: LATER });
+      expect(await wholeLog(storage)).toEqual(events);
+      expect(await rows(storage, "SELECT * FROM due")).toEqual(due);
+      expect(await rows(storage, report)).toEqual([]);
+    });
+
+    it("keeps step 33 usable if recording the step 34 summary fails after creating the table", async () => {
+      const storage = open();
+      const earlier = { steps: SCHEMA_STEPS.slice(0, 33), at: OPENED_AT };
+      await migrate(storage, earlier);
+      made(await append(storage, ALPHA, 0, [event(ALPHA, "existing")]));
+      const events = await wholeLog(storage);
+      const ledger = await rows(storage, RECORDED_SQL);
+      const summary = await rows(storage, "SELECT * FROM migration_summary");
+      await storage.transaction((tx) =>
+        tx.exec(
+          "CREATE TRIGGER stop_upgrade BEFORE INSERT ON migration_summary WHEN NEW.steps = 34 BEGIN SELECT RAISE(ABORT, 'interrupted upgrade'); END",
+          [],
+        ),
+      );
+      const upgrade = { steps: SCHEMA_STEPS.slice(0, 34), at: LATER };
+      await expect(migrate(storage, upgrade)).rejects.toThrow(/interrupted upgrade/);
+      expect(await rows(storage, "SELECT name FROM sqlite_schema WHERE name='membership_report'")).toEqual([]);
+      expect(await rows(storage, RECORDED_SQL)).toEqual(ledger);
+      expect(await rows(storage, "SELECT * FROM migration_summary")).toEqual(summary);
+      await migrate(storage, earlier);
+      expect(await wholeLog(storage)).toEqual(events);
+      await storage.transaction((tx) => tx.exec("DROP TRIGGER stop_upgrade", []));
+      await migrate(storage, upgrade);
+      expect(await rows(storage, "SELECT * FROM membership_report")).toEqual([]);
+      await expect(migrate(storage, earlier)).rejects.toThrow(/code holds 33/);
+    });
+
+    it("allows one workspace name and a nonnegative scheduled role revision, including zero", async () => {
+      const storage = await opened(open);
+      const insert = (id: number, workspace: SqlValue, revision: SqlValue) =>
+        storage.transaction((tx) =>
+          tx.exec("INSERT INTO membership_report (only,workspace,scheduled_revision) VALUES (?,?,?)", [
+            id,
+            workspace,
+            revision,
+          ]),
+        );
+      await expect(insert(2, "shop", 0)).rejects.toThrow();
+      await expect(insert(1, null, 0)).rejects.toThrow();
+      await expect(insert(1, "", 0)).rejects.toThrow();
+      await expect(insert(1, new Uint8Array([65]), 0)).rejects.toThrow();
+      await expect(insert(1, "shop", null)).rejects.toThrow();
+      await expect(insert(1, "shop", -1)).rejects.toThrow();
+      await expect(insert(1, "shop", 1.5)).rejects.toThrow();
+      await insert(1, "shop", 0);
+      await expect(insert(1, "studio", 1)).rejects.toThrow();
+      await openEventStore(storage, { at: LATER });
+      expect(await rows(storage, "SELECT * FROM membership_report")).toEqual([
+        { only: 1, workspace: "shop", scheduled_revision: 0 },
+      ]);
+      await storage.transaction((tx) =>
+        tx.exec("UPDATE membership_report SET scheduled_revision = 7 WHERE only = 1", []),
+      );
+      expect(await rows(storage, "SELECT scheduled_revision FROM membership_report")).toEqual([
+        { scheduled_revision: 7 },
+      ]);
+    });
+
     it("changes nothing when the store is opened a second time", async () => {
       const storage = await opened(open);
       const schema = await rows(storage, SCHEMA_SQL);
