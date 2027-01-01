@@ -1,4 +1,5 @@
-import type { PersonalCursor, PersonalInbox, PersonalMail } from "@politburo/core";
+import type { PersonalCursor, PersonalDelivery, PersonalInbox, PersonalMail } from "@politburo/core";
+export type Contribution = PersonalInbox & { readonly selection?: PersonalDelivery };
 export type Boundaries = ReadonlyMap<string, PersonalCursor>;
 export type InboxPage = {
   readonly entries: readonly PersonalMail[];
@@ -7,7 +8,7 @@ export type InboxPage = {
   readonly missing: readonly string[];
   readonly older: Boundaries;
   readonly more: boolean;
-  readonly answers: ReadonlyMap<string, PersonalInbox>;
+  readonly answers: ReadonlyMap<string, Contribution>;
 };
 
 function newest(a: PersonalMail, b: PersonalMail): number {
@@ -20,16 +21,16 @@ function newest(a: PersonalMail, b: PersonalMail): number {
 /** A refusal settles a candidate without disclosing its name. A timeout leaves it missing. */
 export class CombinedInbox {
   readonly #names: readonly string[];
-  readonly #answers: ReadonlyMap<string, PersonalInbox | undefined>;
-  constructor(names: readonly string[], answers: ReadonlyMap<string, PersonalInbox | undefined> = new Map()) {
+  readonly #answers: ReadonlyMap<string, Contribution | undefined>;
+  constructor(names: readonly string[], answers: ReadonlyMap<string, Contribution | undefined> = new Map()) {
     this.#names = [...new Set(names)];
     this.#answers = new Map(answers);
   }
-  withAnswer(name: string, answer: PersonalInbox | undefined): CombinedInbox {
+  withAnswer(name: string, answer: Contribution | undefined): CombinedInbox {
     return new CombinedInbox(this.#names, new Map(this.#answers).set(name, answer));
   }
   page(before: Boundaries = new Map()): InboxPage {
-    const answers = new Map<string, PersonalInbox>();
+    const answers = new Map<string, Contribution>();
     const missing: string[] = [];
     const older = new Map<string, PersonalCursor>();
     let unread = 0,

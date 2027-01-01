@@ -226,22 +226,23 @@ export class WorkspaceObject extends DurableObject {
   }
 
   /** Private browser RPC. The directory supplies the person after checking the session. */
-  async inboxFor(request: Omit<PersonalInboxRead, "workspace">): Promise<PersonalInbox | undefined> {
+  async inboxFor(
+    request: Omit<PersonalInboxRead, "workspace"> & { readonly delivery?: DeliveryId },
+  ): Promise<(PersonalInbox & { readonly selection?: PersonalDelivery }) | undefined> {
     if (!(await topologyApplied(this.storage))) return undefined;
     await openWorkspace(this.storage, { at: callContext().now });
-    const answer = await readPersonalInbox(this, { ...request, workspace: this.#workspace() });
-    return answer.ok ? answer.value : undefined;
-  }
-
-  async selectedMail(person: string, delivery: DeliveryId): Promise<PersonalDelivery | undefined> {
-    if (!(await topologyApplied(this.storage))) return undefined;
-    await openWorkspace(this.storage, { at: callContext().now });
-    const answer = await readPersonalDelivery(this, {
-      caller: { kind: "person", id: person },
-      workspace: this.#workspace(),
-      delivery,
-    });
-    return answer.ok ? answer.value : undefined;
+    const workspace = this.#workspace();
+    const { delivery, ...read } = request;
+    const answer = await readPersonalInbox(this, { ...read, workspace });
+    if (!answer.ok) return undefined;
+    if (!delivery) return answer.value;
+    // Keep a lookup outside the displayed slice under the same RPC deadline.
+    const selected = await readPersonalDelivery(this, { workspace, caller: read.caller, delivery });
+    if (!selected.ok) {
+      if (!(await this.storage.transaction((tx) => holdsARoleHere(tx, read.caller.id)))) return undefined;
+      return answer.value;
+    }
+    return { ...answer.value, selection: selected.value };
   }
 
   async chooseMail(command: ChooseDelivery): Promise<boolean> {

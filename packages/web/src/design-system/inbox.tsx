@@ -90,7 +90,7 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
           <button type="submit">Filter</button>
           <a href="/workspaces">Clear filters</a>
         </form>
-        <p class="mail-hint">Opening a New message records receipt. It stays separate from marking the message done.</p>
+        <p class="mail-hint">Opening a New message records receipt. Marking it done is a separate action.</p>
         {m.empty && (
           <p role="status" class="mail-empty">
             {m.empty}

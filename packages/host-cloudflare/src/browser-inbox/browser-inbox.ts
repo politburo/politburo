@@ -132,6 +132,8 @@ export async function serveInbox(request: Request, directory: Directory): Promis
   const admitted = take(previous?.admitted ?? []);
   const pending = [...take(previous?.pending ?? []), ...eligible];
   const unconfirmed = previous?.unconfirmed.filter((name) => pending.includes(name)) ?? [];
+  const selectedName = params.get("in") ?? "";
+  const delivery = deliveryId(params.get("delivery") ?? "");
   const { inbox, progress } = await readInbox(
     { admitted, pending, unconfirmed },
     {
@@ -140,6 +142,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
         const before = scope.before.get(name);
         return directory.workspaces.getByName(name).inboxFor({
           caller: { kind: "person", id: session.person },
+          ...(selectedName === name && delivery.ok ? { delivery: delivery.value } : {}),
           ...(scope.topology ? { topology: scope.topology } : {}),
           ...(before ? { before } : {}),
         });
@@ -160,13 +163,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
   }
   let selection: InboxView["selection"];
   if (params.has("delivery") || params.has("in")) {
-    selection = "unavailable";
-    const name = params.get("in") ?? "";
-    const delivery = deliveryId(params.get("delivery") ?? "");
-    if (page.answers.has(name) && delivery.ok) {
-      const selected = await directory.workspaces.getByName(name).selectedMail(session.person, delivery.value);
-      if (selected) selection = selected;
-    }
+    selection = page.answers.get(selectedName)?.selection ?? "unavailable";
   } else if (params.get("notice") === "uncertain") selection = "uncertain";
   else if (params.has("notice")) selection = "unavailable";
   if ((await directory.session())?.id !== session.id || turns.get(session.id) !== turn) return again();

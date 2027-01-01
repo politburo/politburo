@@ -1,4 +1,6 @@
 import { type PersonalDelivery, type PersonalMail, type Secret, visibleLine } from "@politburo/core";
+import type { InboxProps } from "../design-system/inbox.tsx";
+import type { MailProps } from "../design-system/mail.tsx";
 import type { InboxPage } from "./combined.ts";
 import { inboxPath, type Scope } from "./query.ts";
 
@@ -11,36 +13,16 @@ export type InboxView = {
   readonly choices: ReadonlyMap<PersonalMail, Choice>;
   readonly selection?: PersonalDelivery | "unavailable" | "uncertain";
 };
-export type Letter = {
-  readonly id: string;
-  readonly from: string;
-  readonly where: string;
-  readonly time: string;
-  readonly status: string;
-  readonly directive: boolean;
-  readonly closed: boolean;
-  readonly text: string;
-  readonly reference?: string;
-  readonly role?: string;
-  readonly reason?: string;
+const reasons = {
+  hand_over: "The session handed over.",
+  owner_ended: "The drain was ended.",
+  no_session: "No session was available.",
+  drain_expired: "The drain expired.",
+  session_replaced: "A new session replaced this one.",
+  replaced: "The session was replaced.",
+  collection_expired: "The collection deadline passed.",
 };
-export type Item = { readonly mail: Letter; readonly action: string; readonly choice?: Choice; readonly name: string };
-export type Presentation = {
-  readonly person: string;
-  readonly unread: number;
-  readonly workspaces: readonly string[];
-  readonly topology: string;
-  readonly workspace: string;
-  readonly retry: string;
-  readonly back: string;
-  readonly older?: string;
-  readonly empty?: string;
-  readonly unconfirmed: readonly string[];
-  readonly rows: readonly Item[];
-  readonly selected?: Letter | string;
-};
-
-function letter(entry: PersonalMail, closed: boolean): Letter {
+function letter(entry: PersonalMail, closed: boolean): MailProps {
   const returned = entry.state === "returned";
   const from = returned
     ? `You → ${entry.recipient}${entry.generation === undefined ? "" : ` · generation ${entry.generation}`}`
@@ -67,13 +49,13 @@ function letter(entry: PersonalMail, closed: boolean): Letter {
     text: entry.body,
     ...(entry.reference === undefined ? {} : { reference: entry.reference }),
     ...(returned
-      ? { reason: `Returned because ${entry.reason.replaceAll("_", " ")}` }
+      ? { reason: reasons[entry.reason] }
       : entry.recipient.kind === "person"
         ? { role: entry.recipient.role }
         : {}),
   };
 }
-export function presentInbox(view: InboxView): Presentation {
+export function presentInbox(view: InboxView): InboxProps {
   const { page, selection } = view;
   const allowed = new Set([...page.admitted, ...view.unconfirmed]);
   const scope: Scope = {
