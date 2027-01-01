@@ -6,7 +6,11 @@ export type InboxProgress = {
   readonly pending: readonly string[];
   readonly unconfirmed: readonly string[];
 };
-type Reader = { readonly retry: boolean; readonly read: (name: string) => Promise<PersonalInbox | undefined> };
+type Reader = {
+  readonly retry: boolean;
+  readonly selected?: string;
+  readonly read: (name: string) => Promise<PersonalInbox | undefined>;
+};
 
 const PAGE_MS = 5000;
 const READ_MS = 2000;
@@ -33,6 +37,14 @@ export async function readInbox(
   reader: Reader,
 ): Promise<{ readonly inbox: CombinedInbox; readonly progress: InboxProgress }> {
   const names = [...previous.pending, ...previous.admitted];
+  // A detail GET must not spend all four slots on unrelated pending reads.
+  // Move only an existing candidate. Its admission still comes from this read.
+  const selected = reader.selected;
+  const selectedIndex = selected ? names.indexOf(selected) : -1;
+  if (selected && selectedIndex > 0) {
+    names.splice(selectedIndex, 1);
+    names.unshift(selected);
+  }
   const known = new Set([...previous.admitted, ...previous.unconfirmed]);
   const answers = new Map<string, PersonalInbox | undefined>();
   const unstarted: string[] = [],
@@ -64,7 +76,7 @@ export async function readInbox(
     await Promise.all(Array.from({ length: 4 }, worker));
     unstarted.push(...queue.slice(index));
   }
-  if (reader.retry) {
+  if (reader.retry && selectedIndex < 0) {
     await round(previous.admitted);
     await round(previous.pending);
   } else await round(names);

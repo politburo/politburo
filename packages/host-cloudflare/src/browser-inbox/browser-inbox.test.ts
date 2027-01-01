@@ -33,7 +33,7 @@ const answer = {
 };
 const origin = "https://example.invalid";
 
-function fixture() {
+function fixture(names = ["known", "private-name", "unchecked-name"]) {
   const session = vi.fn(async () => ({ id: crypto.randomUUID(), person: "viewer" }));
   session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
   const inboxFor = vi.fn<() => Promise<PersonalInbox | undefined>>().mockResolvedValue(answer);
@@ -45,7 +45,7 @@ function fixture() {
   const directory = {
     session,
     turns: new Map(),
-    candidates: async () => ["known", "private-name", "unchecked-name"],
+    candidates: async () => names,
     workspaces: {
       getByName: (name: string) => ({
         inboxFor: name === "known" ? inboxFor : name === "private-name" ? refused : offline,
@@ -55,9 +55,16 @@ function fixture() {
   };
   const read = async (search = "") =>
     (await serveInbox(new Request(`${origin}/workspaces${search}`), directory)).text();
-  const post = (body: URLSearchParams, path = "/workspaces?in=known&delivery=copy") =>
-    serveInbox(new Request(origin + path, { method: "POST", headers: { origin }, body }), directory);
-  return { read, post, session, inboxFor, refused, offline, chooseMail };
+  const post = (body: URLSearchParams | string, path = "/workspaces?in=known&delivery=copy") =>
+    serveInbox(
+      new Request(origin + path, {
+        method: "POST",
+        headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+        body,
+      }),
+      directory,
+    );
+  return { read, post, turns: directory.turns, session, inboxFor, refused, offline, chooseMail };
 }
 
 it("drops an unbound name and never discloses unchecked names or their submitted cursors", async () => {
@@ -99,13 +106,8 @@ it("narrows before reading and checks the session again before showing a selecti
 it("binds a choice to the session, delivery and both topologies and reports an uncertain outcome", async () => {
   const { read, post, chooseMail, session } = fixture();
   const html = await read();
-  const field = (name: string) => {
-    const value = new RegExp(`name="${name}" value="([^"]+)"`).exec(html)?.[1];
-    if (!value) throw new Error("Missing choice");
-    return value;
-  };
-  const command = field("command");
-  const body = new URLSearchParams({ command, csrf: field("csrf") });
+  const body = choice(html);
+  const command = body.get("command") ?? "";
   expect((await post(body, "/workspaces?in=known&delivery=other")).status).toBe(403);
   const edited = new URLSearchParams(body);
   edited.set("command", command.replace("original", "changed"));
@@ -130,4 +132,66 @@ it("binds a choice to the session, delivery and both topologies and reports an u
   session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
   expect((await post(body)).status).toBe(403);
   expect(chooseMail).toHaveBeenCalledTimes(2);
+});
+
+function choice(html: string) {
+  const field = (name: string) => {
+    const value = new RegExp(`name="${name}" value="([^"]+)"`).exec(html)?.[1];
+    if (!value) throw new Error("Missing choice");
+    return value;
+  };
+  const command = field("command");
+  return new URLSearchParams({ command, csrf: field("csrf") });
+}
+
+it("accepts a full 512-byte choice and rejects one extra byte", async () => {
+  const { read, post, chooseMail } = fixture();
+  const encoded = choice(await read())
+    .toString()
+    .padEnd(512, "&");
+  expect(encoded.length).toBe(512);
+  expect((await post(encoded)).status).toBe(303);
+  expect((await post(`${encoded}&`)).status).toBe(400);
+  expect(chooseMail).toHaveBeenCalledTimes(1);
+});
+
+it("retains 64 sessions and evicts the oldest on the 65th", async () => {
+  const { read, session, turns } = fixture([]);
+  const ids = Array.from({ length: 65 }, () => crypto.randomUUID());
+  for (const [i, id] of ids.entries()) {
+    session.mockResolvedValue({ id, person: "viewer" });
+    await read();
+    if (i === 63) expect([...turns.keys()].join() === ids.slice(0, 64).join()).toBe(true);
+  }
+  expect([...turns.keys()].join() === ids.slice(1).join()).toBe(true);
+});
+
+it("rereads a chosen delivery on redirect even with four other stalled workspaces", async () => {
+  const { read, post, inboxFor, offline, chooseMail } = fixture(["known", "one", "two", "three", "four"]);
+  offline.mockImplementation(() => new Promise<undefined>(() => {}));
+  vi.useFakeTimers();
+  try {
+    const list = read();
+    await vi.advanceTimersByTimeAsync(5000);
+    const response = await post(choice(await list));
+    expect(response.status).toBe(303);
+    expect(chooseMail).toHaveBeenCalledTimes(1);
+    const selected = {
+      ...answer,
+      selection: {
+        admissionTopology: answer.admissionTopology,
+        entry: { ...entry, state: "receipt_acked" },
+        closedAt: at,
+      },
+    };
+    inboxFor.mockResolvedValueOnce(selected);
+    const detail = read(new URL(response.headers.get("location") ?? "", origin).search);
+    await vi.advanceTimersByTimeAsync(5000);
+    const html = await detail;
+    expect(inboxFor).toHaveBeenCalledTimes(2);
+    expect(html.includes("This message is unavailable.")).toBe(false);
+    expect(html.includes("<strong>Received</strong>")).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -142,6 +142,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
     { admitted, pending, unconfirmed },
     {
       retry,
+      ...(selectedName && delivery.ok ? { selected: selectedName } : {}),
       read: async (name) => {
         const before = scope.before.get(name);
         return directory.workspaces.getByName(name).inboxFor({
