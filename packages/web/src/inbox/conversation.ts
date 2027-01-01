@@ -22,6 +22,7 @@ export type Exchange = {
   readonly selection: PersonalDelivery;
   readonly conversation: BrowserConversation;
   readonly history?: ConversationCursor;
+  readonly everything?: true;
 };
 
 export type ConversationView = Exchange & {

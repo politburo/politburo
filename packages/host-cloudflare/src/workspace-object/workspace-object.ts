@@ -240,6 +240,7 @@ export class WorkspaceObject extends DurableObject {
     request: Omit<PersonalInboxRead, "workspace"> & {
       readonly delivery?: DeliveryId;
       readonly history?: ConversationCursor;
+      readonly everything?: true;
     },
   ): Promise<
     (PersonalInbox & { readonly selection?: PersonalDelivery; readonly conversation?: BrowserConversation }) | undefined
@@ -247,7 +248,7 @@ export class WorkspaceObject extends DurableObject {
     if (!(await topologyApplied(this.storage))) return undefined;
     await openWorkspace(this.storage, { at: callContext().now });
     const workspace = this.#workspace();
-    const { delivery, history, ...read } = request;
+    const { delivery, history, everything, ...read } = request;
     const answer = await readPersonalInbox(this, { ...read, workspace });
     if (!answer.ok) return undefined;
     if (!delivery) return answer.value;
@@ -259,10 +260,18 @@ export class WorkspaceObject extends DurableObject {
     }
     // The list filter and its cursor do not narrow the selected exchange.
     // Its scope comes from the authorised copy, never a submitted topology.
+    const { entry } = selected.value;
+    const position =
+      entry.state === "returned"
+        ? entry.recipient
+        : entry.sender.kind === "position"
+          ? entry.sender.position
+          : undefined;
     const thread = await readConversation(this, {
       workspace,
       caller: read.caller,
-      topology: selected.value.entry.topology,
+      topology: entry.topology,
+      ...(position && !everything ? { position } : {}),
       ...(history ? { before: history } : {}),
     });
     if (!thread.ok) {

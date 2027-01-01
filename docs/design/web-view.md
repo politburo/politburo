@@ -12,7 +12,7 @@ The [inbox](../decisions/601-one-inbox.md) brings together mail sent to the view
 
 Use different backgrounds for mail from me, to me and between other parties. Put my messages on the right and mark incoming ones “→ you”. Keep directives visible. Show a named session’s generation in Details. Put routine details such as role, time and kind behind an accessible disclosure. A receipt says someone acknowledged the mail. “Done with the message” says nothing about the work.
 
-**The first inbox page.** After sign-in, `GET /workspaces` opens the [personal inbox](../decisions/633-inbox-page.md) with no selection. A form posts one incoming delivery to the same path and redirects to a read-only detail page. A returned message needs only a link. Filters, Older and Retry work without script. The inbox stylesheet follows the shared styles. Its controller restores the row and scroll position on Back and Retry. Choose a row to open [With me](../decisions/633-conversation-page.md) for the recorded workspace and topology. Focus the chosen message and mark it with a ring. Page through older exchanges without moving the inbox cursor. The selected message appears once, even outside the page. The reply form follows in a later step.
+**The first inbox page.** After sign-in, `GET /workspaces` opens the [personal inbox](../decisions/633-inbox-page.md) with no selection. A form posts one incoming delivery to the same path and redirects to a read-only detail page. A returned message needs only a link. Filters, Older and Retry work without script. The inbox stylesheet follows the shared styles. Its controller restores the row and scroll position on Back and Retry. Choose a row to open [With me](../decisions/633-conversation-page.md) for the [recorded position](../decisions/633-position-thread.md) across generations. Offer **Everything with me** in that workspace and topology. Open the wider view directly when the copy has no position. Focus the chosen message and mark it with a ring. Page through older exchanges without moving the inbox cursor. Show the selected message once. If it falls outside the current page, put it above the history, before Older messages. The reply form follows in a later step.
 
 **[The compact reading list](../decisions/633-reading-list.md).** Above 1000 pixels, when the window also fits 60 times the current text size, the list and message scroll separately. The list takes 27% of the window, between 290 and 350 pixels. Otherwise show one pane at a time. Back restores focus and the list pane’s scroll position. Each row is one button or link. The row’s accessible name and Help explain receipt. Filters open when in use. A neutral initial stands for a sender whose role is unknown. The role recorded for the recipient cannot supply the sender’s colour.
 
@@ -37,6 +37,16 @@ Before each write, recheck the session. If it expires between copies, stop and s
 Redirect to a fresh read. The directory keeps up to 64 reports in memory, each valid for five minutes. A report holds the action, number attempted, failed delivery ids and their command nonces, and a binding to the sign-in and conversation. Keep the message text out. The redirect names the report by a random handle. Show results only after fresh admission and selection, under the same binding. An individual retry carries just its original delivery and command id. A later arrival can push that copy off the page, so the retry then identifies it by delivery id.
 
 A restart, expiry, eviction or different binding leaves the result unconfirmed. Show current states. A read never retries a write. No schema change is needed.
+
+### Reading by position
+
+[The owners chose the position first](https://github.com/politburo/politburo/issues/633#issuecomment-8274959281). Start with the position on the [chosen copy](../decisions/633-selected-delivery.md). A person usually wants the exchange with that position, even when a new session has taken over. An incoming message names its sender. A return names the original recipient. After checking access, look up the display name by recorded position id in the same cache for both. A retired position keeps its name. A new position with that name has a different id and a separate conversation.
+
+Pass the recorded id to the existing [personal conversation read](../decisions/633-conversation.md). A send to several recipients appears once when that position received a copy. Keep the original delivery outcomes. No generation filter applies.
+
+**Everything with me** drops the position filter within the same recorded workspace and topology. Start there if the copy has no position. Widening starts at the latest page and keeps the chosen copy and inbox cursor. Older and Latest stay in the chosen view. Reading either view leaves other messages New.
+
+The server derives the position from the authorised copy on each read. The browser can request the wider view but cannot supply a position id. Bind the view to the [receipt form and report](../decisions/633-conversation-page.md) and preserve it on redirect. No change to storage or receipt commands.
 
 ### Replying in one operation
 

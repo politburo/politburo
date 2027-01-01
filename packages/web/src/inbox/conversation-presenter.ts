@@ -56,7 +56,15 @@ export function presentConversation(
   const { scope, selected, today } = context;
   const { selection, conversation, history, retries } = view;
   const anchor = selection.entry;
-  const where = { in: anchor.workspace, delivery: anchor.delivery };
+  const copy = { in: anchor.workspace, delivery: anchor.delivery };
+  const where = { ...copy, ...(view.everything ? { everything: "1" } : {}) };
+  const name =
+    anchor.state === "returned"
+      ? shortName(anchor.key)
+      : anchor.sender.kind === "position"
+        ? selected.sender
+        : undefined;
+  const focus = name && !view.everything ? visibleLine(name) : undefined;
   const action = inboxPath(scope, {
     ...where,
     conversation: "1",
@@ -137,6 +145,15 @@ export function presentConversation(
   return {
     action,
     entries,
+    title: focus ?? "With me",
+    ...(focus
+      ? {
+          wider: {
+            label: `Everything with me in ${anchor.topology}`,
+            href: inboxPath(scope, { ...copy, everything: "1" }),
+          },
+        }
+      : {}),
     where: selected.where,
     closed: conversation.closedAt !== undefined,
     ...(view.notice ? { notice: view.notice } : {}),

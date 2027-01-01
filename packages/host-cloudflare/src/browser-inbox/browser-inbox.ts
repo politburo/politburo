@@ -122,6 +122,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
   const scope = readScope(params);
   if (!scope || (scope.workspace && !workspaceId(scope.workspace).ok)) return refuse(400);
   const history = readHistory(params);
+  const everything = params.get("everything") === "1";
   if (params.has("history") && !history) return refuse(400);
   const retry = params.get("retry") === "1";
   const { turns } = directory;
@@ -149,7 +150,7 @@ export async function serveInbox(request: Request, directory: Directory): Promis
         return directory.workspaces.getByName(name).inboxFor({
           caller: { kind: "person", id: session.person },
           ...(selectedName === name && delivery.ok
-            ? { delivery: delivery.value, ...(history ? { history } : {}) }
+            ? { delivery: delivery.value, ...(everything ? { everything: true } : {}), ...(history ? { history } : {}) }
             : {}),
           ...(scope.topology ? { topology: scope.topology } : {}),
           ...(before ? { before } : {}),
@@ -181,7 +182,12 @@ export async function serveInbox(request: Request, directory: Directory): Promis
           session,
           reports: directory.reports,
           reportId: params.get("report"),
-          exchange: { conversation, selection, ...(history ? { history } : {}) },
+          exchange: {
+            conversation,
+            selection,
+            ...(everything ? { everything: true } : {}),
+            ...(history ? { history } : {}),
+          },
         })
       : undefined;
   if ((await directory.session())?.id !== session.id || turns.get(session.id) !== turn) return signedOut();

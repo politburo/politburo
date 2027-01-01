@@ -334,7 +334,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 8px 10px;
   border-bottom: 1px solid var(--rule);
   padding-bottom: 8px;
 }
@@ -364,7 +364,7 @@
   border: 1px solid var(--rule);
   background: var(--card);
   color: var(--link);
-  padding: 5px 4px;
+  padding: 5px 12px;
   font: inherit;
   font-size: var(--small);
   overflow-wrap: anywhere;
@@ -389,8 +389,21 @@
   margin-inline: 4px;
   display: flex;
   flex-wrap: wrap;
-  gap: 0 3px;
+  gap: 8px 3px;
   align-items: baseline;
+}
+.thread footer > form {
+  margin-inline-start: 7px;
+}
+.thread details form {
+  margin-block-start: 8px;
+}
+@media (max-width: 360px) {
+  .thread-bar form,
+  .thread footer > form {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+  }
 }
 .thread .outgoing footer {
   justify-content: flex-end;

@@ -34,6 +34,7 @@ export async function conversationView(input: {
     delivery,
     topology,
     via,
+    exchange.everything ? "all" : "selected",
     history ? historyValue(history) : "",
   ]);
   const report = reportId ? reports.read(reportId, binding.reveal()) : undefined;
@@ -111,6 +112,7 @@ export async function submitConversation(input: {
   const params = url.searchParams;
   const scope = readScope(params);
   const history = readHistory(params);
+  const everything = params.get("everything") === "1";
   const workspace = workspaceId(params.get("in") ?? "");
   const selected = deliveryId(params.get("delivery") ?? "");
   const command = form.get("command") ?? "";
@@ -141,6 +143,7 @@ export async function submitConversation(input: {
     selected.value,
     topology.value,
     admission.value,
+    everything ? "all" : "selected",
     history ? historyValue(history) : "",
   ]);
   const expected = await proof(session, ["act", binding.reveal(), command]);
@@ -179,6 +182,7 @@ export async function submitConversation(input: {
     in: workspace.value,
     delivery: selected.value,
     report,
+    ...(everything ? { everything: "1" } : {}),
     ...(history ? { history: historyValue(history) } : {}),
   });
   return new Response(null, { status: 303, headers: { ...PAGE_HEADERS, Location: location } });
