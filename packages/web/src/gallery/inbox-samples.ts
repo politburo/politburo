@@ -23,7 +23,7 @@ const example = {
   kind: "inform",
   createdAt: at,
   reference: "urn:proof-17",
-  cursor: { scope: "shop", at, sequence: 2 },
+  cursor: { scope: "a".repeat(64), at, sequence: 2 },
 } satisfies PersonalMail;
 const returned: PersonalMail = {
   workspace: "studio",
@@ -40,7 +40,7 @@ const returned: PersonalMail = {
   reason: "session_replaced",
   generation: 1,
   state: "returned",
-  cursor: { scope: "studio", at, sequence: 3 },
+  cursor: { scope: "b".repeat(64), at, sequence: 3 },
 };
 
 export const inboxSamples: readonly string[] = [
@@ -55,6 +55,7 @@ export const inboxSamples: readonly string[] = [
   "unavailable",
   "uncertain",
   "filtered",
+  "older",
   "long",
 ];
 export function sampleInbox(state: string): InboxView {
@@ -63,6 +64,13 @@ export function sampleInbox(state: string): InboxView {
   const entry: PersonalMail = {
     ...example,
     state: received ? "receipt_acked" : "created",
+    ...(state === "older"
+      ? {
+          delivery: checked(deliveryId("earlier")),
+          body: "The first draft is ready.",
+          cursor: { ...example.cursor, at: checked(instant(1798792200000)), sequence: 1 },
+        }
+      : {}),
     ...(state === "long" ? { body: "W".repeat(16000), workspace: "s".repeat(64) } : {}),
   };
   let inbox = new CombinedInbox([entry.workspace, "studio"]);
@@ -70,10 +78,10 @@ export function sampleInbox(state: string): InboxView {
     inbox = inbox.withAnswer(entry.workspace, {
       entries: empty ? [] : [entry],
       admissionTopology: topology,
-      unread: received || empty ? 0 : 1,
-      more: false,
+      unread: received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
+      more: state === "filtered",
     });
-    if (!["partial", "filtered", "long"].includes(state))
+    if (!["partial", "filtered", "older", "long"].includes(state))
       inbox = inbox.withAnswer("studio", {
         entries: empty
           ? []
@@ -98,7 +106,10 @@ export function sampleInbox(state: string): InboxView {
           : undefined;
   return {
     person: "viewer",
-    scope: { before: new Map(), ...(state === "filtered" ? { workspace: "shop", topology } : {}) },
+    scope: {
+      before: state === "older" ? new Map([["shop", example.cursor]]) : new Map(),
+      ...(["filtered", "older"].includes(state) ? { workspace: "shop", topology } : {}),
+    },
     page: inbox.page(),
     choices: new Map([[entry, { command: "", csrf: new Secret("") }]]),
     unconfirmed: state === "partial" ? ["studio"] : [],

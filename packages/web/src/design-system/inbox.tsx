@@ -62,9 +62,11 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
             Retry
           </a>
           <strong>Inbox coverage incomplete</strong>
-          <div role="status">
-            Unread in workspaces that answered <b>{m.unread}</b>
-          </div>
+          {m.workspaces.length > 0 && (
+            <div role="status">
+              <b>{m.unread}</b> unread in workspaces that answered
+            </div>
+          )}
           {m.unconfirmed.length > 0 && <p>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</p>}
         </div>
         <form action="/workspaces" method="get" class="mail-filters">
@@ -135,7 +137,7 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
               {selected.closed && (
                 <p>
                   Closed workspace. People can still read and choose mail. Sessions can collect it when the workspace
-                  reopens. Replies wait until then.
+                  reopens. Replies wait until then.{selected.reason && " This returned delivery won’t resume."}
                 </p>
               )}
             </>

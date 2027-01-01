@@ -56,7 +56,7 @@ for (const enabled of [true, false]) {
       await page.getByRole("button", { name: "Continue" }).click();
       await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
       await page.getByRole("button", { name: "Filter" }).click();
-      await expect(page.getByRole("status")).toContainText("answered 2");
+      await expect(page.getByRole("status")).toContainText("2 unread in workspaces that answered");
       const list = page.url();
       const open = page.getByRole("button", { name: /Open and receive/ }).first();
       const action = await open.locator("..").getAttribute("action");
@@ -67,7 +67,7 @@ for (const enabled of [true, false]) {
       await page.setViewportSize({ width: 1366, height: 768 });
       await expect(page.getByRole("heading", { name: "Message", exact: true })).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByRole("status")).toContainText("answered 2");
+      await expect(page.getByRole("status")).toContainText("2 unread in workspaces that answered");
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
@@ -77,7 +77,7 @@ for (const enabled of [true, false]) {
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.goBack();
       await expect(page).toHaveURL(list);
-      await expect(page.getByRole("status")).toContainText("answered 1");
+      await expect(page.getByRole("status")).toContainText("1 unread in workspaces that answered");
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });
@@ -106,3 +106,40 @@ test("repeated Retry fetches fresh answers and keeps the visible row on recovery
     await expect.poll(top).toBe(start);
   }
 });
+
+for (const lost of [false, true]) {
+  test(`keyboard Back from a scrolled lower row restores ${lost ? "the heading after lost access" : "row focus and scroll"}`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 440 });
+    const sample = async (name: string) => (await request.get(`/gallery/inbox/${name}`)).text();
+    const [filled, detail, error] = await Promise.all([sample("filled"), sample("returned"), sample("error")]);
+    const list = `/workspaces?topology=orders&before=shop:${"a".repeat(64)}:1798795900000:9`;
+    let opened = false;
+    await page.route("**/workspaces?*", (route) => {
+      const selected = new URL(route.request().url()).searchParams.has("delivery");
+      if (selected) opened = true;
+      return route.fulfill({ contentType: "text/html", body: selected ? detail : opened && lost ? error : filled });
+    });
+    await page.goto(list);
+    const row = page
+      .locator(".mail-row")
+      .last()
+      .getByRole("link", { name: /Open ·/ });
+    await row.focus();
+    const offset = await page.evaluate(() => window.scrollY);
+    expect(offset).toBeGreaterThan(0);
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#message")).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL((url) => url.pathname + url.search === list);
+    if (lost) {
+      await expect(page.locator("#inbox")).toBeFocused();
+      await expect(page.locator(".mail-row")).toHaveCount(0);
+    } else {
+      await expect(row).toBeFocused();
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
+    }
+  });
+}

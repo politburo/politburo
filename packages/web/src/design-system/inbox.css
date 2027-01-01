@@ -44,6 +44,14 @@
   float: right;
   padding-left: 0.75em;
 }
+@container (max-width: 20em) {
+  .coverage a {
+    display: flex;
+    float: none;
+    padding: 0;
+    width: fit-content;
+  }
+}
 .coverage p {
   margin: 0.5em 0 0;
   color: var(--warning);

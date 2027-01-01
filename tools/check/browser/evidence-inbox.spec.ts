@@ -6,7 +6,18 @@ import { checkEvidence, checkSample } from "../evidence.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
-const states = ["partial", "filled", "filtered", "selected", "returned", "empty", "error", "uncertain", "unavailable"];
+const states = [
+  "partial",
+  "filled",
+  "filtered",
+  "older",
+  "selected",
+  "returned",
+  "empty",
+  "error",
+  "uncertain",
+  "unavailable",
+];
 const phone = { width: 390, height: 844 };
 
 test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, request }, info) => {
@@ -59,6 +70,11 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (url.pathname === "/workspaces") {
             const post = route.request().method() === "POST";
             if (post && route.request().postData() !== "command=&csrf=") return route.abort();
+            if (url.searchParams.has("before")) {
+              if (post || url.searchParams.get("workspace") !== "shop" || url.searchParams.get("topology") !== "orders")
+                return route.abort();
+              return route.fulfill({ status: 303, headers: { location: "/gallery/inbox/older" } });
+            }
             if (post) chosen = true;
             return route.fulfill({
               status: 303,
@@ -75,11 +91,15 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             "font-size",
             viewport.width === 320 ? "32px" : viewport.width === 390 ? "16px" : "15px",
           );
+          if (state === "empty")
+            await expect(page.locator(".coverage")).toContainText("0 unread in workspaces that answered");
+          if (state === "error") await expect(page.locator(".coverage")).not.toContainText("unread");
+          if (state === "filtered") await expect(page.getByRole("link", { name: "Older" })).toBeVisible();
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
           if (
             state === "long" ||
             (viewport.width === 320 && !["filtered", "selected"].includes(state)) ||
-            (viewport.width === 1366 && state !== "selected")
+            (viewport.width === 1366 && !["filled", "selected"].includes(state))
           )
             return;
           const name = `${state}-${viewport.width}${viewport.width === 320 ? "-double" : ""}-${colorScheme}.png`;
@@ -110,7 +130,11 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
         }
         for (const state of pages.keys()) {
           if (["filled", "partial", "selected", "received"].includes(state)) continue;
-          await page.goto(`/${state}`);
+          if (state === "older") {
+            await page.getByRole("link", { name: "Older" }).click();
+            await expect(page).toHaveURL(`${baseURL}/gallery/inbox/older`);
+            await expect(page.locator(".coverage")).toContainText("2 unread in workspaces that answered");
+          } else await page.goto(`/${state}`);
           await capture(state);
         }
       } finally {
@@ -125,11 +149,11 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           "-i",
           info.outputPath("inbox.webm"),
           "-vf",
-          "fps=8",
+          "fps=6",
           "-c:v",
           "libvpx-vp9",
           "-crf",
-          "32",
+          "36",
           "-b:v",
           "0",
           join(staging, "inbox.webm"),
@@ -145,7 +169,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
       "-i",
       "inbox.webm",
       "-filter_complex",
-      "fps=3,scale=300:-1,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
+      "fps=2,scale=270:-1,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
       "-loop",
       "0",
       "inbox.gif",
