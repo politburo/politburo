@@ -110,7 +110,7 @@ Keep `POLITBURO_URL` at the API address. The command saves both addresses for up
 
 Choose the web hostname before registering [passkeys](decisions/632-management.md). Each passkey belongs to that exact hostname. After a hostname change, sign in with a new link from `politburo web` and add your passkeys again.
 
-After signing in, open **Help** in the inbox and choose **Manage passkeys**. Enter a name you’ll recognize and choose **Add passkey**, then follow the prompt on your device. Adding a passkey needs JavaScript. To remove one, open **Remove** beside its name and choose **Confirm removal**. This removes it from Politburo. Your device may still store a copy. Use the CLI link to sign in until passkey sign-in is available.
+After signing in, open **Help** in the inbox and choose **Manage passkeys**. Enter a name you’ll recognize and choose **Add passkey**, then follow the prompt on your device. Adding a passkey needs JavaScript. To remove one, open **Remove** beside its name and choose **Confirm removal**. This removes it from Politburo. Your device may still store a copy. On your next visit, choose **Sign in with a passkey**. If the prompt is unavailable or you lose your passkey, run `politburo web` for a new link.
 
 Before renewing a person’s token, tell them that renewal ends their browser sessions, unused links and passkeys. Replacing the owner token does the same for the owner. Sign in with the new token through `politburo web` and add passkeys again.
 

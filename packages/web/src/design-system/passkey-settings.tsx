@@ -12,6 +12,7 @@ export function PasskeySettings({ model }: { readonly model: PasskeySettingsProp
     <div class="passkeys" data-controller="passkeys">
       <a href="/workspaces">← Inbox</a>
       <h1>Manage passkeys</h1>
+      <p>Use a passkey to sign in without opening a link from the CLI.</p>
       <p>
         Signed in as <strong>{model.person}</strong>
       </p>

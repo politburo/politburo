@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { buildSync } from "esbuild";
 
-/** Bundle only registration. Stimulus shares its immutable URL with the inbox. */
+/** Bundle registration and sign-in. Stimulus shares its immutable URL with the inbox. */
 export function passkeyAssets(stimulus: string): { readonly body: string; readonly notice: string } {
   const host = join(import.meta.dirname, "../..");
   const require = createRequire(join(host, "package.json"));

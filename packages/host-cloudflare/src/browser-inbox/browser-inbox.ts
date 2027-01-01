@@ -17,6 +17,7 @@ import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 
 const assets = {
   inbox: BUNDLED_ASSETS.inbox.path,
+  passkeys: BUNDLED_ASSETS.passkeys.path,
   stylesheet: BUNDLED_ASSETS.stylesheet.path,
   turbo: BUNDLED_ASSETS.turbo.path,
 };

@@ -92,3 +92,24 @@
 .passkeys button:disabled {
   cursor: progress;
 }
+
+.landing .entry-key button {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 10px 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.landing .entry-key button[aria-disabled="true"] {
+  cursor: progress;
+}
+.entry-key [role="status"]:not(:empty) {
+  margin-top: 8px;
+  color: var(--warning);
+}

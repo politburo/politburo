@@ -89,7 +89,17 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
 async function route(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) return serveSignIn(request, env);
-  if (["/sign-in", "/sign-in/link", "/workspaces"].includes(url.pathname)) return serveSignIn(request, env);
+  if (
+    [
+      "/sign-in",
+      "/sign-in/link",
+      "/workspaces",
+      "/sign-in/passkey/form",
+      "/sign-in/passkey/options",
+      "/sign-in/passkey/complete",
+    ].includes(url.pathname)
+  )
+    return serveSignIn(request, env);
   if (["/passkeys", "/passkeys/options", "/passkeys/register", "/passkeys/remove"].includes(url.pathname))
     return managePasskeys(request, env);
   if (!API_PATH.test(url.pathname)) return serveWebView(request);
