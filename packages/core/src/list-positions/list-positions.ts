@@ -4,7 +4,7 @@ import { type RoleInTeam, reachesByPath, sameRoleInTeam } from "../grant-set/gra
 import type { CallContext } from "../handler/call-context.ts";
 import type { Host } from "../host/host.ts";
 import type { Caller } from "../identity/identity.ts";
-import { readUnread } from "../inbox/inbox.ts";
+import { readRetiredMail, readUnread } from "../inbox/inbox.ts";
 import { type LastHeard, lastHeardFrom, listeningOf, presenceOf } from "../last-heard/last-heard.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
@@ -110,9 +110,11 @@ export type ListedPosition = {
 export type MailWatch = {
   /**
    * How many deliveries wait with no receipt ack from the session now bound,
-   * handed over or not: one an earlier session acked counts.
+   * handed over or not: one an earlier session acked counts only before retirement.
    */
   readonly unread: number;
+  /** On retirement, how many receipts stay unfinished and will never go back to the sender. */
+  readonly takenUnfinished?: number;
   /** When the oldest of them was created; absent when none waits. */
   readonly oldestUnreadAt?: Instant;
   readonly earliestCollectBy?: Instant;
@@ -299,10 +301,7 @@ export function listPositions(
       // waiting there shown to its owner.
       const heard = entry.retiredIn === undefined ? await lastHeardFrom(tx, entry.position) : undefined;
       const presence = presenceOf({ generation, heard, now });
-      const mail =
-        caller.kind === "person"
-          ? await mailWatchOf(tx, { position: entry.position, generation, lapse: entry.lapse, heard, now })
-          : undefined;
+      const mail = caller.kind === "person" ? await mailWatchOf(tx, { entry, heard, now }) : undefined;
       // The link kept is the generation's heard from, which may be a binding a later one replaced before its
       // session called: an owner is shown only the session bound now's.
       const link =
@@ -350,21 +349,25 @@ export function listPositions(
 async function mailWatchOf(
   tx: StorageTransaction,
   seen: {
-    readonly position: PositionId;
-    readonly generation: number | undefined;
-    readonly lapse: PositionListEntry["lapse"];
+    readonly entry: PositionListEntry;
     readonly heard: LastHeard | undefined;
     readonly now: Instant;
   },
 ): Promise<MailWatch> {
-  const { position, generation, lapse, heard, now } = seen;
-  const unread = await readUnread(tx, { position, now, generation });
+  const { entry, heard, now } = seen;
+  const { position, generation, lapse } = entry;
+  // Only a joined member has a dot in its parsed position key.
+  const { unread, ...retained } =
+    entry.retiredIn === undefined
+      ? { unread: await readUnread(tx, { position, now, generation }) }
+      : await readRetiredMail(tx, { position, now, origin: entry.key.includes(".") ? "group" : "numbered" });
   const listening = listeningOf({ generation, heard, now });
   // The list keeps only the current binding's lapse: a new binding or a retirement clears it.
   const lapsed = lapseStands({ lapse, lastAskedAt: listening.lastAskedAt });
   const unattended = lapsed || attendanceOf({ unread, listening, now }).kind === "unattended";
-  if (unread.kind === "none") return { unread: 0, ...listening, unattended };
+  if (unread.kind === "none") return { unread: 0, ...retained, ...listening, unattended };
   return {
+    ...retained,
     unread: unread.count,
     oldestUnreadAt: unread.oldestAt,
     ...(unread.earliestCollectBy === undefined ? {} : { earliestCollectBy: unread.earliestCollectBy }),

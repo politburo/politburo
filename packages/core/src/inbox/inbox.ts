@@ -526,6 +526,27 @@ export type Unread =
     };
 
 /**
+ * A retired position has no successor to read another session's receipts.
+ * Count uncollected copies across generations, but keep only receipts that
+ * stay after returns. Group and session copies go back even when taken.
+ */
+export async function readRetiredMail(
+  tx: StorageTransaction,
+  read: { readonly position: PositionId; readonly origin: "numbered" | "group"; readonly now: Instant },
+): Promise<{ readonly unread: Unread; readonly takenUnfinished: number }> {
+  const rows = await tx.query(
+    `SELECT COUNT(*) FILTER (WHERE ${UNRECEIPTED}) AS unread,
+       MIN(created_at) FILTER (WHERE ${UNRECEIPTED}) AS oldest,
+       MIN(collect_by) FILTER (WHERE ${UNRECEIPTED}) AS earliest,
+       COUNT(*) FILTER (WHERE recipient_generation IS NULL AND ${RECEIPTED}) AS taken
+     FROM inbox WHERE mailbox = ?${OPEN}${NOT_RETURNED}${AVAILABLE}`,
+    [mailboxKey({ kind: "position", position: read.position }), read.now],
+  );
+  const { taken, ...waiting } = z.looseObject({ taken: z.int().min(0) }).parse(rows[0]);
+  return { unread: unreadRow.parse(waiting), takenUnfinished: read.origin === "group" ? 0 : taken };
+}
+
+/**
  * The unread mail in `position`'s mailbox for the session of `generation`,
  * the binding now current, or none when no session is bound: its deliveries
  * in state `created` or `handed_over`, and those in state `receipt_acked`

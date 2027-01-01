@@ -205,6 +205,11 @@ function mailText(position: Position, mail: MailWatchAnswer, now: number): reado
   const listening = mail.listening ? "listening" : "not listening";
   return [
     unread,
+    ...(mail.takenUnfinished === undefined || mail.takenUnfinished === 0
+      ? []
+      : [
+          `${mail.takenUnfinished} taken but unfinished. This mail will not go back. The sender may need to send again.`,
+        ]),
     ...(mail.earliestCollectBy === undefined ? [] : [`earliest receipt due by ${when(mail.earliestCollectBy)}`]),
     asked,
     listening,
@@ -248,10 +253,11 @@ function noneWaitingYet(given: {
 
 /** What a person can do for a position whose mail waits with nobody listening. */
 function unattendedText(position: Position): string {
-  // Mail a cut-off end of its drain left uncollected goes back on an owner's `end-drain`, refused as it is; mail a
-  // session took keeps the mark too, and which a row holds waits for #259's part 3c.
+  // An older server can mark a receipt as waiting even when nothing can go back.
   if (position.retiredIn !== undefined)
-    return "it is retired: `end-drain` with its id returns any mail a cut-off end left";
+    return position.mail?.takenUnfinished === undefined || position.mail.unread === 0
+      ? "it is retired"
+      : "it is retired: `end-drain` with its id returns any mail a cut-off end left";
   if (position.generation === undefined) return "no session holds it, give it one with an invite";
   if (position.present) return "its session is present, tell it to listen";
   // A drain's line goes on to name end-drain, so this names the other way out, which hands its work over.

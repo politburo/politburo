@@ -14,6 +14,7 @@ import {
   type AppliedTopologyAnswer,
   appliedTopologyAnswer,
   issuedEnrolmentCodeAnswer,
+  issuedRoleInviteAnswer,
   type ListedPositionsAnswer,
   listedPositionsAnswer,
   receivedAnswer,
@@ -486,6 +487,155 @@ describe("an owner sees whether each position's mail is read", () => {
     }),
   });
 
+  describe.each(["numbered", "group"])("a retired %s position", (origin) => {
+    it.each(["hand_over", "end_drain", "expiry", "termination", "interrupted hand-over"])(
+      "separates waiting and unfinished mail after %s",
+      async (end) => {
+        const topology = "build";
+        const group = origin === "group";
+        const worker = group ? { role: "worker", up_to: 1 } : { role: "worker", count: 2 };
+        const initial = await applied({ topology, teams: { payments: { worker } } });
+        const code = group
+          ? issuedRoleInviteAnswer.parse(
+              resultOf(
+                await world.post("issue_role_invite", { commandId: "invite", topology, group: "payments/worker" }, ADA),
+              ),
+            ).code
+          : await codeFor(initial.positions.find((p) => p.key === "payments/worker-2")?.id ?? "", "issue");
+        const { position, token } = reportedInAnswer.parse(
+          resultOf(await world.post("report_in", { commandId: "join", code })),
+        );
+        const session = { authorization: `Bearer ${token}` };
+        const interrupted = end === "interrupted hand-over";
+        const waitingLimit = 50 * 60_000;
+        const deadline = 10_000 + waitingLimit;
+        const send = async (to: { readonly kind: string }, state: "waiting" | "taken") => {
+          const commandId = `${state}-${to.kind}`;
+          const [delivery] = sentAnswer.parse(
+            resultOf(
+              await world.post(
+                "send",
+                {
+                  commandId,
+                  topology,
+                  to,
+                  kind: "inform",
+                  body: "Hello",
+                  ...(interrupted ? { collectWithin: state === "waiting" ? waitingLimit : 15 * 60_000 } : {}),
+                },
+                { ...ADA, headers: { "politburo-sessions": "reads" } },
+              ),
+            ),
+          ).deliveries;
+          if (!delivery) throw new Error("Missing delivery");
+          return delivery;
+        };
+        const expected = [];
+        for (const to of [
+          { kind: "position", position },
+          { kind: "session", position, generation: 1 },
+        ]) {
+          expected.push(await send(to, "waiting"));
+          const delivery = await send(to, "taken");
+          resultOf(await world.post("fetch", { topology, delivery }, session));
+          resultOf(await world.post("ack_receipt", { commandId: `receipt-${to.kind}`, topology, delivery }, session));
+          if (group || to.kind === "session") expected.push(delivery);
+        }
+        const document = { topology, teams: { payments: {} } };
+        const options =
+          end === "termination" ? { terminate: "removed" } : end === "expiry" ? { drainLimit: 900_000 } : {};
+        const request = { topology, document, ...options };
+        const reader = { ...ADA, headers: READS_CHARTER };
+        const plan = topologyPlanAnswer.parse(resultOf(await world.post("plan_topology", request, reader)));
+        resultOf(
+          await world.post(
+            "apply_topology",
+            { ...request, commandId: "remove", baseVersion: 1, planHash: plan.hash },
+            reader,
+          ),
+        );
+        if (interrupted) {
+          // Retirement commits before returns. Stop the first return to observe both kinds of receipt.
+          await world.core((_, host) =>
+            host.storage.transaction((tx) =>
+              tx.exec(
+                "CREATE TRIGGER interrupt_return BEFORE INSERT ON events WHEN NEW.type = 'DeliveryReturned' BEGIN SELECT RAISE(ABORT, 'cut off'); END",
+                [],
+              ),
+            ),
+          );
+          await expect(
+            world.core((core, host, context) =>
+              core.handOver(host, {
+                command: { commandId: command("cut-off"), position: made(positionId(position)), generation: 1 },
+                context,
+              }),
+            ),
+          ).rejects.toThrow("cut off");
+          await world.core((_, host) => host.storage.transaction((tx) => tx.exec("DROP TRIGGER interrupt_return", [])));
+          // Receipts with an earlier limit never supply the waiting deadline.
+          expect((await listedOne(position, deadline)).mail).toEqual({
+            ...NO_MAIL,
+            earliestCollectBy: deadline,
+            unread: 2,
+            oldestUnreadAt: 10_000,
+            unattended: true,
+            takenUnfinished: group ? 0 : 1,
+          });
+          expect((await listedOne(position, deadline + 1)).mail).toEqual({
+            ...NO_MAIL,
+            takenUnfinished: group ? 0 : 1,
+          });
+          expect(
+            await world.post("end_drain", { commandId: "retry", topology, position }, { ...ADA, now: deadline + 2 }),
+          ).toMatchObject({
+            status: 409,
+            body: { error: { code: "position_retired" } },
+          });
+        }
+        if (end === "hand_over") resultOf(await world.post("hand_over", { commandId: "leave" }, session));
+        if (end === "end_drain") resultOf(await world.post("end_drain", { commandId: "end", topology, position }, ADA));
+        for (const now of interrupted ? [10_000_000] : [910_001, 2_000_000, 10_000_000]) {
+          await world.core(
+            (core, host, context) =>
+              core.runDue(host, {
+                context,
+                passedOver: ({ error }) => {
+                  throw error;
+                },
+              }),
+            now,
+          );
+        }
+        const row = await listedOne(position, 10_000_000);
+        expect(row.retiredIn).toBe(2);
+        expect(row.mail).toEqual({ ...NO_MAIL, takenUnfinished: group ? 0 : 1 });
+        const log = await world.log();
+        expect(
+          log
+            .filter((e) => e.type === "DeliveryReturned")
+            .map((e) => e.stream.id)
+            .sort(),
+        ).toEqual(expected.sort());
+        expect(log.some((e) => e.type === "PositionAskLapsed")).toBe(false);
+        expect(world.host.tellPeople.told).toEqual([]);
+        // The charter-aware CLI before #696 strips additional keys in its mail schema.
+        const previous = z
+          .object({
+            unread: z.int().min(0),
+            oldestUnreadAt: z.int().exactOptional(),
+            earliestCollectBy: z.int().exactOptional(),
+            lastAskedAt: z.int().exactOptional(),
+            listening: z.boolean(),
+            unattended: z.boolean(),
+          })
+          .refine((mail) => (mail.unread === 0) === (mail.oldestUnreadAt === undefined));
+        expect(previous.parse(row.mail)).toEqual(NO_MAIL);
+        const legacy = RELEASED.parse((await list(ADA)).body);
+        expect(legacy.result.positions.find((p) => p.id === position)).not.toHaveProperty("mail");
+      },
+    );
+  });
   it("serves a request that does not say it reads the charter header as before, with no mail, which 0.4.1 reads", async () => {
     const { worker, token } = await staffed();
     await direct(token, worker, "send", SENT_AT);
