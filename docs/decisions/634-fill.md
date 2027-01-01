@@ -6,4 +6,6 @@ The request commits before arming. If arming fails, the answer and any new pendi
 
 The initial scan reads each old name once and records one pending row for each name without a report. Each alarm scans at most four names and starts at most four probes concurrently. The two-second deadline bounds the wait even if a call never returns. The retry cursor moves past those calls. A full sweep with outstanding work waits a minute before starting over. A newly applied workspace uses the same producer as a later change. Once the scan ends, only pending entries need probing. After the last one settles the alarm stops.
 
+With five pending names among either 10 or 10,000 settled names, the Workers pool counted two SQL row reads for the progress check. Selecting four names, looking ahead and saving progress took seven reads. The last page of one took four. After settlement the progress check took two reads. These counts exclude the ordinary directory schema check and the workspace calls.
+
 Decided by the [local lead](https://github.com/politburo/politburo/issues/634#issuecomment-8289954800), 1 Jan 2027 UTC.

@@ -3,7 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 import { DIRECTORY_NAME, type DirectoryObject } from "./directory-object.ts";
-import { takeBatch } from "./membership-fill.ts";
+import { needsFill, takeBatch } from "./membership-fill.ts";
 
 function directory() {
   if (!env.DIRECTORY) throw new Error("Missing directory");
@@ -256,4 +256,51 @@ it("recovers if the scan commits and the object stops before any probe", async (
     expect(state.storage.sql.exec("SELECT state FROM inbox_report").one().state).toBe("absent");
   });
   expect(await alarm(stub)).toBeNull();
+});
+
+it("bounds reads for a retry sweep and a finished open as settled names grow", async () => {
+  const measured: number[][] = [];
+  for (const count of [10, 10000]) {
+    const stub = directory();
+    await stub.people();
+    await runInDurableObject(stub, async (instance: DirectoryObject, state) => {
+      const sql = state.storage.sql;
+      await state.storage.deleteAlarm();
+      sql.exec("INSERT INTO inbox_fill(singleton,scanned) VALUES (1,1)");
+      sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+ INSERT INTO workspaces(name) SELECT 'settled-'||i FROM n`,
+        count,
+      );
+      sql.exec("INSERT INTO inbox_report(workspace,state,revision) SELECT name,'reported',1 FROM workspaces");
+      sql.exec("INSERT INTO workspaces(name) VALUES ('a'),('b'),('c'),('d'),('z')");
+      sql.exec("INSERT INTO inbox_report(workspace,state) SELECT name,'pending' FROM workspaces WHERE length(name)=1");
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      const exec = sql.exec.bind(sql);
+      Object.defineProperty(sql, "exec", {
+        configurable: true,
+        value: (statement: string, ...bindings: unknown[]) => {
+          const cursor = exec(statement, ...bindings);
+          cursors.push(cursor);
+          return cursor;
+        },
+      });
+      const reads = () => cursors.splice(0).reduce((sum, c) => sum + c.rowsRead, 0);
+      expect(await instance.storage.transaction(needsFill)).toBe(true);
+      const pending = reads();
+      expect(await instance.storage.transaction(takeBatch)).toEqual({ names: ["a", "b", "c", "d"], next: true });
+      const first = reads();
+      expect(await instance.storage.transaction(takeBatch)).toEqual({ names: ["z"], next: false });
+      const last = reads();
+      exec("UPDATE inbox_report SET state='absent' WHERE state='pending'");
+      expect(await instance.storage.transaction(needsFill)).toBe(false);
+      measured.push([pending, first, last, reads()]);
+    });
+  }
+  // Pending check, four names plus lookahead, one name at the tail,
+  // finished check. The page counts include reading and saving progress.
+  expect(measured).toEqual([
+    [2, 7, 4, 2],
+    [2, 7, 4, 2],
+  ]);
 });
