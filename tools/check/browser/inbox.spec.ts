@@ -658,15 +658,20 @@ test.describe("delayed inbox frame", () => {
     await page.clock.runFor(32);
     await expect(page.locator("#message")).toBeFocused();
   });
-  for (const choice of ["none", "nearby", "first", "filter"]) {
+  for (const [choice, savedIndex, targetIndex] of [
+    ["none", 18, 18],
+    ["nearby", 18, 19],
+    ["first", 18, 0],
+    ["below", 1, 18],
+    ["filter", 18, null],
+  ] as const) {
     test(`keeps focus visible when restoring a saved row, choice: ${choice}`, async ({ page }) => {
       await page.goto("/gallery/inbox/many");
       const rows = page.locator(".mail-row .mail-action");
-      const saved = rows.nth(18);
+      const saved = rows.nth(savedIndex);
       await saved.evaluate((el) => history.replaceState({ inboxFocus: el.id, inboxTop: 156 }, ""));
       const filter = page.locator("input[name=topology]");
-      const target =
-        choice === "filter" ? filter : choice === "first" ? rows.first() : choice === "nearby" ? rows.nth(19) : saved;
+      const target = targetIndex === null ? filter : rows.nth(targetIndex);
       if (choice === "filter") {
         await page.getByText("Filters", { exact: true }).press("Enter");
         await filter.fill("orders");
@@ -682,7 +687,7 @@ test.describe("delayed inbox frame", () => {
         await expect(page.getByText("Opened")).toBeVisible();
         const params = new URL(page.url()).searchParams;
         if (choice === "filter") expect(params.get("topology")).toBe("orders");
-        else expect(params.get("delivery")).toBe("copy-0");
+        else expect(params.get("delivery")).toBe(`copy-${targetIndex}`);
       }
     });
   }
