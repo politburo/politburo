@@ -13,7 +13,7 @@ test("sender colours follow the same position through opening, Details and widen
   test.setTimeout(120000);
   if (!baseURL) throw new Error("Missing gallery");
   const pages = new Map<string, string>();
-  for (const state of ["filled", "thread", "thread-wide"]) {
+  for (const state of ["filled", "thread", "thread-wide-unmarked"]) {
     const path = `/gallery/inbox/${state}`;
     const response = await request.get(path, { maxRedirects: 0 });
     const html = await response.text();
@@ -61,7 +61,7 @@ test("sender colours follow the same position through opening, Details and widen
               return route.abort();
             return route.fulfill({
               status: 303,
-              headers: { location: post ? "/gallery/inbox/thread" : "/gallery/inbox/thread-wide" },
+              headers: { location: post ? "/gallery/inbox/thread" : "/gallery/inbox/thread-wide-unmarked" },
             });
           }
           const body = pages.get(url.pathname);
@@ -89,6 +89,9 @@ test("sender colours follow the same position through opening, Details and widen
         await expect(selected.locator(".mail-avatar")).toHaveCSS("background-color", colour);
         await expect(page.locator(".thread .mail-avatar")).toHaveText(["D", "D"]);
         if (record) await page.waitForTimeout(2000);
+        const earlier = page.locator(".thread-item").filter({ hasText: "Please confirm the paper size." });
+        await expect(earlier.locator("footer strong")).toHaveText("New");
+        await expect(selected.locator("footer strong")).toHaveText("Received");
         const summary = selected.locator("summary");
         const offset = () =>
           summary.evaluate((el) => {
@@ -121,6 +124,8 @@ test("sender colours follow the same position through opening, Details and widen
           "background-color",
           colorScheme === "light" ? "rgb(8, 121, 106)" : "rgb(95, 220, 192)",
         );
+        await expect(earlier.locator("footer strong")).toHaveText("New");
+        await expect(selected.locator("footer strong")).toHaveText("Received");
         await capture("wide");
         if (!record) {
           await page.emulateMedia({ forcedColors: "active" });
