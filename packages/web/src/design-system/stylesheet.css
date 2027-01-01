@@ -173,6 +173,8 @@ a {
 
 /* The signed-out page and its example team. */
 .landing {
+  --command-ground: light-dark(var(--well), #343842);
+  --task-ground: light-dark(var(--card), #393e49);
   width: min(68rem, 90%);
   margin: auto;
   min-height: 100svh;
@@ -196,20 +198,8 @@ a {
   padding: clamp(20px, 5vh, 56px) 0;
 }
 .team-mark {
-  display: grid;
-  grid-template-columns: repeat(2, 0.5em);
-  gap: 0.11em;
-  transform: rotate(-12deg);
-}
-.team-mark i {
-  height: 0.5em;
-  background: var(--accent);
-  border-radius: 35%;
-}
-.team-mark i:first-child {
-  grid-column: span 2;
-  width: 0.5em;
-  justify-self: center;
+  width: 1.55em;
+  height: 1.55em;
 }
 .landing-grid {
   margin: auto 0;
@@ -224,7 +214,7 @@ a {
   gap: 1.75em;
   min-width: 0;
 }
-.landing h1 {
+.landing-intro :is(h1, h2) {
   font-size: clamp(2.25em, 4.1vw, 3.45em);
   font-weight: 680;
   line-height: 1.09;
@@ -235,8 +225,10 @@ a {
 .landing p {
   margin: 0;
 }
+.landing-intro span {
+  color: var(--link);
+}
 .landing-intro p {
-  color: var(--text-quiet);
   font-size: 1.13em;
   line-height: 1.55;
   margin-top: 1em;
@@ -251,12 +243,12 @@ a {
   border-radius: var(--card-radius);
   background: var(--card);
 }
-.landing-card h2 {
+.landing-card :is(h1, h2) {
   font-size: 1.3em;
   margin: 0;
 }
 .landing-command {
-  background: var(--well);
+  background: var(--command-ground);
   border-radius: var(--control-radius);
   padding: 0.85em 1em;
   font-size: 1.05em;
@@ -315,13 +307,20 @@ a {
   width: 48%;
   box-sizing: border-box;
   justify-self: center;
-  color: var(--role-1);
 }
-.team-position:nth-child(2) {
-  color: var(--role-2);
+.team-initial {
+  display: grid;
+  place-items: center;
+  margin: 0 auto 0.4em;
+  width: 2em;
+  height: 2em;
+  border-radius: 50%;
+  color: var(--page);
+  background: var(--role-2);
+  font-weight: 700;
 }
-.team-position:last-child {
-  color: var(--role-3);
+.team-position:first-child .team-initial {
+  background: var(--role-1);
 }
 .team-position small {
   display: block;
@@ -363,17 +362,15 @@ a {
   border-radius: var(--bubble-radius);
 }
 .task {
-  background: var(--card);
+  background: var(--task-ground);
   border: 1px solid var(--rule);
   border-bottom-left-radius: var(--bubble-corner);
 }
-.task strong {
-  color: var(--role-1);
-}
+
 .reply {
   margin-left: auto;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--to-viewer);
+  color: var(--text);
   border-bottom-right-radius: var(--bubble-corner);
 }
 .example-mail .session-change {
@@ -404,9 +401,7 @@ a {
   .landing-intro p {
     font-size: 1em;
   }
-  .landing-again .landing-card {
-    order: -1;
-  }
+
   .team-map {
     padding: 16px;
   }
@@ -415,7 +410,10 @@ a {
   }
 }
 @media (max-width: 370px) {
-  .landing h1 {
+  .landing-command span {
+    display: none;
+  }
+  .landing-intro :is(h1, h2) {
     font-size: 1.85em;
   }
   .team-tree {

@@ -28,6 +28,7 @@ export function TeamMap({
         <div class="team-tree">
           {team.map(({ name, role, lab, location }) => (
             <div key={name} class="team-position">
+              <span class="team-initial">{name[0]}</span>
               <strong>
                 {name} · {role}
               </strong>

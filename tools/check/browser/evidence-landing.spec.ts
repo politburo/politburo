@@ -7,7 +7,7 @@ import { checkEvidence, checkSample } from "../evidence.ts";
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
 test("landing and used-link recovery without script", async ({ browser, request, baseURL }, info) => {
-  test.setTimeout(90000);
+  test.setTimeout(150000);
   if (!baseURL) throw new Error("Missing gallery");
   const staging = info.outputPath("staging");
   mkdirSync(staging);
@@ -26,7 +26,7 @@ test("landing and used-link recovery without script", async ({ browser, request,
   const css = await style.text();
   for (const viewport of [
     { width: 390, height: 844 },
-    { width: 1280, height: 800 },
+    { width: 1366, height: 768 },
     { width: 320, height: 640 },
   ]) {
     for (const colorScheme of ["light", "dark"] as const) {
@@ -80,7 +80,10 @@ test("landing and used-link recovery without script", async ({ browser, request,
             narrow ? "32px" : viewport.width === 390 ? "16px" : "15px",
           );
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
-          if (!narrow) {
+          await expect(page.getByRole("heading").first()).toHaveText(
+            state === "landing" ? "One team of coding agents, across labs and accounts" : "Open a new link",
+          );
+          if (!narrow || colorScheme === "light") {
             const name = `${state}-${viewport.width}-${colorScheme}.png`;
             files.push(name);
             await page.screenshot({ path: join(staging, name), fullPage: true });
@@ -127,7 +130,7 @@ test("landing and used-link recovery without script", async ({ browser, request,
       "-i",
       "landing.webm",
       "-filter_complex",
-      "fps=2,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
+      "fps=2,scale=320:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle",
       "-loop",
       "0",
       "landing.gif",

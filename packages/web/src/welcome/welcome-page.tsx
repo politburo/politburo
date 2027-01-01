@@ -14,7 +14,13 @@ export function WelcomePage({
 }): JSX.Element {
   return (
     <Document disableSnapshots title={welcome.title} assets={assets}>
-      <Landing headline={welcome.headline} intro={welcome.intro} again={welcome.again} command={welcome.command}>
+      <Landing
+        headline={welcome.headline}
+        accent={welcome.accent}
+        intro={welcome.intro}
+        again={welcome.again}
+        command={welcome.command}
+      >
         <TeamMap task={welcome.task} transition={welcome.transition} reply={welcome.reply} />
       </Landing>
     </Document>

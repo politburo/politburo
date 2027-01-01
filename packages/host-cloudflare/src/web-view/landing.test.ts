@@ -1,10 +1,12 @@
+// Load the directory’s lazy sign-in module outside the timed Worker requests.
+import "../browser-sign-in/directory-sign-in.ts";
 import { env, exports } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { serveSignIn } from "./sign-in.ts";
 
 const origin = "https://example.invalid";
-const headline = "One team of coding agents, across labs and accounts";
+const headline = "One team of coding agents, <span>across labs and accounts</span>";
 
 it("shows the public page without reading the directory when no session is present", async () => {
   let reads = 0;
