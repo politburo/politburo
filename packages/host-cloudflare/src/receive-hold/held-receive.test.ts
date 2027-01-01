@@ -987,6 +987,25 @@ describe("a held socket the platform reports to the object (#481)", () => {
     });
   }
 
+  it("answers a real close frame from the Worker after a held receive (#679)", async () => {
+    const workspace = "held-close-reply";
+    const { worker } = await world(workspace);
+    const headers = new Headers({
+      "content-type": "application/json",
+      authorization: `Bearer ${worker.mailboxToken.text}`,
+    });
+    const body = JSON.stringify({ topology: "build", after: worker.mail.next, wait: RECEIVE_WAIT_MAX });
+    markForHold(headers, new TextEncoder().encode(body));
+    const response = await stubOf(workspace).fetch(new Request(`${ORIGIN}/v1/receive`, { headers }));
+    const socket = response.webSocket;
+    if (!socket) throw new Error("Expected a held receive");
+    const closed = new Promise<CloseEvent>((resolve) => socket.addEventListener("close", resolve));
+    socket.accept();
+    socket.close(1000, "limit");
+    expect((await closed).code).toBe(1000);
+    expect(await holdsOf(workspace)).toBe(0);
+  });
+
   it("closes a socket the platform reports broken, which then holds no place", async () => {
     expect(await heldThenEnded("socket-error", (object, socket) => object.webSocketError(socket))).toEqual({
       before: 1,
