@@ -145,3 +145,68 @@ it(
   },
   hour ? 3900000 : 20000,
 );
+
+it("keeps a known timeout's navigation start outside the value until recovery", async () => {
+  const { context, state } = fixture(1);
+  const workspace = name(0);
+  const scope = { ...context.scope, before: new Map([...context.scope.before, ["known-gap", boundary]]) };
+  const page = { ...context, scope };
+  const timedOut = new Set(["known-gap"]);
+  const input = { ...state, revision: 0 };
+  const value = await sealPage(page, input);
+  if (!value) throw new Error("Missing value");
+  const text = atob(value.split(".")[0]?.replaceAll("-", "+").replaceAll("_", "/") ?? "");
+  expect(text.includes("known-gap")).toBe(false);
+  const resumed = await openPage(page, value);
+  if (!resumed) throw new Error("Lost page");
+  const fresh = { entries: resumed.rows.map((row) => ({ ...row, topology })), unread: 1, more: true };
+  const next = replacePage(resumed, workspace, fresh, scope, timedOut);
+  expect(next.older?.get("known-gap")).toEqual(boundary);
+  expect(next.older?.has("undisclosed")).toBe(false);
+  expect(next.workspaces.has("known-gap")).toBe(false);
+  expect(next.warning).toBe(true);
+  expect(replacePage(resumed, workspace, fresh, scope).older).toBeUndefined();
+  const again = await sealPage(page, next);
+  if (!again) throw new Error("Missing second wire");
+  const decoded = await openPage(page, again);
+  if (!decoded) throw new Error("Missing second page");
+  const recovered = replacePage(decoded, workspace, fresh, scope, timedOut);
+  expect(recovered.older?.get("known-gap")).toEqual(boundary);
+  expect(recovered.workspaces.has("known-gap")).toBe(false);
+  if (!recovered.older) throw new Error("Missing navigation");
+  const retry = collectPage(
+    { before: recovered.older },
+    new Map([["known-gap", { entries: [], unread: 0, more: false }]]),
+    true,
+  );
+  expect(retry.workspaces.get("known-gap")?.start).toEqual(boundary);
+  expect(retry.warning).toBe(false);
+});
+
+it("never signs more than fifty unseen keys after losing the displayed block", async () => {
+  const { context, state } = fixture(3);
+  const start = { ...state, revision: 0 };
+  async function roundTrip(input: Parameters<typeof sealPage>[1]) {
+    const value = await sealPage(context, input);
+    if (!value) throw new Error("No signed value");
+    const result = await openPage(context, value);
+    if (!result) throw new Error("No resumed page");
+    return result;
+  }
+  const first = await roundTrip(start);
+  const next = await roundTrip(replacePage(first, name(2), undefined, context.scope));
+  const entries = next.rows.map((row) => ({
+    ...row,
+    workspace: name(0),
+    topology,
+    cursor: { ...row.cursor, at: checked(instant(-max + 1)) },
+  }));
+  const changed = replacePage(next, name(0), { unread: 50, entries, more: false }, context.scope);
+  expect(changed.shown).toBe(0);
+  expect(changed.rows).toHaveLength(50);
+  expect(changed.workspaces.get(name(0))?.truncated).toBe(true);
+  const resumed = await roundTrip(changed);
+  expect(resumed.rows.length - resumed.shown).toBe(50);
+  expect(replacePage(resumed, name(1), undefined, context.scope).gap).toBe(true);
+  expect((await sealPage(context, { ...first, shown: 0 })) === undefined).toBe(true);
+});

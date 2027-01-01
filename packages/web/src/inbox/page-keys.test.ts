@@ -136,3 +136,34 @@ it("never skips an unshown row in another workspace when keys rise into view", (
   expect(original.shown).toBe(50);
   expect(original.unread).toBe(100);
 });
+
+it("bounds all visible rows at a short answer's unknown continuation", () => {
+  const limited = { ...answer("a", 500, 1), more: true };
+  const b = answer("b", 200);
+  const short = collectPage(
+    scope,
+    new Map([
+      ["a", limited],
+      ["b", b],
+    ]),
+    true,
+  );
+  const replaced = replacePage(page(), "a", limited, scope);
+  for (const result of [short, replaced]) {
+    expect(result.shown).toBe(1);
+    expect(result.gap).toBe(true);
+    expect(result.older?.get("a")?.at).toBe(500);
+    expect(result.older?.has("b")).toBe(false);
+  }
+  const none = collectPage(
+    scope,
+    new Map([
+      ["a", { ...limited, entries: [] }],
+      ["b", b],
+    ]),
+    true,
+  );
+  expect(none.shown).toBe(0);
+  expect(none.gap).toBe(true);
+  expect(none.older).toBeUndefined();
+});

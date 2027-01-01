@@ -301,6 +301,36 @@ Follow arrivals only at the foot of the conversation. Otherwise show **New messa
 
 Measure an idle workspace with zero, one and ten open pages over equal intervals. Compare object activations, awake duration, requests, storage operations and socket traffic against a waiting listener alone. Require sleep after idle, no recurring work from a quiet page and one successful refresh after eviction and a new delivery. Repeat with a burst and a disconnected tab. Record the counts before enabling live updates.
 
+### Signed page lifetime
+
+Authenticate the current browser session before signing or opening a value. Use the existing form proof key under a separate purpose. Bind the exact filter and starting cursors, the person, the tab’s page id and the payload. Send the value in the body of a same-origin POST. Never include it in an address. Refuse an invalid value or a changed scope and offer an ordinary checked refresh. A snapshot grants no authority to read, subscribe or act.
+
+Signing leaves the payload readable. Only admitted answers can supply workspace names. A pending name makes coverage incomplete without identifying the missing workspace. Keep a workspace’s starting cursor, cursor scope, unread count and one truncation flag. Keep the displayed keys and at most the next 50 delivery keys in inbox order, each with a workspace index, delivery id, timestamp and sequence. The first 50 are the most the page can show. A prefix length records how many still have text on the page. Never include message text, people, selection, topology names, raw discovery results, session ids or form data.
+
+Sign-out and expiry end use of all tabs on the next session check. Nothing needs cleanup on the server. An old valid value can show its own reader a stale count until the next refresh. The server cannot detect replay without keeping state. Each tab serialises reads, coalesces pending hints by workspace and accepts only the active request’s next revision. A cancelled request and its retry may start at the same revision, so matching the number alone would accept a late answer.
+
+### What if rows disappear?
+
+The [gap ruling](https://github.com/politburo/politburo/issues/635#issuecomment-8291993747) covers a page where A supplies the visible 50, B supplies the next 50 and C has older rows. Losing A removes its rows, unread count and cursor immediately. The keys prove B’s order but the tab lacks B’s text. Offer Refresh. Losing B too leaves no keys and C’s truncation flag. Show “Coverage incomplete” with Refresh. Never present an empty inbox in that case.
+
+When a workspace says it has more, the next row could immediately follow its last supplied key. Stop at the earliest such boundary, including for a source returning fewer than 50 entries. An empty partial answer proves no prefix. Recalculate the bound of 50 unseen keys after every replacement.
+
+Carry the validated starts for known timeouts separately in navigation. The reader supplies the known timeout names, never an unchecked browser list. The snapshot omits those names. If the reader cannot supply the set on an incomplete page with starting cursors, withhold Older and offer a checked Refresh.
+
+After replacing one answer, if another workspace has omitted keys, the last retained key bounds the proven prefix. An older fresh row cannot pass an unknown one. Keep only the provable rows. When 50 keys remain proved, truncation alone does not raise a warning. Older advances only through rows actually shown. If none were shown it cannot advance. Only the person’s explicit Refresh reads the other workspaces.
+
+### Signed page size and checks
+
+[Measured wire lengths](https://github.com/politburo/politburo/issues/635#issuecomment-8292141820) include base64url encoding, the separator and the proof. The [fixture](../../packages/host-cloudflare/src/browser-inbox/page-snapshot.test.ts) uses 64-character names, ids and cursor scopes, maximum-width integers, a boundary in every workspace and the widest row indexes. At 50 workspaces, the ten with single-digit indexes have no rows. This also makes every flag the wider JSON value, false.
+
+| Workspaces | Keys | Bytes |
+| ---: | ---: | ---: |
+| 1 | 50 | 7,435 |
+| 5 | 100 | 15,536 |
+| 50 | 100 | 27,309 |
+
+Decline a value over 32,000 bytes on either side. Fall back to an ordinary refresh. A hundred-workspace fixture checks that path. To repeat the real hour of silence and directory eviction with two tabs, run `POLITBURO_PAGE_SAMPLE=hour pnpm exec vitest run page-snapshot.test.ts -t 'resumes two'`. The ordinary test omits only the hour of waiting.
+
 ## Push notifications
 
 **Not checked here.** Begin this step by testing whether Web Crypto alone supports the signing and encryption Web Push needs or whether a library is required. The deployment generates and keeps its own signing key. Provide a contact page at the deployment’s public origin and use its HTTPS URL as the signed token’s `sub` claim. Check service acceptance of that contact URI, the endpoint domain rules and home-screen requirements in the same trial. The operator has nothing to configure.

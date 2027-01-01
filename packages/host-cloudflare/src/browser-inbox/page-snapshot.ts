@@ -24,7 +24,15 @@ function stamp(context: Context, payload: string) {
 /** Project only the keys. Query parameters and session identity bind the
  * signature but cannot add names, rows or text to the signed value. */
 export async function sealPage(context: Context, input: PageKeys): Promise<string | undefined> {
-  if (input.rows.length > 100 || !Number.isSafeInteger(input.revision) || input.revision < 0) return undefined;
+  if (
+    !Number.isSafeInteger(input.shown) ||
+    input.shown < 0 ||
+    input.shown > Math.min(50, input.rows.length) ||
+    input.rows.length > input.shown + 50 ||
+    !Number.isSafeInteger(input.revision) ||
+    input.revision < 0
+  )
+    return undefined;
   const index = new Map<string, number>();
   const workspaces: Workspace[] = [];
   for (const [name, part] of input.workspaces) {
@@ -71,7 +79,7 @@ function decode(parsed: unknown): PageKeys | undefined {
     typeof complete !== "boolean" ||
     !Array.isArray(parts) ||
     !Array.isArray(keys) ||
-    keys.length > 100 ||
+    keys.length > shown + 50 ||
     !Number.isSafeInteger(shown) ||
     shown < 0 ||
     shown > Math.min(50, keys.length)
