@@ -37,7 +37,7 @@ On a machine with a default browser, run `politburo web`. Use a CLI and server t
 
 Set `POLITBURO_URL` to the server origin or pass it with `--url`. Supply an owner or person token through `POLITBURO_OWNER_TOKEN` or pipe it on standard input. You need no workspace or agent session.
 
-Choose **Continue** within five minutes. This replaces the previous sign-in in that browser and clears drafts. Your inbox lists mail from workspaces that confirmed access. Filter by workspace or topology, or choose Retry to check again. Opening a New message records receipt for that message alone. It stays separate from marking the message done. A used or expired link needs a new run of `politburo web`. Keep the link private. It can appear in local process listings and browser history.
+Choose **Continue** within five minutes. This replaces the previous sign-in in that browser and clears drafts. Your inbox lists mail from workspaces that confirmed access. Open **Filters** to narrow the list by workspace or topology. Choose **Retry** to check again. A dot marks new mail. Opening a new message records receipt for that message alone. Marking it done is separate. Open **Details** for the full time and session generation when available. A used or expired link needs a new run of `politburo web`. Keep the link private. It can appear in local process listings and browser history.
 
 ### A person: apply a topology, issue codes, bind roles
 

@@ -12,6 +12,7 @@ const states = [
   "filtered",
   "older",
   "many",
+  "many-selected",
   "selected",
   "returned",
   "empty",
@@ -101,7 +102,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (
             state === "long" ||
             (viewport.width === 320 && !["filtered", "selected"].includes(state)) ||
-            (viewport.width === 1366 && !["filled", "selected", "many"].includes(state))
+            (viewport.width === 1366 && !["filled", "selected", "many", "many-selected"].includes(state))
           )
             return;
           const name = `${state}-${viewport.width}${viewport.width === 320 ? "-double" : ""}-${colorScheme}.png`;
@@ -137,7 +138,17 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             await expect(page).toHaveURL(`${baseURL}/gallery/inbox/older`);
             await expect(page.locator(".coverage")).toContainText("2 unread · Coverage incomplete");
           } else await page.goto(`/${state}`);
+          if (state === "many-selected" && viewport.width === 1366)
+            await page.locator('[aria-current="true"]').scrollIntoViewIfNeeded();
           await capture(state);
+          if (state === "returned") {
+            await page.locator(".mail-detail summary").click();
+            await capture("details");
+          }
+          if (state === "empty") {
+            await page.getByText("Help", { exact: true }).click();
+            await capture("help");
+          }
         }
       } finally {
         await context.close();

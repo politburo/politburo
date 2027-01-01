@@ -58,8 +58,10 @@ export const inboxSamples: readonly string[] = [
   "older",
   "long",
   "many",
+  "many-selected",
 ];
 export function sampleInbox(state: string): InboxView {
+  const many = state === "many" || state === "many-selected";
   const empty = state === "empty";
   const received = state === "selected" || state === "received";
   const entry: PersonalMail = {
@@ -74,13 +76,13 @@ export function sampleInbox(state: string): InboxView {
       : {}),
     ...(state === "long" ? { body: "W".repeat(16000), workspace: "s".repeat(64) } : {}),
   };
-  const single = ["filtered", "older", "long", "many"].includes(state);
+  const single = many || ["filtered", "older", "long"].includes(state);
   let inbox = new CombinedInbox(single ? [entry.workspace] : [entry.workspace, "studio"]);
   if (state !== "error") {
     inbox = inbox.withAnswer(entry.workspace, {
       entries: empty
         ? []
-        : state === "many"
+        : many
           ? Array.from({ length: 40 }, (_, i) => ({
               ...entry,
               delivery: checked(deliveryId(`copy-${i}`)),
@@ -95,7 +97,7 @@ export function sampleInbox(state: string): InboxView {
             }))
           : [entry],
       admissionTopology: topology,
-      unread: state === "many" ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
+      unread: many ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
       more: state === "filtered",
     });
     if (!single && state !== "partial")
@@ -113,8 +115,11 @@ export function sampleInbox(state: string): InboxView {
         more: false,
       });
   }
-  const selection =
-    state === "selected"
+  const page = inbox.page();
+  const active = state === "many-selected" ? page.entries[32] : undefined;
+  const selection = active
+    ? { admissionTopology: topology, entry: active }
+    : state === "selected"
       ? { admissionTopology: topology, entry }
       : state === "returned"
         ? { admissionTopology: topology, closedAt: at, entry: returned }
@@ -127,11 +132,10 @@ export function sampleInbox(state: string): InboxView {
       before: state === "older" ? new Map([["shop", example.cursor]]) : new Map(),
       ...(["filtered", "older"].includes(state) ? { workspace: "shop", topology } : {}),
     },
-    page: inbox.page(),
+    page,
     choices: new Map(
-      inbox
-        .page()
-        .entries.filter((mail) => mail.state !== "returned")
+      page.entries
+        .filter((mail) => mail.state !== "returned")
         .map((mail) => [mail, { command: "", csrf: new Secret("") }]),
     ),
     unconfirmed: state === "partial" ? ["studio"] : [],

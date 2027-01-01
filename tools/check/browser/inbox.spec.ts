@@ -116,15 +116,15 @@ for (const width of [390, 1366])
     }) => {
       await page.setViewportSize({ width, height: 640 });
       const sample = async (name: string) => (await request.get(`/gallery/inbox/${name}`)).text();
-      const [filled, detail, error] = await Promise.all([sample("many"), sample("selected"), sample("error")]);
+      const [filled, error] = await Promise.all([sample("many"), sample("error")]);
       const list = `/workspaces?topology=orders&before=shop:${"a".repeat(64)}:1798795900000:9`;
       let opened = false;
       await page.route("**/workspaces?*", (route) => {
-        const selected = new URL(route.request().url()).searchParams.has("delivery");
-        if (route.request().method() === "POST")
-          return route.fulfill({ status: 303, headers: { location: route.request().url() } });
-        if (selected) opened = true;
-        return route.fulfill({ contentType: "text/html", body: selected ? detail : opened && lost ? error : filled });
+        if (route.request().method() === "POST") {
+          opened = true;
+          return route.fulfill({ status: 303, headers: { location: "/gallery/inbox/many-selected" } });
+        }
+        return route.fulfill({ contentType: "text/html", body: opened && lost ? error : filled });
       });
       await page.goto(list);
       const row = page
@@ -136,6 +136,7 @@ for (const width of [390, 1366])
       expect(offset).toBeGreaterThan(0);
       await page.keyboard.press("Enter");
       await expect(page.locator("#message")).toBeFocused();
+      if (width > 1000) await expect(page.locator('[aria-current="true"]')).toBeInViewport();
       await page.goBack();
       await expect(page).toHaveURL((url) => url.pathname + url.search === list);
       if (lost) {
@@ -173,7 +174,11 @@ test("40 rows show local times and switch panes without selecting", async ({ bro
     await expect(page.locator("#message")).toHaveCSS("outline-style", "none");
     await page.setViewportSize({ width: 1001, height: 768 });
     await expect(page.locator(".mail-list")).toBeVisible();
-    await page.addStyleTag({ content: ":root {--text-size: 32px}" });
+    await page.route("**/gallery.css", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: `${await response.text()}\n:root{--text-size:32px}` });
+    });
+    await page.reload();
     await expect(page.locator(".mail-list")).toBeHidden();
   } finally {
     await context.close();
