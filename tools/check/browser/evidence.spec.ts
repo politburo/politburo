@@ -1,8 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { checkEvidence, checkSample } from "../evidence.ts";
+import { checkEvidence, checkSample, encodeJourney } from "../evidence.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
@@ -101,25 +100,12 @@ test("sign-in evidence from fixed pages without script", async ({ browser, reque
       }
       if (record) {
         if (!video) throw new Error("Missing journey");
-        await video.saveAs(join(staging, "journey.webm"));
+        const source = info.outputPath("journey-source.webm");
+        await video.saveAs(source);
+        encodeJourney(source, staging, "journey");
       }
     }
   }
-  execFileSync(
-    "ffmpeg",
-    [
-      "-v",
-      "error",
-      "-i",
-      "journey.webm",
-      "-filter_complex",
-      "fps=8,split[a][b];[a]palettegen[p];[b][p]paletteuse",
-      "-loop",
-      "0",
-      "journey.gif",
-    ],
-    { cwd: staging },
-  );
   checkEvidence(staging, [...files, "journey.webm", "journey.gif"]);
   renameSync(staging, info.outputPath("shown"));
 });

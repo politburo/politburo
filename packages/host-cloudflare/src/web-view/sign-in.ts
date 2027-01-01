@@ -1,5 +1,5 @@
 import { Secret } from "@politburo/core";
-import { PAGE_HEADERS, signInPage } from "@politburo/web";
+import { landingPage, PAGE_HEADERS, signInPage } from "@politburo/web";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { webOrigin } from "../web-origin/web-origin.ts";
@@ -30,11 +30,20 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   const url = new URL(request.url);
   const { pathname } = url;
   const origin = webOrigin(env, url);
+  if (pathname === "/workspaces" && url.origin !== origin) return failure(403);
+  const cookie = request.headers.get("cookie") ?? "";
+  const landing = () => landingPage(pathname === "/workspaces" ? "signed-out" : "landing", assets);
+  const root = pathname === "/" && (request.method === "GET" || request.method === "HEAD");
+  if (
+    (root || (pathname === "/workspaces" && request.method === "GET")) &&
+    !/(?:^|;\s*)__Secure-better-auth\.session_token=[^;]+/.test(cookie)
+  )
+    return landing();
   if (url.protocol !== "https:" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") return failure(400);
   const again = () => signInPage({ kind: "again" }, assets);
   if (pathname === "/sign-in" && request.method === "GET") {
     const token = tokenFrom(url.searchParams);
-    if (!token) return again();
+    if (!token) return url.searchParams.has("token") ? again() : landing();
     const { cookies, csrf } = await preSession(request, token);
     const page = signInPage({ kind: "continue", token, csrf }, assets);
     for (const cookie of cookies) page.headers.append("Set-Cookie", cookie.reveal());
@@ -42,6 +51,12 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   }
   if (!env.DIRECTORY) return failure(503);
   const directory = env.DIRECTORY.getByName(DIRECTORY_NAME);
+  if (root) {
+    const viewer = await directory.browserViewer(new Request(origin, { headers: { cookie } }));
+    return viewer
+      ? new Response(null, { status: 303, headers: { ...PAGE_HEADERS, Location: "/workspaces" } })
+      : landing();
+  }
   if (pathname === "/sign-in/link") {
     if (
       request.method !== "POST" ||
@@ -57,9 +72,7 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
     const token = new Secret(await issued.text());
     return Response.json({ path: `/sign-in?token=${encodeURIComponent(token.reveal())}` }, { headers: PAGE_HEADERS });
   }
-  const cookie = request.headers.get("cookie") ?? "";
   if (pathname === "/workspaces") {
-    if (url.origin !== origin) return failure(403);
     if (request.method !== "GET" && request.method !== "POST") return failure(405);
     if (request.method === "POST" && request.headers.get("origin") !== origin) return failure(403);
     const headers = new Headers({ cookie });
@@ -81,7 +94,11 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   params.delete("csrf");
   const token = tokenFrom(params);
   if (!token) return again();
-  if (!(await matchesForm(request, { token, csrf: proofs[0] ?? null }))) return failure(403);
+  if (!(await matchesForm(request, { token, csrf: proofs[0] ?? null }))) {
+    // The pre-session can expire while Continue is open. Never redeem an unverified form.
+    const recovery = again();
+    return new Response(recovery.body, { status: 403, headers: recovery.headers });
+  }
   const result = await directory.redeemBrowserLink(
     new Request(origin, { headers: { authorization: token.reveal(), cookie } }),
   );

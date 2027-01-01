@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -8,9 +9,38 @@ const allowed = new Set([
   "Sign in to Politburo",
   "Continue",
   "Open a new link",
+  "One team of coding agents,",
+  "across labs and accounts",
+  "P",
+  "F",
+  "L",
+  "Politburo is open source.",
+  "A Claude lead on your laptop can send a task to a Codex worker in the cloud. Each position keeps its mail when sessions change.",
+  "Sign in",
+  "This link can’t be used. Run the command again.",
+  "Run this in your terminal to get a sign-in link.",
+  "$",
+  "politburo web",
+  "The link works once, for five minutes.",
+  "For access, ask the server owner.",
+  "Example team",
+  "Plum · Lead",
+  "Claude · Laptop",
+  "Fig · Worker",
+  "Codex · Cloud",
+  "Lime · Worker",
+  "Claude · Cloud",
+  "Plum → Fig",
+  "Can you check the fix on a phone?",
+  "A new session at Fig finds Plum&#39;s message waiting.",
+  "Fig → Plum",
+  "Yes. The menu fits now, even with large text.",
+  "Why use Politburo?",
+  "(github.com)",
+  "Run your own",
+  "Repository",
   "Retry",
   "Continue only if you opened this link yourself. This replaces the current sign-in and clears drafts.",
-  "This link or session is no longer valid. Request another link from the CLI.",
   "Your workspaces",
   "Signed in as viewer",
   "This list is incomplete.",
@@ -23,11 +53,16 @@ const allowed = new Set([
 // Check the source before rendering. Compressed images cannot be checked by searching
 // their bytes alone. Never show the offending text or filename in an error.
 export function checkSample(html: string): void {
+  // Only the three fixed footer destinations are allowed in a recording.
+  const checked = html
+    .replaceAll('href="https://github.com/politburo/politburo"', "")
+    .replaceAll('href="https://github.com/politburo/politburo#why-use-it"', "")
+    .replaceAll('href="https://github.com/politburo/politburo/blob/main/docs/your-own.md"', "");
   const text = html.split(/<[^>]*>/).map((part) => part.trim());
   if (
     text.some((part) => part && !allowed.has(part)) ||
     /<input\b(?![^>]* value="")|\bvalue\s*=(?!"")|\/sign-in[/?#]|pb1\.|gallery-(?:proof|example)|browser-test|https?:\/\//i.test(
-      html,
+      checked,
     )
   )
     throw new Error("Unexpected sign-in data in fixture");
@@ -52,4 +87,45 @@ export function checkEvidence(folder: string, names: readonly string[]): void {
     )
       throw new Error("Unexpected sign-in data in recording");
   }
+}
+
+export function encodeJourney(source: string, staging: string, name: "landing" | "journey"): void {
+  // Repeated still frames otherwise consume most of the evidence budget.
+  execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-i",
+    source,
+    "-vf",
+    "fps=8",
+    "-c:v",
+    "libvpx-vp9",
+    "-crf",
+    "24",
+    "-b:v",
+    "0",
+    "-speed",
+    "4",
+    "-threads",
+    "2",
+    join(staging, `${name}.webm`),
+  ]);
+  // Keep the existing sign-in GIF at phone resolution and four frames
+  // per second. The separate landing preview has more full-page stills.
+  const preview = name === "journey" ? "fps=4" : "fps=2,scale=320:-2:flags=lanczos";
+  execFileSync(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-i",
+      `${name}.webm`,
+      "-filter_complex",
+      `${preview},split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none:diff_mode=rectangle`,
+      "-loop",
+      "0",
+      `${name}.gif`,
+    ],
+    { cwd: staging },
+  );
 }

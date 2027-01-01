@@ -98,6 +98,15 @@ for (const enabled of [true, false]) {
         }
       };
       await open();
+      // Model the browser dropping the five-minute cookie while Continue is open.
+      await page.context().clearCookies({ name: /^__Host-politburo-pre-/ });
+      const refused = page.waitForResponse((r) => r.request().method() === "POST");
+      await page.getByRole("button", { name: "Continue" }).click();
+      expect((await refused).status()).toBe(403);
+      await expect(page.getByRole("heading", { name: "Open a new link" })).toBeVisible();
+      await expect(page.getByText("politburo web", { exact: true })).toBeVisible();
+      path = await webCommand(origin, authorization.slice(6));
+      await open();
       expect((await page.content()).includes(authorization.slice(6))).toBe(false);
       await page.evaluate(() => sessionStorage.setItem("draft", "pending"));
       const post = page.waitForRequest((r) => r.method() === "POST");

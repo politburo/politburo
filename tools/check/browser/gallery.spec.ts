@@ -11,7 +11,9 @@ for (const enabled of [true, false]) {
         await dialog.dismiss();
       });
       await page.goto("/");
-      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Politburo");
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "One team of coding agents, across labs and accounts",
+      );
 
       // Inspect the actual document response on both visits. The theme
       // links opt out of Turbo, so even the second visit loads a page.

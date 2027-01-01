@@ -34,7 +34,7 @@ const answer = {
 const origin = "https://example.invalid";
 
 function fixture(names = ["known", "private-name", "unchecked-name"]) {
-  const session = vi.fn(async () => ({ id: crypto.randomUUID(), person: "viewer" }));
+  const session = vi.fn<() => Promise<{ id: string; person: string } | undefined>>();
   session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
   const inboxFor = vi.fn<() => Promise<PersonalInbox | undefined>>().mockResolvedValue(answer);
   const chooseMail = vi.fn(async () => true);
@@ -102,6 +102,21 @@ it("narrows before reading and checks the session again before showing a selecti
   session.mockResolvedValueOnce({ id: crypto.randomUUID(), person: "viewer" });
   expect((await read()).includes("A private copy")).toBe(false);
 });
+
+for (const method of ["GET", "POST"]) {
+  it(`shows the plain signed-out page when the session expires during ${method}`, async () => {
+    const { session, read, post, chooseMail } = fixture();
+    const viewer = { id: crypto.randomUUID(), person: "viewer" };
+    session.mockResolvedValue(viewer);
+    const form = choice(await read());
+    session.mockResolvedValueOnce(viewer).mockResolvedValueOnce(undefined);
+    const page = method === "GET" ? await read() : await (await post(form)).text();
+    expect(page).toContain("One team of coding agents");
+    expect(page).not.toContain("Open a new link");
+    expect(page).not.toContain("A private copy");
+    expect(chooseMail).not.toHaveBeenCalled();
+  });
+}
 
 it("binds a choice to the session, delivery and both topologies and reports an uncertain outcome", async () => {
   const { read, post, chooseMail, session } = fixture();

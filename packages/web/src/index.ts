@@ -7,3 +7,4 @@ export { inboxPage } from "./inbox/inbox-route.tsx";
 export { inboxPath, readScope, type Scope } from "./inbox/query.ts";
 export { type InboxProgress, readInbox } from "./inbox/reader.ts";
 export { signInPage } from "./sign-in/sign-in-route.tsx";
+export { landingPage } from "./welcome/welcome-route.tsx";
