@@ -123,7 +123,8 @@ class ReplyController extends Controller {
       try {
         const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
         if (saved && saved.id === form.dataset.id) {
-          if (form.dataset.state === "sent") sessionStorage.removeItem(this.key);
+          if (saved.draft) sessionStorage.setItem(this.key, JSON.stringify(saved.draft));
+          else if (form.dataset.state === "sent") sessionStorage.removeItem(this.key);
           else sessionStorage.setItem(this.key, JSON.stringify({ ...saved, id: "" }));
         }
       } catch {
@@ -137,24 +138,8 @@ class ReplyController extends Controller {
     if (write) write.rows = 1;
     try {
       const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
-      const previous = form.dataset.previous;
-      if (state === "sent" && saved?.id === previous) sessionStorage.removeItem(this.key);
-      else if (state === "pending" || state === "retry") this.save(true);
-      else if (saved?.discarded) {
-        if (saved.discarded === previous) this.emptyDraft();
-      } else if (saved && (!saved.id || saved.id !== previous)) {
-        if (saved.reference !== this.fields.reference.value) this.clearReferenceError();
-        this.fields.body.value = saved.body;
-        this.fields.kind.value = saved.kind;
-        this.fields.reference.value = saved.reference;
-        if (saved.reference) form.querySelector("details").open = true;
-        if (saved.id) {
-          this.fields.attempt.value = saved.id;
-          form.querySelector(".reply-edit").hidden = true;
-          form.querySelector(".reply-pending").hidden = false;
-          form.querySelector(".bubble .body").textContent = saved.body;
-        }
-      } else if (state !== "write" && state !== "sent") this.save();
+      if (state === "pending" || state === "retry") this.save(true);
+      else this.restore(saved);
     } catch {
       this.warn();
     }
@@ -164,12 +149,70 @@ class ReplyController extends Controller {
     if (pending || state !== "write") {
       form.dataset.focus = "yes";
       requestAnimationFrame(() => {
-        if (hasFocusChoice()) return;
+        // The browser may still report focus in the editor just hidden for recovery.
+        if (hasFocusChoice() && !form.querySelector(".reply-edit[hidden]")?.contains(document.activeElement)) return;
         const pane = form.closest(".mail-detail");
         pane.scrollTop = pane.scrollHeight;
         target.focus();
       });
     }
+  }
+  restore(saved) {
+    const form = this.element;
+    const { previous, state } = form.dataset;
+    const { body, reference, kind, attempt } = this.fields;
+    const edits = {};
+    if (body.value !== body.defaultValue) edits.body = body.value;
+    if (reference.value !== reference.defaultValue) {
+      edits.reference = reference.value;
+      this.clearReferenceError();
+    }
+    if (Array.from(kind).some((radio) => radio.checked !== radio.defaultChecked)) edits.kind = kind.value;
+    const changed = Object.keys(edits).length > 0;
+    const pending = saved?.id && saved.id !== previous;
+    const draft = saved?.id ? saved.draft : saved;
+    if (pending) {
+      // Put the exact attempt back before any fallible storage write.
+      const next = { body: body.value, reference: reference.value, kind: kind.value, id: "", ...draft, ...edits };
+      attempt.value = saved.id;
+      body.value = saved.body;
+      kind.value = saved.kind;
+      reference.value = saved.reference;
+      form.querySelector(".reply-edit").hidden = true;
+      form.querySelector(".reply-pending").hidden = false;
+      form.querySelector(".bubble .body").textContent = saved.body;
+      if (changed) {
+        try {
+          sessionStorage.setItem(this.key, JSON.stringify({ ...saved, draft: next }));
+        } catch {
+          // The old attempt still owns the form. These edits are for copying only.
+          this.unsaved = next;
+          this.showUnsaved(false);
+        }
+      }
+      return;
+    }
+    if (draft?.discarded) {
+      if (draft.discarded === previous) this.emptyDraft(edits);
+    } else if (draft) {
+      if (edits.body === undefined) body.value = draft.body;
+      if (edits.kind === undefined) kind.value = draft.kind;
+      if (edits.reference === undefined) reference.value = draft.reference;
+      if (reference.value !== reference.defaultValue) this.clearReferenceError();
+      if (reference.value) form.querySelector("details").open = true;
+    }
+    if (changed || saved?.draft || (!draft && state !== "write" && state !== "sent")) this.save();
+    else if (state === "sent" && saved?.id && saved.id === previous) sessionStorage.removeItem(this.key);
+  }
+  showUnsaved(waiting) {
+    const { kind, reference, body } = this.unsaved;
+    const warning = this.element.querySelector(".reply-warning");
+    warning.style.whiteSpace = "pre-wrap";
+    const label = kind === "direct" ? "Ask for work" : "Inform";
+    const guidance = waiting
+      ? "Waiting for a response. These edits are unsaved. Copy them before leaving. If the page stops responding, reopen this conversation and choose Check result for the original reply."
+      : "This tab can’t save your draft. Copy it before checking the result.";
+    warning.textContent = `${guidance}\n${label}\n${reference}\n${body}`;
   }
   resize() {
     const text = this.element.querySelector("textarea");
@@ -191,7 +234,7 @@ class ReplyController extends Controller {
     this.element.querySelector("#reference-error")?.remove();
   }
   save(pending = false) {
-    if (this.submitting) return false;
+    if (this.submitting || (this.fields.attempt.value && pending !== true)) return false;
     if (pending?.target === this.fields.reference) this.clearReferenceError();
     this.resize();
     try {
@@ -220,6 +263,7 @@ class ReplyController extends Controller {
   submit(event) {
     const form = this.element;
     if (this.submitting) return event.preventDefault();
+    if (this.fields.attempt.value && event.submitter?.value !== "recover") return event.preventDefault();
     if (event.submitter?.value === "send") {
       const { body, reference } = this.fields;
       // Even all newlines (encoded as %0D%0A) plus a full reference leave
@@ -235,7 +279,19 @@ class ReplyController extends Controller {
         return;
       }
     }
-    if (!this.save(true)) {
+    if (this.unsaved) {
+      try {
+        // Space may be available again. Never replace a newer attempt.
+        const saved = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+        if (saved?.id === this.fields.attempt.value) {
+          sessionStorage.setItem(this.key, JSON.stringify({ ...saved, draft: this.unsaved }));
+          this.unsaved = undefined;
+        }
+      } catch {
+        // Keep the copy visible while checking the original attempt.
+      }
+    }
+    if (!this.unsaved && !this.save(true)) {
       event.preventDefault();
       this.warn(
         "Nothing was sent this time. Copy your message before leaving. Try again when this tab can save drafts.",
@@ -246,11 +302,13 @@ class ReplyController extends Controller {
     // even when the browser stops navigation before receiving the response.
     this.submitting = true;
     for (const group of form.querySelectorAll(".reply-edit, .reply-pending")) group.hidden = true;
-    form.querySelector(".reply-warning").textContent =
-      "Waiting for a response. If the page stops responding, reopen this conversation and choose Check result.";
+    if (this.unsaved) this.showUnsaved(true);
+    else
+      form.querySelector(".reply-warning").textContent =
+        "Waiting for a response. If the page stops responding, reopen this conversation and choose Check result.";
   }
   discard() {
-    if (this.submitting) return;
+    if (this.submitting || this.fields.attempt.value) return;
     try {
       // A reloaded POST carries its original values. Remember only which
       // rejected attempt was cleared, never its text or reference.
@@ -267,12 +325,12 @@ class ReplyController extends Controller {
     this.emptyDraft();
     this.fields.body.focus();
   }
-  emptyDraft() {
+  emptyDraft(edits = {}) {
     this.clearReferenceError();
     this.element.querySelector(".reply-error")?.remove();
-    this.fields.body.value = "";
-    this.fields.reference.value = "";
-    this.fields.kind.value = "inform";
+    this.fields.body.value = edits.body ?? "";
+    this.fields.reference.value = edits.reference ?? "";
+    this.fields.kind.value = edits.kind ?? "inform";
     this.resize();
   }
 }
