@@ -26,7 +26,7 @@ async function fixture(workspace: string) {
   const position = applied.positions[0]?.id;
   const issued = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
   const session = await call<{ token: string }>("report_in", { code: issued.code, commandId: "join" }, "");
-  for (const body of ["First copy", "Second copy"]) {
+  async function send(body: string) {
     await call(
       "send",
       {
@@ -40,6 +40,8 @@ async function fixture(workspace: string) {
       `Bearer ${session.token}`,
     );
   }
+  for (const body of ["First copy", "Second copy"]) await send(body);
+  return send;
 }
 
 for (const enabled of [true, false]) {
@@ -66,13 +68,13 @@ for (const enabled of [true, false]) {
       expect(preview.status()).toBe(200);
       await page.reload();
       await page.setViewportSize({ width: 1366, height: 768 });
-      await expect(page.getByRole("heading", { name: "Message", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "With me", exact: true })).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.getByRole("status")).toContainText("2 unread · Coverage incomplete");
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
-      const detail = page.getByRole("heading", { name: "Message", exact: true });
+      const detail = page.getByRole("heading", { name: "With me", exact: true });
       await expect(detail).toBeFocused();
       await expect(page.locator(".mail-detail")).toContainText("Second copy");
       await expect(page.locator(".mail-detail")).toContainText("Received");
@@ -81,6 +83,52 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("status")).toContainText("1 unread · Coverage incomplete");
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
+    });
+    test("another tab receives first, later mail stays New and Done is separate", async ({ page, context }) => {
+      const workspace = `sample-${crypto.randomUUID()}`;
+      const send = await fixture(workspace);
+      await send("Third copy");
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Example sign-in failed");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL(`${origin}/workspaces`);
+      const list = `${origin}/workspaces?workspace=${workspace}`;
+      await page.goto(list);
+      await page
+        .getByRole("button", { name: /Open and receive/ })
+        .first()
+        .click();
+      await expect(page.getByRole("heading", { name: "With me" })).toBeFocused();
+      const detail = page.locator(".mail-detail");
+      await expect(detail.locator(".thread-item")).toHaveCount(3);
+      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(1);
+      const other = await context.newPage();
+      await other.goto(list);
+      await other
+        .getByRole("button", { name: /Open and receive/ })
+        .first()
+        .click();
+      await expect(other.locator("#selected-copy")).toContainText("Second copy");
+      await other.close();
+      await send("Later copy");
+      await detail.getByRole("button", { name: "Mark new messages received" }).press("Enter");
+      await expect(detail.getByRole("status")).toContainText("Receipt confirmed for 2 of 2");
+      await expect(detail.locator(".thread-item").last()).toContainText("Later copy");
+      await expect(detail.locator(".thread-item").last()).toContainText("New");
+      await expect(detail.getByRole("button", { name: /Done with this message/ })).toHaveCount(3);
+      await detail
+        .locator("#selected-copy")
+        .getByRole("button", { name: /Done with this message/ })
+        .click();
+      await expect(detail.getByRole("status")).toContainText("Marked done");
+      await expect(detail.locator("#selected-copy strong")).toHaveText("Done with message");
+      await page.reload();
+      await expect(detail.locator(".thread-item").last()).toContainText("New");
+      await detail.getByRole("link", { name: "Back to inbox" }).click();
+      await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
     });
   });
 }

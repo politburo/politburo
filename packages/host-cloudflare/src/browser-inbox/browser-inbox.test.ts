@@ -225,3 +225,183 @@ it("rereads a chosen delivery on redirect even with four other stalled workspace
     vi.useRealTimers();
   }
 });
+
+const selectedPath = "?in=known&delivery=copy";
+const older = { scope: "b".repeat(64), incoming: 4, outgoing: 2 };
+function incoming(name: string, sequence: number) {
+  return {
+    ...entry,
+    direction: "incoming" as const,
+    sequence,
+    otherRecipients: 2,
+    delivery: checked(deliveryId(name)),
+    message: checked(messageId(name)),
+    body: name,
+  };
+}
+function withThread() {
+  const selection = {
+    admissionTopology: answer.admissionTopology,
+    entry: { ...entry, state: "receipt_acked" as const },
+    closedAt: at,
+  };
+  return {
+    ...answer,
+    selection,
+    conversation: {
+      admissionTopology: answer.admissionTopology,
+      closedAt: at,
+      older,
+      entries: [
+        incoming("unread", 10),
+        { ...incoming("waiting", 11), state: "handed_over" as const },
+        { ...incoming("copy", 12), state: "receipt_acked" as const },
+        { ...incoming("complete", 13), state: "done" as const },
+      ],
+    },
+  };
+}
+function threadForm(html: string, label: string) {
+  for (const match of html.matchAll(/<form method="post" action="([^"]+)">([\s\S]*?)<\/form>/g)) {
+    if (match[1] && match[2]?.includes(`>${label}</button>`))
+      return { path: match[1].replaceAll("&amp;", "&"), body: choice(match[2]) };
+  }
+  throw new Error("No matching conversation action");
+}
+function redirect(response: Response) {
+  expect(response.status).toBe(303);
+  const url = new URL(response.headers.get("location") ?? "", origin);
+  expect([...url.searchParams.keys()].sort()).toEqual(["delivery", "in", "report"]);
+  return url.search;
+}
+
+it("marks just the displayed new copies, then retries each unconfirmed copy under its original id", async () => {
+  const { read, post, inboxFor, chooseMail, finishMail } = fixture(["known"]);
+  const data = withThread();
+  inboxFor.mockResolvedValue(data);
+  const html = await read(selectedPath);
+  expect(html.includes("With me")).toBe(true);
+  expect(html.includes("known / original · Closed")).toBe(true);
+  expect(html.includes("Generation 3 · Directive")).toBe(true);
+  expect(html.match(/<p class="body">copy<\/p>/g)).toHaveLength(1);
+  const form = threadForm(html, "Mark new messages received");
+  data.conversation.entries.push(incoming("later", 14));
+  chooseMail.mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(false);
+  const location = redirect(await post(form.body, form.path));
+  expect(chooseMail).toHaveBeenCalledTimes(2);
+  expect(chooseMail).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({
+      delivery: "unread",
+      topology: "current",
+      expectedTopology: "original",
+      route: "mark_received",
+    }),
+  );
+  expect(chooseMail).toHaveBeenNthCalledWith(2, expect.objectContaining({ delivery: "waiting" }));
+  const page = await read(location);
+  expect(page.includes("Receipt confirmed for 0 of 2")).toBe(true);
+  expect(page.match(/>Retry receipt<\/button>/g)).toHaveLength(2);
+  expect(chooseMail).toHaveBeenCalledTimes(2);
+  const retry = threadForm(page, "Retry receipt");
+  const next = await read(redirect(await post(retry.body, retry.path)));
+  expect(chooseMail.mock.calls[2]).toEqual(chooseMail.mock.calls[0]);
+  expect(next.includes("Receipt confirmed for 1 of 2")).toBe(true);
+  const last = threadForm(next, "Retry receipt");
+  expect((await read(redirect(await post(last.body, last.path)))).includes("Receipt confirmed for 2 of 2")).toBe(true);
+  expect(chooseMail.mock.calls[3]).toEqual(chooseMail.mock.calls[1]);
+  expect(finishMail).not.toHaveBeenCalled();
+});
+
+it("keeps Done separate, binds every form to its displayed request and uses a read-only redirect", async () => {
+  const { read, post, inboxFor, chooseMail, finishMail, session } = fixture(["known"]);
+  inboxFor.mockResolvedValue(withThread());
+  const html = await read(selectedPath);
+  const form = threadForm(html, "Done with this message");
+  for (const path of [
+    form.path.replace("known", "other"),
+    form.path.replace("copy", "other"),
+    `${form.path}&history=${older.scope}:4:2`,
+  ]) {
+    expect((await post(form.body, path)).status).toBe(403);
+  }
+  for (const text of ["current", "original", "copy", "done"]) {
+    const edited = new URLSearchParams(form.body);
+    edited.set("command", (edited.get("command") ?? "").replace(text, "changed"));
+    expect((await post(edited, form.path)).status).toBe(403);
+  }
+  expect(finishMail).not.toHaveBeenCalled();
+  const url = redirect(await post(form.body, form.path));
+  expect((await read(url)).includes("Marked done")).toBe(true);
+  expect(finishMail).toHaveBeenCalledTimes(1);
+  expect(finishMail).toHaveBeenCalledWith(
+    expect.objectContaining({ delivery: "copy", topology: "current", caller: { kind: "person", person: "viewer" } }),
+  );
+  session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
+  expect((await post(form.body, form.path)).status).toBe(403);
+  expect(finishMail).toHaveBeenCalledTimes(1);
+  expect(chooseMail).not.toHaveBeenCalled();
+});
+
+it("requires a fresh selection and matching session, admission, history and recorded topology for reports", async () => {
+  const { read, post, inboxFor, chooseMail, session } = fixture(["known"]);
+  const data = withThread();
+  inboxFor.mockResolvedValue(data);
+  chooseMail.mockResolvedValueOnce(false);
+  const form = threadForm(await read(selectedPath), "Mark new messages received");
+  const url = redirect(await post(form.body, form.path));
+  const unavailable = async (path: string) => {
+    const html = await read(path);
+    expect(html.includes("Result unconfirmed")).toBe(true);
+    expect(html.includes("Retry receipt")).toBe(false);
+  };
+  inboxFor.mockResolvedValueOnce(undefined);
+  const lost = await read(url);
+  expect(lost.includes("Retry receipt") || lost.includes("known") || lost.includes("A private copy")).toBe(false);
+  await unavailable(`${url}&history=${older.scope}:4:2`);
+  const different = { ...data, conversation: { ...data.conversation, admissionTopology: topology } };
+  inboxFor.mockResolvedValueOnce(different);
+  await unavailable(url);
+  for (const change of [{ topology: answer.admissionTopology }, { delivery: checked(deliveryId("other")) }]) {
+    const other = { ...data, selection: { ...data.selection, entry: { ...data.selection.entry, ...change } } };
+    inboxFor.mockResolvedValueOnce(other);
+    await unavailable(change.delivery ? url.replace("copy", "other") : url);
+  }
+  session.mockResolvedValue({ id: crypto.randomUUID(), person: "viewer" });
+  await unavailable(url);
+  expect(chooseMail).toHaveBeenCalledTimes(2);
+});
+
+it("expires and evicts bounded reports without replaying any command", async () => {
+  const { read, post, inboxFor, chooseMail, reports } = fixture(["known"]);
+  inboxFor.mockResolvedValue(withThread());
+  const form = threadForm(await read(selectedPath), "Mark new messages received");
+  const url = redirect(await post(form.body, form.path));
+  const record = { binding: "other", action: "receive" as const, count: 1, failures: [] };
+  expect(() => reports.save({ ...record, count: 52 })).toThrow("Invalid receipt report");
+  for (let n = 0; n < 64; n++) reports.save(record);
+  expect((await read(url)).includes("Result unconfirmed")).toBe(true);
+  const next = redirect(await post(form.body, form.path));
+  vi.useFakeTimers();
+  try {
+    vi.advanceTimersByTime(300001);
+    expect((await read(next)).includes("Result unconfirmed")).toBe(true);
+    expect(chooseMail).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("preserves the selected copy once on empty history pages and keeps both cursors independent", async () => {
+  const { inboxFor, read } = fixture(["known"]);
+  const data = withThread();
+  data.conversation.entries.length = 0;
+  inboxFor.mockResolvedValue(data);
+  const html = await read(`${selectedPath}&before=known:${"a".repeat(64)}:100:10&history=${older.scope}:4:2`);
+  expect(html.includes("Selected message outside this page")).toBe(true);
+  expect(html.includes("Older messages")).toBe(true);
+  expect(html.includes("Latest messages")).toBe(true);
+  expect(inboxFor).toHaveBeenCalledWith(
+    expect.objectContaining({ history: older, before: { scope: "a".repeat(64), at: 100, sequence: 10 } }),
+  );
+});
