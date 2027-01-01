@@ -223,9 +223,17 @@ describe("a person's inbox without handover", () => {
           ),
         ),
       );
+    const prior = world.host.pageHints.sent.length;
     const answer = await reply();
     expect(answer).toMatchObject({ closedAt: 10000 });
     expect(await reply()).toEqual(answer);
+    expect(world.host.pageHints.sent.slice(prior)).toEqual(
+      expect.arrayContaining([
+        { person: viewer.id, kind: "read" },
+        { person: viewer.id, kind: "mail" },
+      ]),
+    );
+    expect(world.host.pageHints.sent).toHaveLength(prior + 2);
     expect(await page()).toMatchObject({ unread: 0, entries: [{ state: "receipt_acked" }] });
     const mail = { topology: "build", delivery: answer.deliveries[0] };
     expect(await world.post("fetch", mail, session)).toMatchObject({
@@ -236,6 +244,7 @@ describe("a person's inbox without handover", () => {
     expect(world.host.notify.sent).toEqual(notices);
     resultOf(await world.post("open_workspace", { commandId: "open" }, owner));
     expect(await page()).not.toHaveProperty("closedAt");
+    expect(world.host.pageHints.sent.slice(prior + 2)).toContainEqual({ person: viewer.id, kind: "access" });
     expect(await reply()).toEqual({ message: answer.message, deliveries: answer.deliveries });
     expect(resultOf(await world.post("fetch", mail, session))).toMatchObject({ body: "answer" });
   });
@@ -547,6 +556,10 @@ describe("a person's inbox without handover", () => {
         ),
       ),
     );
+    const prior = world.host.pageHints.sent.length;
+    expect(world.host.pageHints.sent.filter((hint) => hint.kind === "mail")).toEqual([
+      { person: viewer.id, kind: "mail" },
+    ]);
     await send("newer", 11000);
     await report("next-lead");
     await report("next-spare", spare);
@@ -559,6 +572,9 @@ describe("a person's inbox without handover", () => {
       }),
     );
     const queries: string[] = [];
+    expect(world.host.pageHints.sent.slice(prior)).toEqual(
+      ["mail", "return", "return"].map((kind) => ({ person: viewer.id, kind })),
+    );
     const result = await read({ ...scope, limit: 3 }, queries);
     if (!result.ok) throw new Error(result.error.code);
     const returned = { state: "returned", message: sent.message, body: "shared", returnedAt: 10000 };
@@ -797,4 +813,113 @@ it.each([false, true])("does not colour a drained sender from a reused key (term
   const [old] = (await page()).entries;
   expect(old).toMatchObject({ key: "app/lead", sender: { position: lead, generation: 1 } });
   expect(old).not.toHaveProperty("currentSenderRole");
+});
+
+it("emits only after commit and never after rollback, refusal or replay", async () => {
+  await team();
+  await world.core(async (core, host, context) => {
+    const request = {
+      handler: core.bindRole,
+      context,
+      command: {
+        commandId: command("new-binding"),
+        topology: made(topologyName("build")),
+        person: "new",
+        role: "admin",
+        boundBy: { kind: "person", id: "owner" },
+      },
+    } as const;
+    const rollback = new Error("rollback");
+    let abort = true;
+    let committed = false;
+    const observed: boolean[] = [];
+    const storage: Storage = {
+      async transaction(work) {
+        const result = await host.storage.transaction(async (tx) => {
+          const value = await work(tx);
+          if (abort) throw rollback;
+          return value;
+        });
+        committed = true;
+        return result;
+      },
+    };
+    const pageHints = {
+      changed: async () => {
+        observed.push(committed);
+      },
+    };
+    const attempt = () => core.handle({ storage, pageHints }, request);
+    await expect(attempt()).rejects.toBe(rollback);
+    expect(observed).toEqual([]);
+    abort = false;
+    expect((await attempt()).ok).toBe(true);
+    expect((await attempt()).ok).toBe(true);
+    const refused = await core.handle(
+      { storage, pageHints },
+      {
+        ...request,
+        command: { ...request.command, commandId: command("refusal"), boundBy: { kind: "person", id: "nobody" } },
+      },
+    );
+    expect(refused.ok).toBe(false);
+    expect(observed).toEqual([true]);
+  });
+});
+
+it("coalesces one choice and spends no extra SQL on either a new or unchanged view", async () => {
+  const { send } = await team();
+  await bind();
+  const first = await send("left");
+  const second = await send("right");
+  const prior = world.host.pageHints.sent.length;
+  await world.core(async (core, host, context) => {
+    async function choose(id: string, delivery: string | undefined, live: boolean) {
+      const statements: string[] = [];
+      let writes = 0;
+      const storage: Storage = {
+        transaction: (work) =>
+          host.storage.transaction(async (tx) => {
+            const changes = async () => Number((await tx.query("SELECT total_changes() AS n", []))[0]?.n);
+            const before = await changes();
+            const result = await work({
+              query(sql, params) {
+                statements.push(sql);
+                return tx.query(sql, params);
+              },
+              exec(sql, params) {
+                statements.push(sql);
+                return tx.exec(sql, params);
+              },
+            });
+            writes += (await changes()) - before;
+            return result;
+          }),
+      };
+      const topology = made(topologyName("build"));
+      const result = await core.chooseDelivery(
+        { storage, ...(live ? { pageHints: host.pageHints } : {}) },
+        {
+          context,
+          command: {
+            commandId: command(id),
+            caller: { kind: "person", person: viewer.id },
+            delivery: made(deliveryId(delivery ?? "")),
+            topology,
+            expectedTopology: topology,
+            route: "choose",
+          },
+        },
+      );
+      expect(result.ok).toBe(true);
+      return { statements, writes };
+    }
+    for (const turn of ["first", "again"]) {
+      const silent = await choose(`left-${turn}`, first.deliveries[0], false);
+      const live = await choose(`right-${turn}`, second.deliveries[0], true);
+      expect(live.statements.length).toBeGreaterThan(0);
+      expect(live).toEqual(silent);
+    }
+  });
+  expect(world.host.pageHints.sent.slice(prior)).toEqual([{ person: viewer.id, kind: "read" }]);
 });

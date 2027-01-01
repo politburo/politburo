@@ -1,6 +1,6 @@
 import { type CommandId, commandId } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import { ownersJudged, type RemovalBinding, type TakeOver, takeOver } from "../takeover/takeover.ts";
 import { type Duration, duration } from "../time/time.ts";
@@ -87,7 +87,7 @@ export async function previewWorkspaceRemoval(
  * whoever, counts as closed: its refusal stores nothing new.
  */
 export async function removeFromWorkspace(
-  host: Pick<Host, "storage" | "identity">,
+  host: PageHost & Pick<Host, "identity">,
   given: {
     readonly to: string;
     readonly run: CommandId;

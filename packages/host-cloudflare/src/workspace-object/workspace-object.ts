@@ -87,6 +87,7 @@ const NOTHING_MOVES: WorkspaceRemoval = { kind: "takes_over", takeOvers: [] };
  */
 export class WorkspaceObject extends DurableObject {
   readonly storage: Storage;
+  readonly pageHints: Host["pageHints"] = silentPageHints;
   /** The receives held now, as the platform's sockets, and the object's notify. */
   readonly holds: SocketHolds;
   readonly #wake: ObjectWake;
@@ -303,7 +304,7 @@ export class WorkspaceObject extends DurableObject {
     const context = callContext();
     await openWorkspace(this.storage, { at: context.now });
     const answer = await replyFromBrowser(
-      { storage: this.storage, wake: this.#wake, notify: this.holds },
+      { storage: this.storage, wake: this.#wake, notify: this.holds, pageHints: this.pageHints },
       { ...request, context },
     );
     // A retry denied after role loss cannot tell the browser its earlier send failed.
@@ -442,6 +443,7 @@ export class WorkspaceObject extends DurableObject {
             storage: this.storage,
             wake: this.#wake,
             notify: this.holds,
+            pageHints: this.pageHints,
             tellPeople: this.#tellPeople(this.#namedWorkspace()),
             providers: noProviders,
           },
@@ -688,7 +690,7 @@ export class WorkspaceObject extends DurableObject {
       storage: this.storage,
       wake: this.#wake,
       notify: this.holds,
-      pageHints: silentPageHints,
+      pageHints: this.pageHints,
       tellPeople: this.#tellPeople(workspace),
       identity: this.#identityFor(this.#deploymentIdentity(workspace, topology)),
       secrets: new WorkspaceSecrets({ workspace, deploymentSecret: secretOf(this.env.DEPLOYMENT_SECRET) }),

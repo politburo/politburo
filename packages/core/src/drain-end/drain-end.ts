@@ -5,7 +5,7 @@ import { commandId, type StoredEvent } from "../event/event.ts";
 import { indexGroupPositions } from "../group-positions/group-positions.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import { storedPositionId } from "../message-party/message-party.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { type ExpireDrain, Position, type PositionEvent } from "../position/position.ts";
@@ -221,7 +221,7 @@ function endHandler(name: "EndDrain" | "EndSession"): Handler<EndDrainAs, Stored
  * another session, which throws, is a bug.
  */
 export async function handOver(
-  host: Pick<Host, "storage" | "notify" | "wake">,
+  host: PageHost & Pick<Host, "notify" | "wake">,
   call: { readonly command: HandOver; readonly context: CallContext },
 ): Promise<Result<HandedOver, HandOverRefusal>> {
   const { command, context } = call;
@@ -269,7 +269,7 @@ export function endDrain(host: EndHost, call: EndCall): Promise<Result<DrainEnde
   return endPosition(host, call, "EndDrain");
 }
 
-type EndHost = Pick<Host, "storage" | "notify" | "wake">;
+type EndHost = PageHost & Pick<Host, "notify" | "wake">;
 type EndCall = { readonly command: EndDrainAs; readonly context: CallContext };
 
 /** A separate command name also keeps direct retries apart from an end of a drain. */
@@ -375,7 +375,7 @@ const expireDrainHandler: Handler<ExpireDrain, StoredExpireDrainRefusal> = {
  * changes nothing.
  */
 export async function expireDrain(
-  host: Pick<Host, "storage" | "notify" | "wake">,
+  host: PageHost & Pick<Host, "notify" | "wake">,
   call: { readonly command: ExpireDrainFor; readonly context: CallContext },
 ): Promise<Result<DrainEnded, ExpireDrainRefusal>> {
   const { context } = call;

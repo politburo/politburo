@@ -1,6 +1,6 @@
 import type { CallContext } from "../handler/call-context.ts";
 import { handle } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { type TakeOver, takeOver } from "../takeover/takeover.ts";
 import type { Instant } from "../time/time.ts";
@@ -34,10 +34,10 @@ export type WorkspaceOpeningRefusal =
  * by the owner token, alone.
  */
 export async function closeTheWorkspace(
-  host: Pick<Host, "storage">,
+  host: PageHost,
   call: { readonly command: CloseWorkspace; readonly context: CallContext },
 ): Promise<Result<WorkspaceClosedAt, WorkspaceClosingError>> {
-  const handled = await handle(host.storage, { handler: closeWorkspace, ...call });
+  const handled = await handle(host, { handler: closeWorkspace, ...call });
   if (!handled.ok) return err(handled.error);
   return ok({ closedAt: onlyEvent(handled.value, "WorkspaceClosed").occurredAt });
 }
@@ -53,11 +53,11 @@ export async function closeTheWorkspace(
  * again gives back the opening and makes the takeovers.
  */
 export async function openTheWorkspace(
-  host: Pick<Host, "storage" | "wake" | "identity">,
+  host: PageHost & Pick<Host, "wake" | "identity">,
   call: { readonly command: OpenWorkspaceAgain; readonly context: CallContext },
 ): Promise<Result<WorkspaceOpenedAt, WorkspaceOpeningRefusal>> {
   const { command, context } = call;
-  const handled = await handle(host.storage, { handler: openWorkspaceAgain, ...call });
+  const handled = await handle(host, { handler: openWorkspaceAgain, ...call });
   if (!handled.ok) {
     // The opening commits before it asks wake, so an ask lost to a fault or a
     // reset in between leaves the workspace open with no call asked for. An

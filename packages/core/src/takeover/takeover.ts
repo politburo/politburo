@@ -2,7 +2,7 @@ import { type CommandId, commandId } from "../event/event.ts";
 import { readStream } from "../event-store/event-store.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { handle } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import type { PersonSignIn } from "../identity/identity.ts";
 import { load } from "../model/model.ts";
 import { type PersonRole, type ReassignReason, RoleBindings } from "../role-bindings/role-bindings.ts";
@@ -191,12 +191,12 @@ async function firstLost(
  * second one.
  */
 export async function takeOver(
-  host: Pick<Host, "storage" | "identity">,
+  host: PageHost & Pick<Host, "identity">,
   given: { readonly to: string; readonly run: CommandId; readonly context: CallContext },
 ): Promise<readonly TakeOver[]> {
   const { to, run, context } = given;
   for (const { topology, from, reason, owners } of (await judged(host, { to })).needed) {
-    await handle(host.storage, {
+    await handle(host, {
       handler: reassignRole,
       command: {
         commandId: await reassignId({ run, topology, from }),

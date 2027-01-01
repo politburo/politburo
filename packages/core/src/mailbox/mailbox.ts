@@ -21,7 +21,7 @@ import { expireCollection } from "../delivery-return/delivery-return.ts";
 import { type AssertedBy, type CommandId, commandId, type StoredEvent } from "../event/event.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Command, type Handler, handle, type ModelLoader } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import {
   COLLECTION_BATCH,
   INBOX_PAGE_MAX,
@@ -79,8 +79,8 @@ import { unreachable } from "../unreachable/unreachable.ts";
 // An ack is a command the caller names, so a retry returns what the first
 // call did.
 
-/** What receiving, fetching and acking need of the host: its storage alone. */
-export type MailboxHost = Pick<Host, "storage"> & Partial<Pick<Host, "notify">>;
+/** Storage suffices. The host can also notify listeners and open pages. */
+export type MailboxHost = PageHost & Partial<Pick<Host, "notify">>;
 
 /**
  * Receive the mail in `caller`'s mailbox after `after`, a cursor of zero or
@@ -450,7 +450,7 @@ export async function ackReceipt(
   call: { readonly command: AckReceipt; readonly context: CallContext },
 ): Promise<Result<void, ReceiptAckError>> {
   const { command, context } = call;
-  const handled = await handle(host.storage, { handler: ackReceiptHandler, command, context });
+  const handled = await handle(host, { handler: ackReceiptHandler, command, context });
   if (!handled.ok) {
     if (!(await judgedForAck(handled.error, command))) throw ackedByAnother(command);
     if (handled.error.code === "delivery_collection_expired")
@@ -478,7 +478,7 @@ export async function ackProcessing(
   call: { readonly command: AckProcessing; readonly context: CallContext },
 ): Promise<Result<void, ProcessingAckError>> {
   const { command, context } = call;
-  const handled = await handle(host.storage, { handler: ackProcessingHandler, command, context });
+  const handled = await handle(host, { handler: ackProcessingHandler, command, context });
   if (!handled.ok) {
     if (!(await judgedForAck(handled.error, command))) throw ackedByAnother(command);
     if (handled.error.code === "delivery_collection_expired")
@@ -1187,7 +1187,7 @@ function handOver(
   },
 ): Promise<Result<unknown, HandOverError>> {
   const { request, delivery, route, context } = handing;
-  return handle(host.storage, {
+  return handle(host, {
     handler: handOverHandler,
     command: {
       commandId: newCommandId(context),

@@ -5,7 +5,7 @@ import { indexGroupPositions, openPositions } from "../group-positions/group-pos
 import type { CallContext } from "../handler/call-context.ts";
 import { readOutcome } from "../handler/command-outcome.ts";
 import { type Handler, handle, sameCommandRetried } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { Host, PageHost } from "../host/host.ts";
 import { load, parseEvent } from "../model/model.ts";
 import { Position } from "../position/position.ts";
 import { type PositionId, positionId } from "../position-id/position-id.ts";
@@ -155,7 +155,7 @@ export type AppliedTopology = {
  * replay tells it again, a notice being a hint.
  */
 export async function applyTopology(
-  host: Pick<Host, "storage" | "notify" | "wake">,
+  host: PageHost & Pick<Host, "notify" | "wake">,
   call: {
     readonly command: Omit<ApplyTopology, "removing" | "addingBack">;
     readonly context: CallContext;
@@ -178,7 +178,7 @@ export async function applyTopology(
   // only drains, costs an alarm that finds no mark of its returns.
   const returnsDue = returnsDueAt(call.context.now);
   if (looked.value.removing.length > 0) await host.wake.callAt(returnsDue);
-  const handled = await handle(storage, {
+  const handled = await handle(host, {
     handler: applyTopologyHandler,
     command: { ...call.command, ...looked.value },
     context: call.context,

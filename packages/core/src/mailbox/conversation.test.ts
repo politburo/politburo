@@ -424,3 +424,69 @@ it("checks permission per recorded topology once, even for a filtered history af
   expect(queries).not.toContain("topology stream");
   expect((await page()).entries.map((e) => e.currentSenderRole?.name)).toEqual([undefined, undefined, "lead"]);
 });
+
+it("hints one reader per change and commit across mail, handover, receipt, returns and access", async () => {
+  const { incoming, outgoing, lead, bind, session } = await team();
+  const hints = () => world.host.pageHints.sent;
+  expect(hints()).toEqual([
+    { person: "owner", kind: "access" },
+    { person: "viewer", kind: "access" },
+  ]);
+  const sent = await incoming("incoming");
+  await incoming("incoming");
+  expect(hints().slice(2)).toEqual([{ person: "viewer", kind: "mail" }]);
+  const request = { topology: "build", delivery: sent.deliveries[0] };
+  resultOf(await world.post("fetch", request, viewer));
+  resultOf(await world.post("ack_receipt", { ...request, commandId: "read" }, viewer));
+  const out = await outgoing("forward", { kind: "session", position: lead, generation: 1 });
+  resultOf(await world.post("fetch", { topology: "build", delivery: out.deliveries[0] }, session));
+  await bind("again");
+  await world.core((core, host, context) =>
+    core.runDue(host, {
+      context,
+      passedOver: (mark) => {
+        throw mark.error;
+      },
+    }),
+  );
+  expect(hints().slice(3)).toEqual(
+    ["read", "read", "mail", "read", "return"].map((kind) => ({ person: "viewer", kind })),
+  );
+  resultOf(await world.post("unbind_role", { ...role, commandId: "remove" }, owner));
+  world.host.identity.ownDeployment(owner.person);
+  resultOf(await world.post("close_workspace", { commandId: "close" }, owner));
+  expect(hints().slice(-2)).toEqual([
+    { person: "viewer", kind: "access" },
+    { person: "owner", kind: "access" },
+  ]);
+});
+
+it("keeps a committed delivery readable after the page host fails", async () => {
+  const { incoming } = await team();
+  let calls = 0;
+  world.host.pageHints.changed = async () => {
+    calls++;
+    throw new Error("offline");
+  };
+  await incoming("delivered");
+  await incoming("delivered");
+  expect(calls).toBe(1);
+  expect((await page()).entries).toHaveLength(1);
+});
+
+it("rechecks access when a page acts twice on a late hint", async () => {
+  const { incoming } = await team();
+  const queued = world.host.pageHints.sent.length;
+  await incoming("delayed");
+  const hint = world.host.pageHints.sent[queued];
+  expect(hint).toEqual({ person: "viewer", kind: "mail" });
+  if (!hint) throw new Error("Missing notice");
+  const refresh = () => read({ ...scope, caller: { kind: "person", id: hint.person } });
+  // Ignore the notice. An ordinary read already sees the committed mail.
+  expect((await page()).entries).toHaveLength(1);
+  resultOf(await world.post("unbind_role", { ...role, commandId: "revoke" }, owner));
+  const before = await world.log();
+  expect(await refresh()).toEqual(denied);
+  expect(await refresh()).toEqual(denied);
+  expect(await world.log()).toEqual(before);
+});

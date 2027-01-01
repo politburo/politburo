@@ -3,7 +3,7 @@ import { Delivery, type HandOverDelivery, type HandOverError } from "../delivery
 import { countDeliveries } from "../delivery/delivery-counts.ts";
 import type { CallContext } from "../handler/call-context.ts";
 import { type Handler, handle } from "../handler/handler.ts";
-import type { Host } from "../host/host.ts";
+import type { PageHost } from "../host/host.ts";
 import { callerStream, judgeCaller, readCaller } from "../mailbox-caller/mailbox-caller.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
@@ -61,9 +61,9 @@ const handler: Handler<ChooseDelivery, ChooseDeliveryError> = {
 
 /** Give each action its own scoped command id and keep it on retry. Never call on a page read. */
 export async function chooseDelivery(
-  host: Pick<Host, "storage">,
+  host: PageHost,
   call: { readonly command: ChooseDelivery; readonly context: CallContext },
 ): Promise<Result<void, ChooseDeliveryError>> {
-  const result = await handle(host.storage, { handler, command: call.command, context: call.context });
+  const result = await handle(host, { handler, command: call.command, context: call.context });
   return result.ok ? ok(undefined) : result;
 }
