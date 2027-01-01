@@ -17,3 +17,10 @@ declare module "node:async_hooks" {
     getStore(): T | undefined;
   }
 }
+
+// The plugin names this browser dictionary in its server options. The
+// Worker sends only these two requirements and has no DOM library.
+interface AuthenticatorSelectionCriteria {
+  readonly residentKey: "required";
+  readonly userVerification: "required";
+}

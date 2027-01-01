@@ -1,5 +1,6 @@
 import { kyselyAdapter } from "@better-auth/kysely-adapter";
 import { Secret } from "@politburo/core";
+import type { BetterAuthOptions } from "better-auth";
 import { betterAuth } from "better-auth/minimal";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { Kysely, SqliteDialect } from "kysely";
@@ -32,19 +33,19 @@ export async function linkKey(token: Secret<string>): Promise<string> {
   return `magic-link:${await digest(token)}`;
 }
 
-function auth(
-  store: BrowserStore,
-  write?: { readonly binding: Binding; readonly receive?: (token: Secret<string>) => void },
-) {
-  function required(): Binding {
-    if (!write) throw new Error("A browser record needs its token binding");
-    return write.binding;
-  }
+const sessionOptions = {
+  modelName: "browser_session",
+  cookieCache: { enabled: false },
+  disableSessionRefresh: true,
+};
+
+/** Both private clients read the same signed session. Each owns a separate verification table. */
+export function browserOptions(store: BrowserStore, required: () => Binding): BetterAuthOptions {
   const additionalFields = {
     subject: { type: "string", input: false, returned: false, defaultValue: () => required().subject },
     fingerprint: { type: "string", input: false, returned: false, defaultValue: () => required().fingerprint },
   } as const;
-  return betterAuth({
+  return {
     baseURL: store.origin,
     secret: store.secret.reveal(),
     // Give the minimal entry point our dialect directly. Detecting a
@@ -59,14 +60,22 @@ function auth(
     advanced: { useSecureCookies: true },
     user: { modelName: "browser_user" },
     account: { modelName: "browser_account" },
+    session: { ...sessionOptions, additionalFields },
     verification: { modelName: "browser_link", additionalFields },
-    session: {
-      modelName: "browser_session",
-      additionalFields,
-      cookieCache: { enabled: false },
-      disableSessionRefresh: true,
-    },
     trustedOrigins: [store.origin],
+  };
+}
+
+function auth(
+  store: BrowserStore,
+  write?: { readonly binding: Binding; readonly receive?: (token: Secret<string>) => void },
+) {
+  function required(): Binding {
+    if (!write) throw new Error("A browser record needs its token binding");
+    return write.binding;
+  }
+  return betterAuth({
+    ...browserOptions(store, required),
     plugins: [
       magicLink({
         expiresIn: 300,

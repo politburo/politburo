@@ -12,7 +12,7 @@ import {
   sessionId,
 } from "./browser-sign-in.ts";
 
-type Directory = {
+export type Directory = {
   readonly sql: SqlStorage;
   readonly env: Cloudflare.Env;
 };
@@ -120,13 +120,24 @@ export async function browserSession(
   directory: Directory,
   request: Request,
 ): Promise<{ readonly id: string; readonly person: string } | undefined> {
+  const current = await boundSession(directory, request);
+  return current && { id: current.id, person: current.person };
+}
+
+/** Keep the token binding and store inside the directory transaction. */
+export async function boundSession(
+  directory: Directory,
+  request: Request,
+): Promise<(Binding & { readonly id: string; readonly person: string; readonly records: BrowserStore }) | undefined> {
   const cookie = request.headers.get("cookie");
   if (!cookie) return undefined;
-  const id = await sessionId(await store(directory, request), new Secret(cookie));
+  const records = await store(directory, request);
+  const id = await sessionId(records, new Secret(cookie));
   if (!id) return undefined;
   const binding = directory.sql
     .exec<Binding>("SELECT subject, fingerprint FROM browser_session WHERE id = ?", id)
     .toArray()[0];
-  const person = binding && (await admitted(directory, binding));
-  return person ? { id, person } : undefined;
+  if (!binding) return undefined;
+  const person = await admitted(directory, binding);
+  return person ? { id, person, records, ...binding } : undefined;
 }

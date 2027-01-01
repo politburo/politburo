@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@better-auth/kysely-adapter": "1.7.32",
+    "@better-auth/passkey": "1.7.32",
     "@politburo/core": "workspace:*",
     "@politburo/web": "workspace:*",
     "better-auth": "1.7.32",
