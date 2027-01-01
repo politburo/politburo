@@ -6,7 +6,6 @@ import {
   normaliseTopology,
   REQUEST_BODY_MAX_BYTES,
 } from "@politburo/core";
-import { stringify } from "yaml";
 import { type Options, parseOptionsAndOne } from "../arguments/arguments.ts";
 import { callRetrying } from "../client/client.ts";
 import type { ExitCode } from "../exit-code/exit-code.ts";
@@ -72,10 +71,10 @@ function recover(doc: GroupDocument): object | undefined {
 
 type Output = { readonly text: string } | { readonly error: string };
 const advice = "Recover the original file from version control or a backup before making changes. Nothing was changed.";
-export function topologyFile(
+export async function topologyFile(
   { version, document }: ExportedTopology,
   maxBytes: number = TOPOLOGY_FILE_MAX_BYTES,
-): Output {
+): Promise<Output> {
   const file = recover(document);
   if (!file)
     return { error: `This CLI cannot reproduce the entire applied version. Try a matching CLI version. ${advice}` };
@@ -90,6 +89,7 @@ export function topologyFile(
 # Apply ignores these comments. Copy the version and supply the plan hash explicitly.
 # politburo apply topology.yaml --base-version ${version} --plan-hash <hash>
 `;
+  const { stringify } = await import("yaml");
   const yaml = header + stringify(file, { lineWidth: 0 });
   if (Buffer.byteLength(yaml) <= maxBytes) return { text: yaml };
   const compact = `${header}# Compact JSON in YAML because the expanded file exceeds the size limit.\n${JSON.stringify(file)}\n`;
@@ -128,6 +128,6 @@ export async function topology(io: PrintingIo, args: readonly string[]): Promise
     });
   if (result.value.document.topology !== name.value)
     return usage("The server returned a different topology. Check the server and workspace.");
-  const file = topologyFile(result.value);
+  const file = await topologyFile(result.value);
   return "error" in file ? usage(file.error) : printAnswer(io, { json: false, text: file.text });
 }

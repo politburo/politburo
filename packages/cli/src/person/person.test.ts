@@ -3316,6 +3316,20 @@ describe("topology export", () => {
     expect((await deny("absent")).stderr).toEqual(denied.stderr);
   });
 
+  it("refuses a valid export for another topology before printing any of it", async () => {
+    const other = normaliseTopology({ ...TEAM, topology: "another" });
+    if (!other.ok) throw new Error("Invalid test topology");
+    interceptions.push(() => ({
+      kind: "answer",
+      status: 200,
+      body: JSON.stringify({ result: { version: 7, document: other.value } }),
+    }));
+    const result = await cli(["topology", "export", "--topology", "build"]);
+    expect(result.exit).toBe(EXIT.usage);
+    expect(result.stderr).toContain("The server returned a different topology.");
+    expect(result.stdout).toBe("");
+  });
+
   it("keeps the exported version separate when another apply wins before plan", async () => {
     await applied();
     const command = ["topology", "export", "--topology", "build"];
@@ -3368,6 +3382,8 @@ describe("topology export", () => {
     if (!read.ok) throw new Error(read.error.message);
     expect(normaliseTopology(read.value.json)).toEqual({ ok: true, value: document });
     document = large(48);
+    // The file could fit this larger budget. Only the request limit should stop it.
+    expect(await topologyFile({ version: 7, document }, 2_000_000)).toHaveProperty("error");
     const refused = await cli(command);
     expect(refused.stdout).toBe("");
     expect(refused.exit).toBe(EXIT.usage);
@@ -3376,7 +3392,7 @@ describe("topology export", () => {
     );
   });
 
-  it("uses compact JSON only when needed and refuses an incomplete file with recovery advice", () => {
+  it("uses compact JSON only when needed and refuses an incomplete file with recovery advice", async () => {
     const roles = Object.fromEntries(
       Array.from({ length: 35 }, (_, i) => [
         `custom-${i}`,
@@ -3386,19 +3402,19 @@ describe("topology export", () => {
     const doc = normaliseTopology({ ...TEAM, roles });
     if (!doc.ok) throw new Error("Invalid test topology");
     const value = { version: 7, document: doc.value };
-    const ordinary = topologyFile(value);
+    const ordinary = await topologyFile(value);
     if (!("text" in ordinary)) throw new Error(ordinary.error);
     expect(ordinary.text).not.toContain("Compact JSON");
-    expect(topologyFile(value, Buffer.byteLength(ordinary.text))).toEqual(ordinary);
-    const compact = topologyFile(value, Buffer.byteLength(ordinary.text) - 1);
+    expect(await topologyFile(value, Buffer.byteLength(ordinary.text))).toEqual(ordinary);
+    const compact = await topologyFile(value, Buffer.byteLength(ordinary.text) - 1);
     if (!("text" in compact)) throw new Error(compact.error);
     expect(compact.text).toContain("Compact JSON");
-    expect(topologyFile(value, Buffer.byteLength(compact.text))).toEqual(compact);
-    expect(topologyFile(value, Buffer.byteLength(compact.text) - 1)).toHaveProperty("error");
+    expect(await topologyFile(value, Buffer.byteLength(compact.text))).toEqual(compact);
+    expect(await topologyFile(value, Buffer.byteLength(compact.text) - 1)).toHaveProperty("error");
     expect(normaliseTopology(JSON.parse(compact.text.split("\n").find((line) => line.startsWith("{")) ?? ""))).toEqual(
       doc,
     );
-    expect(topologyFile(value, 1)).toEqual({
+    expect(await topologyFile(value, 1)).toEqual({
       error:
         "The complete export would exceed the file or request size limit. Recover the original file from version control or a backup before making changes. Nothing was changed.",
     });
