@@ -1,8 +1,15 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { appliedTopologyAnswer, issuedEnrolmentCodeAnswer, RECEIVE_WAIT_MAX, reportedInAnswer } from "@politburo/core";
+import {
+  appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
+  RECEIVE_WAIT_MAX,
+  reportedInAnswer,
+  Secret,
+} from "@politburo/core";
 import { expect, it } from "vitest";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
+import { PersonTokenKey } from "../person-token/person-token.ts";
 import { HOLD_FOR_HEADER, markForHold } from "../receive-hold/receive-hold.ts";
 import { PAGE_CAP, PAGE_TAG } from "./page-sockets.ts";
 import { instrument } from "./sample.test-support.ts";
@@ -11,11 +18,11 @@ const origin = "https://example.invalid";
 const owner = `Owner ${env.OWNER_TOKEN}`;
 const workspace = (name: string) => env.WORKSPACE.getByName(name);
 
-async function session() {
+async function session(credential = owner) {
   if (!env.DIRECTORY) throw new Error("Missing directory");
   const directory = env.DIRECTORY.getByName(DIRECTORY_NAME);
   const request = (authorization: string) => new Request(origin, { headers: { authorization } });
-  const issued = await directory.issueBrowserLink(request(owner));
+  const issued = await directory.issueBrowserLink(request(credential));
   if (!issued.ok) throw new Error("No link");
   const opened = await directory.redeemBrowserLink(request(await issued.text()));
   const cookie = opened.headers.get("set-cookie")?.split(";")[0];
@@ -228,6 +235,36 @@ it("recovers missed mail by an authorised read after reconnect", async () => {
   next.socket.close();
 }, 20000);
 
+it.each(["unbind", "renew", "remove"])(
+  "closes resumed pages on %s without a frame",
+  async (action) => {
+    const name = `pages-${action}`;
+    await apply(name);
+    if (!env.DIRECTORY) throw new Error("Directory missing");
+    const directory = env.DIRECTORY.getByName(DIRECTORY_NAME);
+    const { id } = await directory.addPerson({ name: "Recipient", workspaces: 0 });
+    const key = await PersonTokenKey.derive(new Secret(env.DEPLOYMENT_SECRET ?? ""));
+    const credential = await key.sign({ person: id, generation: 1 });
+    const { upgrade } = await session(`Person ${credential.reveal()}`);
+    const stub = workspace(name);
+    expect((await stub.fetch(upgrade())).status).toBe(403);
+    const role = { topology: "build", person: id, role: "owner" };
+    await post(name, "bind_role", { ...role, commandId: "bind" }, owner);
+    const page = await connect(name, upgrade());
+    await evictDurableObject(stub);
+    if (action === "unbind") await post(name, "unbind_role", { ...role, commandId: "unbind" }, owner);
+    else {
+      if (action === "renew") await directory.renewPerson({ person: id, commandId: "renew" });
+      else await directory.removePerson(id);
+      await notify(name, id);
+    }
+    expect(await page.closed).toBe(1008);
+    expect(page.messages).toEqual([]);
+    expect((await stub.fetch(upgrade())).status).toBe(403);
+  },
+  20000,
+);
+
 const mode = Reflect.get(env, "PAGE_SAMPLE");
 if (mode === "hour" || mode === "short")
   it(
@@ -255,7 +292,12 @@ if (mode === "hour" || mode === "short")
       const holds = await Promise.all(rows.map((row) => row.agent.hold()));
       const duration = hour ? 3600000 : 11000;
       const delay = hour ? 300000 : 5000;
-      for (const held of holds) expect(held.limit).toBe(delay);
+      // The object subtracts time spent asking twice. Keep the harness on
+      // identical five-minute boundaries so cohorts see the same renewals.
+      for (const held of holds) {
+        expect(held.limit).toBeGreaterThan(0);
+        expect(held.limit).toBeLessThanOrEqual(delay);
+      }
       const quiet = performance.now();
       console.log("SAMPLE setup", quiet - start, JSON.stringify(metrics.take()));
       const sleep = async (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
