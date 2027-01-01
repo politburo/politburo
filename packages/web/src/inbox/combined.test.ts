@@ -1,6 +1,7 @@
 import { deliveryId, instant, messageId, type PersonalInbox, type PersonalMail, topologyName } from "@politburo/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { CombinedInbox } from "./combined.ts";
+import { presentInbox } from "./inbox-presenter.ts";
 import { readInbox } from "./reader.ts";
 
 function checked<T>(value: { ok: true; value: T } | { ok: false }): T {
@@ -97,4 +98,16 @@ it("holds stalled slots and rotates unchecked names ahead of failures", async ()
   await vi.advanceTimersByTimeAsync(5000);
   expect(read).toHaveBeenCalledTimes(4);
   expect((await waiting).progress.pending).toEqual([...pending.slice(4), ...pending.slice(0, 4)]);
+});
+
+it("uses the same UTC day for all row labels across midnight", () => {
+  const midnight = Date.parse("2027-01-01T00:00:00Z");
+  const page = new CombinedInbox(["shop"])
+    .withAnswer("shop", answer("shop", midnight, midnight - 1, midnight - 86400001))
+    .page();
+  const model = presentInbox(
+    { person: "Jo", page, scope: { before: new Map() }, unconfirmed: [], choices: new Map() },
+    new Date(midnight),
+  );
+  expect(model.rows.map((row) => row.mail.shortTime)).toEqual(["00:00", "Yesterday", "2026-12-30"]);
 });

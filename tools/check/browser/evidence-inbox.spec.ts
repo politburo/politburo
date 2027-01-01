@@ -94,6 +94,10 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           );
           if (state === "filled") {
             const returned = page.getByRole("link", { name: /^Open · To dispatch · studio/ });
+            await expect(returned).toHaveAccessibleDescription(/UTC Please hold the print run until tomorrow\./);
+            const incoming = page.getByRole("button", { name: /Open and receive/ });
+            await expect(incoming).toHaveAccessibleName(/Opening this New message records receipt/);
+            await expect(incoming).toHaveAccessibleDescription(/UTC The proof is ready\./);
             await expect(returned.locator(".mail-sender")).toHaveText("To dispatch");
             await expect(returned.locator(".mail-avatar")).toHaveText("D");
             await expect(returned.locator("button, a")).toHaveCount(0);

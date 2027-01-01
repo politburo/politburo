@@ -163,6 +163,9 @@ test("40 rows show local times and switch panes without selecting", async ({ bro
     const rows = page.locator(".mail-row");
     await expect(rows).toHaveCount(40);
     await expect(rows.first().locator("time")).toHaveText("01:30");
+    await expect(rows.first().getByRole("button")).toHaveAccessibleDescription(
+      "01:30 Check the cover before printing. The proof is ready.",
+    );
     await expect(rows.nth(2).locator("time")).toHaveText("Yesterday");
     await expect(rows.last().locator("time")).toContainText("2026");
     await expect(page.locator(".no-selection")).toBeVisible();

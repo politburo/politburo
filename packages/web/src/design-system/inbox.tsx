@@ -25,9 +25,10 @@ export type InboxProps = {
 };
 function Open({ item }: { readonly item: Row }): JSX.Element {
   const { mail, action, name, choice } = item;
+  const description = `time-${mail.id} first-${mail.id} second-${mail.id}`;
   if (!choice)
     return (
-      <a class="mail-action" id={mail.id} href={action} aria-label={name}>
+      <a class="mail-action" id={mail.id} href={action} aria-label={name} aria-describedby={description}>
         <Preview mail={mail} />
       </a>
     );
@@ -35,7 +36,7 @@ function Open({ item }: { readonly item: Row }): JSX.Element {
     <form method="post" action={action}>
       <input type="hidden" name="command" value={choice.command} />
       <input type="hidden" name="csrf" value={choice.csrf.reveal()} />
-      <button id={mail.id} class="mail-action" aria-label={name} type="submit">
+      <button id={mail.id} class="mail-action" aria-label={name} aria-describedby={description} type="submit">
         <Preview mail={mail} />
       </button>
     </form>

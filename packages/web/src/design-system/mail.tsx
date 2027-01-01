@@ -10,6 +10,7 @@ export type MailProps = {
   readonly generation?: number;
   readonly where: string;
   readonly time: string;
+  readonly shortTime: string;
   readonly status: string;
   readonly directive: boolean;
   readonly closed: boolean;
@@ -28,15 +29,11 @@ function Avatar({ mail }: Props): JSX.Element {
   );
 }
 
-function Time({ mail, full = false }: Props & { readonly full?: boolean }): JSX.Element {
-  if (!mail.time) return <span>Time unavailable</span>;
-  const date = mail.time.slice(0, 10);
-  const clock = mail.time.slice(11, 16);
-  const today = new Date().toISOString().slice(0, 10);
-  const short = today === date ? clock : Date.parse(today) - Date.parse(date) === 86400000 ? "Yesterday" : date;
+function Time({ mail, full = false, id }: Props & { readonly full?: boolean; readonly id?: string }): JSX.Element {
+  if (!mail.time) return <span id={id}>Time unavailable</span>;
   return (
-    <time datetime={mail.time} data-full={full ? "yes" : "no"}>
-      {full ? mail.time.slice(0, 19).replace("T", " ") : short} UTC
+    <time id={id} datetime={mail.time} data-full={full ? "yes" : "no"}>
+      {full ? mail.time.slice(0, 19).replace("T", " ") : mail.shortTime} UTC
     </time>
   );
 }
@@ -52,7 +49,7 @@ export function Preview({ mail }: Props): JSX.Element {
             {mail.status === "Returned" && "To "}
             {mail.sender}
           </span>
-          <Time mail={mail} />
+          <Time mail={mail} id={`time-${mail.id}`} />
           {mail.status === "New" && <span class="new-dot" aria-hidden="true" />}
         </span>
         <span class="mail-site">
@@ -61,8 +58,10 @@ export function Preview({ mail }: Props): JSX.Element {
           {mail.reason && " · Returned"}
           {mail.directive && " · Directive"}
         </span>
-        <b>{first}</b>
-        {second && <span class="mail-second">{second}</span>}
+        <b id={`first-${mail.id}`}>{first}</b>
+        <span class="mail-second" id={`second-${mail.id}`}>
+          {second}
+        </span>
       </span>
     </>
   );
