@@ -304,3 +304,26 @@ it("bounds reads for a retry sweep and a finished open as settled names grow", a
     [2, 7, 4, 2],
   ]);
 });
+
+it("backs off after exactly four failures and retries all four on the next alarm", async () => {
+  const stub = directory();
+  await stub.people();
+  await runDurableObjectAlarm(stub);
+  const names = ["a", "b", "c", "d"];
+  await runInDurableObject(stub, async (instance: DirectoryObject, state) => {
+    for (const name of names) await instance.noteWorkspace(name);
+    const seen: string[] = [];
+    probes(instance, async (name) => {
+      seen.push(name);
+      throw new Error("unavailable");
+    });
+    for (let sweep = 0; sweep < 2; sweep++) {
+      const before = Date.now();
+      await instance.alarm();
+      const next = await state.storage.getAlarm();
+      expect(next).toBeGreaterThanOrEqual(before + 60_000);
+      expect(next).toBeLessThanOrEqual(Date.now() + 60_000);
+      expect(seen.splice(0)).toEqual(names);
+    }
+  });
+});
