@@ -268,3 +268,72 @@ it("does not repeat a refused or unchecked workspace in the Retry filter", () =>
     expect(page.missing).toEqual([]);
   }
 });
+
+it("takes ownership of nested answers without freezing the caller's data", () => {
+  const [entry] = answer("a", 5).entries;
+  if (!entry) throw new Error("Expected mail");
+  const row = { ...entry, cursor: { ...entry.cursor } };
+  const source = { ...answer("a", 5), entries: [row], selection: { admissionTopology: topology, entry: row } };
+  const candidates = new Map(discovery.candidates);
+  const results = new Map([["a", source]]);
+  const first = new Inbox({ ...discovery, candidates }, results);
+  const second = first.withAnswer("b", answer("b", 3));
+  const page = first.page();
+  row.cursor.sequence = 42;
+  row.body = "changed";
+  source.entries.length = 0;
+  source.unread = 99;
+  results.clear();
+  candidates.clear();
+  expect(page.answers.get("a")).toMatchObject({ entries: [entry], unread: 1, selection: { entry } });
+  expect(first.page().entries).toEqual([entry]);
+  expect(second.page().entries[0]).toEqual(entry);
+  expect(second.page().count).toEqual({ kind: "subtotal", unread: 2 });
+
+  const replacement = { ...answer("a", 6), entries: [{ ...entry }] };
+  const third = second.withAnswer("a", replacement);
+  replacement.entries.length = 0;
+  replacement.unread = 0;
+  expect(third.page().entries[0]).toEqual(entry);
+  expect(third.page().count).toEqual({ kind: "subtotal", unread: 2 });
+});
+
+it("keeps a named timeout's filter and cursor despite later input and output changes", () => {
+  const cursor = { scope: "a", at: checked(instant(8)), sequence: 9 };
+  const scope = { workspace: "a", topology, before: new Map([["a", cursor]]) };
+  const inbox = new Inbox({ ...discovery, scope }).withAnswer("a", "timeout");
+  const page = inbox.page();
+  cursor.sequence = 1;
+  scope.workspace = "b";
+  expect(page.retry).toMatchObject({ workspace: "a", topology });
+  expect(page.retry.before.get("a")?.sequence).toBe(9);
+  expect(page.older.get("a")?.sequence).toBe(9);
+  Object.assign(page.retry.before.get("a") ?? {}, { sequence: 2 });
+  expect(inbox.page().retry.before.get("a")?.sequence).toBe(9);
+});
+
+it("isolates returned mail and detail from other pages", () => {
+  const [entry] = answer("a", 3).entries;
+  if (!entry) throw new Error("Expected mail");
+  const inbox = new Inbox(discovery).withAnswer("a", {
+    ...answer("a", 3),
+    selection: { admissionTopology: topology, entry },
+  });
+  const other = inbox.page();
+  const page = inbox.page();
+  Object.assign(page.entries[0]?.cursor ?? {}, { sequence: 8 });
+  Object.assign(page.answers.get("a")?.selection?.entry ?? {}, { body: "changed" });
+  Object.assign(page.answers.get("a") ?? {}, { unread: 9 });
+  for (const snapshot of [other, inbox.page()]) {
+    expect(snapshot.entries).toEqual([entry]);
+    expect(snapshot.answers.get("a")).toMatchObject({ unread: 1, selection: { entry } });
+    expect(snapshot.older.get("a")).toEqual(entry.cursor);
+  }
+});
+
+it("keeps Older when exactly 50 rows fit and the workspace has more", () => {
+  const batch = answer("a", ...Array.from({ length: 50 }, () => 5));
+  const page = new Inbox(discovery).withAnswer("a", { ...batch, more: true }).page();
+  expect(page.entries).toHaveLength(50);
+  expect(page.more).toBe(true);
+});

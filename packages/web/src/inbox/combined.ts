@@ -35,22 +35,26 @@ type Snapshot = Omit<InboxPage, "unread"> & { readonly count: Count; readonly re
 /** One request. Absent results have not started. An explicit undefined is a refusal. */
 export class Inbox {
   readonly #discovery: Discovery;
-  readonly #results: ReadonlyMap<string, Result>;
+  readonly #results: Map<string, Result>;
 
   constructor(discovery: Discovery, results: ReadonlyMap<string, Result> = new Map()) {
     const { scope, candidates, settled } = discovery;
     this.#discovery = {
-      scope: { ...scope, before: new Map(scope.before) },
+      scope: { ...scope, before: structuredClone(new Map(scope.before)) },
       candidates: new Map(
         [...candidates].filter(([name]) => scope.workspace === undefined || scope.workspace === name),
       ),
       settled,
     };
-    this.#results = new Map(results);
+    this.#results = structuredClone(new Map(results));
   }
 
   withAnswer(name: string, result: Result): Inbox {
-    return new Inbox(this.#discovery, new Map(this.#results).set(name, result));
+    // Only the new answer crosses the ownership boundary. Earlier answers stay private.
+    const next = new Inbox(this.#discovery);
+    for (const [workspace, answer] of this.#results) next.#results.set(workspace, answer);
+    next.#results.set(name, structuredClone(result));
+    return next;
   }
 
   page(): Snapshot {
@@ -84,7 +88,8 @@ export class Inbox {
       ...(topology ? { topology } : {}),
       ...(workspace && (answers.has(workspace) || missing.includes(workspace)) ? { workspace } : {}),
     };
-    return { ...page, missing, count, retry };
+    // Copy as one graph so rows and their answers still agree by identity within a page.
+    return structuredClone({ ...page, missing, count, retry });
   }
 }
 
