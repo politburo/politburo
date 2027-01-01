@@ -1,4 +1,4 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   DEPLOYMENT_OPERATIONS,
@@ -81,6 +81,10 @@ function directory(): DurableObjectStub<DirectoryObject> {
   if (env.DIRECTORY === undefined) throw new Error("The test configuration has the directory");
   return env.DIRECTORY.get(env.DIRECTORY.idFromName(DIRECTORY_NAME));
 }
+
+// Alarm storage creates private platform tables that application SQL
+// cannot read. Enumerate every application table, including future ones.
+const APPLICATION_TABLES = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB '_cf_*'";
 
 // Asks the directory a question first, which brings its schema up to date, so
 // a test that reads a table before any request reaches it runs on its own.
@@ -196,7 +200,7 @@ describe("add_person", () => {
 
     const added = addedOf(await addPerson("Dee", "add-dee"));
 
-    const tables = await sql("SELECT name FROM sqlite_schema WHERE type = 'table'");
+    const tables = await sql(APPLICATION_TABLES);
     if (!Array.isArray(tables)) throw new Error("No tables read");
     for (const table of tables) {
       const rows = await sql(`SELECT * FROM "${String(Reflect.get(table, "name"))}"`);
@@ -419,7 +423,7 @@ describe("renew_person", () => {
 
     const renewed = addedOf(await renewPerson(added.person, "renew-uma"));
 
-    const tables = await sql("SELECT name FROM sqlite_schema WHERE type = 'table'");
+    const tables = await sql(APPLICATION_TABLES);
     if (!Array.isArray(tables)) throw new Error("No tables read");
     for (const table of tables) {
       const rows = await sql(`SELECT * FROM "${String(Reflect.get(table, "name"))}"`);
@@ -431,6 +435,19 @@ describe("renew_person", () => {
 
 function setAllowance(body: Record<string, unknown>, authorization: string = AS_OWNER): Promise<Answer> {
   return call({ path: "/d/v1/set_allowance", authorization, body });
+}
+
+// Later removal tests page through every known name. Remove these
+// fixtures and their dependent rows together, keeping foreign keys on.
+async function clearMadeWorkspaces(): Promise<void> {
+  await runInDurableObject(directory(), (instance: DirectoryObject) =>
+    instance.storage.transaction(async (tx) => {
+      const made = "SELECT name FROM workspaces WHERE maker IS NOT NULL";
+      await tx.exec(`DELETE FROM inbox_membership WHERE workspace IN (${made})`, []);
+      await tx.exec(`DELETE FROM inbox_report WHERE workspace IN (${made})`, []);
+      await tx.exec("DELETE FROM workspaces WHERE maker IS NOT NULL", []);
+    }),
+  );
 }
 
 function allowanceOf(person: string): Promise<unknown> {
@@ -631,13 +648,15 @@ describe("list_people", () => {
     ]);
     const read = listedPeopleAnswer.parse(body);
     expect(read.workspaces[0]?.usage?.writtenInDay).toBeGreaterThan(0);
+    // Settle first apply before the next fixture clears this name.
+    await runDurableObjectAlarm(env.WORKSPACE.getByName("ivy-made"));
     expect(JSON.stringify(body)).not.toContain("secret-topology-name");
     expect(body).not.toHaveProperty("stoppedShort");
   });
 
   it(`names every workspace, asks at most ${USAGE_ASKED_MAX} what they use, and says it stopped short of the rest`, async () => {
     const maker = addedOf(await addPerson("Jo", "add-jo"));
-    await sql("DELETE FROM workspaces WHERE maker IS NOT NULL");
+    await clearMadeWorkspaces();
     for (let index = 0; index < USAGE_ASKED_MAX; index++) {
       await sql("INSERT INTO workspaces (name, maker) VALUES (?, ?)", [
         `jo-${String(index).padStart(3, "0")}`,
@@ -656,7 +675,7 @@ describe("list_people", () => {
     expect(past.filter((each) => each.usage !== undefined)).toHaveLength(USAGE_ASKED_MAX);
     expect(past.at(-1)).toEqual({ workspace: "jo-zzz", maker: maker.person, opened: false });
     expect(pastBound.body).toMatchObject({ stoppedShort: { asked: USAGE_ASKED_MAX, of: USAGE_ASKED_MAX + 1 } });
-    await sql("DELETE FROM workspaces WHERE maker IS NOT NULL");
+    await clearMadeWorkspaces();
   });
 
   it("refuses a body that is not an empty object", async () => {

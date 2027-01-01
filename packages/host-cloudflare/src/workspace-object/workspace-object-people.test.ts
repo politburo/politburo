@@ -760,8 +760,17 @@ describe("the directory's note of a workspace", () => {
   const resetError = () =>
     Promise.reject(Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true }));
 
-  function forgetNote(workspace: string): Promise<void> {
-    return setInDirectory("DELETE FROM workspaces WHERE name = ?", [workspace]);
+  async function forgetNote(workspace: string): Promise<void> {
+    // Deliver any pending report before simulating the missing note, so
+    // only the route under test can restore it. Keep foreign keys enabled.
+    await runDurableObjectAlarm(env.WORKSPACE.getByName(workspace));
+    await runInDurableObject(directory(), (instance: DirectoryObject) =>
+      instance.storage.transaction(async (tx) => {
+        await tx.exec("DELETE FROM inbox_membership WHERE workspace = ?", [workspace]);
+        await tx.exec("DELETE FROM inbox_report WHERE workspace = ?", [workspace]);
+        await tx.exec("DELETE FROM workspaces WHERE name = ?", [workspace]);
+      }),
+    );
   }
 
   function binding(commandId: string, person: string) {
