@@ -132,11 +132,14 @@ it(
       }),
     );
     if (hour) await new Promise((resolve) => setTimeout(resolve, 3600000));
-    await evictDurableObject(directory);
     const read = async ({ page, value }: (typeof pages)[number]) => {
       const fresh = await current();
       return fresh && openPage({ ...context, session: fresh, page }, value);
     };
+    for (const page of pages) expect((await read(page))?.revision).toBe(page.revision);
+    // A real session read must be the first request after silence. The
+    // pool can only force eviction once an object is running again.
+    await evictDurableObject(directory);
     for (const page of pages) expect((await read(page))?.revision).toBe(page.revision);
     await runInDurableObject(directory, async (_, state) => {
       state.storage.sql.exec("DELETE FROM browser_session");
