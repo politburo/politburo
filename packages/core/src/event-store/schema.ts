@@ -615,7 +615,7 @@ END`,
     statements: [
       `CREATE TABLE membership_report (
   only INTEGER PRIMARY KEY CHECK (only = 1),
-  workspace TEXT NOT NULL CHECK (length(workspace) > 0),
+  workspace TEXT NOT NULL CHECK (typeof(workspace) = 'text' AND length(workspace) > 0),
   scheduled_revision INTEGER NOT NULL CHECK (typeof(scheduled_revision) = 'integer' AND scheduled_revision >= 0)
 ) WITHOUT ROWID`,
     ],

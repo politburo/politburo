@@ -172,9 +172,36 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       expect(await rows(storage, report)).toEqual([]);
     });
 
+    it("keeps step 33 usable if recording the step 34 summary fails after creating the table", async () => {
+      const storage = open();
+      const earlier = { steps: SCHEMA_STEPS.slice(0, 33), at: OPENED_AT };
+      await migrate(storage, earlier);
+      made(await append(storage, ALPHA, 0, [event(ALPHA, "existing")]));
+      const events = await wholeLog(storage);
+      const ledger = await rows(storage, RECORDED_SQL);
+      const summary = await rows(storage, "SELECT * FROM migration_summary");
+      await storage.transaction((tx) =>
+        tx.exec(
+          "CREATE TRIGGER stop_upgrade BEFORE INSERT ON migration_summary WHEN NEW.steps = 34 BEGIN SELECT RAISE(ABORT, 'interrupted upgrade'); END",
+          [],
+        ),
+      );
+      const upgrade = { steps: SCHEMA_STEPS.slice(0, 34), at: LATER };
+      await expect(migrate(storage, upgrade)).rejects.toThrow(/interrupted upgrade/);
+      expect(await rows(storage, "SELECT name FROM sqlite_schema WHERE name='membership_report'")).toEqual([]);
+      expect(await rows(storage, RECORDED_SQL)).toEqual(ledger);
+      expect(await rows(storage, "SELECT * FROM migration_summary")).toEqual(summary);
+      await migrate(storage, earlier);
+      expect(await wholeLog(storage)).toEqual(events);
+      await storage.transaction((tx) => tx.exec("DROP TRIGGER stop_upgrade", []));
+      await migrate(storage, upgrade);
+      expect(await rows(storage, "SELECT * FROM membership_report")).toEqual([]);
+      await expect(migrate(storage, earlier)).rejects.toThrow(/code holds 33/);
+    });
+
     it("allows one workspace name and a nonnegative scheduled role revision, including zero", async () => {
       const storage = await opened(open);
-      const insert = (id: number, workspace: string | null, revision: number) =>
+      const insert = (id: number, workspace: SqlValue, revision: SqlValue) =>
         storage.transaction((tx) =>
           tx.exec("INSERT INTO membership_report (only,workspace,scheduled_revision) VALUES (?,?,?)", [
             id,
@@ -185,6 +212,8 @@ export function describeEventStoreContract(name: string, open: () => Storage): v
       await expect(insert(2, "shop", 0)).rejects.toThrow();
       await expect(insert(1, null, 0)).rejects.toThrow();
       await expect(insert(1, "", 0)).rejects.toThrow();
+      await expect(insert(1, new Uint8Array([65]), 0)).rejects.toThrow();
+      await expect(insert(1, "shop", null)).rejects.toThrow();
       await expect(insert(1, "shop", -1)).rejects.toThrow();
       await expect(insert(1, "shop", 1.5)).rejects.toThrow();
       await insert(1, "shop", 0);
