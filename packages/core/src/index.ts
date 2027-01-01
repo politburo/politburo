@@ -411,9 +411,12 @@ export {
 } from "./mailbox/mailbox.ts";
 export {
   type PersonalCursor,
+  type PersonalDelivery,
+  type PersonalDeliveryRead,
   type PersonalInbox,
   type PersonalInboxRead,
   type PersonalMail,
+  readPersonalDelivery,
   readPersonalInbox,
 } from "./mailbox/personal-inbox.ts";
 export type {
