@@ -108,7 +108,11 @@ Run one of the two, not both, and choose the address you mean to keep: it is par
 
 Keep `POLITBURO_URL` at the API address. The command saves both addresses for upgrades, adds the second custom domain and sets `WEB_ORIGIN` to `https://app.example.org`. The CLI still opens the link at the API address. The browser follows it to the web address and submits Continue there.
 
-[Passkeys](decisions/632-directory.md) are planned. Choose the web hostname before registering them. They will be tied to that hostname and will stop working if it changes. After a hostname change, sign in with a new link from `politburo web` and add your passkeys again.
+Choose the web hostname before registering [passkeys](decisions/632-management.md). Each passkey belongs to that exact hostname. After a hostname change, sign in with a new link from `politburo web` and add your passkeys again.
+
+After signing in, open **Help** in the inbox and choose **Manage passkeys**. Enter a name you’ll recognize and choose **Add passkey**, then follow the prompt on your device. Adding a passkey needs JavaScript. To remove one, open **Remove** beside its name and choose **Confirm removal**. This removes it from Politburo. Your device may still store a copy. Use the CLI link to sign in until passkey sign-in is available.
+
+Before renewing a person’s token, tell them that renewal ends their browser sessions, unused links and passkeys. Replacing the owner token does the same for the owner. Sign in with the new token through `politburo web` and add passkeys again.
 
 **What goes wrong.** A domain must be a zone in the same Cloudflare account as the Worker. If Wrangler is not signed in, the command stops at its first step, saying it could not list the Worker's secrets, with Wrangler's own words after; sign in and run it again. A name that a Worker in the account already has is refused, since this machine keeps no deployment of it: choose another name, or give `--take-over` if that Worker is one you mean to replace. A run that stops partway says what it left, whether the settings are kept, the Worker deployed and each secret set, and the same command run again finishes it, never making a second secret.
 

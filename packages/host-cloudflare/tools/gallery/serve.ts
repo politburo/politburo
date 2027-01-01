@@ -8,13 +8,18 @@ import { BUNDLED_ASSETS } from "../../src/web-view/bundled-assets.ts";
 const { stylesheet, turbo } = BUNDLED_ASSETS;
 const css = `${stylesheet.body}\n${readFileSync("tools/gallery/gallery.css", "utf8")}`;
 const app = galleryApp({
-  assetPaths: { inbox: BUNDLED_ASSETS.inbox.path, stylesheet: "/gallery.css", turbo: turbo.path },
+  assetPaths: {
+    passkeys: BUNDLED_ASSETS.passkeys.path,
+    inbox: BUNDLED_ASSETS.inbox.path,
+    stylesheet: "/gallery.css",
+    turbo: turbo.path,
+  },
   notFound: () => new Response("Not found", { status: 404 }),
 });
 app.get("/gallery.css", () => new Response(css, { headers: { "Content-Type": stylesheet.type } }));
 app.get(turbo.path, () => new Response(turbo.body, { headers: { "Content-Type": turbo.type } }));
 
-for (const asset of [BUNDLED_ASSETS.inbox, BUNDLED_ASSETS.stimulus]) {
+for (const asset of [BUNDLED_ASSETS.passkeys, BUNDLED_ASSETS.inbox, BUNDLED_ASSETS.stimulus]) {
   app.get(asset.path, () => new Response(asset.body, { headers: { "Content-Type": asset.type } }));
 }
 

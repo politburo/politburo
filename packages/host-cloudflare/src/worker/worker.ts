@@ -5,6 +5,7 @@ import { faultResponse, logFault, logNotice, routeUnknown, unavailableResponse }
 import { hostVersionFor, withHostVersion } from "../host-version/host-version.ts";
 import { callObject } from "../object-call/object-call.ts";
 import { webOrigin } from "../web-origin/web-origin.ts";
+import { managePasskeys } from "../web-view/manage-passkeys.ts";
 import { serveSignIn } from "../web-view/sign-in.ts";
 import { isWebAsset, serveWebView } from "../web-view/web-view.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
@@ -89,6 +90,8 @@ async function route(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) return serveSignIn(request, env);
   if (["/sign-in", "/sign-in/link", "/workspaces"].includes(url.pathname)) return serveSignIn(request, env);
+  if (["/passkeys", "/passkeys/options", "/passkeys/register", "/passkeys/remove"].includes(url.pathname))
+    return managePasskeys(request, env);
   if (!API_PATH.test(url.pathname)) return serveWebView(request);
   const deployment = DEPLOYMENT_PATH.exec(url.pathname)?.groups?.operation;
   if (deployment !== undefined) {

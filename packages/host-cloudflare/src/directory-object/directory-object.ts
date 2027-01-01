@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   PERSON_WORKSPACES_MAX,
   type RaisesLimits,
+  Secret,
   type SqlValue,
   type Storage,
   type StorageRow,
@@ -289,6 +290,19 @@ export class DirectoryObject extends DurableObject {
     const body = await authenticationBody(request);
     if (!body) return new Response(null, { status: 400 });
     return this.#open(() => authenticate({ sql: this.ctx.storage.sql, env: this.env }, { request, body }));
+  }
+
+  async passkeyForm(request: Request): Promise<{ readonly person: string; readonly proof: string } | undefined> {
+    const { browserSession } = await import("../browser-sign-in/directory-sign-in.ts");
+    const { digest } = await import("../browser-sign-in/browser-sign-in.ts");
+    return this.#open(async () => {
+      const session = await browserSession({ sql: this.ctx.storage.sql, env: this.env }, request);
+      if (!session) return undefined;
+      const proof = await digest(
+        new Secret(JSON.stringify(["manage-passkeys", new URL(request.url).origin, session.id])),
+      );
+      return { person: session.person, proof };
+    });
   }
 
   async registrationOptions(request: Request): Promise<Response> {
