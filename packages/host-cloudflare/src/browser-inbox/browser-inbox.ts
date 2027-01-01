@@ -14,7 +14,11 @@ import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "../web-view/bundled-assets.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
 
-const assets = { stylesheet: BUNDLED_ASSETS.stylesheet.path, turbo: BUNDLED_ASSETS.turbo.path };
+const assets = {
+  inbox: BUNDLED_ASSETS.inbox.path,
+  stylesheet: BUNDLED_ASSETS.stylesheet.path,
+  turbo: BUNDLED_ASSETS.turbo.path,
+};
 type Session = { readonly id: string; readonly person: string };
 type Directory = {
   readonly session: () => Promise<Session | undefined>;
@@ -91,16 +95,14 @@ async function choose(
   if ((await directory.session())?.id !== session.id) return again();
   let location: string;
   try {
-    const chosen = await directory.workspaces
-      .getByName(workspace.value)
-      .chooseMail({
-        caller: { kind: "person", person: session.person },
-        delivery: delivery.value,
-        topology: topology.value,
-        expectedTopology: expectedTopology.value,
-        route: "choose",
-        commandId: id.value,
-      });
+    const chosen = await directory.workspaces.getByName(workspace.value).chooseMail({
+      caller: { kind: "person", person: session.person },
+      delivery: delivery.value,
+      topology: topology.value,
+      expectedTopology: expectedTopology.value,
+      route: "choose",
+      commandId: id.value,
+    });
     location = inboxPath(scope, chosen ? { in: workspace.value, delivery: delivery.value } : { notice: "unavailable" });
   } catch {
     location = inboxPath(scope, { notice: "uncertain" });
@@ -136,13 +138,11 @@ export async function serveInbox(request: Request, directory: Directory): Promis
       retry,
       read: async (name) => {
         const before = scope.before.get(name);
-        return directory.workspaces
-          .getByName(name)
-          .inboxFor({
-            caller: { kind: "person", id: session.person },
-            ...(scope.topology ? { topology: scope.topology } : {}),
-            ...(before ? { before } : {}),
-          });
+        return directory.workspaces.getByName(name).inboxFor({
+          caller: { kind: "person", id: session.person },
+          ...(scope.topology ? { topology: scope.topology } : {}),
+          ...(before ? { before } : {}),
+        });
       },
     },
   );

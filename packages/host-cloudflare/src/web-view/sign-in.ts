@@ -58,10 +58,16 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
     return Response.json({ path: `/sign-in?token=${encodeURIComponent(token.reveal())}` }, { headers: PAGE_HEADERS });
   }
   const cookie = request.headers.get("cookie") ?? "";
-  if (pathname === "/workspaces" && request.method === "GET") {
-    const retry = url.search === "?retry=1" ? "?retry=1" : "";
-    const result = await directory.browserWorkspaces(new Request(`${origin}/${retry}`, { headers: { cookie } }));
-    return result ? signInPage({ kind: "signed-in", ...result }, assets) : again();
+  if (pathname === "/workspaces") {
+    if (url.origin !== origin) return failure(403);
+    if (request.method !== "GET" && request.method !== "POST") return failure(405);
+    if (request.method === "POST" && request.headers.get("origin") !== origin) return failure(403);
+    const headers = new Headers({ cookie });
+    if (request.method === "POST") {
+      headers.set("origin", origin);
+      headers.set("content-type", request.headers.get("content-type") ?? "");
+    }
+    return directory.browserInbox(new Request(url, { method: request.method, headers, body: request.body }));
   }
   if (pathname !== "/sign-in" || request.method !== "POST") return failure(405);
   if (request.headers.get("origin") !== origin) return failure(403);

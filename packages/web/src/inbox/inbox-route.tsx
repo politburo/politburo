@@ -6,7 +6,11 @@ import { type InboxView, presentInbox } from "./inbox-presenter.ts";
 export function inboxPage(view: InboxView, assets: AssetPaths): Response {
   const model = presentInbox(view);
   const page = (
-    <Document disableSnapshots assets={assets} title={model.selected ? "Message · Inbox" : "Inbox"}>
+    <Document
+      disableSnapshots
+      assets={{ ...assets, turbo: assets.inbox ?? assets.turbo }}
+      title={model.selected ? "Message · Inbox" : "Inbox"}
+    >
       <Inbox model={model} />
     </Document>
   );

@@ -43,7 +43,13 @@ function Open({ item }: { readonly item: Row }): JSX.Element {
 export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element {
   const selected = m.selected;
   return (
-    <div class="inbox" data-selected={selected !== undefined ? "yes" : "no"} data-turbo="false">
+    <div
+      data-controller="inbox"
+      data-action="submit->inbox#remember click->inbox#remember pagehide@window->inbox#leave pageshow@window->inbox#restore"
+      class="inbox"
+      data-selected={selected !== undefined ? "yes" : "no"}
+      data-turbo="false"
+    >
       <section class="mail-list" aria-labelledby="inbox">
         <header>
           <small>Signed in as {m.person}</small>
@@ -78,7 +84,7 @@ export function Inbox({ model: m }: { readonly model: InboxProps }): JSX.Element
               value={m.topology}
               maxlength={64}
               placeholder="All topologies"
-              pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*"
+              pattern={"[A-Za-z0-9][A-Za-z0-9_\\-]*"}
             />
           </label>
           <button type="submit">Filter</button>

@@ -1,0 +1,85 @@
+import { expect, test } from "@playwright/test";
+import { webCommand } from "./web-command.ts";
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+const origin = "http://127.0.0.1:4174";
+const owner = "Owner browser-test-only-synthetic-owner-12345";
+
+async function fixture(workspace: string) {
+  async function call<T>(operation: string, body: Record<string, unknown>, authorization = owner) {
+    const response = await fetch(`${origin}/w/${workspace}/v1/${operation}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) },
+      body: JSON.stringify(body),
+    });
+    if (response.status !== 200) throw new Error(`Example ${operation} refused (${response.status})`);
+    const answer: { result: T } = await response.json();
+    return answer.result;
+  }
+  const topology = "build";
+  const applied = await call<{ positions: { id: string }[] }>("apply_topology", {
+    commandId: "apply",
+    topology,
+    baseVersion: 0,
+    document: { topology, teams: { app: { lead: { role: "lead" } } } },
+  });
+  const position = applied.positions[0]?.id;
+  const issued = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
+  const session = await call<{ token: string }>("report_in", { code: issued.code, commandId: "join" }, "");
+  for (const body of ["First copy", "Second copy"]) {
+    await call(
+      "send",
+      {
+        commandId: body.split(" ")[0],
+        topology,
+        kind: "inform",
+        to: { kind: "person_role", role: "owner" },
+        body,
+        reference: "urn:sample",
+      },
+      `Bearer ${session.token}`,
+    );
+  }
+}
+
+for (const enabled of [true, false]) {
+  test.describe(enabled ? "with script" : "without script", () => {
+    test.use({ javaScriptEnabled: enabled });
+    test("only choosing one row records a receipt across GET, prefetch, resize and Back", async ({ page }) => {
+      const workspace = `sample-${crypto.randomUUID()}`;
+      await fixture(workspace);
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Example sign-in failed");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
+      await page.getByRole("button", { name: "Filter" }).click();
+      await expect(page.getByRole("status")).toContainText("answered 2");
+      const list = page.url();
+      const open = page.getByRole("button", { name: /Open and receive/ }).first();
+      const action = await open.locator("..").getAttribute("action");
+      if (!action) throw new Error("Missing action");
+      const preview = await page.request.get(origin + action, { headers: { Purpose: "prefetch" } });
+      expect(preview.status()).toBe(200);
+      await page.reload();
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await expect(page.getByRole("heading", { name: "Message", exact: true })).toHaveCount(0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByRole("status")).toContainText("answered 2");
+      await page.waitForLoadState("load");
+      await open.focus();
+      await page.keyboard.press("Enter");
+      const detail = page.getByRole("heading", { name: "Message", exact: true });
+      await expect(detail).toBeFocused();
+      await expect(page.locator(".mail-detail")).toContainText("Second copy");
+      await expect(page.locator(".mail-detail")).toContainText("Received");
+      await page.goBack();
+      await expect(page).toHaveURL(list);
+      await expect(page.getByRole("status")).toContainText("answered 1");
+      await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
+      if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
+    });
+  });
+}

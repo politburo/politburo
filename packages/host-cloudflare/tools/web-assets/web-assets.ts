@@ -34,9 +34,14 @@ The Software is provided "as is," without warranty of any kind, express or impli
 export function bundledAssetsModule(): string {
   const turbo = packageFile("@hotwired/turbo", "dist/turbo.es2017-esm.js");
   const stimulus = packageFile("@hotwired/stimulus", "dist/stimulus.js");
+  const inbox = readFileSync(join(PACKAGE, "../web/src/inbox/inbox-controller.js"), "utf8").replace(
+    "./stimulus.js",
+    `/assets/stimulus-${hash(stimulus.body)}.js`,
+  );
   const assets: readonly Asset[] = [
     { name: "stylesheet", extension: "css", type: "text/css; charset=utf-8", body: stylesheet() },
     { name: "turbo", extension: "js", type: "text/javascript; charset=utf-8", body: turbo.body },
+    { name: "inbox", extension: "js", type: "text/javascript; charset=utf-8", body: inbox },
     { name: "stimulus", extension: "js", type: "text/javascript; charset=utf-8", body: stimulus.body },
   ];
   const notices = [
@@ -58,6 +63,7 @@ export type BundledAsset = { readonly path: string; readonly type: string; reado
 export const BUNDLED_ASSETS: {
   readonly stylesheet: BundledAsset;
   readonly turbo: BundledAsset;
+  readonly inbox: BundledAsset;
   readonly stimulus: BundledAsset;
 } = {
 ${entries.join("")}};
