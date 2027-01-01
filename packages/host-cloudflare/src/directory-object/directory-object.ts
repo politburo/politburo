@@ -265,6 +265,18 @@ export class DirectoryObject extends DurableObject {
     });
   }
 
+  async authenticationOptions(request: Request): Promise<Response> {
+    const { authenticationOptions } = await import("../browser-sign-in/passkey-sign-in.ts");
+    return this.#open(() => authenticationOptions({ sql: this.ctx.storage.sql, env: this.env }, request));
+  }
+
+  async signInWithPasskey(request: Request): Promise<Response> {
+    const { authenticationBody, authenticate } = await import("../browser-sign-in/passkey-sign-in.ts");
+    const body = await authenticationBody(request);
+    if (!body) return new Response(null, { status: 400 });
+    return this.#open(() => authenticate({ sql: this.ctx.storage.sql, env: this.env }, { request, body }));
+  }
+
   async registrationOptions(request: Request): Promise<Response> {
     const { registrationOptions } = await import("../browser-sign-in/passkeys.ts");
     return this.#open(() => registrationOptions({ sql: this.ctx.storage.sql, env: this.env }, request));

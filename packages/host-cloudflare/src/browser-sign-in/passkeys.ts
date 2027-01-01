@@ -13,7 +13,15 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /** Read before opening the directory transaction. Never pass through plugin flags such as createSession. */
-export async function registrationBody(request: Request): Promise<Registration | undefined> {
+export async function passkeyBody(request: Request): Promise<
+  | {
+      readonly name: unknown;
+      readonly response: object;
+      readonly data: Record<string, unknown>;
+      readonly id: string;
+    }
+  | undefined
+> {
   const bytes = await readBody(request);
   if (!bytes || bytes.length > REQUEST_BODY_MAX_BYTES) return undefined;
   let body: unknown;
@@ -23,18 +31,24 @@ export async function registrationBody(request: Request): Promise<Registration |
     if (error instanceof SyntaxError) return undefined;
     throw error;
   }
-  if (!record(body) || typeof body.name !== "string" || !body.name.trim() || !record(body.response)) return undefined;
+  if (!record(body) || !record(body.response)) return undefined;
   const response = body.response;
   if (
     response.type !== "public-key" ||
     typeof response.id !== "string" ||
     response.id !== response.rawId ||
     !record(response.response) ||
-    typeof response.response.clientDataJSON !== "string" ||
-    typeof response.response.attestationObject !== "string"
+    typeof response.response.clientDataJSON !== "string"
   )
     return undefined;
-  return { name: body.name.trim(), response };
+  return { name: body.name, response, data: response.response, id: response.id };
+}
+
+export async function registrationBody(request: Request): Promise<Registration | undefined> {
+  const body = await passkeyBody(request);
+  if (!body || typeof body.name !== "string" || !body.name.trim() || typeof body.data.attestationObject !== "string")
+    return undefined;
+  return { name: body.name.trim(), response: body.response };
 }
 
 async function access(directory: Directory, request: Request): Promise<Access | undefined> {
@@ -47,7 +61,12 @@ async function access(directory: Directory, request: Request): Promise<Access | 
   return { records, subject, fingerprint, binding, headers };
 }
 
-function privateField(value: string) {
+export function privateField(value: string): {
+  type: "string";
+  input: false;
+  returned: false;
+  defaultValue: () => string;
+} {
   return { type: "string", input: false, returned: false, defaultValue: () => value } as const;
 }
 
@@ -106,6 +125,10 @@ export async function registrationOptions(directory: Directory, request: Request
     headers: current.headers,
     asResponse: true,
   });
+  return challengeResponse(response);
+}
+
+export function challengeResponse(response: Response): Response {
   const cookie = response.headers.get("set-cookie");
   if (!response.ok || !cookie) return new Response(null, { status: 400 });
   return new Response(response.body, {
