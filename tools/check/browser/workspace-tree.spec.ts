@@ -68,6 +68,20 @@ for (const enabled of [true, false])
       await expect(page).toHaveURL(`${origin}/workspaces?workspace=${workspace}`);
       await expect(page.locator(".mail-list")).toBeVisible();
       await page.getByRole("link", { name: "Menu", exact: true }).click();
+      // Hold the first module until a plain link has already taken us away.
+      const requested = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      if (enabled) {
+        await page.route(
+          "**/assets/*.js",
+          async (route) => {
+            requested.resolve();
+            await gate.promise;
+            await route.continue();
+          },
+          { times: 1 },
+        );
+      }
       await page.getByRole("link", { name: workspace, exact: true }).click();
       await expect(list).toBeVisible();
       await styled();
@@ -87,7 +101,19 @@ for (const enabled of [true, false])
           .toBe(true);
       };
       await fits();
+      if (enabled) {
+        await requested.promise;
+        const early = links.nth(39);
+        await early.focus();
+        await page.keyboard.press("Enter");
+        await expect(page.locator("#position-detail")).toBeVisible();
+        gate.resolve();
+        await page.goBack();
+        await expect(early).toBeFocused();
+      }
       for (const i of [39, 40]) {
+        // Plain links work immediately. Remembering the row for Back needs the tree module.
+        if (enabled) await page.waitForLoadState("load");
         if (i === 40) await retired.click();
         const row = links.nth(i);
         await row.focus();
@@ -130,6 +156,7 @@ for (const enabled of [true, false])
         await fits();
         await expect(page.locator("#position-detail")).toBeVisible();
         await page.setViewportSize({ width: 1366, height: 768 });
+        await page.waitForLoadState("load");
         await team.locator("summary").click();
         await expect(current).toBeHidden();
         await page.setViewportSize({ width: 320, height: 760 });

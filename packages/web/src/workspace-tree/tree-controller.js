@@ -88,6 +88,13 @@ class TreeController extends Controller {
       // Browser restoration still works with storage disabled.
     }
   }
+  earlyReturn() {
+    // A plain link can open before remember attaches. On Back, match only an
+    // adjacent detail that is still linked from this freshly rendered list.
+    const activation = window.navigation?.activation;
+    if (activation?.navigationType !== "traverse" || activation.from?.index !== activation.entry.index + 1) return;
+    return [...this.list.querySelectorAll(".position-link")].find((link) => link.href === activation.from.url);
+  }
   restore() {
     let saved = history.state?.tree;
     try {
@@ -107,7 +114,11 @@ class TreeController extends Controller {
     }
     const prior = saved?.row && document.getElementById(saved.row);
     const anchor = document.getElementById(location.hash.slice(1));
-    const target = this.selected ?? prior ?? (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined);
+    const target =
+      this.selected ??
+      prior ??
+      (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined) ??
+      (!saved && !location.hash ? this.earlyReturn() : undefined);
     if (target) {
       for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
         branch.open = true;
