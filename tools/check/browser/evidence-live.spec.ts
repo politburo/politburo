@@ -156,7 +156,8 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         if (viewport.width === 320) return;
         if (record) await page.waitForTimeout(1300);
         const file = `live-${viewport === phone ? "" : "desktop-"}${name}-${colorScheme}.png`;
-        encodeReplyStill(await page.screenshot(), join(staging, file));
+        // Keep every full-size frame, including both sides of keyboard dismissal.
+        encodeReplyStill(await page.screenshot(), join(staging, file), 32);
         files.push(file);
       }
       try {
