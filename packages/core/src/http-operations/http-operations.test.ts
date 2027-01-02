@@ -175,6 +175,8 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "reassignRole",
   // The host reads a tree for a signed-in person without exposing a command.
   "workspaceTree",
+  // Pure choice resolution shared with the page, without reading or changing state.
+  "resolveNotificationSettings",
 ];
 
 /**

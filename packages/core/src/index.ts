@@ -484,6 +484,21 @@ export type {
 } from "./message-party/message-party.ts";
 export { isMessageReference, MESSAGE_REFERENCE_MAX_LENGTH } from "./message-reference/message-reference.ts";
 export { type EventBody, type Loaded, load, type ModelClass } from "./model/model.ts";
+export {
+  type NotificationChange,
+  type NotificationOverrides,
+  unavailableNotificationOverrides,
+} from "./notification-overrides/notification-overrides.ts";
+export {
+  type NotificationChoice,
+  type NotificationChoices,
+  type NotificationDelivery,
+  type NotificationField,
+  type NotificationPath,
+  type NotificationScope,
+  type NotificationSettings,
+  resolveNotificationSettings,
+} from "./notification-settings/notification-settings.ts";
 export { type Notify, silentNotify } from "./notify/notify.ts";
 export { type PageHint, type PageHints, silentPageHints } from "./page-hints/page-hints.ts";
 export {
@@ -572,6 +587,7 @@ export {
   type WakeTarget,
   wakeMethod,
 } from "./providers/providers.ts";
+export { type PushNotice, type PushNotices, silentPushNotices } from "./push-notices/push-notices.ts";
 export {
   type ReportedIn,
   type ReportIn,

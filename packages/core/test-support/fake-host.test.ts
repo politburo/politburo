@@ -10,6 +10,8 @@ import { duration, instant } from "../src/time/time.ts";
 import { describeEventStoreContract } from "./event-store-contract.ts";
 import { FakeHostStorage, fakeHost } from "./fake-host.ts";
 import { FakeWake } from "./fake-wake.ts";
+import { describeUnavailableOverrides } from "./notification-overrides-contract.ts";
+import { describePushNoticesContract } from "./push-notices-contract.ts";
 import { describeStorageContract } from "./storage-contract.ts";
 
 const directory = mkdtempSync(join(tmpdir(), "politburo-fake-host-"));
@@ -28,6 +30,9 @@ function open(): FakeHostStorage {
 
 describeStorageContract("fake host over a SQLite file", open);
 describeEventStoreContract("fake host over a SQLite file", open);
+
+describeUnavailableOverrides("fake host settings", () => fakeHost(open()).notificationOverrides);
+describePushNoticesContract("fake host push", () => fakeHost(open()).pushNotices);
 
 describe("fakeHost", () => {
   it("builds every part the core needs, and refuses every run by default", async () => {
