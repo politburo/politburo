@@ -1,6 +1,8 @@
 import { type Secret, visibleLine } from "@politburo/core";
+import type { Child } from "hono/jsx";
 import type { JSX } from "hono/jsx/jsx-runtime";
 import { Thread, type ThreadProps } from "./conversation.tsx";
+import { Menu, Sidebar } from "./frame.tsx";
 import { type MailProps, Message, Preview } from "./mail.tsx";
 
 import { Reply, type ReplyView } from "./reply.tsx";
@@ -14,6 +16,7 @@ type Row = {
 export type InboxProps = {
   readonly person: string;
   readonly coverage: string;
+  readonly unread?: number;
   readonly owner: boolean;
   readonly continuity?: string;
   readonly warning: boolean;
@@ -50,7 +53,7 @@ function Open({ item }: { readonly item: Row }): JSX.Element {
     </form>
   );
 }
-export function InboxList({ model: m }: { readonly model: InboxProps }): JSX.Element {
+export function InboxList({ model: m, tools }: { readonly model: InboxProps; readonly tools?: Child }): JSX.Element {
   const selected = m.selected;
   return (
     <div
@@ -70,124 +73,135 @@ export function InboxList({ model: m }: { readonly model: InboxProps }): JSX.Ele
           New messages
         </button>
       </div>
-      <div class="mail-panes">
-        <section class="mail-list" aria-labelledby="inbox">
-          <header class="mail-header">
-            <h1 id="inbox" tabindex={-1}>
-              Inbox
-            </h1>
-            {m.teams.length > 0 && (
-              <details class="mail-teams">
-                <summary>Teams</summary>
-                <nav aria-label="Workspace teams">
-                  {m.teams.map((team) => (
-                    <a key={team.name} href={team.href}>
-                      {team.name}
-                    </a>
-                  ))}
-                </nav>
-              </details>
-            )}
-            <details class="mail-help">
-              <summary>Help</summary>
-              <p>Signed in as {m.person}</p>
-              <p>
-                <a href="/passkeys">Manage passkeys</a>
-              </p>
+      <div class="mail-panes frame">
+        <Menu />
+        <Sidebar
+          active
+          tools={tools}
+          inbox="/workspaces"
+          person={m.person}
+          unread={m.unread}
+          partial={m.warning}
+          freshness="As loaded"
+          help={
+            <>
               <p>Opening a New message records receipt. Marking it done is a separate action.</p>
               <p>The unread count covers only workspaces that answered.</p>
               {m.owner && <p>Older workspaces may be missing until someone opens them by name.</p>}
-            </details>
-            <details class="mail-options" open={Boolean(m.workspace || m.topology)}>
-              <summary>Filters</summary>
-              <form action="/workspaces" method="get" class="mail-filters">
-                <label>
-                  Workspace
-                  <select name="workspace">
-                    <option value="">All workspaces</option>
-                    {m.workspace && !m.workspaces.includes(m.workspace) && (
-                      <option selected value={m.workspace}>
-                        Unconfirmed · {visibleLine(m.workspace)}
-                      </option>
-                    )}
-                    {m.workspaces.map((name) => (
-                      <option key={name} value={name} selected={name === m.workspace}>
-                        {visibleLine(name)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Topology
-                  <input
-                    name="topology"
-                    value={m.topology}
-                    maxlength={64}
-                    placeholder="All topologies"
-                    pattern={"[A-Za-z0-9][A-Za-z0-9_\\-]*"}
-                  />
-                </label>
-                <button type="submit">Filter</button>
-                <a href="/workspaces">Clear filters</a>
-              </form>
-            </details>
-          </header>
-          <div class={m.warning ? "coverage warning" : "coverage"}>
-            <span role="status">{m.coverage}</span>
-            <a data-retry="" href={m.retry}>
-              Retry
-            </a>
-            {m.unconfirmed.length > 0 && (
-              <span>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</span>
-            )}
-          </div>
-          {m.empty && (
-            <p role="status" class="mail-empty">
-              {m.empty}
-            </p>
-          )}
-          {m.rows.map((item) => (
-            <article
-              key={item.mail.id}
-              class="mail-row"
-              data-new={item.mail.status === "New" ? "yes" : "no"}
-              aria-current={typeof selected === "object" && selected.id === item.mail.id ? "true" : undefined}
-            >
-              <Open item={item} />
-            </article>
-          ))}
-          {m.older && (
-            <a class="mail-action" href={m.older}>
-              Older
-            </a>
-          )}
-        </section>
-        {selected !== undefined ? (
-          <section
-            class="mail-detail"
-            data-thread={m.thread?.action}
-            aria-labelledby={m.thread ? "thread-title" : "message"}
-          >
-            <div class="message-inner">
-              {m.thread && typeof selected === "object" ? (
-                <Thread model={m.thread} back={`${m.back}#${selected.id}`} />
-              ) : (
-                <>
-                  <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
-                    Back to inbox
+            </>
+          }
+        >
+          {m.teams.length > 0 && (
+            <details class="mail-teams" open>
+              <summary>Teams</summary>
+              <nav aria-label="Workspace teams">
+                {m.teams.map((team) => (
+                  <a key={team.name} href={team.href} data-initial={Array.from(team.name)[0]}>
+                    {team.name}
                   </a>
-                  <h1 tabindex={-1} autofocus id="message">
-                    Message
-                  </h1>
-                  {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
-                  {m.recovery && <Reply model={m.recovery} />}
-                </>
+                ))}
+              </nav>
+            </details>
+          )}
+        </Sidebar>
+        <div class="mail-columns">
+          <section class="mail-list" aria-labelledby="inbox">
+            <header class="mail-header">
+              <h1 id="inbox" tabindex={-1}>
+                Inbox
+              </h1>
+
+              <details class="mail-options" open={Boolean(m.workspace || m.topology)}>
+                <summary>Filters</summary>
+                <form action="/workspaces" method="get" class="mail-filters">
+                  <label>
+                    Workspace
+                    <select name="workspace">
+                      <option value="">All workspaces</option>
+                      {m.workspace && !m.workspaces.includes(m.workspace) && (
+                        <option selected value={m.workspace}>
+                          Unconfirmed · {visibleLine(m.workspace)}
+                        </option>
+                      )}
+                      {m.workspaces.map((name) => (
+                        <option key={name} value={name} selected={name === m.workspace}>
+                          {visibleLine(name)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Topology
+                    <input
+                      name="topology"
+                      value={m.topology}
+                      maxlength={64}
+                      placeholder="All topologies"
+                      pattern={"[A-Za-z0-9][A-Za-z0-9_\\-]*"}
+                    />
+                  </label>
+                  <button type="submit">Filter</button>
+                  <a href="/workspaces">Clear filters</a>
+                </form>
+              </details>
+            </header>
+            <div class={m.warning ? "coverage warning" : "coverage"}>
+              <span role="status">{m.coverage}</span>
+              <a data-retry="" href={m.retry}>
+                Retry
+              </a>
+              {m.unconfirmed.length > 0 && (
+                <span>Unconfirmed · {m.unconfirmed.map((name) => visibleLine(name)).join(", ")}</span>
               )}
             </div>
+            {m.empty && (
+              <p role="status" class="mail-empty">
+                {m.empty}
+              </p>
+            )}
+            {m.rows.map((item) => (
+              <article
+                key={item.mail.id}
+                class="mail-row"
+                data-new={item.mail.status === "New" ? "yes" : "no"}
+                aria-current={typeof selected === "object" && selected.id === item.mail.id ? "true" : undefined}
+              >
+                <Open item={item} />
+              </article>
+            ))}
+            {m.older && (
+              <a class="mail-action" href={m.older}>
+                Older
+              </a>
+            )}
           </section>
-        ) : (
-          <div class="no-selection">Choose a message to read it here.</div>
-        )}
+          {selected !== undefined ? (
+            <section
+              class="mail-detail"
+              data-thread={m.thread?.action}
+              aria-labelledby={m.thread ? "thread-title" : "message"}
+            >
+              <div class="message-inner">
+                {m.thread && typeof selected === "object" ? (
+                  <Thread model={m.thread} back={`${m.back}#${selected.id}`} />
+                ) : (
+                  <>
+                    <a class="mail-back" href={m.back + (typeof selected === "string" ? "#inbox" : `#${selected.id}`)}>
+                      Back to inbox
+                    </a>
+                    <h1 tabindex={-1} autofocus id="message">
+                      Message
+                    </h1>
+                    {typeof selected === "string" ? <p role="alert">{selected}</p> : <Message mail={selected} />}
+                    {m.recovery && <Reply model={m.recovery} />}
+                  </>
+                )}
+              </div>
+            </section>
+          ) : (
+            <div class="no-selection">Choose a message to read it here.</div>
+          )}
+        </div>
       </div>
     </div>
   );

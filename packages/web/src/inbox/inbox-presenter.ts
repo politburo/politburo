@@ -64,6 +64,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
     person: visibleLine(view.person),
     ...(view.continuity ? { continuity: view.continuity } : {}),
     owner: view.owner === true,
+    ...(page.count.kind === "unavailable" ? {} : { unread: page.count.unread }),
     coverage:
       page.count.kind === "unavailable"
         ? "Coverage incomplete"

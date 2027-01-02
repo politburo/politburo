@@ -6,8 +6,9 @@
   --small: max(var(--text-small), 0.8125rem);
   --row-type: max(0.9375rem, calc(var(--text-size) - 1px));
 }
-.mail-panes {
-  height: 100%;
+.mail-columns {
+  min-width: 0;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -331,7 +332,7 @@
 }
 @media (width > 1000px) {
   @container (min-width: 60em) {
-    .mail-panes {
+    .mail-columns {
       grid-template-columns: clamp(290px, 27vw, 350px) minmax(0, 1fr);
     }
     .inbox[data-selected="yes"] .mail-list {

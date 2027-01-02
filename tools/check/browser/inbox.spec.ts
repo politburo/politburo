@@ -572,6 +572,10 @@ test("40 rows show local times and switch panes without selecting", async ({ bro
 });
 
 test("Back from a second wide selection restores the row and list scroll", async ({ page }) => {
+  let treeReads = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/workspaces/tree") treeReads++;
+  });
   await page.setViewportSize({ width: 1366, height: 640 });
   await page.route("**/workspaces?*", (route) =>
     route.fulfill({ status: 303, headers: { location: "/gallery/inbox/selected" } }),
@@ -590,6 +594,7 @@ test("Back from a second wide selection restores the row and list scroll", async
   await expect(page).toHaveURL(/\/gallery\/inbox\/many-selected$/);
   await expect(row).toBeFocused();
   await expect.poll(scroll).toBe(offset);
+  expect(treeReads).toBe(0);
 });
 
 test("forced colors keep the New marker visible against the row", async ({ page }) => {

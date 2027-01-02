@@ -4,6 +4,7 @@ import type { AssetPaths } from "../app/web-app.ts";
 import { ContinueForm } from "./continue-form.tsx";
 import { Document } from "./document.tsx";
 import { ExternalLink } from "./external-link.tsx";
+import { InboxList, type InboxProps } from "./inbox.tsx";
 import { RetryLink } from "./retry-link.tsx";
 import { SignInCard } from "./sign-in-card.tsx";
 import { Body, Code, Heading, Paragraph } from "./text.tsx";
@@ -65,6 +66,28 @@ export function Gallery({
           </div>
         </section>
       </div>
+    </Document>
+  );
+}
+
+/** Preview the space for local tree search only in the development gallery. */
+export function FrameGallery({
+  assets,
+  model,
+}: {
+  readonly assets: AssetPaths;
+  readonly model: InboxProps;
+}): JSX.Element {
+  return (
+    <Document disableSnapshots assets={assets} title="Inbox · Frame preview">
+      <InboxList
+        model={model}
+        tools={
+          <div class="frame-tools">
+            <input type="search" placeholder="Find" aria-label="Find (preview)" disabled />
+          </div>
+        }
+      />
     </Document>
   );
 }

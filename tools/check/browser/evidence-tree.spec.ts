@@ -113,7 +113,8 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await still("filled");
         await page.goto(`${baseURL}/workspaces`);
         await still("empty");
-        await page.getByText("Teams", { exact: true }).click();
+        if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator("#menu").click();
+
         await still("teams-link");
         await page.getByRole("link", { name: "shop", exact: true }).click();
         const tree = page.locator(".workspace-tree");

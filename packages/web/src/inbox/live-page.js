@@ -19,6 +19,13 @@ export function watchPage(root, times) {
   const delivery = params.get("delivery");
   const list = root.querySelector(".mail-list");
   const panes = root.querySelector(".mail-panes");
+  const navigation = root.querySelector(".frame-navigation");
+  const badge = root.querySelector(".frame-count");
+  function countBadge(unread, partial) {
+    badge.hidden = unread === null;
+    badge.textContent = unread === null ? "" : String(unread) + (partial ? " subtotal" : "");
+    badge.title = partial ? "Unread subtotal" : "Unread";
+  }
   const bar = root.querySelector(".live-state");
   const status = bar.querySelector("#status");
   const retry = bar.querySelector("[data-live-retry]");
@@ -51,6 +58,8 @@ export function watchPage(root, times) {
   };
   function message(text, again) {
     if (status.textContent !== text) status.textContent = text;
+    const freshness = root.querySelector("[data-freshness]");
+    if (freshness) freshness.textContent = text;
     bar.hidden = false;
     retry.hidden = !again;
     const refresh = coverage.querySelector("[data-retry]");
@@ -66,7 +75,7 @@ export function watchPage(root, times) {
     message("Sign in to continue");
   }
   function teams(names) {
-    let menu = list.querySelector(".mail-teams");
+    let menu = navigation.querySelector(".mail-teams");
     if (!names.size) {
       menu?.remove();
       return;
@@ -74,12 +83,13 @@ export function watchPage(root, times) {
     if (!menu) {
       menu = document.createElement("details");
       menu.className = "mail-teams";
+      menu.open = true;
       const summary = document.createElement("summary");
       summary.textContent = "Teams";
       const nav = document.createElement("nav");
       nav.setAttribute("aria-label", "Workspace teams");
       menu.append(summary, nav);
-      list.querySelector(".mail-help").before(menu);
+      navigation.append(menu);
     }
     const nav = menu.querySelector("nav");
     const links = new Map(Array.from(nav.children, (link) => [link.textContent, link]));
@@ -89,12 +99,13 @@ export function watchPage(root, times) {
         const link = document.createElement("a");
         link.href = `/workspaces/tree?${new URLSearchParams({ workspace: name })}`;
         link.textContent = name;
+        link.dataset.initial = Array.from(name)[0] ?? "";
         nav.append(link);
       }
   }
   function remove(name) {
-    for (const link of list.querySelectorAll(".mail-teams a")) if (link.textContent === name) link.remove();
-    if (!list.querySelector(".mail-teams a")) list.querySelector(".mail-teams")?.remove();
+    for (const link of navigation.querySelectorAll(".mail-teams a")) if (link.textContent === name) link.remove();
+    if (!navigation.querySelector(".mail-teams a")) navigation.querySelector(".mail-teams")?.remove();
     for (const row of rows()) if (workspaceOf(row) === name) row.remove();
     for (const option of Array.from(picker.options)) if (option.value === name) option.remove();
     if (name === selected && detail) {
@@ -213,6 +224,7 @@ export function watchPage(root, times) {
       root.dataset.selected = detail && !waiting ? "yes" : "no";
       // Counts, unconfirmed labels and paging links belong to the old scope.
       coverage.querySelector("span:not([role])")?.remove();
+      countBadge(complete && !names.size ? 0 : null, !complete);
       coverage.classList.toggle("warning", !complete);
       coverage.querySelector('[role="status"]').textContent = !complete
         ? "Coverage incomplete"
@@ -275,6 +287,7 @@ export function watchPage(root, times) {
         older?.remove();
         older = null;
       }
+      countBadge(change.unread, change.warning);
       coverage.classList.toggle("warning", change.warning);
       coverage.querySelector('[role="status"]').textContent =
         change.unread === null

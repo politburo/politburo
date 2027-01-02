@@ -199,6 +199,9 @@ for (const scenario of ["confirmed panes", "partial access", "complete removal",
     await expect(page.locator("#status")).toHaveText("Live");
     const draft = page.locator(".composer textarea");
     await draft.fill("Still writing");
+    await expect(page.locator(".frame-count")).toHaveText("1");
+    await expect(page.locator("[data-freshness]")).toHaveText("Live");
+    await expect(page.locator(".mail-teams a")).toHaveText(["shop"]);
     await page.locator(".mail-row").evaluate((row) => {
       const copy = row.cloneNode(true);
       if (!(copy instanceof HTMLElement)) throw new Error("Missing row");
@@ -245,6 +248,8 @@ for (const scenario of ["confirmed panes", "partial access", "complete removal",
     await expect(page.locator(".mail-panes")).toBeVisible({ timeout: 1000 });
     await expect(page.locator('.mail-row form[action*="refused"]')).toHaveCount(0);
     if (scenario === "partial access" || scenario === "complete removal") {
+      await expect(page.locator(".mail-teams a")).toHaveText(["visible"]);
+      await expect(page.locator(".frame-count")).toHaveAttribute("hidden", "");
       const coverage = page.locator(".coverage");
       await expect(coverage).not.toContainText(/1 unread|Known workspaces|shop|refused/, { timeout: 1000 });
       await expect(page.locator('option[value="shop"]')).toHaveCount(0);

@@ -1,0 +1,179 @@
+.frame {
+  display: grid;
+  grid-template-columns: 286px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  overflow-wrap: anywhere;
+}
+#sidebar {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto auto minmax(4rem, 1fr) auto;
+  background: var(--sidebar);
+  border-inline-end: 1px solid var(--rule);
+  min-width: 0;
+  overflow: auto;
+}
+.frame-brand,
+.frame-reader,
+.frame-inbox,
+#menu,
+.frame-brand a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.frame-brand {
+  padding: 8px 16px;
+  min-height: 44px;
+  font-size: 1.125rem;
+  letter-spacing: -0.025em;
+  font-weight: 650;
+}
+.frame-brand .team-mark {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+#sidebar .frame-inbox {
+  padding: 0 12px;
+  margin: 0 10px 10px;
+  font-weight: 600;
+  min-height: 38px;
+  border-radius: 10px;
+  text-decoration: none;
+  color: var(--text);
+}
+#sidebar .frame-inbox[aria-current] {
+  color: var(--link);
+  background: var(--to-viewer);
+}
+.frame-count {
+  margin-inline-start: auto;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 2px 8px;
+  border-radius: 1em;
+  font-size: 0.8125rem;
+}
+.frame-navigation {
+  min-height: 0;
+  overflow: auto;
+}
+#sidebar footer {
+  border-top: 1px solid var(--rule);
+  padding: 10px 16px;
+  max-height: 40dvh;
+  overflow: auto;
+}
+.frame-reader {
+  font-weight: 600;
+}
+.frame-reader span {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  flex: none;
+  background: var(--role-1);
+  color: var(--page);
+  text-transform: uppercase;
+}
+.frame-reader small {
+  display: block;
+  color: var(--text-quiet);
+  font-weight: 400;
+  font-size: 0.8125rem;
+}
+
+.mail-help summary,
+.mail-teams summary {
+  cursor: pointer;
+  padding: 10px 0;
+  color: var(--link);
+}
+.mail-teams {
+  padding: 0 16px;
+}
+#menu,
+.frame-brand a {
+  display: none;
+}
+@media (max-width: 760px) {
+  .frame {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #menu,
+  .frame-brand a {
+    display: flex;
+    min-height: 44px;
+    min-width: 44px;
+    text-decoration: none;
+    color: var(--link);
+  }
+  #menu {
+    padding-inline: 16px;
+    justify-self: start;
+  }
+  .frame-brand a {
+    margin-left: auto;
+    justify-content: center;
+    font-size: 1.5rem;
+  }
+  #sidebar {
+    grid-row: 1 / -1;
+    border: none;
+  }
+  #sidebar .frame-inbox {
+    min-height: 44px;
+  }
+  #sidebar:not(:target),
+  .frame:has(#sidebar:target) > :not(#sidebar) {
+    display: none;
+  }
+}
+.frame-navigation .mail-teams a {
+  gap: 9px;
+  color: var(--text);
+  text-decoration: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 8px;
+}
+.mail-teams a::before {
+  content: attr(data-initial) / "";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  font-size: 0.8125rem;
+  border-radius: 7px;
+  background: var(--control);
+  font-weight: 650;
+  text-transform: uppercase;
+}
+.mail-teams a:hover,
+#sidebar .frame-inbox:hover {
+  background: var(--control);
+}
+
+#sidebar:has(.frame-tools) {
+  grid-template-rows: auto auto auto minmax(4rem, 1fr) auto;
+}
+.frame-tools {
+  display: flex;
+  padding: 0 16px;
+  gap: 8px;
+}
+.frame-tools input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  font: inherit;
+  background: var(--page);
+}
