@@ -67,6 +67,7 @@ export function watchPage(root, times) {
     showNewer(Boolean(pendingDetail));
   };
   function showNewer(visible) {
+    const follow = visible && atFoot();
     if (visible && detail && !detail.contains(newer)) {
       const editor = detail.querySelector(".composer");
       if (editor) editor.before(newer);
@@ -75,6 +76,7 @@ export function watchPage(root, times) {
     if (newer.hidden === !visible) return;
     const scroll = list.scrollTop;
     newer.hidden = !visible;
+    if (follow) detail.scrollTop = detail.scrollHeight;
     restoreList(scroll);
   }
   function message(text, again, quiet = false) {

@@ -301,8 +301,10 @@
 .thread-bar .mail-address {
   color: var(--sender, var(--text));
 }
-.thread-bar .tree-back {
-  display: none;
+@media (width > 760px) {
+  .thread-bar .tree-back {
+    display: none;
+  }
 }
 .thread-bar .mail-back {
   color: var(--text-quiet);
@@ -342,6 +344,7 @@
   display: inline;
 }
 .mail-detail button[data-newer]:not([hidden]) {
+  margin-block: auto 8px;
   position: sticky;
   bottom: calc(var(--editor-height, 0px) + 16px);
   z-index: 2;
@@ -357,4 +360,7 @@
   font: inherit;
   font-size: var(--small);
   min-height: var(--control-height);
+}
+.thread [data-newer]:not([hidden]) + .composer {
+  margin-top: 0;
 }
