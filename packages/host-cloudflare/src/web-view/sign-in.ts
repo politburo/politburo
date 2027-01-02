@@ -3,6 +3,7 @@ import { landingPage, PAGE_HEADERS, signInPage } from "@politburo/web";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { webOrigin } from "../web-origin/web-origin.ts";
+import { workspaceId } from "../workspace-id/workspace-id.ts";
 import { BUNDLED_ASSETS } from "./bundled-assets.ts";
 import { matchesForm, preSession } from "./pre-session.ts";
 
@@ -36,10 +37,12 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   const origin = webOrigin(env, url);
   if (pathname === "/workspaces" && url.origin !== origin) return failure(403);
   const cookie = request.headers.get("cookie") ?? "";
+  const live = pathname === "/workspaces" && url.searchParams.has("live");
+  if (live && !cookie) return failure(401);
   const landing = () => landingPage(pathname === "/workspaces" ? "signed-out" : "landing", assets);
   const root = pathname === "/" && (request.method === "GET" || request.method === "HEAD");
   if (
-    (root || (pathname === "/workspaces" && request.method === "GET")) &&
+    (root || (!live && pathname === "/workspaces" && request.method === "GET")) &&
     !/(?:^|;\s*)__Secure-better-auth\.session_token=[^;]+/.test(cookie)
   )
     return landing();
@@ -117,6 +120,19 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   if (pathname === "/workspaces") {
     if (request.method !== "GET" && request.method !== "POST") return failure(405);
     if (request.method === "POST" && request.headers.get("origin") !== origin) return failure(403);
+    if (url.searchParams.get("live") === "socket") {
+      const name = workspaceId(url.searchParams.get("workspace") ?? "");
+      if (
+        request.method !== "GET" ||
+        request.headers.get("upgrade")?.toLowerCase() !== "websocket" ||
+        request.headers.get("origin") !== origin
+      )
+        return failure(403);
+      if (!name.ok || url.searchParams.size !== 2) return failure(400);
+      return env.WORKSPACE.getByName(name.value).fetch(
+        new Request(new URL("/private/page-socket", origin), { headers: { cookie, origin, upgrade: "websocket" } }),
+      );
+    }
     const headers = new Headers({ cookie });
     if (request.method === "POST") {
       headers.set("origin", origin);

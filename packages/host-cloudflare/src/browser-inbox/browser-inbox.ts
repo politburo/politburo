@@ -19,6 +19,7 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { WorkspaceObject } from "../workspace-object/workspace-object.ts";
 import { conversationView, submitConversation } from "./conversation.ts";
 import { proof } from "./form-proof.ts";
+import { pageScope, startPage, updatePage } from "./page-refresh.ts";
 import { type Attempt, submitReply, unavailableReply } from "./reply.ts";
 import type { InboxReports } from "./reports.ts";
 
@@ -149,6 +150,16 @@ async function choose(
 
 export async function serveInbox(request: Request, directory: Directory): Promise<Response> {
   const session = await directory.session();
+  const params = new URL(request.url).searchParams;
+  if (params.has("live")) {
+    if (!session) return refuse(401);
+    const scope = pageScope(params);
+    if (!scope) return refuse(400);
+    if (params.get("live") === "refresh" && request.method === "POST")
+      return updatePage(request, directory, session, scope);
+    if (params.get("live") === "open" && request.method === "GET") return render(params, directory, session);
+    return refuse(400);
+  }
   if (!session) return signedOut();
   if (request.method === "POST") return choose(request, { directory, session });
   if (request.method !== "GET") return refuse(405);
@@ -223,6 +234,11 @@ async function render(
     },
   );
   const page = inbox.page();
+  if (params.get("live") === "open") {
+    const response = await startPage(session, scope, page);
+    const current = await directory.session();
+    return current?.id === session.id && current.person === session.person ? response : refuse(401);
+  }
   const choices = new Map<PersonalMail, Choice>();
   for (const mail of page.entries) {
     if (mail.state === "returned") continue;

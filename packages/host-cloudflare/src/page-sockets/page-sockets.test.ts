@@ -474,3 +474,28 @@ it("reuses one expired slot after eviction without losing any live tab or hold",
   held.socket.close();
   for (const tab of survivors) tab.socket.close();
 }, 20000);
+
+it("serves a checked page address at the web origin and keeps it separate from receive holds", async () => {
+  const name = "pages-public";
+  await apply(name);
+  const { upgrade } = await session();
+  const url = `${origin}/workspaces?live=socket&workspace=${name}`;
+  const subscribe = (source = origin) => exports.default.fetch(new Request(url, { headers: upgrade(source).headers }));
+  expect((await subscribe("https://other.invalid")).status).toBe(403);
+  const connected = await subscribe();
+  expect(connected.status).toBe(101);
+  const socket = connected.webSocket;
+  if (!socket) throw new Error("Missing page socket");
+  socket.accept();
+  const received = new Promise((resolve) =>
+    socket.addEventListener("message", (event) => resolve(event.data), { once: true }),
+  );
+  try {
+    await evictDurableObject(workspace(name));
+    await notify(name);
+    expect(await received).toBe("changed");
+    await runInDurableObject(workspace(name), async (instance) => expect(instance.holds.open()).toBe(0));
+  } finally {
+    socket.close();
+  }
+}, 20000);

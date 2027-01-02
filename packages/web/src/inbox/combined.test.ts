@@ -3,7 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Inbox } from "./combined.ts";
 import { presentInbox } from "./inbox-presenter.ts";
 import { letter } from "./mail-presenter.ts";
+import { collectPage } from "./page-keys.ts";
 import { readInbox } from "./reader.ts";
+import { refreshWorkspace } from "./refresh-workspace.ts";
 
 function checked<T>(value: { ok: true; value: T } | { ok: false }): T {
   if (!value.ok) throw new Error("Invalid example");
@@ -356,4 +358,80 @@ it("keeps Older when exactly 50 rows fit and the workspace has more", () => {
   const page = new Inbox(discovery).withAnswer("a", { ...batch, more: true }).page();
   expect(page.entries).toHaveLength(50);
   expect(page.more).toBe(true);
+});
+
+it("reads only the hinted workspace after silence and sends only its newly checked visible rows", async () => {
+  const scope = { before: new Map(), topology };
+  const page = collectPage(
+    scope,
+    new Map([
+      ["a", answer("a", 1)],
+      ["b", answer("b", 3)],
+    ]),
+    true,
+  );
+  const read = vi.fn(async (name: string) => answer(name, 4, 2));
+  const change = await refreshWorkspace({ scope, page, workspace: "a", read });
+  expect(read.mock.calls).toEqual([["a"]]);
+  expect(change?.view).toMatchObject({ revision: 1, unread: 3, shown: 3 });
+  expect(change?.entries.map((row) => row.workspace)).toEqual(["a", "a"]);
+  expect(change?.view.rows.map((row) => row.workspace)).toEqual(["a", "b", "a"]);
+  expect(page.revision).toBe(0);
+  expect(await refreshWorkspace({ scope, page, workspace: "c", read })).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("drops refusals and distinguishes a crossed or failed read from a refusal", async () => {
+  const scope = { before: new Map() };
+  const page = collectPage(
+    scope,
+    new Map([
+      ["a", answer("a", 1)],
+      ["b", answer("b", 3)],
+    ]),
+    true,
+  );
+  const request = { scope, page, workspace: "a" };
+  const removed = await refreshWorkspace({ ...request, read: async () => undefined });
+  expect(removed?.view.workspaces.has("a")).toBe(false);
+  expect(removed?.view.unread).toBe(1);
+  expect(removed?.entries).toEqual([]);
+  expect(await refreshWorkspace({ ...request, read: async () => answer("b", 5) })).toBeUndefined();
+  expect(
+    await refreshWorkspace({
+      ...request,
+      read: async () => {
+        throw new Error("offline");
+      },
+    }),
+  ).toBeUndefined();
+});
+
+it("returns no hidden entries and preserves only validated timeout boundaries", async () => {
+  const before = answer("c", 70).entries[0]?.cursor;
+  if (!before) throw new Error("Missing cursor");
+  const scope = {
+    before: new Map([
+      ["c", before],
+      ["other", before],
+    ]),
+  };
+  const page = collectPage(
+    scope,
+    new Map([
+      ["a", answer("a", 1)],
+      ["b", answer("b", ...Array.from({ length: 50 }, (_, i) => 100 - i))],
+    ]),
+    false,
+  );
+  const result = await refreshWorkspace({
+    scope,
+    page,
+    workspace: "a",
+    knownTimeouts: new Set(["c"]),
+    read: async () => answer("a", 2),
+  });
+  expect(result?.entries).toEqual([]);
+  expect(result?.view.older?.get("c")).toEqual(before);
+  expect(result?.view.older?.has("other")).toBe(false);
 });

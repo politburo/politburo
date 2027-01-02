@@ -1,0 +1,151 @@
+import { REQUEST_BODY_MAX_BYTES } from "@politburo/core";
+import {
+  collectPage,
+  type InboxPage,
+  inboxPath,
+  PAGE_HEADERS,
+  type PageKeys,
+  readScope,
+  refreshWorkspace,
+  type Scope,
+} from "@politburo/web";
+import { readBody } from "../request-body/request-body.ts";
+import { workspaceId } from "../workspace-id/workspace-id.ts";
+import type { Directory, Session } from "./browser-inbox.ts";
+import { proof } from "./form-proof.ts";
+import { openPage, sealPage } from "./page-snapshot.ts";
+
+type Context = { readonly session: Session; readonly scope: Scope; readonly page: string };
+const encoder = new TextEncoder();
+function fail(status: number) {
+  return new Response(null, { status, headers: PAGE_HEADERS });
+}
+
+export function pageScope(params: URLSearchParams): Scope | undefined {
+  if (
+    params.getAll("live").length !== 1 ||
+    params.getAll("workspace").length > 1 ||
+    params.getAll("topology").length > 1
+  )
+    return undefined;
+  for (const key of params.keys()) if (!["live", "workspace", "topology", "before"].includes(key)) return undefined;
+  const scope = readScope(params);
+  if (
+    !scope ||
+    (params.has("workspace") && !workspaceId(scope.workspace ?? "").ok) ||
+    (params.has("topology") && !scope.topology)
+  )
+    return undefined;
+  return scope;
+}
+
+// Navigation for known timeouts is separate from the snapshot. Only names
+// already present in this tab's query can carry a start to the next page.
+async function stamp(context: Context, value: string, missing: string) {
+  return (
+    await proof(context.session, ["refresh-inbox-v1", context.page, inboxPath(context.scope), value, missing])
+  ).reveal();
+}
+async function fields(context: Context, keys: PageKeys, missing: string) {
+  const snapshot = await sealPage(context, keys);
+  if (!snapshot) return undefined;
+  return {
+    page: context.page,
+    revision: keys.revision,
+    snapshot,
+    missing,
+    csrf: await stamp(context, snapshot, missing),
+  };
+}
+
+export async function startPage(session: Session, scope: Scope, initial: InboxPage): Promise<Response> {
+  const context = { session, scope, page: crypto.randomUUID() };
+  const missing = initial.missing.filter((name) => scope.before.has(name));
+  const view = collectPage(scope, initial.answers, initial.count.kind === "known", new Set(missing));
+  const form = await fields(context, view, missing.join(","));
+  if (!form) return fail(409);
+  return Response.json(
+    {
+      form,
+      refresh: inboxPath(scope, { live: "refresh" }),
+      sockets: initial.admitted.map((workspace) => ({
+        workspace,
+        address: inboxPath({ workspace, before: new Map() }, { live: "socket" }),
+      })),
+      rows: view.rows.slice(0, view.shown).map(({ workspace, delivery }) => ({ workspace, delivery })),
+    },
+    { headers: PAGE_HEADERS },
+  );
+}
+
+export async function updatePage(
+  request: Request,
+  directory: Directory,
+  session: Session,
+  scope: Scope,
+): Promise<Response> {
+  if (request.headers.get("origin") !== new URL(request.url).origin) return fail(403);
+  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/x-www-form-urlencoded")
+    return fail(400);
+  const bytes = await readBody(request);
+  if (!bytes || bytes.byteLength > REQUEST_BODY_MAX_BYTES) return fail(400);
+  const form = new URLSearchParams(new TextDecoder().decode(bytes));
+  const page = form.get("page"),
+    snapshot = form.get("snapshot"),
+    missing = form.get("missing"),
+    csrf = form.get("csrf"),
+    workspace = form.get("workspace"),
+    revision = form.get("revision");
+  if (
+    form.size !== 6 ||
+    !page ||
+    !snapshot ||
+    missing === null ||
+    !csrf ||
+    !workspace ||
+    revision === null ||
+    !workspaceId(workspace).ok ||
+    !/^[a-f0-9]{64}$/.test(csrf)
+  )
+    return fail(400);
+  const context = { session, scope, page };
+  const expected = await stamp(context, snapshot, missing);
+  if (!crypto.subtle.timingSafeEqual(encoder.encode(expected), encoder.encode(csrf))) return fail(403);
+  const previous = await openPage(context, snapshot);
+  if (!previous || String(previous.revision) !== revision || !previous.workspaces.has(workspace)) return fail(409);
+  const before = scope.before.get(workspace);
+  const change = await refreshWorkspace({
+    page: previous,
+    workspace,
+    scope,
+    knownTimeouts: new Set(missing ? missing.split(",") : []),
+    read: async (name) =>
+      directory.workspaces.getByName(name).inboxFor({
+        caller: { kind: "person", id: session.person },
+        ...(scope.topology ? { topology: scope.topology } : {}),
+        ...(before ? { before } : {}),
+      }),
+  });
+  const next = change && (await fields(context, change.view, missing));
+  const current = await directory.session();
+  if (current?.id !== session.id || current.person !== session.person) return fail(401);
+  if (!change) return fail(503);
+  if (!next) return fail(409);
+  const { view, entries } = change;
+  return Response.json(
+    {
+      form: next,
+      parent: previous.revision,
+      workspace,
+      removed: !view.workspaces.has(workspace),
+      entries,
+      rows: view.rows.slice(0, view.shown).map(({ workspace, delivery }) => ({ workspace, delivery })),
+      unread: view.unread ?? null,
+      warning: view.warning,
+      refresh: view.refresh,
+      empty: view.empty,
+      older: view.older ? inboxPath({ ...scope, before: view.older }) : null,
+    },
+    { headers: PAGE_HEADERS },
+  );
+}

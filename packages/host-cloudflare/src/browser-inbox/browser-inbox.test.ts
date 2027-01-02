@@ -1047,3 +1047,76 @@ it("distinguishes a complete empty scope from a gap and a zero subtotal", async 
   expect(filling).toContain("Coverage incomplete");
   expect(filling).not.toContain("Older workspaces");
 });
+
+type Live = { form: Record<string, string>; refresh: string; sockets: { workspace: string; address: string }[] };
+function formOf(tab: Live, fields: Record<string, string> = {}) {
+  return new URLSearchParams({ ...tab.form, workspace: "known", ...fields });
+}
+it("keeps two tabs independent after silence and refreshes just the authorised contribution", async () => {
+  const { read, post, inboxFor, refused, offline, turns } = fixture();
+  const open = async (): Promise<Live> => JSON.parse(await read("?live=open&topology=original"));
+  const first = await open(),
+    second = await open();
+  expect(first.sockets).toEqual([{ workspace: "known", address: "/workspaces?live=socket&workspace=known" }]);
+  expect(first.form.page === second.form.page).toBe(false);
+  expect(JSON.stringify(first)).not.toContain(entry.body);
+  turns.clear();
+  inboxFor.mockClear();
+  refused.mockClear();
+  offline.mockClear();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(Date.now() + 3600000);
+    for (const tab of [first, second]) {
+      const response = await post(formOf(tab), tab.refresh);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      const result = await response.json<{ form: { revision: number }; parent: number; entries: unknown[] }>();
+      expect(result.parent).toBe(0);
+      expect(result.form.revision).toBe(1);
+      expect(result.entries).toEqual([entry]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(inboxFor).toHaveBeenCalledTimes(2);
+  expect(inboxFor).toHaveBeenCalledWith({ caller: { kind: "person", id: "viewer" }, topology });
+  expect(refused).not.toHaveBeenCalled();
+  expect(offline).not.toHaveBeenCalled();
+});
+
+it("checks the exact page, filter, revision and form before reading a workspace", async () => {
+  const { read, post, inboxFor, refused } = fixture(["known"], true);
+  const tab: Live = JSON.parse(await read("?live=open"));
+  inboxFor.mockClear();
+  for (const bad of [{ csrf: "0".repeat(64) }, { page: crypto.randomUUID() }, { missing: "private-name" }]) {
+    expect((await post(formOf(tab, bad), tab.refresh)).status).toBe(403);
+  }
+  expect((await post(formOf(tab), `${tab.refresh}&topology=other`)).status).toBe(403);
+  expect((await post(formOf(tab, { revision: "1" }), tab.refresh)).status).toBe(409);
+  expect((await post(formOf(tab, { workspace: "private-name" }), tab.refresh)).status).toBe(409);
+  const duplicate = formOf(tab);
+  duplicate.append("workspace", "known");
+  expect((await post(duplicate, tab.refresh)).status).toBe(400);
+  expect(inboxFor).not.toHaveBeenCalled();
+  expect(refused).not.toHaveBeenCalled();
+});
+
+it("removes a refused workspace, and discards a read if the session ends in flight", async () => {
+  const { read, post, inboxFor, session } = fixture(["known"], true);
+  const tab: Live = JSON.parse(await read("?live=open"));
+  inboxFor.mockResolvedValueOnce(undefined);
+  const dropped = await post(formOf(tab), tab.refresh);
+  expect(dropped.status).toBe(200);
+  const result = await dropped.json<Live & { removed: boolean; entries: unknown[] }>();
+  expect(result.removed).toBe(true);
+  expect(result.entries).toEqual([]);
+  expect((await post(formOf(result), tab.refresh)).status).toBe(409);
+  inboxFor.mockImplementationOnce(async () => {
+    session.mockResolvedValue(undefined);
+    return answer;
+  });
+  const invalid = await post(formOf(tab), tab.refresh);
+  expect(invalid.status).toBe(401);
+  expect(await invalid.text()).toBe("");
+});
