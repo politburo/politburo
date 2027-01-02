@@ -240,3 +240,81 @@ test("a live Done page refreshes listening status without moving keyboard focus"
   await expect(action.locator(".mail-listener")).toHaveAttribute("data-listening", "true");
   expect(seen).toEqual(["open-done", "refresh-done", "refresh-done"]);
 });
+
+test("a filtered list keeps the row under the pointer through partial access and recovery", async ({
+  page,
+  request,
+}) => {
+  const many = await (await request.get("/gallery/inbox/many")).text();
+  const filtered = await (await request.get("/gallery/inbox/filtered")).text();
+  const html = await page.evaluate(
+    ([many, filtered]) => {
+      const parse = (doc: string) => new DOMParser().parseFromString(doc, "text/html");
+      const doc = parse(many);
+      const filter = parse(filtered).querySelector(".coverage");
+      if (!filter) throw Error("Missing filter");
+      doc.querySelector(".coverage")?.replaceWith(filter);
+      doc.querySelector('[data-controller="inbox"]')?.setAttribute("data-reader", "gallery");
+      return doc.documentElement.outerHTML;
+    },
+    [many, filtered] as const,
+  );
+  let partial = false;
+  await page.routeWebSocket("**/*", () => {});
+  await page.route("**/workspaces?*", (route) => {
+    const req = route.request();
+    const live = new URL(req.url()).searchParams.get("live");
+    if (!live) return route.fulfill({ contentType: "text/html", body: html });
+    if (live === "open")
+      return route.fulfill({
+        json: {
+          coverage: partial ? "subtotal" : "known",
+          continuity: "gallery",
+          form: { page: "example", revision: 0, csrf: "" },
+          refresh: "/workspaces?live=refresh&segment=open&workspace=shop&topology=orders",
+          sockets: [{ workspace: "shop", address: "/example" }],
+        },
+      });
+    const parent = Number(new URLSearchParams(req.postData() ?? "").get("revision"));
+    return route.fulfill({
+      json: {
+        parent,
+        parentProof: "",
+        workspace: "shop",
+        form: { page: "example", revision: parent + 1, csrf: "" },
+        rows: Array.from({ length: 40 }, (_, i) => ({ workspace: "shop", delivery: `copy-${i}` })),
+        unread: 3,
+        empty: false,
+        warning: partial,
+        refresh: false,
+        removed: false,
+        fragment: many,
+      },
+    });
+  });
+  await page.goto("/workspaces?segment=open&workspace=shop&topology=orders");
+  await expect(page.locator("#status")).toHaveText("Live");
+  await page.locator(".mail-list").evaluate((el) => {
+    el.scrollTop = 500;
+  });
+  const position = () =>
+    page.evaluate(() => {
+      const row = document.elementFromPoint(150, 240)?.closest(".mail-row");
+      return { id: row?.querySelector(".mail-action")?.id, y: row?.getBoundingClientRect().top };
+    });
+  const anchor = await position();
+  expect(anchor.id).toBeTruthy();
+  for (partial of [true, false]) {
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect(page.locator("#status")).toContainText(partial ? "Coverage incomplete" : "Live");
+    await expect(page.locator(".coverage")).toContainText("shop / orders");
+    await expect(page.locator(partial ? "[data-retry]" : "[data-clear]")).toBeVisible();
+    const current = await position();
+    expect(current.id).toBe(anchor.id);
+    // Chromium scrolls in whole pixels but line boxes can have fractional heights.
+    expect(Math.abs(Number(current.y) - Number(anchor.y))).toBeLessThanOrEqual(0.5);
+  }
+});

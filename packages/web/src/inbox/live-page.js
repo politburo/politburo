@@ -21,7 +21,7 @@ export function watchPage(root, times) {
   const panes = root.querySelector(".mail-panes");
   const navigation = root.querySelector(".frame-navigation");
   const badge = root.querySelector(".frame-count");
-  function showCount(unread, partial, checking = false) {
+  function showCount(unread, partial) {
     const count = formatUnread(unread, partial);
     badge.hidden = !count.badge;
     badge.textContent = count.badge;
@@ -35,10 +35,10 @@ export function watchPage(root, times) {
     }
     const filter = coverage.querySelector("[data-filter]");
     const notice = coverage.querySelector("[data-count]");
-    coverage.hidden = !partial && !filter && !checking;
+    coverage.hidden = !partial && !filter;
     coverage.classList.toggle("warning", partial);
-    notice.hidden = !partial && !checking;
-    notice.textContent = checking ? "Checking workspaces" : partial ? "Some workspaces haven’t answered" : "";
+    notice.hidden = !partial;
+    notice.textContent = partial ? "Some workspaces haven’t answered" : "";
     coverage.querySelector("[data-retry]").hidden = !partial;
     const clear = coverage.querySelector("[data-clear]");
     if (clear) clear.hidden = partial;
@@ -63,6 +63,18 @@ export function watchPage(root, times) {
   let pendingDetail;
   const id = ({ workspace, delivery }) => `mail-${workspace.length}-${workspace}-${delivery}`;
   const rows = () => Array.from(list.querySelectorAll(".mail-row"));
+  let suspendedAnchor;
+  function listAnchor() {
+    if (list.scrollTop <= 0) return;
+    const top = list.getBoundingClientRect().top;
+    const row = rows().find((item) => item.getBoundingClientRect().bottom > top);
+    if (row) return { key: row.querySelector(".mail-action").id, offset: row.getBoundingClientRect().top };
+  }
+  function restoreAnchor(anchor) {
+    if (!anchor) return;
+    const row = document.getElementById(anchor.key)?.closest(".mail-row");
+    if (row) list.scrollTop += row.getBoundingClientRect().top - anchor.offset;
+  }
   const workspaceOf = (row) =>
     new URL(row.querySelector("form")?.action ?? row.querySelector("a").href).searchParams.get("in");
   const atFoot = () => detail && detail.scrollHeight - detail.scrollTop - detail.clientHeight <= 3;
@@ -244,6 +256,7 @@ export function watchPage(root, times) {
       return fields;
     },
     suspend() {
+      if (!panes.hidden) suspendedAnchor = listAnchor();
       if (root.contains(document.activeElement)) focus = document.activeElement;
       pendingDetail = undefined;
       panes.hidden = true;
@@ -258,6 +271,8 @@ export function watchPage(root, times) {
         location.replace(scope.href);
         return false;
       }
+      const anchor = panes.hidden ? suspendedAnchor : listAnchor();
+      suspendedAnchor = undefined;
       teams(names);
       for (const option of Array.from(picker.options)) {
         if (!option.value || names.has(option.value)) continue;
@@ -284,12 +299,15 @@ export function watchPage(root, times) {
       if (filter && scope.searchParams.has("workspace")) {
         filter.textContent = names.has(scope.searchParams.get("workspace")) ? filterLabel : "Filtered inbox";
       }
-      showCount(complete && !names.size ? 0 : null, !complete, complete && names.size > 0);
+      // The live strip owns checking and capacity notices. Inserting a
+      // second line above a scrolled row would move it on reconnect.
+      showCount(complete && !names.size ? 0 : null, !complete);
       older?.remove();
       older = null;
       if (!complete) list.querySelector(".mail-empty")?.remove();
       message("Checking inbox", undefined, true);
       panes.hidden = false;
+      restoreAnchor(anchor);
       if (!waiting && focus?.isConnected) focus.focus({ preventScroll: true });
       focus = undefined;
     },
@@ -298,10 +316,7 @@ export function watchPage(root, times) {
       const doc = change.fragment ? new DOMParser().parseFromString(change.fragment, "text/html") : null;
       const active = document.activeElement;
       const action = active?.closest(".mail-action")?.id;
-      const top = list.getBoundingClientRect().top;
-      const anchor = list.scrollTop > 0 ? rows().find((row) => row.getBoundingClientRect().bottom > top) : undefined;
-      const key = anchor?.querySelector(".mail-action").id;
-      const offset = anchor?.getBoundingClientRect().top;
+      const anchor = listAnchor();
       const kept = new Map(rows().map((row) => [row.querySelector(".mail-action").id, row]));
       for (const row of doc?.querySelectorAll(".mail-row") ?? []) {
         const key = row.querySelector(".mail-action").id;
@@ -358,14 +373,9 @@ export function watchPage(root, times) {
       if (change.workspace === selected && doc && delivery) updateDetail(doc);
       times();
       if (action && !active.isConnected) document.getElementById(action)?.focus({ preventScroll: true });
-      if (key) {
-        const node = document.getElementById(key)?.closest(".mail-row");
-        if (node) list.scrollTop += node.getBoundingClientRect().top - offset;
-      }
+      restoreAnchor(anchor);
     },
     full(again) {
-      const count = coverage.querySelector("[data-count]");
-      if (count.textContent === "Checking workspaces") showCount(null, true);
       message("Not live · Workspace full. Automatic updates paused there.", again);
     },
     current() {

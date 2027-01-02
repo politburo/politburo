@@ -126,7 +126,7 @@ for (const enabled of [true, false]) {
       await expect(page.getByRole("option", { name: "browser-scope" })).toHaveCount(1);
       const coverage = page.locator(".coverage");
       if (await coverage.isVisible())
-        await expect(coverage).toContainText(/Couldn’t reach|Some workspaces haven’t answered|Checking workspaces/);
+        await expect(coverage).toContainText(/Couldn’t reach|Some workspaces haven’t answered/);
       else {
         await expect(coverage).toHaveAttribute("hidden", "");
         await expect(page.locator(".frame-count")).not.toHaveAttribute("title", "Unread subtotal");

@@ -261,9 +261,8 @@ for (const scenario of ["confirmed panes", "partial access", "complete removal",
       const coverage = page.locator(".coverage");
       await expect(coverage).not.toContainText(/1 unread|Known workspaces|shop|refused/, { timeout: 1000 });
       await expect(page.locator('option[value="shop"]')).toHaveCount(0);
-      await expect(coverage).toContainText(
-        scenario === "partial access" ? "Some workspaces haven’t answered" : "Checking",
-      );
+      if (scenario === "partial access") await expect(coverage).toContainText("Some workspaces haven’t answered");
+      else await expect(coverage).toBeHidden();
       await expect(page.locator(".mail-row")).toHaveCount(0);
       await expect(page.locator(".mail-detail")).toBeHidden();
       await expect(page.locator(".mail-list")).toBeVisible();
