@@ -96,6 +96,8 @@ class TreeController extends Controller {
     return [...this.list.querySelectorAll(".position-link")].find((link) => link.href === activation.from.url);
   }
   restore() {
+    // Capture before replaceState. An early Enter leaves the previous visit’s row saved.
+    const adjacent = !this.selected && !location.hash ? this.earlyReturn() : undefined;
     let saved = history.state?.tree;
     try {
       const incoming = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
@@ -115,10 +117,7 @@ class TreeController extends Controller {
     const prior = saved?.row && document.getElementById(saved.row);
     const anchor = document.getElementById(location.hash.slice(1));
     const target =
-      this.selected ??
-      prior ??
-      (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined) ??
-      (!saved && !location.hash ? this.earlyReturn() : undefined);
+      this.selected ?? adjacent ?? prior ?? (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined);
     if (target) {
       for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
         branch.open = true;

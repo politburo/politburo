@@ -69,9 +69,9 @@ for (const enabled of [true, false])
       await expect(page.locator(".mail-list")).toBeVisible();
       await page.getByRole("link", { name: "Menu", exact: true }).click();
       // Hold the first module until a plain link has already taken us away.
-      const requested = Promise.withResolvers<void>();
-      const gate = Promise.withResolvers<void>();
-      if (enabled) {
+      async function holdModule() {
+        const requested = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
         await page.route(
           "**/assets/*.js",
           async (route) => {
@@ -81,7 +81,9 @@ for (const enabled of [true, false])
           },
           { times: 1 },
         );
+        return { requested: requested.promise, release: gate.resolve };
       }
+      const first = enabled && (await holdModule());
       await page.getByRole("link", { name: workspace, exact: true }).click();
       await expect(list).toBeVisible();
       await styled();
@@ -101,15 +103,25 @@ for (const enabled of [true, false])
           .toBe(true);
       };
       await fits();
-      if (enabled) {
-        await requested.promise;
-        const early = links.nth(39);
-        await early.focus();
-        await page.keyboard.press("Enter");
+      if (first) {
+        const openEarly = async (held: Awaited<ReturnType<typeof holdModule>>) => {
+          await held.requested;
+          const early = links.nth(39);
+          await early.focus();
+          await page.keyboard.press("Enter");
+          await expect(page.locator("#position-detail")).toBeVisible();
+          held.release();
+          await page.goBack();
+          await expect(early).toBeFocused();
+        };
+        await openEarly(first);
+        // A previous enhanced visit left a different row in this history entry.
+        await links.nth(20).click();
         await expect(page.locator("#position-detail")).toBeVisible();
-        gate.resolve();
-        await page.goBack();
-        await expect(early).toBeFocused();
+        await page.waitForLoadState("load");
+        const second = await holdModule();
+        await page.goBack({ waitUntil: "commit" });
+        await openEarly(second);
       }
       for (const i of [39, 40]) {
         // Plain links work immediately. Remembering the row for Back needs the tree module.
