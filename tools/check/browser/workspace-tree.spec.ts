@@ -84,6 +84,12 @@ for (const enabled of [true, false])
         const detail = page.locator("#position-detail");
         await expect(detail).toBeVisible();
         await expect(detail).toContainText(i === 40 ? "Retired in version 2" : longest);
+        if (i === 39) {
+          await expect(detail.locator(".position-meta")).toHaveText("build / design/printing");
+          expect((await detail.textContent())?.split(longest)).toHaveLength(2);
+        }
+        await expect(detail.locator("dt").nth(0)).toHaveText("Listener");
+        await expect(detail.locator("dt").nth(1)).toHaveText("Presence");
         await fits();
         await page.setViewportSize({ width: 1366, height: 768 });
         await expect(list).toBeVisible();

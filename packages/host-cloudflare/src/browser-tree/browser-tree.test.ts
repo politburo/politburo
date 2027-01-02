@@ -1,4 +1,4 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { origin, signIn } from "../browser-sign-in/passkey-test-support.ts";
@@ -39,9 +39,18 @@ it("reads only the selected workspace and checks the current grant on every refr
     for (const query of ["&workspace=other", "&position=", "&other=studio"])
       expect((await visit(path + query, { headers })).status).toBe(400);
     expect(called).not.toHaveBeenCalled();
+    // Finish pending reports before measuring. Recreate the unfinished scan
+    // separately so alarm timing cannot choose the expected query count.
+    await runDurableObjectAlarm(env.WORKSPACE.getByName("studio"));
+    for (let left = 3; left > 0; left--) {
+      if (!(await runDurableObjectAlarm(directory))) break;
+    }
     const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
     await runInDurableObject(directory, async (_, state) => {
       const sql = state.storage.sql;
+      expect(await state.storage.getAlarm()).toBeNull();
+      expect(sql.exec("SELECT 1 FROM inbox_report WHERE state='pending'").toArray()).toHaveLength(0);
+      expect(sql.exec("SELECT scanned FROM inbox_fill WHERE singleton=1").one().scanned).toBe(1);
       const exec = sql.exec.bind(sql);
       Object.defineProperty(sql, "exec", {
         configurable: true,
@@ -59,12 +68,23 @@ it("reads only the selected workspace and checks the current grant on every refr
     expect(html).toContain("printing");
     expect(html).not.toContain(">hidden<");
     expect(called).toHaveBeenCalledTimes(1);
-    const totals = [
+    const totals = () => [
       cursors.length,
       cursors.reduce((n, c) => n + c.rowsRead, 0),
       cursors.reduce((n, c) => n + c.rowsWritten, 0),
     ];
-    expect(totals).toEqual([13, 73, 0]);
+    expect(totals()).toEqual([13, 73, 0]);
+    await runInDurableObject(directory, async (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("UPDATE inbox_fill SET scanned=0 WHERE singleton=1");
+      expect(sql.exec("SELECT scanned FROM inbox_fill WHERE singleton=1").one().scanned).toBe(0);
+    });
+    cursors.length = 0;
+    const scanning = await visit(path, { headers });
+    expect(scanning.status).toBe(200);
+    expect(await scanning.text()).toContain("printing");
+    expect(totals()).toEqual([12, 72, 0]);
+    expect(called).toHaveBeenCalledTimes(2);
     const link = /position=([A-Za-z0-9_-]+)/.exec(html)?.[1];
     if (!link) throw new Error("No position link");
     await post("unbind_role", { commandId: "remove", ...role });
@@ -72,7 +92,7 @@ it("reads only the selected workspace and checks the current grant on every refr
     expect(refreshed.status).toBe(303);
     expect(refreshed.headers.get("location")).toBe("/workspaces");
     expect(await refreshed.text()).toBe("");
-    expect(called).toHaveBeenCalledTimes(2);
+    expect(called).toHaveBeenCalledTimes(3);
   } finally {
     called.mockRestore();
   }

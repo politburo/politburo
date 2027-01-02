@@ -5,6 +5,7 @@ export type Row = {
   href: string;
   name: string;
   path: string;
+  parent: string;
   role: string;
   colour: number;
   state: string;
@@ -105,7 +106,7 @@ function Section({ branch: b }: { branch: Branch }): JSX.Element {
 function Detail({ row: r }: { row: Row }): JSX.Element {
   return (
     <article>
-      <p class="position-meta">{r.path}</p>
+      <p class="position-meta">{r.parent}</p>
       <h2>{r.name}</h2>
       <p>
         {r.role} · {r.state}
@@ -115,6 +116,10 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
       ))}
       {r.reason && <p class="tree-warning">{r.reason}</p>}
       <dl>
+        <dt>Listener</dt>
+        <dd>{r.listening}</dd>
+        <dt>Presence</dt>
+        <dd>{r.presence}</dd>
         <dt>Position ID</dt>
         <dd>{r.id}</dd>
         {r.generation !== undefined && (
@@ -123,10 +128,6 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
             <dd>{r.generation}</dd>
           </>
         )}
-        <dt>Listener</dt>
-        <dd>{r.listening}</dd>
-        <dt>Presence</dt>
-        <dd>{r.presence}</dd>
         <dt>Last asked</dt>
         <dd>{r.asked}</dd>
         <dt>Last heard</dt>

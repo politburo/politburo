@@ -48,6 +48,7 @@ positions.push({
   role: lead.role,
   key: checked(parsePositionKey("review/outgoing")),
   state: "draining",
+  lastHeardAt: checked(instant(at - 10000)),
   generation: 1,
   drainEndsBy: checked(instant(at + 300000)),
   present: true,

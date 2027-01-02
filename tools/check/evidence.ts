@@ -126,11 +126,11 @@ export function encodeJourney(
     "-i",
     source,
     "-vf",
-    "fps=8",
+    name === "tree" ? "fps=4" : "fps=8",
     "-c:v",
     "libvpx-vp9",
     "-crf",
-    name === "tree" ? "36" : name === "reply" ? "30" : "24",
+    name === "tree" ? "42" : name === "reply" ? "30" : "24",
     "-b:v",
     "0",
     "-speed",
@@ -145,7 +145,7 @@ export function encodeJourney(
   // per second covers every state while the WebM keeps the transitions.
   const preview =
     name === "tree"
-      ? "fps=1,scale=264:-2:flags=lanczos"
+      ? "fps=1,scale=224:-2:flags=lanczos"
       : name === "journey"
         ? "fps=4"
         : `fps=${name === "reply" ? 1 : 2},scale=320:-2:flags=lanczos`;
@@ -157,7 +157,7 @@ export function encodeJourney(
       "-i",
       `${name}.webm`,
       "-filter_complex",
-      `${preview},split[a][b];[a]palettegen=max_colors=${name === "tree" ? 32 : 96}[p];[b][p]paletteuse=dither=none:diff_mode=rectangle`,
+      `${preview},split[a][b];[a]palettegen=max_colors=${name === "tree" ? 16 : 96}[p];[b][p]paletteuse=dither=none:diff_mode=rectangle`,
       "-loop",
       "0",
       `${name}.gif`,

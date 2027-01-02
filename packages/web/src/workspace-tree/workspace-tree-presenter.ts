@@ -35,6 +35,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     id: p.id,
     href: treePath(view.workspace, p.id),
     name: visibleLine(name),
+    parent: visibleLine(`${t.name} / ${p.group ?? p.team}`),
     path: visibleLine(`${t.name} / ${p.key}`),
     role: visibleLine(p.role),
     colour: index < 0 ? 0 : 1 + (index % 8),
