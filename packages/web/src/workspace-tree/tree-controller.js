@@ -9,7 +9,7 @@ class TreeController extends Controller {
     this.branches = [...this.list.querySelectorAll("details")];
     this.phone = matchMedia("(max-width: 760px)");
     this.key = "politburo:tree";
-    this.query = location.search;
+    if (this.restoreConversation()) return;
     this.panel = this.element.querySelector(".position-panel");
     this.info = this.element.querySelector("[data-position-info]");
     this.earlierSends();
@@ -102,14 +102,16 @@ class TreeController extends Controller {
       // Browser restoration still works with storage disabled.
     }
   }
+  restoreConversation() {
+    // Back after reload can restore the With me address in the standalone
+    // details document, even before the controller receives its first event.
+    if (!this.element.hasAttribute("data-details-page") || new URLSearchParams(location.search).get("with") !== "me")
+      return false;
+    location.replace(location.pathname + location.search);
+    return true;
+  }
   panelState() {
-    // After reloading the panel URL, Back can reuse the standalone details
-    // document for the conversation address. Load that conversation afresh.
-    if (location.search !== this.query && !history.state?.positionPanel) {
-      location.replace(location.href);
-      return;
-    }
-    if (!this.panel) return;
+    if (this.restoreConversation() || !this.panel) return;
     if (history.state?.positionPanel) {
       if (!this.panel.open) this.panel.showModal();
     } else if (this.panel.open) {

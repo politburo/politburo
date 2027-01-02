@@ -244,6 +244,7 @@ export function presentTree(view: TreeView): TreeModel {
       ? `scope-${conversation.branch}`
       : "workspace-history";
   return {
+    detailsPage: !!selection && !view.scope,
     thread: conversation,
     all: withMePath(workspace, {}),
     person: visibleLine(view.person),

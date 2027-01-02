@@ -63,6 +63,7 @@ export type Branch = {
   groups: { name: string; role: string; occupied: number; ceiling: number; rows: Row[] }[];
 };
 export type TreeModel = {
+  detailsPage: boolean;
   thread: Thread | undefined;
   all: string;
   person: string;
@@ -486,6 +487,7 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
     <div
       class="workspace-tree frame"
       data-controller="tree"
+      data-details-page={m.detailsPage ? "" : undefined}
       data-action="click->tree#remember focusin->tree#focus pageshow@window->tree#returned popstate@window->tree#panelState"
       data-turbo="false"
       data-selected={m.selected?.id ?? (m.thread ? "scope" : undefined)}
