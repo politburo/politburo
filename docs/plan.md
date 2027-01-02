@@ -237,6 +237,7 @@ These do not block the minimum version, but will surface while it is built.
 - **What if the CLI does not recognise a warning reason?** [Keep the warning](decisions/637-cli-warning.md) and the action.
 - **Why can a position with no unread mail still need attention?** [A recorded lapse](decisions/637-mail-attention.md) stands until the listener asks again or the binding ends.
 
+- **Does the team send test depend on another test signing in first?** No. [#780](decisions/780-send-test.md) loads the module before timing the full case.
 - **Can a failed check run its timer without checkout?** [#673](decisions/673-local-port.md) guards only the timing step when its script is absent. A failed part still fails the job.
 
 - **Can a coordinator explain how to add a worker from the CLI alone?** [Answered by #675](decisions/675-add-position.md), 31 Dec 2026. The help uses [local context](decisions/675-home.md). [Recovering a lost file](decisions/675-recovery.md) still needs a backup or version control.

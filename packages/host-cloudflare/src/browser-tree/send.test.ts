@@ -1,9 +1,14 @@
 import { env, exports } from "cloudflare:workers";
 import { readTreeQuery } from "@politburo/web";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { compose, recovery, submitSend } from "../browser-inbox/tree-send.ts";
 import { origin, signIn } from "../browser-sign-in/passkey-test-support.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
+
+// Keep cold imports outside the sign-in deadline.
+beforeAll(async () => {
+  await import("../browser-sign-in/directory-sign-in.ts");
+});
 
 function visit(path: string, init?: RequestInit) {
   return exports.default.fetch(new Request(origin + path, { ...init, redirect: "manual" }));
