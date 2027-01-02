@@ -259,3 +259,65 @@ for (const scenario of ["confirmed panes", "partial access", "complete removal",
     }
   });
 }
+
+for (const changed of [false, true]) {
+  test(`filtered Retry restores the picker unless the reader changed it: ${changed}`, async ({ page, request }) => {
+    const sample = await request.get("/gallery/reply/live-thread");
+    expect(sample.ok()).toBe(true);
+    const html = (await sample.text()).replace(
+      'data-controller="inbox"',
+      'data-controller="inbox" data-reader="example"',
+    );
+    let missing = false;
+    await page.routeWebSocket("**/*", () => {});
+    await page.route("**/workspaces?*", async (route) => {
+      const action = new URL(route.request().url()).searchParams.get("live");
+      if (!action) return route.fulfill({ contentType: "text/html", body: html });
+      if (action === "open")
+        return route.fulfill({
+          json: {
+            coverage: missing ? "subtotal" : "known",
+            continuity: "example",
+            form: { page: "example", revision: 0, csrf: "" },
+            refresh: "/workspaces?live=refresh",
+            sockets: missing ? [] : [{ workspace: "shop", address: "/socket/shop" }],
+          },
+        });
+      return route.fulfill({
+        json: {
+          workspace: "shop",
+          parent: 0,
+          parentProof: "",
+          form: { page: "example", revision: 1, csrf: "" },
+          rows: [{ workspace: "shop", delivery: "one" }],
+          fragment: html,
+          unread: 1,
+        },
+      });
+    });
+    await page.goto("/workspaces?workspace=shop&in=shop&delivery=one");
+    const status = page.locator("#status");
+    const picker = page.locator('select[name="workspace"]');
+    await expect(status).toContainText("Current at");
+    await picker.selectOption("shop", { force: true });
+    missing = true;
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect(status).toContainText("Selection unconfirmed");
+    await expect(picker).not.toContainText("shop");
+    if (changed) {
+      await picker.evaluate((node) => {
+        if (!(node instanceof HTMLSelectElement)) throw new Error("Missing picker");
+        node.add(new Option("studio", "studio"));
+      });
+      await picker.selectOption("studio", { force: true });
+      await picker.selectOption("", { force: true });
+    }
+    missing = false;
+    await page.locator("[data-live-retry]").click();
+    await expect(status).toContainText("Current at");
+    await expect(picker).toHaveValue(changed ? "" : "shop", { timeout: 1000 });
+  });
+}

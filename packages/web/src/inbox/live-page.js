@@ -18,6 +18,10 @@ export function watchPage(root, times) {
   let detail = root.querySelector(".mail-detail");
   let older = list.querySelector(":scope > a.mail-action");
   let waiting = false;
+  let deferredFilter;
+  picker.addEventListener("change", () => {
+    deferredFilter = undefined;
+  });
   let focus;
   let pendingDetail;
   const id = ({ workspace, delivery }) => `mail-${workspace.length}-${workspace}-${delivery}`;
@@ -177,10 +181,18 @@ export function watchPage(root, times) {
       for (const option of Array.from(picker.options)) {
         if (!option.value || names.has(option.value)) continue;
         if (complete) remove(option.value);
-        else option.remove();
+        else {
+          if (option.selected) deferredFilter = option.value;
+          option.remove();
+        }
       }
       for (const name of names)
         if (!Array.from(picker.options).some((option) => option.value === name)) picker.add(new Option(name, name));
+      if (deferredFilter && names.has(deferredFilter)) {
+        picker.value = deferredFilter;
+        deferredFilter = undefined;
+      }
+      if (complete) deferredFilter = undefined;
       for (const row of rows()) if (!names.has(workspaceOf(row))) row.remove();
       if (detail && selected && !names.has(selected) && complete) remove(selected);
       waiting = Boolean(detail && selected && !names.has(selected));
