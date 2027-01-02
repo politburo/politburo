@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
-import { issuedRoleInviteAnswer, reportedInAnswer } from "../http-operations/http-operations.ts";
+import {
+  appliedTopologyAnswer,
+  issuedRoleInviteAnswer,
+  listedPositionsAnswer,
+  reportedInAnswer,
+} from "../http-operations/http-operations.ts";
 import type { Storage } from "../storage/storage.ts";
 
 let world: HttpWorld;
@@ -157,5 +162,124 @@ it("keeps retirement by id when a later position reuses a name, and separates li
     listening: false,
     lastAskedAt: 10000,
     lastHeardAt: 2000000,
+  });
+});
+
+async function copyTo(id: string, sequence: number, generation: number | null) {
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec(
+        `INSERT INTO inbox(sequence,delivery_id,mailbox,message_id,recipient,sender,kind,body_bytes,created_at,state,recipient_generation)
+       VALUES (?,?,?,?,'{}','{}','inform',0,1,'created',?)`,
+        [sequence, `copy-${sequence}`, JSON.stringify(["position", id]), `message-${sequence}`, generation],
+      );
+    }),
+  );
+}
+
+it.each([100, 101])("returns each of %i positions once and includes the last mailbox", async (size) => {
+  const payments = { worker: { role: "worker", count: 100 }, ...(size === 101 ? { lead: { role: "lead" } } : {}) };
+  const { positions } = appliedTopologyAnswer.parse(
+    resultOf(
+      await world.post(
+        "apply_topology",
+        {
+          commandId: "apply",
+          topology: "build",
+          baseVersion: 0,
+          document: { topology: "build", teams: { payments } },
+        },
+        ada,
+      ),
+    ),
+  );
+  expect(positions).toHaveLength(size);
+  const last = positions.at(-1);
+  if (!last) throw new Error("Missing last position");
+  await copyTo(last.id, 1, null);
+  const rows = (await read()).tree?.topologies[0]?.positions;
+  expect(rows?.map((row) => row.id)).toEqual(positions.map((row) => row.id));
+  expect(rows?.at(-1)).toMatchObject({ id: last.id, unread: 1 });
+});
+
+it("keeps a lapse until a later ask from the current generation, even with no unread mail", async () => {
+  await apply("build", { role: "worker" });
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec("UPDATE position_list SET generation=2,lapse_generation=2,lapse_asked_at=100", []);
+      await tx.exec(
+        "INSERT INTO last_heard(position_id,generation,heard_at,asked_at) SELECT position_id,1,101,101 FROM position_list",
+        [],
+      );
+    }),
+  );
+  const row = async () => (await read()).tree?.topologies[0]?.positions[0];
+  const lapsed = { unread: 0, unattended: true, reason: "lapse" };
+  const previous = await row();
+  expect(previous).toMatchObject(lapsed);
+  expect(previous).not.toHaveProperty("lastAskedAt");
+  const ask = async (at: number) =>
+    world.core((_, host) =>
+      host.storage.transaction(async (tx) => {
+        await tx.exec("UPDATE last_heard SET generation=2,asked_at=?", [at]);
+      }),
+    );
+  await ask(100);
+  expect(await row()).toMatchObject({ ...lapsed, lastAskedAt: 100 });
+  await ask(101);
+  const cleared = await row();
+  expect(cleared).toMatchObject({ lastAskedAt: 101, unattended: false });
+  expect(cleared).not.toHaveProperty("reason");
+});
+
+it("counts only live members while keeping retired group members by id", async () => {
+  await apply("build", { role: "worker", up_to: 3 });
+  const group = "payments/worker";
+  const issued = issuedRoleInviteAnswer.parse(
+    resultOf(await world.post("issue_role_invite", { commandId: "issue", topology: "build", group, uses: 2 }, ada)),
+  );
+  const join = async (commandId: string) =>
+    reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId, code: issued.code }))).position;
+  const retired = await join("first");
+  const current = await join("second");
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec("UPDATE position_list SET retired_in=2,generation=NULL WHERE position_id=?", [retired]);
+    }),
+  );
+  expect((await read()).tree?.topologies[0]).toMatchObject({
+    groups: [{ key: group, occupied: 1, ceiling: 3 }],
+    positions: [
+      { id: retired, group, state: "retired" },
+      { id: current, group, state: "bound" },
+    ],
+  });
+});
+
+it("matches the list during replacement before old session copies return", async () => {
+  await apply("build", { role: "worker" });
+  const original = (await read()).tree?.topologies[0]?.positions[0];
+  if (!original) throw new Error("No position");
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec("UPDATE position_list SET generation=2", []);
+    }),
+  );
+  await copyTo(original.id, 1, 1);
+  await copyTo(original.id, 2, 2);
+  const listed = listedPositionsAnswer.parse(
+    resultOf(
+      await world.post(
+        "list_positions",
+        { topology: "build", after: 0 },
+        { ...ada, now: 20000, headers: { "politburo-charter": "reads" } },
+      ),
+    ),
+  );
+  expect(listed.positions[0]).toMatchObject({ generation: 2, mail: { unread: 1 } });
+  expect((await read()).tree?.topologies[0]?.positions[0]).toMatchObject({
+    id: original.id,
+    generation: 2,
+    unread: listed.positions[0]?.mail?.unread,
   });
 });

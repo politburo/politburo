@@ -171,6 +171,8 @@ const NOT_ROUTES: readonly CoreValue[] = [
   "runDue",
   // The control plane's own decision, which removing a person from the deployment makes: no client asks for it.
   "reassignRole",
+  // The host reads a tree for a signed-in person without exposing a command.
+  "workspaceTree",
 ];
 
 /**
