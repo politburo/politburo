@@ -1,4 +1,5 @@
 import { env, exports } from "cloudflare:workers";
+import { readTreeQuery } from "@politburo/web";
 import { expect, it } from "vitest";
 import { origin, signIn } from "../browser-sign-in/passkey-test-support.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
@@ -35,12 +36,13 @@ it("offers a vacant position only by explicit choice and reads no targets on tea
   if (!position) throw new Error("Missing editor");
   await post("bind_role", { commandId: "grant", topology, person: person.id, role: "admin" });
   const object = env.WORKSPACE.getByName("letters");
-  const scope = { topology, position };
+  const scope = readTreeQuery(new URLSearchParams({ workspace: "letters", with: "me", topology, position }))?.scope;
+  if (!scope?.topology) throw new Error("Missing scope");
   const current = await object.treeFor(person.id, scope);
   expect(current?.target).toBeUndefined();
   expect(current?.numbered?.to).toEqual({ kind: "position", position });
   expect(current?.numbered?.actions).toContain("inform");
-  const team = await object.treeFor(person.id, { topology });
+  const team = await object.treeFor(person.id, { topology: scope.topology });
   expect(team?.target).toBeUndefined();
   expect(team?.numbered).toBeUndefined();
   const path = `/workspaces/tree?workspace=letters&with=me&topology=design&position=${position}`;
