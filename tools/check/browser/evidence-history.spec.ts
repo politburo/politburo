@@ -117,10 +117,10 @@ test("With me from a team, an empty search, Older and a position", async ({ brow
       }
       if (record) {
         if (!video) throw new Error("Missing journey");
-        await video.saveAs(info.outputPath("tree.webm"));
-        encodeJourney(info.outputPath("tree.webm"), staging, "tree");
+        await video.saveAs(info.outputPath("history.webm"));
+        encodeJourney(info.outputPath("history.webm"), staging, "history");
       }
     }
-  checkEvidence(staging, [...files, "tree.webm", "tree.gif"]);
+  checkEvidence(staging, [...files, "history.webm", "history.gif"]);
   renameSync(staging, info.outputPath("shown"));
 });
