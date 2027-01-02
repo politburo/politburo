@@ -15,22 +15,27 @@ export const sendStates = [
   "vacant",
   "inform",
   "earlier",
+  "retired",
+  "retired-result",
 ] as const;
 export function sampleSend(query: TreeQuery, example: string | undefined): TreeSend | undefined {
   if (!example || !query.scope?.position || query.before || !sendStates.some((value) => value === example)) return;
   const latest = withMePath("shop", query.scope);
+  const retired = example === "retired" || example === "retired-result";
   const numbered = example === "numbered";
   const position = `${latest}&address=position`;
   const state =
-    example === "waiting"
-      ? "sent"
-      : example === "sent" ||
-          example === "pending" ||
-          example === "retry" ||
-          example === "refused" ||
-          example === "reference"
-        ? example
-        : "write";
+    example === "retired-result"
+      ? "refused"
+      : example === "waiting"
+        ? "sent"
+        : example === "sent" ||
+            example === "pending" ||
+            example === "retry" ||
+            example === "refused" ||
+            example === "reference"
+          ? example
+          : "write";
   const notice = {
     write: "",
     sent: example === "waiting" ? "Message waiting for reopening." : "Message sent.",
@@ -41,12 +46,14 @@ export function sampleSend(query: TreeQuery, example: string | undefined): TreeS
   }[state];
   return {
     latest,
-    ...(example === "earlier" ? { recovery: { prefix: "sample", check: new Secret("") } } : {}),
-    alternate: numbered ? latest : example === "inform" ? undefined : position,
+    ...(example === "earlier" || example === "retired"
+      ? { recovery: { prefix: "sample", check: new Secret("") } }
+      : {}),
+    alternate: numbered ? latest : example === "inform" || retired ? undefined : position,
     unconfirmed: false,
-    direct: example !== "inform",
+    direct: example !== "inform" && !retired,
     form:
-      example === "vacant"
+      example === "vacant" || example === "retired"
         ? undefined
         : {
             state,

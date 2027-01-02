@@ -22,13 +22,15 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
     "vacant",
     "inform",
     "earlier",
+    "retired",
+    "retired-result",
   ];
   for (const example of states) {
     const query = new URLSearchParams({
       workspace: "shop",
       with: "me",
       topology: "publishing",
-      position: "proofreader",
+      position: example.startsWith("retired") ? "former-proofreader" : "proofreader",
     });
     if (example !== "before") query.set("compose", example);
     if (example === "closed" || example === "waiting") query.set("closed", "1");
@@ -99,13 +101,14 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
         // for variation in the hosted browser's image and video encoding.
         if (width === 320 && !["filled", "retry", "permission"].includes(name)) return;
         const file = `${name}-${width}-${colorScheme}.png`;
-        encodeReplyStill(await page.screenshot(), join(staging, file));
+        const mask = name === "blocked" ? [composer.locator("textarea")] : [];
+        encodeReplyStill(await page.screenshot({ mask }), join(staging, file));
         files.push(file);
       }
       const composer = page.locator("[data-tree-send]");
       const root = `${baseURL}/workspaces/tree?example=`;
       async function show(name: string) {
-        if (name === "earlier")
+        if (name === "earlier" || name === "retired")
           await page.evaluate(() =>
             sessionStorage.setItem(
               "politburo.reply.sample.1",
@@ -113,14 +116,20 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
             ),
           );
         await page.goto(root + name);
-        if (name === "earlier")
+        if (name === "earlier" || name === "retired")
           await expect(composer.getByRole("button", { name: "Check result for session 1" })).toBeVisible();
+        if (name.startsWith("retired")) {
+          await expect(page.locator(".tree-history")).toContainText("Retired in version 3");
+          await expect(composer.locator("textarea, button[value=retry], button[value=send]")).toHaveCount(0);
+          await expect(composer).toContainText("Please check the new cover.");
+          if (name === "retired-result") await expect(composer).toContainText("The recipient changed");
+        }
         if (name === "vacant") await expect(page.locator(".tree-history")).toContainText("Nobody bound");
         if (name === "before") await expect(composer).toHaveCount(0);
         else await expect(composer).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
         if (name !== "before" && name !== "write") await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
-        if (name === "earlier")
+        if (name === "earlier" || name === "retired")
           await composer.locator(".earlier-send").evaluate((n) => n.scrollIntoView({ block: "start" }));
         await still(name);
       }
@@ -146,7 +155,18 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
           await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
           if (width !== 1366 || state === "sent") await still(state);
         }
-        for (const state of ["numbered", "closed", "waiting", "reference", "refused", "vacant", "inform", "earlier"]) {
+        for (const state of [
+          "numbered",
+          "closed",
+          "waiting",
+          "reference",
+          "refused",
+          "vacant",
+          "inform",
+          "earlier",
+          "retired",
+          "retired-result",
+        ]) {
           if (record) break;
           if (width === 1366 && state !== "numbered") continue;
           await show(state);
@@ -166,6 +186,16 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
             await expect(composer).toContainText("Ask for work is unavailable");
             await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
             await still("permission");
+            // No journey recording here. Clear the synthetic value before the
+            // masked still, leaving only the actual warning from the editor.
+            await text.evaluate((field: HTMLTextAreaElement) => {
+              field.value = `pbsi_sample.${"0".repeat(64)}`;
+              field.dispatchEvent(new Event("input", { bubbles: true }));
+              field.value = "";
+            });
+            await expect(composer).toContainText("Remove the standing invite");
+            await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
+            await still("blocked");
           }
         }
       } finally {
