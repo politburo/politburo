@@ -122,6 +122,7 @@ describe("help", () => {
     "prints the part about %s for --help and -h, wherever they come, and ends with 0",
     async (command) => {
       const asked = [
+        ["help", command],
         [command, "--help"],
         [command, "-h"],
         [command, "--json", "-h"],
@@ -130,12 +131,11 @@ describe("help", () => {
       for (const argv of asked) {
         const ran = await cli(argv);
 
+        expect(ran).toEqual(await cli([command, "--help"]));
         expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
         expect(ran.stdout.startsWith(`Usage: politburo ${command} [options]\n\n`)).toBe(true);
         expect(ran.stdout).toMatch(new RegExp(`^  (?:[a-z-]+, )*${command}\\b`, "m"));
-        expect(
-          ran.stdout.endsWith("Run politburo help for every command, where state is kept and the exit codes.\n"),
-        ).toBe(true);
+        expect(ran.stdout.endsWith("Run politburo help environment for settings, state and exit codes.\n")).toBe(true);
       }
     },
   );
@@ -396,9 +396,20 @@ describe("help", () => {
 
     for (const ran of all) {
       expect([ran.exit, ran.stderr]).toEqual([EXIT.ok, ""]);
-      expect(ran.stdout.startsWith("Usage: politburo <command> [options]\n\nCommands:\n")).toBe(true);
+      const lines = ran.stdout.trimEnd().split("\n");
+      expect(lines.length).toBeLessThanOrEqual(60);
+      for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+      expect(ran.stdout).toContain("politburo help <command>");
+      expect(ran.stdout).toContain("help environment");
       for (const command of COMMANDS) expect(ran.stdout).toMatch(new RegExp(`^  (?:[a-z-]+, )*${command}\\b`, "m"));
     }
+  });
+
+  it("puts state and exit codes under environment", async () => {
+    const result = await cli(["help", "environment"]);
+    expect(result.exit).toBe(EXIT.ok);
+    expect(result.stdout).toContain("POLITBURO_HOME");
+    expect(result.stdout).toContain("3 this session must stop");
   });
 
   it("is a usage error for an unknown command with --help, repeating neither", async () => {

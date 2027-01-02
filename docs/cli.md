@@ -181,3 +181,44 @@ Give `politburo sent --message <id>` the message id printed first by `send`. Onl
 The repository's `.claude/settings.json` runs four hooks, `politburo hook session-start` at every start, `politburo hook tool-use` after every tool call, `politburo hook prompt-submit` at each prompt and `politburo hook stop` as each turn ends. With `POLITBURO_URL` unset they do nothing. With it set, the first prints the charter kept, the standing instructions and the listener to arm, or how to report in with the invite or the enrolment code from the session's first prompt; the second sends a heartbeat at most once a minute without waiting for it, and tells the agent when the session was replaced, its position retired, its workspace closed, or its listener has stopped or has not been heard from when it said it would be; the third tells only that the listener has stopped or has not been heard from, in one short line at a prompt, and nothing else; the fourth holds a turn once, so the agent arms the listener, when the position certainly has no listener. [docs/session-kit.md](session-kit.md) says what the kit does at each moment and what a server sets for a cloud session.
 
 A proxy named in the environment (`HTTPS_PROXY` or `HTTP_PROXY`) carries every call, as a cloud session needs; the CLI starts itself again with Node's `NODE_USE_ENV_PROXY` for it. A plain-HTTP call to a server on the loopback goes through that proxy too, unless `NO_PROXY` covers the loopback.
+
+## Environment
+
+Run `politburo help environment` for settings, saved state and exit codes.
+
+```text
+State is kept in POLITBURO_HOME, else ~/.politburo.
+
+A session's calls carry its web address, for a topology owner's list: from
+POLITBURO_SESSION_LINK, an https:// address of visible ASCII, at most
+2048 characters, with no user name, password or backslash, else, in a Claude Code cloud session, the address its
+id gives. Set it to a value that does not check, such as none, to send
+none; enrol and join then say so in one line. Set it in the environment
+the session's harness starts with: where a repository has the session
+kit's hooks, they and the heartbeat they start call too, and a setting
+on one command covers that command alone.
+
+Exit codes: 0 done, 1 refused, 2 usage error, 3 this session must stop,
+4 a fault or network failure (running the command again is safe, except
+send, which may then send the message twice, join --standing where the
+harness gives no conversation id, which may then take a second seat,
+apply --fresh, a new
+command each run, which is refused as a version conflict if the first was
+applied, person add, which adds a second person unless run again with
+the same name, --workspaces and --raise-limits and the --command-id its
+failure names, and person renew,
+which renews again, ending the token the first run made, unless run again
+with the --command-id its failure names). 4 also ends every
+command that calls the server when a call that succeeded could not be
+written to standard output, and standard error then says what the call
+did, and what running it again does where that matters; issue-code has
+then issued a code no one saw, which lapses unused unless it is run again
+with the same --command-id. Such a command that would end with 0 ends with
+4 when a line it wrote to standard error was lost; what it printed on
+standard output then stands, and an invite issue-code printed is live. listen ends with 0 when interrupted or when the process that
+started it again for a proxy ends, its cursor kept, and with 4 at once when
+a line it writes while it goes on listening is lost; it waits out faults
+and network failures instead of ending. status ends with 1 when no session
+is kept, and with 3 when the one kept was told to
+stop, as a heartbeat that is told to stop does.
+```
