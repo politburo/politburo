@@ -483,11 +483,15 @@
   padding-inline-start: 1.25em;
 }
 
+/* An action takes space at the foot. Keep the list origin fixed. */
 .inbox:has(.live-state:not([hidden])) {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 .live-state:not([hidden]) {
+  grid-row: 2;
+  max-height: 40dvh;
+  overflow: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -497,6 +501,17 @@
   padding: 4px 14px;
   background: var(--well);
   color: var(--text-quiet);
+}
+/* The live region stays in the accessibility tree. New messages may
+   become available independently of the connection status. */
+.live-state[data-quiet]:not(:has(button:not([hidden]))) {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  padding: 0;
 }
 .live-state button {
   border: 0;

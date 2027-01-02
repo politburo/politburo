@@ -63,7 +63,8 @@ export function watchPage(root, times) {
     }
     newer.hidden = !pendingDetail;
   };
-  function message(text, again) {
+  function message(text, again, quiet = false) {
+    bar.toggleAttribute("data-quiet", quiet);
     if (status.textContent !== text) status.textContent = text;
     const freshness = root.querySelector("[data-freshness]");
     if (freshness) freshness.textContent = text;
@@ -198,7 +199,7 @@ export function watchPage(root, times) {
       panes.hidden = true;
       document.title = "Inbox";
       newer.hidden = true;
-      message("Not live · Checking inbox");
+      message("Not live · Checking inbox", undefined, true);
     },
     scope(names, same, complete) {
       if (!same) {
@@ -233,7 +234,7 @@ export function watchPage(root, times) {
       older?.remove();
       older = null;
       if (!complete) list.querySelector(".mail-empty")?.remove();
-      message("Checking inbox");
+      message("Checking inbox", undefined, true);
       panes.hidden = false;
       if (!waiting && focus?.isConnected) focus.focus({ preventScroll: true });
       focus = undefined;
@@ -302,7 +303,7 @@ export function watchPage(root, times) {
     },
     current() {
       panes.hidden = false;
-      message("Live");
+      message("Live", undefined, true);
     },
     incomplete(again) {
       panes.hidden = false;

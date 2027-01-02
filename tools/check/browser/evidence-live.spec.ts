@@ -25,6 +25,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
   }
   const empty = await sample("inbox/live-empty");
   const filled = await sample("inbox/live-row");
+  const many = await sample("inbox/many");
   const thread = await sample("reply/live-thread");
   const additional = await sample("reply/live-arrival");
   const staging = info.outputPath("staging");
@@ -33,13 +34,14 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
   const phone = { width: 390, height: 844 };
   for (const viewport of [phone, { width: 320, height: 640 }, { width: 1366, height: 768 }])
     for (const colorScheme of ["light", "dark"] as const) {
-      const record = viewport.width !== 320;
+      // Keep every still and one full journey within the evidence budget.
+      const record = viewport === phone && colorScheme === "light";
       const context = await browser.newContext({
         baseURL,
         viewport,
         colorScheme,
         // Check both zones at double text size without changing the recorded examples.
-        ...(record ? {} : { timezoneId: colorScheme === "dark" ? "UTC" : "America/Los_Angeles" }),
+        ...(viewport.width !== 320 ? {} : { timezoneId: colorScheme === "dark" ? "UTC" : "America/Los_Angeles" }),
         serviceWorkers: "block",
         ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
       });
@@ -52,6 +54,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       let oversized = false;
       let conversation = false;
       let arrival = false;
+      let scrolled = false;
       let arrived = false;
       let failure = false;
       let revoked = false;
@@ -96,19 +99,28 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
               parentProof: "",
               workspace: "shop",
               form: { page: "example", revision: parent + 1, csrf: "" },
-              rows:
-                arrived && !revoked
+              rows: scrolled
+                ? Array.from({ length: 40 }, (_, i) => ({ workspace: "shop", delivery: `copy-${i}` }))
+                : arrived && !revoked
                   ? [
                       ...(arrival ? [{ workspace: "shop", delivery: "cover" }] : []),
                       { workspace: "shop", delivery: "one" },
                     ]
                   : [],
-              unread: arrived && !revoked ? (conversation && arrival ? 2 : 1) : 0,
+              unread: scrolled ? 3 : arrived && !revoked ? (conversation && arrival ? 2 : 1) : 0,
               empty: !arrived || revoked,
               warning: incomplete,
               refresh: false,
               removed: revoked,
-              fragment: conversation ? (arrival ? additional : thread) : arrived && !revoked ? filled : empty,
+              fragment: scrolled
+                ? many
+                : conversation
+                  ? arrival
+                    ? additional
+                    : thread
+                  : arrived && !revoked
+                    ? filled
+                    : empty,
             },
           });
         }
@@ -153,15 +165,41 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await expect(page.locator(".mail-row")).toHaveCount(1);
         await expect(status).toHaveText("Live");
         await still("arrival");
+        scrolled = true;
+        socket?.send("changed");
+        const list = page.locator(".mail-list");
+        await expect(list.locator(".mail-row")).toHaveCount(40);
+        await list.evaluate((el) => {
+          el.scrollTop = 500;
+        });
+        const place = () =>
+          list.evaluate((el) => {
+            const { left, top, width } = el.getBoundingClientRect();
+            const row = document.elementFromPoint(left + width / 2, 240)?.closest(".mail-row");
+            return {
+              top,
+              scroll: el.scrollTop,
+              id: row?.querySelector(".mail-action")?.id,
+              y: row?.getBoundingClientRect().top,
+            };
+          });
+        const anchor = await place();
+        expect(anchor.id).toBeTruthy();
+        expect(await page.locator(".mail-panes").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
+        await expect(page.locator("[data-freshness]")).toHaveText("Live");
+        expect(await page.locator(".live-state").ariaSnapshot()).toContain("Live");
+        await still("reading");
         failure = true;
         socket?.send("changed");
         await expect(status).toContainText("Not live");
         const retry = page.locator("[data-live-retry]");
         await retry.focus();
+        expect(await place()).toEqual(anchor);
         await still("stale");
         failure = false;
         await page.keyboard.press("Enter");
         await expect(status).toHaveText("Live");
+        expect(await place()).toEqual(anchor);
         await still("reconnected");
         await page.evaluate(fillWorkspace, "/example");
         await page.evaluate(() => {
@@ -170,11 +208,14 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         });
         await expect(status).toContainText("Workspace full");
         await retry.focus();
+        expect(await place()).toEqual(anchor);
         await still("full");
         await page.evaluate(() => document.dispatchEvent(new Event("available")));
         await page.keyboard.press("Enter");
         await expect(status).toHaveText("Live");
+        expect(await place()).toEqual(anchor);
         await still("available");
+        scrolled = false;
         incomplete = true;
         await page.reload();
         await expect(status).toContainText("Coverage incomplete");
@@ -208,6 +249,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           await expect(status).toHaveText("Checking inbox");
           await expect(draft).toBeFocused();
           await expect(draft).toHaveValue("Please use matte paper.");
+          expect(await page.locator(".mail-panes").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
           await still("checking");
         } finally {
           held = undefined;
@@ -271,14 +313,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       }
       if (record) {
         if (!video) throw new Error("Missing recording");
-        const name =
-          viewport === phone
-            ? colorScheme === "light"
-              ? "live"
-              : "live-dark"
-            : colorScheme === "light"
-              ? "live-wide"
-              : "live-wide-dark";
+        const name = "live";
         await video.saveAs(info.outputPath(`${name}.webm`));
         encodeJourney(info.outputPath(`${name}.webm`), staging, name);
         files.push(`${name}.webm`, `${name}.gif`);
