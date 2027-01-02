@@ -121,11 +121,14 @@ test("With me shows the bulk action, individual retry and separate Done without 
               const box = el.getBoundingClientRect();
               const before = previous.getBoundingClientRect();
               const wrapped = box.top >= before.bottom;
-              return { wrapped, gap: wrapped ? box.top - before.bottom : box.left - before.right };
+              const bubble = form.closest("article.incoming")?.querySelector(".bubble");
+              const below = bubble && wrapped ? bubble.getBoundingClientRect().top - box.bottom : undefined;
+              return { below, wrapped, gap: wrapped ? box.top - before.bottom : box.left - before.right };
             });
             if (!spacing) continue;
             expect(spacing.gap).toBeGreaterThanOrEqual(8);
             expect(spacing.gap).toBeLessThanOrEqual(12);
+            if (spacing.below !== undefined) expect(Math.abs(spacing.below - spacing.gap)).toBeLessThanOrEqual(1);
             if (viewport.width === 320) expect(spacing.wrapped).toBe(true);
           }
           const name = `${state}-${viewport.width}-${colorScheme}.png`;

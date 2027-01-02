@@ -39,11 +39,16 @@ function Avatar({ mail }: Props): JSX.Element {
   );
 }
 
-function Time({ mail, full = false, id }: Props & { readonly full?: boolean; readonly id?: string }): JSX.Element {
+function Time({
+  mail,
+  full = false,
+  id,
+  clock,
+}: Props & { readonly clock?: boolean; readonly full?: boolean; readonly id?: string }): JSX.Element {
   if (!mail.time) return <span id={id}>Time unavailable</span>;
   return (
     <time id={id} datetime={mail.time} data-full={full ? "yes" : "no"}>
-      {full ? mail.time.slice(0, 19).replace("T", " ") : mail.shortTime} UTC
+      {full ? mail.time.slice(0, 19).replace("T", " ") : clock ? mail.time.slice(11, 16) : mail.shortTime} UTC
     </time>
   );
 }
@@ -133,7 +138,7 @@ export function Message({
                 <strong>{mail.status}</strong>{" "}
               </>
             )}
-            <Time mail={mail} />
+            <Time mail={mail} clock />
             {mail.reference && (
               <>
                 {" "}

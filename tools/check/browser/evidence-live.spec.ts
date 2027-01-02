@@ -318,7 +318,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         scrolled = viewport.width === 1366;
         arrival = true;
         socket?.send("changed");
-        const newer = page.locator("[data-newer]");
+        const newer = page.locator(".mail-detail [data-newer]");
         await expect(newer).toBeVisible();
         await still("newer");
         await page.getByText("Add a reference", { exact: true }).click();

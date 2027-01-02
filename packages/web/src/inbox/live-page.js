@@ -39,7 +39,7 @@ export function watchPage(root, times) {
   const bar = root.querySelector(".live-state");
   const status = bar.querySelector("#status");
   const retry = bar.querySelector("[data-live-retry]");
-  const newer = bar.querySelector("[data-newer]");
+  const newer = root.querySelector("[data-newer]");
   const coverage = list.querySelector(".coverage");
   const picker = root.querySelector('[name="workspace"]');
   let detail = root.querySelector(".mail-detail");
@@ -67,6 +67,11 @@ export function watchPage(root, times) {
     showNewer(Boolean(pendingDetail));
   };
   function showNewer(visible) {
+    if (visible && detail && !detail.contains(newer)) {
+      const editor = detail.querySelector(".composer");
+      if (editor) editor.before(newer);
+      else detail.append(newer);
+    }
     if (newer.hidden === !visible) return;
     const scroll = list.scrollTop;
     newer.hidden = !visible;
@@ -163,7 +168,7 @@ export function watchPage(root, times) {
     const focused = detail.contains(document.activeElement) ? document.activeElement : null;
     if (
       detail.querySelector("details[open]") ||
-      (focused && !composer?.contains(focused) && focused.id !== "message")
+      (focused && focused !== newer && !composer?.contains(focused) && focused.id !== "message")
     ) {
       pendingDetail = doc;
       showNewer(true);
@@ -195,10 +200,10 @@ export function watchPage(root, times) {
       // this reader, even if the latest answer no longer offers a reply.
       if (composer && (!fresh || composer.dataset.draft === fresh.dataset.draft)) {
         fresh?.remove();
-        for (const child of Array.from(thread.children)) if (child !== composer) child.remove();
+        for (const child of Array.from(thread.children)) if (child !== composer && child !== newer) child.remove();
         thread.prepend(...replacement.children);
       } else if (!composer) detail.replaceChildren(...next.children);
-      if (added && !following) showNewer(true);
+      if ((added && !following) || !newer.hidden) showNewer(true);
     } else if (!composer) detail.replaceChildren(...next.children);
     if (wasSelected) {
       const current = detail.querySelector("#message");

@@ -41,6 +41,7 @@ test("read both conversations and open a message's details", async ({ browser, b
         ...(record ? { recordVideo: { dir: info.outputPath("raw"), size: viewport } } : {}),
       });
       const page = await context.newPage();
+      await page.clock.setFixedTime(new Date("2027-01-02T18:00:00Z"));
       const video = page.video();
       await page.route("**/*", async (route) => {
         const url = new URL(route.request().url());
@@ -65,6 +66,17 @@ test("read both conversations and open a message's details", async ({ browser, b
           await expect.poll(() => pane.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
           await expect(pane.locator("article time").first()).not.toContainText("UTC");
           if (path === "/position") await expect(pane.locator(".incoming time").first()).toHaveText("09:00");
+          const back = pane.locator(".thread-bar a[aria-label^='Back to']");
+          const split = await page.locator(path === "/inbox" ? ".mail-queue" : "#sidebar").isVisible();
+          if (split) await expect(back).toBeHidden();
+          else await expect(back.locator("svg")).toBeVisible();
+          await expect(pane.locator(".thread-day:visible").first()).toHaveText("Yesterday");
+          if (path === "/position") {
+            await expect(pane.locator(".reply-destination")).toContainText("Only session 1 receives this.");
+            await expect(pane.locator(".reply-destination a")).toHaveText("Write to the position instead");
+          } else {
+            await expect(pane.locator(".thread-bar form:not([data-receipt]) button")).toContainText("✓");
+          }
           if (path === "/inbox" && width !== 320)
             await expect
               .poll(() =>

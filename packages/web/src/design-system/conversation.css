@@ -189,28 +189,28 @@
   top: 0;
   z-index: 2;
 }
-.thread .mail-address[data-role-colour="1"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="1"] {
   --sender: var(--role-1);
 }
-.thread .mail-address[data-role-colour="2"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="2"] {
   --sender: var(--role-2);
 }
-.thread .mail-address[data-role-colour="3"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="3"] {
   --sender: var(--role-3);
 }
-.thread .mail-address[data-role-colour="4"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="4"] {
   --sender: var(--role-4);
 }
-.thread .mail-address[data-role-colour="5"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="5"] {
   --sender: var(--role-5);
 }
-.thread .mail-address[data-role-colour="6"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="6"] {
   --sender: var(--role-6);
 }
-.thread .mail-address[data-role-colour="7"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="7"] {
   --sender: var(--role-7);
 }
-.thread .mail-address[data-role-colour="8"] {
+:is(.thread, .thread-bar) .mail-address[data-role-colour="8"] {
   --sender: var(--role-8);
 }
 
@@ -297,4 +297,64 @@
 .thread .thread-item footer:has(> form) details:not([open]) {
   display: grid;
   align-self: stretch;
+}
+.thread-bar .mail-address {
+  color: var(--sender, var(--text));
+}
+.thread-bar .tree-back {
+  display: none;
+}
+.thread-bar .mail-back {
+  color: var(--text-quiet);
+  min-width: 44px;
+  min-height: 44px;
+}
+@media (width > 1000px) {
+  @container (min-width: 60em) {
+    .thread-bar .mail-back {
+      display: none;
+    }
+  }
+}
+.thread-bar form:not([data-receipt]) button {
+  background: var(--well);
+  color: var(--text);
+  border: 0;
+  border-radius: var(--pill-radius);
+}
+.thread .thread-item article.incoming footer:has(> form) {
+  margin-bottom: 8px;
+}
+.thread-page:not(:hover, :focus-visible) {
+  text-decoration: none;
+  color: var(--text-quiet);
+}
+#position-detail .tree-history article details summary {
+  color: var(--text-quiet);
+}
+.inbox .thread > form.composer {
+  width: min(calc(100% - 2 * clamp(10px, 2vw, 20px)), 780px);
+}
+.tree-history .reply-destination {
+  margin: 0 0 8px;
+}
+.tree-history .reply-destination .tree-thread {
+  display: inline;
+}
+.mail-detail button[data-newer]:not([hidden]) {
+  position: sticky;
+  bottom: calc(var(--editor-height, 0px) + 16px);
+  z-index: 2;
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding: 6px 14px;
+  border-radius: var(--pill-radius);
+  background: var(--well);
+  color: var(--link);
+  border: 1px solid var(--rule);
+  font: inherit;
+  font-size: var(--small);
+  min-height: var(--control-height);
 }
