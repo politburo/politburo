@@ -15,6 +15,7 @@ type FrameProps = {
   readonly help?: Child;
   readonly tools?: Child;
   readonly find?: string;
+  readonly refresh?: string;
   readonly children: Child;
 };
 
@@ -62,6 +63,19 @@ export function Sidebar(m: FrameProps): JSX.Element {
       </a>
       {m.tools ?? (
         <div class="frame-tools" hidden>
+          <svg
+            class="frame-search"
+            width="18"
+            height="18"
+            aria-hidden="true"
+            viewBox="0 0 18 18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+          >
+            <circle cx="7.5" cy="7.5" r="5.25" />
+            <path d="M11.5 11.5 16 16" />
+          </svg>
           <input
             type="search"
             aria-label={m.find ? `Find in ${m.find}` : "Find a workspace"}
@@ -84,6 +98,22 @@ export function Sidebar(m: FrameProps): JSX.Element {
             </small>
           </div>
         </div>
+        {m.refresh && (
+          <a href={m.refresh} data-tree-refresh="" aria-label="Refresh" title="Refresh">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 18 18"
+              fill="none"
+              role="img"
+              aria-label="Refresh"
+              stroke="currentColor"
+              stroke-width="1.6"
+            >
+              <path d="M15 7a6.3 6.3 0 1 0 0 4M15 2v5h-5" />
+            </svg>
+          </a>
+        )}
         <details class="mail-help">
           <summary aria-label="Help">
             <span aria-hidden="true">?</span>

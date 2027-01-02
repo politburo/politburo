@@ -75,11 +75,11 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     drain: p.drainEndsBy === undefined ? undefined : time(p.drainEndsBy),
     retired: p.retiredIn !== undefined,
     selected: p.id === view.selection,
-    reading: p.id === view.selection && !!view.scope && !!view.tree.conversation,
+    held: p.generation !== undefined && p.state !== "retired" && p.state !== "vacant",
   };
 }
 function alerts(rows: readonly Row[]) {
-  return rows.flatMap((r) => (r.reason ? [`${r.path} · ${r.reason}`] : []));
+  return rows.filter((r) => r.reason);
 }
 function topology(view: TreeView, t: TreeTopology): Branch {
   const root: Branch = {
@@ -140,7 +140,7 @@ function topology(view: TreeView, t: TreeTopology): Branch {
       alerts: [],
       retired: true,
     });
-  function collect(branch: Branch): string[] {
+  function collect(branch: Branch): Row[] {
     branch.alerts = [
       ...alerts(branch.rows),
       ...branch.groups.flatMap((g) => alerts(g.rows)),
@@ -201,7 +201,7 @@ export function presentTree(view: TreeView): TreeModel {
   const conversation = thread(view, selected);
   // Back is usable before the controller starts, including on Older pages.
   const anchor = selected
-    ? `history-${selected.id}`
+    ? `position-${selected.id}`
     : conversation?.branch
       ? `scope-${conversation.branch}`
       : "workspace-history";

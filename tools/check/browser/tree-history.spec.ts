@@ -40,33 +40,34 @@ for (const enabled of [true, false]) {
       await fits();
       await pane.getByText("Include subteams").click();
       await expect(messages).toHaveText(["First copy", "Unrelated copy", "Replacement copy", "Answer to lead"]);
-      await page.getByText("Refresh", { exact: true }).click();
+      await page.getByRole("link", { name: "Menu", exact: true }).click();
+      await page.getByRole("link", { name: "Refresh" }).click();
       await expect(pane.getByText("Exclude subteams")).toBeVisible();
       await fits();
       await page.setViewportSize({ width: 1366, height: 768 });
       await expect(team).toHaveAttribute("aria-current", "page");
       await page.locator(`#position-${position}`).click();
-      await page.locator("#position-detail").getByText("With me", { exact: true }).click();
+
       await expect(messages).toHaveText(["First copy", "Replacement copy", "Answer to lead"]);
-      if (enabled) await expect(page.locator(`#history-${position}`)).toBeFocused();
+      if (enabled) await expect(page.locator(`#position-${position}`)).toBeFocused();
       await page.setViewportSize({ width: 320, height: 640 });
       await expect(pane).toContainText(position);
       await expect(pane.locator("article strong").filter({ hasText: "New" })).toHaveCount(2);
       await fits();
-      await page.getByText("Back to teams").click();
-      if (enabled) await expect(page.locator(`#history-${position}`)).toBeFocused();
-      await page.locator(`#history-${position}`).click();
+      await page.getByRole("link", { name: "Back to teams" }).click();
+      if (enabled) await expect(page.locator(`#position-${position}`)).toBeFocused();
+      await page.locator(`#position-${position}`).click();
       await expect(messages).toHaveText(["First copy", "Replacement copy", "Answer to lead"]);
       await page.getByRole("link", { name: "Position details", exact: true }).click();
       await expect(page.locator("#position-detail dt").first()).toHaveText("Listener");
       await page.goBack();
       await expect(messages).toHaveCount(3);
-      await page.getByText("Back to teams").click();
+      await page.getByRole("link", { name: "Back to teams" }).click();
       await page.locator("#workspace-history").click();
       await expect(messages).toHaveCount(4);
       await expect(pane.locator("article strong").filter({ hasText: "New" })).toHaveCount(3);
       await expect(pane.locator("form")).toHaveCount(0);
-      await page.getByText("Back to teams").click();
+      await page.getByRole("link", { name: "Back to teams" }).click();
       await fill();
       await team.click();
       await pane.getByText("Include subteams").click();
@@ -100,7 +101,7 @@ for (const enabled of [true, false]) {
           await expect.poll(() => requested).toBe(true);
           await expect(messages).toHaveCount(4);
           await expect(page.locator("#position-detail")).not.toBeFocused();
-          await page.getByText("Back to teams").click({ noWaitAfter: true });
+          await page.getByRole("link", { name: "Back to teams" }).click({ noWaitAfter: true });
           await expect(team).toBeFocused();
         } finally {
           release();
@@ -120,7 +121,7 @@ for (const enabled of [true, false]) {
       await expect(messages).toHaveText(["First copy", "Unrelated copy", "Replacement copy", "Answer to lead"]);
       await expect(pane.getByText("Exclude subteams")).toBeVisible();
       if (enabled) await expect(page.locator("#position-detail")).toBeFocused();
-      await page.getByText("Back to teams").click();
+      await page.getByRole("link", { name: "Back to teams" }).click();
       if (enabled) {
         await expect(team).toBeFocused();
         // The URL still points to the team, but browser Back must restore
@@ -137,7 +138,8 @@ for (const enabled of [true, false]) {
       }
       await team.click();
       await remove();
-      await page.getByText("Refresh", { exact: true }).click();
+      await page.getByRole("link", { name: "Menu", exact: true }).click();
+      await page.getByRole("link", { name: "Refresh" }).click();
       await expect(page.getByRole("status")).toHaveText("Conversation no longer available");
       await expect(pane).toHaveCount(0);
     });

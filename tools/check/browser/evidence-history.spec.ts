@@ -75,7 +75,7 @@ test("With me from a team, an empty search, Older and a position", async ({ brow
         if (record) await page.waitForTimeout(1700);
       }
       const root = `${baseURL}/workspaces/tree?workspace=shop`;
-      const back = page.getByText("Back to teams");
+      const back = page.getByRole("link", { name: "Back to teams" });
       const pane = page.locator(".tree-history");
       try {
         await page.goto(root);
@@ -91,8 +91,13 @@ test("With me from a team, an empty search, Older and a position", async ({ brow
         await pane.getByText("Include subteams").click();
         await expect(pane).toContainText("editorial/printing/press");
         await still("subteams");
-        await back.click();
-        await expect(selected).toBeFocused();
+        if (width <= 760) {
+          await back.click();
+          await expect(selected).toBeFocused();
+        } else {
+          await expect(back).toBeHidden();
+          await expect(selected).toHaveAttribute("aria-current", "page");
+        }
         if (width === 390) {
           await still("return");
           const workspace = page.locator("#workspace-history");
@@ -105,7 +110,7 @@ test("With me from a team, an empty search, Older and a position", async ({ brow
           await still("workspace-return");
         }
         await page.locator("#position-proofreader").click();
-        await page.locator("#position-detail").getByText("With me", { exact: true }).click();
+
         await expect(pane).toContainText("Position ID");
         await still("position");
         if (width !== 390) continue;

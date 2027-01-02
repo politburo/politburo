@@ -86,7 +86,7 @@ test("open a folded branch, find a position, read With me and return from detail
         await still("folded");
         const find = page.getByRole("searchbox", { name: "Find in shop" });
         await find.fill("proof");
-        await expect(page.locator("#history-proofreader")).toBeVisible();
+        await expect(page.locator("#position-proofreader")).toBeVisible();
         await still("find");
         await find.fill("nonexistent");
         await still("empty");
@@ -94,7 +94,7 @@ test("open a folded branch, find a position, read With me and return from detail
         await expect(page.locator("#position-proofreader")).toBeHidden();
         await branch.focus();
         await page.keyboard.press("Enter");
-        await page.locator("#history-proofreader").click();
+        await page.locator("#position-proofreader").click();
         await expect(page.locator(".tree-history")).toBeVisible();
         await still("conversation");
         await page.getByRole("link", { name: "Position details", exact: true }).click();
@@ -102,7 +102,7 @@ test("open a folded branch, find a position, read With me and return from detail
         await still("information");
         await page.goBack();
         await expect(page.locator(".tree-history")).toBeVisible();
-        await page.getByText("Back to teams").click();
+        if (width === 390) await page.getByRole("link", { name: "Back to teams" }).click();
         if (record) await page.waitForTimeout(1700);
         if (width === 390) {
           await page.goto(`${baseURL}/lapse`);

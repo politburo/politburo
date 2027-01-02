@@ -286,7 +286,7 @@ Use a 24px mark with 9px before the name. Place Find beside the available filter
 
 Use 24px for the list heading on a phone. Keep the conversation heading the full width of its pane with an 11px gap between items. Only the messages and the writing card have the 820px limit. An opened inbox message leads with its title, then sender and path below, with Mark done on the right. For a position use the quiet path and name, then the listening state and last heard time below, with information on the right. Omit unavailable activity. Give the details sheet up to 86% of the phone’s height. When the scope choice is available, place it beside the title on a wide screen and below it on a phone.
 
-[Part 1](../decisions/763-frame.md) puts the inbox and team page in the frame. The workspace links use the answers the inbox already has. [Part 2](../decisions/763-tree.md) adds Find, tree rows and details. List choices and conversation layout follow.
+[Part 1](../decisions/763-frame.md) puts the inbox and team page in the frame. The workspace links use the answers the inbox already has. [Part 2](../decisions/763-tree.md) adds Find, tree rows and the information link. A details panel follows separately. List choices and conversation layout follow.
 
 ### Writing card
 

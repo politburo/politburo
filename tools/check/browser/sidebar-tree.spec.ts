@@ -24,7 +24,7 @@ test("Find temporarily opens matches without a request and restores folded branc
   expect(requests).toBe(0);
 });
 
-test("rows separate conversation, details and disclosure at both sizes", async ({ page }) => {
+test("rows open conversations separately from disclosure at both sizes", async ({ page }) => {
   await page.goto("/gallery/teams");
   for (const [width, height] of [
     [390, 44],
@@ -34,11 +34,11 @@ test("rows separate conversation, details and disclosure at both sizes", async (
     const row = page.locator("#position-proofreader");
     await expect(row).toHaveCSS("height", `${height}px`);
     await expect(row.locator(".mail-avatar")).toHaveCSS("width", "22px");
-    const name = page.locator("#history-proofreader");
+    const name = page.locator("#position-proofreader");
     await expect(name).toHaveAttribute("href", /with=me.*position=proofreader/);
     await expect(name).toContainText("1h");
-    await expect(page.locator("#history-fig")).toContainText("Lapsed");
-    await expect(page.locator("#position-fig")).toHaveAccessibleName(/Details/);
+    await expect(page.locator("#position-fig")).toContainText("Lapsed");
+    await expect(page.locator("#position-fig")).toHaveAccessibleName(/Not listening/);
     await expect(page.locator("#sidebar .frame-inbox")).toHaveCSS("height", `${height}px`);
   }
   await page.goto("/gallery/inbox/filled");
@@ -84,7 +84,7 @@ test("the last position and the warning fit with doubled text", async ({ page })
   const nav = page.locator(".workspace-tree nav");
   await expect(nav).toHaveCSS("font-size", "32px");
   for (const name of ["fig", "desk-9", "proofreader"]) {
-    const link = page.locator(`#history-${name}`);
+    const link = page.locator(`#position-${name}`);
     await link.focus();
     await expect(link).toBeInViewport();
     expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
@@ -99,12 +99,32 @@ test.describe("ordinary tree links", () => {
     const summary = page.locator('[data-branch="publishing/editorial"] > summary');
     await summary.focus();
     await page.keyboard.press("Enter");
-    await expect(page.locator("#history-proofreader")).toBeHidden();
+    await expect(page.locator("#position-proofreader")).toBeHidden();
     await page.keyboard.press("Enter");
-    await expect(page.locator("#history-proofreader")).toHaveAttribute("href", /with=me.*position=proofreader/);
+    await expect(page.locator("#position-proofreader")).toHaveAttribute("href", /with=me.*position=proofreader/);
     await expect(page.locator("#position-proofreader")).toHaveAttribute(
       "href",
-      "/workspaces/tree?workspace=shop&position=proofreader",
+      "/workspaces/tree?workspace=shop&with=me&topology=publishing&position=proofreader",
     );
   });
+});
+
+test("one full-width position opens With me, with listening independent of presence", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("/gallery/teams?with=me&topology=publishing&position=proofreader");
+  const row = page.locator("#position-proofreader");
+  await expect(row).toHaveAttribute("href", /with=me/);
+  await expect(row).toHaveAttribute("aria-current", "page");
+  await expect(row.locator(".tree-dot")).toHaveCSS("border-top-color", "rgb(189, 50, 8)");
+  await expect(page.locator("#position-press .tree-dot")).toHaveCSS("border-top-color", "rgb(189, 50, 8)");
+  await expect(page.locator("#position-desk .tree-dot")).toHaveCSS("background-color", "rgb(22, 163, 95)");
+  await expect(page.locator("#position-former-proofreader .tree-dot")).toHaveCount(0);
+  await expect(page.locator(".tree-back")).toBeHidden();
+  await expect(page.locator("footer").getByRole("link", { name: "Refresh" })).toBeVisible();
+  const x = async (selector: string) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().left);
+  expect((await x("#position-cover .mail-avatar")) - (await x("#position-desk .mail-avatar"))).toBe(14);
+  expect(await x("#position-cover")).toBe(await x("#workspace-history"));
+  expect(await row.evaluate((el) => el.clientWidth)).toBe(
+    await page.locator("#workspace-history").evaluate((el) => el.clientWidth),
+  );
 });

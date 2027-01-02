@@ -132,11 +132,12 @@ it("keeps zero-unread lapse and each retired warning in the closed summaries", a
     return content;
   }
   for (const id of ["build/app/nested", "build/app", "build"])
-    expect(summary(id)).toContain("build / app/nested/lead · Listening lapsed");
-  expect(summary("build")).toContain("build / app/nested/prior · Unread without a listener");
-  expect(summary("build")).toContain("build / app/nested/lead · Unread without a listener");
-  for (const name of ["prior", "lead"])
-    expect(summary("build:retired")).toContain(`build / app/nested/${name} · Unread without a listener`);
+    expect(summary(id)).toContain("build / app/nested/lead · ");
+  expect(summary("build")).toContain("Listening lapsed");
+  expect(summary("build:retired")).toContain("Unread without a listener");
+  expect(summary("build")).toContain("build / app/nested/prior · ");
+  expect(summary("build")).toContain("build / app/nested/lead · ");
+  for (const name of ["prior", "lead"]) expect(summary("build:retired")).toContain(`build / app/nested/${name} · `);
 });
 
 it("retains both Older boundaries and the team choice, resetting history on a change", async () => {
@@ -223,12 +224,12 @@ it("keeps results and check-only recovery on a retired position without offering
   expect(result).not.toMatch(/textarea|Write another|Retry identical|Choose a recipient again/);
 });
 
-it("gives a position separate Details and With me links and labels its contact dot", async () => {
+it("gives a position one With me link and equivalent contact text", async () => {
   const html = await page("new");
-  expect(html).toContain('aria-label="Details · build / app/nested/lead');
-  expect(html).toContain('id="history-new"');
+  expect(html.split("</nav>")[0]).not.toContain('href="/workspaces/tree?workspace=studio&amp;position=new"');
+  expect(html).toContain('id="position-new"');
   expect(html).toContain('href="/workspaces/tree?workspace=studio&amp;with=me&amp;topology=build&amp;position=new"');
-  expect(html).toContain('aria-label="Not listening · Present"');
+  expect(html).toContain("Not listening · Present");
   expect(html).toContain('aria-label="Find');
   expect(html).toContain('aria-label="Toggle build/app/nested"');
   expect(html).toContain('aria-label="With me · build/app/nested"');
@@ -262,8 +263,8 @@ it("returns from With me to the name and marks only the name current", async () 
     workspace: "studio",
     tree: { ...tree, conversation: { admissionTopology: doc.topology, entries: [] } },
   };
-  expect(presentTree(view).back).toBe("/workspaces/tree?workspace=studio#history-new");
+  expect(presentTree(view).back).toBe("/workspaces/tree?workspace=studio#position-new");
   const html = await treePage(view, { stylesheet: "/theme", turbo: "/tree.js" }).text();
-  expect(html).toContain('id="history-new" aria-current="page"');
+  expect(html).toContain('id="position-new" aria-current="page"');
   expect(html.match(/aria-current="page"/g)).toHaveLength(1);
 });

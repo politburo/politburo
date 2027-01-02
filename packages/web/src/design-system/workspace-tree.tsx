@@ -47,13 +47,13 @@ export type Row = {
   drain: string | undefined;
   retired: boolean;
   selected: boolean;
-  reading: boolean;
+  held: boolean;
 };
 export type Branch = {
   thread?: string;
   id: string;
   name: string;
-  alerts: string[];
+  alerts: Row[];
   children: Branch[];
   rows: Row[];
   retired: boolean;
@@ -73,57 +73,46 @@ export type TreeModel = {
   selected: Row | undefined;
   branches: Branch[];
 };
+function Clock({ row: r }: { row: Row }): JSX.Element {
+  return (
+    <span class="tree-warning" title={r.reason}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.5" />
+        <path d="M8 4v4l3 2" />
+      </svg>
+      <span class="tree-only">{r.reason} </span>
+      {r.warning}
+    </span>
+  );
+}
 function Position({ row: r }: { row: Row }): JSX.Element {
   const contact = `${r.listening} · ${r.presence}`;
-  const name = r.retired ? r.path : r.name;
   return (
-    <li class="tree-row" data-find={r.path}>
-      <a
-        class="position-link"
-        href={r.href}
-        id={`position-${r.id}`}
-        aria-current={r.selected && !r.reading ? "page" : undefined}
-        aria-label={`Details · ${r.path} · ${contact}`}
-        title={`Details · ${contact}`}
-      >
-        <span class="mail-avatar" data-role-colour={r.colour || undefined}>
+    <li data-find={r.path}>
+      <a class="position-link" href={r.thread} id={`position-${r.id}`} aria-current={r.selected ? "page" : undefined}>
+        <span
+          class="mail-avatar"
+          data-role-colour={(r.held && r.colour) || undefined}
+          title={contact}
+          aria-hidden="true"
+        >
           {Array.from(r.name)[0]?.toUpperCase()}
-          <span
-            role="img"
-            class="tree-dot"
-            aria-label={contact}
-            data-present={r.presence === "Present" ? "" : undefined}
-            data-listening={r.listening === "Listening" ? "" : undefined}
-          />
+          {r.held && <span class="tree-dot" data-listening={r.listening === "Listening" ? "" : undefined} />}
         </span>
-      </a>
-      <a
-        class="tree-scope position-name"
-        id={`history-${r.id}`}
-        aria-current={r.reading ? "page" : undefined}
-        href={r.thread}
-      >
         <span>
-          {name}
+          {r.retired ? r.path : r.name}
           {r.grants.length > 0 && (
             <span role="img" aria-label="May direct">
               {" "}
               ↑
             </span>
           )}
-        </span>
-        {r.warning ? (
-          <span class="tree-warning" title={r.reason}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-              <circle cx="8" cy="8" r="6.5" />
-              <path d="M8 4v4l3 2" />
-            </svg>
-            <span class="tree-only">{r.reason} </span>
-            {r.warning}
+          <span class="tree-only">
+            {" "}
+            · {r.role} · {r.state} · {contact}
           </span>
-        ) : (
-          r.unread > 0 && <span class="position-meta">{r.unread} unread</span>
-        )}
+        </span>
+        {r.warning ? <Clock row={r} /> : r.unread > 0 && <span class="position-meta">{r.unread} unread</span>}
       </a>
     </li>
   );
@@ -153,8 +142,12 @@ function Section({ branch: b, active }: { branch: Branch; active: string | undef
           <span class={b.thread ? "tree-copy" : undefined}>{b.name}</span>
           {b.alerts.length > 0 && (
             <span id={`alerts-${b.id}`} class="branch-alerts tree-warning">
-              {b.alerts.map((alert, i) => (
-                <span key={i}>{alert}</span>
+              {b.alerts.map((row) => (
+                <span key={row.id}>
+                  <span aria-hidden="true">{row.name} · </span>
+                  <span class="tree-only">{row.path} · </span>
+                  <Clock row={row} />
+                </span>
               ))}
             </span>
           )}
@@ -373,10 +366,11 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
       <Sidebar
         help={
           <p>
-            Open a name for With me or an initial for details. A filled dot means present. An outer ring means
-            listening. A clock marks waiting mail or a lapse. ↑ means May direct.
+            Choose a name for With me, then Position details. A filled dot means listening, an open ring means a session
+            is not listening and no dot means no session. A clock marks waiting mail or a lapse. ↑ means May direct.
           </p>
         }
+        refresh={m.refresh}
         find={m.workspace}
         inbox={m.inbox}
         person={m.person}
@@ -386,7 +380,6 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
         <nav aria-label="Teams" tabindex={-1}>
           <header class="tree-heading">
             <h1>
-              {" "}
               <a
                 id="workspace-history"
                 class="tree-scope"
@@ -400,11 +393,6 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
                 {m.workspace}
               </a>
             </h1>
-            {!m.selected && !m.thread && (
-              <a href={m.refresh} data-tree-refresh="">
-                Refresh
-              </a>
-            )}
             {m.closed && <p class="tree-warning">Workspace closed {m.closed}</p>}
             {m.missing && <p role="status">{m.missing}</p>}
           </header>
@@ -423,11 +411,19 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
           <>
             <div class="tree-actions">
               <Menu />
-              <a class="tree-back" href={m.back}>
-                Back to teams
-              </a>
-              <a href={m.refresh} data-tree-refresh="">
-                Refresh
+              <a class="tree-back" href={m.back} aria-label="Back to teams">
+                <svg
+                  role="img"
+                  aria-label="Back to teams"
+                  width="22"
+                  height="22"
+                  viewBox="0 0 22 22"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                >
+                  <path d="M14 4l-7 7 7 7" />
+                </svg>
               </a>
             </div>
             {m.thread ? <History thread={m.thread} row={m.selected} /> : m.selected && <Detail row={m.selected} />}
@@ -435,7 +431,7 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
         ) : (
           <div class="tree-intro">
             <h2>Teams · {m.workspace}</h2>
-            <p>Choose a name to read With me, or a position’s initial for details.</p>
+            <p>Choose a name to read With me. Open Position details from its conversation.</p>
           </div>
         )}
       </section>
