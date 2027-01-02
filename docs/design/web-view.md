@@ -118,6 +118,26 @@ At a position start with **With me**. Hide **Between sessions** and its counts w
 
 Show each role name with an automatically assigned colour stable in the topology. Pair ↑ with “May direct” and name whom the grant reaches. Pair each state icon with text. Use the server's independent judgements for listening, presence and [waiting mail](../your-own.md#8-when-a-session-stops). A session can be silent after 15 minutes and still count as listening for 20 minutes after its last ask. Another can be present without asking. Show last asked and last heard separately. Distinguish just joined, never asked and nobody bound. Keep a waiting warning until the server clears it, even at zero unread. On a closed branch name the position needing attention. Show the snapshot time.
 
+### Reading one workspace tree
+
+The private [workspaceTree](../../packages/core/src/workspace-tree/workspace-tree.ts) read uses one transaction and one supplied instant. For each role stream, apply the same `mayManage` check as the person's position list. Only then read that topology's document and positions. No grant means no answer, including no closure time. A workspace maker or deployment owner gains no access from that standing alone. The answer contains no session address, delivery body or inspection data. It performs no receipt, contact or event write.
+
+The latest applied document supplies team paths, parents, roles, grants and group ceilings, including empty groups. Count current members by group. Use immutable position ids for selection and show recorded keys and generations separately. Retain earlier retired positions even when a name is reused. Show when the workspace closed and when the answer was read. Presence comes from the last contact and listening from the last ask. A call can change one without changing the other. The [mail judgement](../decisions/637-mail-attention.md) also handles a standing lapse, and retired mail separates unfinished receipts from unread copies.
+
+#### Cost of reading the tree
+
+The [Workers pool test](../../packages/host-cloudflare/src/rows-written/rows-written.test.ts) compares the private read with `listPositions` on the same local fixtures. Each has a second, hidden topology. The 40-position reader can enter one of ten workspaces. After forced eviction, one workspace object resumes. Opening storage and reconciling membership take 11 statements and 23 cursor rows separately. The test calls the core directly, so no browser authentication or directory lookup is included. Every measured read wrote zero rows.
+
+| Visible positions and mailbox | Tree statements | Tree rows read | List statements | List rows read |
+| --- | --- | --- | --- | --- |
+| 1 vacant, empty | 8 | 16 | 6 | 6 |
+| 1 vacant, 100 waiting | 8 | 215 | 6 | 106 |
+| 40 vacant, empty | 8 | 94 | 123 | 45 |
+| 40 vacant, 100 waiting in one mailbox | 8 | 293 | 123 | 145 |
+| 39 vacant and the busy position retired | 8 | 293 | 122 | 146 |
+
+Adding 10,000 completed copies to the busy mailbox left both counts unchanged. These are synthetic projection rows. The query plans use the events stream index, `position_list_by_topology`, the last-heard primary key and `inbox_open` by mailbox. SQLite scans the bounded JSON inputs and uses a temporary tree for grouping. Only the singleton closure table has a table scan. Each page of up to 100 positions takes one list query, one contact query and one mail aggregate. A busy mailbox still costs rows. The tree reads more rows than the list on these fixtures, even where it saves statements. The list also computes daily send counts, which this view omits.
+
 ## Writing where you are
 
 Write below the conversation. **Inform** is the default even for one recipient. **Ask for work** sends a directive and needs the corresponding grant. Keep the composer outside inspected history. A separate “Write as yourself” action opens the recipient in With me. A reply to a session shows the generation it will reach. Never substitute its successor. A deliberate send to a numbered position can instead wait for whoever holds it.

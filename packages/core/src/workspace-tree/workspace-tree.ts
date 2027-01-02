@@ -78,7 +78,9 @@ async function readTopology(tx: StorageTransaction, name: TopologyName, now: Ins
     if (!page.entries.length) break;
     const contacts = await pageContacts(
       tx,
-      page.entries.map((entry) => entry.position),
+      page.entries
+        .filter((entry) => entry.generation !== undefined && entry.retiredIn === undefined)
+        .map((entry) => entry.position),
     );
     const mail = await pageMail(tx, page.entries, now);
     for (const entry of page.entries) {

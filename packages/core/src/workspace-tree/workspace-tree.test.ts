@@ -102,3 +102,60 @@ it("keeps empty groups and gives each current member its own immutable id", asyn
   });
   expect(shown?.positions[0]).not.toHaveProperty("lastAskedAt");
 });
+
+it("keeps retirement by id when a later position reuses a name, and separates listening from presence", async () => {
+  await apply("build", { role: "worker" });
+  const original = (await read()).tree?.topologies[0]?.positions[0];
+  if (!original) throw new Error("No position");
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec("UPDATE position_list SET retired_in=2 WHERE position_id=?", [original.id]);
+      await tx.exec(
+        "INSERT INTO position_list(sequence,position_id,topology,key,team,role,generation,topology_version) SELECT sequence+1,'new-worker',topology,key,team,role,2,3 FROM position_list WHERE position_id=?",
+        [original.id],
+      );
+      await tx.exec(
+        "INSERT INTO last_heard(position_id,generation,heard_at,asked_at) VALUES ('new-worker',2,10000,10000)",
+        [],
+      );
+      await tx.exec("INSERT INTO workspace_closed(only,closed_at) VALUES (1,20000)", []);
+    }),
+  );
+  const { tree } = await read("ada", 1_000_000);
+  expect(tree).toMatchObject({
+    closedAt: 20000,
+    topologies: [
+      {
+        positions: [
+          { id: original.id, key: original.key, state: "retired", retiredIn: 2, present: false, listening: false },
+          {
+            id: "new-worker",
+            key: original.key,
+            state: "bound",
+            generation: 2,
+            present: false,
+            listening: true,
+            lastHeardAt: 10000,
+            lastAskedAt: 10000,
+          },
+        ],
+      },
+    ],
+  });
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec("UPDATE last_heard SET heard_at=2000000 WHERE position_id='new-worker'", []);
+      await tx.exec(
+        "UPDATE position_list SET draining_since=2000000,drain_ends_by=3000000 WHERE position_id='new-worker'",
+        [],
+      );
+    }),
+  );
+  expect((await read("ada", 2_000_001)).tree?.topologies[0]?.positions[1]).toMatchObject({
+    state: "draining",
+    present: true,
+    listening: false,
+    lastAskedAt: 10000,
+    lastHeardAt: 2000000,
+  });
+});
