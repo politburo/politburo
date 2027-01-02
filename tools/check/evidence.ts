@@ -117,7 +117,7 @@ export function encodeReplyStill(image: Buffer, path: string): void {
 export function encodeJourney(
   source: string,
   staging: string,
-  name: "tree" | "history" | "landing" | "journey" | "passkeys" | "entry" | "reply",
+  name: "live-dark" | "live" | "tree" | "history" | "landing" | "journey" | "passkeys" | "entry" | "reply",
 ): void {
   const treeJourney = name === "tree" || name === "history";
   // Repeated still frames otherwise consume most of the evidence budget.

@@ -39,6 +39,8 @@ export function watchPage(root, times) {
     status.textContent = text;
     bar.hidden = false;
     retry.hidden = !again;
+    const refresh = coverage.querySelector("[data-retry]");
+    if (refresh) refresh.textContent = again ? "Refresh" : "Retry";
     retry.onclick = again ?? null;
   }
   function clear() {
@@ -71,7 +73,7 @@ export function watchPage(root, times) {
     for (const name of names)
       if (!links.has(name)) {
         const link = document.createElement("a");
-        link.href = "/workspaces/tree?" + new URLSearchParams({ workspace: name });
+        link.href = `/workspaces/tree?${new URLSearchParams({ workspace: name })}`;
         link.textContent = name;
         nav.append(link);
       }
