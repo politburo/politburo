@@ -61,11 +61,7 @@ export function Preview({ mail }: Props): JSX.Element {
       <span class="mail-initial">
         <Avatar mail={mail} />
         {mail.currentSenderListening !== undefined && (
-          <span class="mail-listener" data-listening={String(mail.currentSenderListening)}>
-            <span id={`listening-${mail.id}`} class="spoken-count">
-              {mail.currentSenderListening ? "Current session listening" : "Current session not listening"}
-            </span>
-          </span>
+          <span class="mail-listener" data-listening={String(mail.currentSenderListening)} aria-hidden="true" />
         )}
       </span>
       <span class="mail-copy">
@@ -74,7 +70,6 @@ export function Preview({ mail }: Props): JSX.Element {
             {mail.status === "Returned" && "To "}
             {mail.sender}
           </span>
-          {mail.reason && <span class="mail-return">Returned</span>}
           <span class="mail-site">
             {mail.where}
             {mail.closed && " · Closed"}
@@ -85,6 +80,7 @@ export function Preview({ mail }: Props): JSX.Element {
         </span>
         <b id={`first-${mail.id}`}>{first}</b>
         <span class="mail-second" id={`second-${mail.id}`}>
+          {mail.reason && <span class="mail-return">Returned{second && " · "}</span>}
           {second}
         </span>
       </span>

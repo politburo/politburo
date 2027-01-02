@@ -14,7 +14,7 @@ export function watchPage(root, times) {
   }
   const scope = new URL("/workspaces", location.origin);
   for (const [key, value] of params)
-    if (value && ["workspace", "topology", "before"].includes(key)) scope.searchParams.append(key, value);
+    if (value && ["workspace", "topology", "before", "segment"].includes(key)) scope.searchParams.append(key, value);
   const selected = params.get("in");
   const delivery = params.get("delivery");
   const list = root.querySelector(".mail-list");
@@ -293,7 +293,16 @@ export function watchPage(root, times) {
       for (const row of doc?.querySelectorAll(".mail-row") ?? []) {
         const key = row.querySelector(".mail-action").id;
         const previous = kept.get(key);
-        if (previous && previous.textContent === row.textContent && previous.dataset.new === row.dataset.new) continue;
+        if (
+          previous &&
+          previous.textContent === row.textContent &&
+          previous.dataset.new === row.dataset.new &&
+          previous.querySelector(".mail-listener")?.dataset.listening ===
+            row.querySelector(".mail-listener")?.dataset.listening &&
+          previous.querySelector(".mail-avatar")?.dataset.roleColour ===
+            row.querySelector(".mail-avatar")?.dataset.roleColour
+        )
+          continue;
         previous?.remove();
         kept.set(key, row);
       }

@@ -209,7 +209,7 @@ for (const enabled of [true, false]) {
         };
         if (commit) note("submit");
         await page.route(
-          `${origin}/workspaces?reply=1&workspace=${workspace}`,
+          `${origin}/workspaces?reply=1&segment=open&workspace=${workspace}`,
           async (route) => {
             try {
               if (commit) {
@@ -661,7 +661,7 @@ test.describe("delayed inbox frame", () => {
   });
   test("Enter sends once after focus moves to Send", async ({ page }) => {
     const actions: string[] = [];
-    await page.route("**/workspaces?reply=1", async (route) => {
+    await page.route("**/workspaces?reply=1&segment=open", async (route) => {
       actions.push(new URLSearchParams(route.request().postData() ?? "").get("action") ?? "");
       await route.fulfill({ contentType: "text/html", body: "Submitted" });
     });
@@ -744,12 +744,12 @@ test("reply focus restoration respects a keyboard move to Retry before the next 
   await page.clock.runFor(32);
   await expect(retry).toBeFocused();
   const actions: (string | null)[] = [];
-  await page.route("**/workspaces?reply=1", async (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", async (route) => {
     actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
     await route.fulfill({ body: "Submitted" });
   });
   await page.keyboard.press("Enter");
-  await page.waitForURL("**/workspaces?reply=1");
+  await page.waitForURL("**/workspaces?reply=1&segment=open");
   expect(actions).toEqual(["retry"]);
 });
 
@@ -763,7 +763,7 @@ test("a failed attempt save stops submission and leaves the draft editable", asy
       throw new DOMException("Full", "QuotaExceededError");
     };
   });
-  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.route("**/workspaces?reply=1&segment=open", (route) => route.fulfill({ body: "Unexpected POST" }));
   await page.getByRole("button", { name: "Send reply" }).press("Enter");
   await expect(page.locator(".reply-warning")).toContainText("Nothing was sent");
   await expect(field).toBeEditable();
@@ -775,7 +775,7 @@ test("an oversized paste stays editable without an uncheckable attempt", async (
   await page.goto("/gallery/reply/write");
   const field = page.locator(".composer textarea");
   await field.fill("字".repeat(60000));
-  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.route("**/workspaces?reply=1&segment=open", (route) => route.fulfill({ body: "Unexpected POST" }));
   await page.getByRole("button", { name: "Send reply" }).press("Enter");
   await expect(page.locator(".reply-warning")).toContainText("64 KiB");
   await expect(field).toBeEditable();
@@ -794,7 +794,7 @@ test("an oversized paste stays editable without an uncheckable attempt", async (
   await expect(page.locator(".reply-warning")).toContainText("2,048");
   await reference.fill(`urn:${"x".repeat(2044)}`);
   await page.getByRole("button", { name: "Send reply" }).press("Enter");
-  await page.waitForURL("**/workspaces?reply=1");
+  await page.waitForURL("**/workspaces?reply=1&segment=open");
 });
 
 test("a delayed send cannot lose its pending snapshot to editing or discard", async ({ page }) => {
@@ -806,11 +806,11 @@ test("a delayed send cannot lose its pending snapshot to editing or discard", as
   const delay = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route("**/workspaces?reply=1", async (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", async (route) => {
     await delay;
     await route.fulfill({ contentType: "text/html", body: "Connection lost" });
   });
-  const posted = page.waitForRequest("**/workspaces?reply=1");
+  const posted = page.waitForRequest("**/workspaces?reply=1&segment=open");
   await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
   await posted;
   try {
@@ -838,7 +838,7 @@ test("stopping a held reply explains how to check the original attempt", async (
   const delay = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route("**/workspaces?reply=1", async (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", async (route) => {
     actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
     await delay;
     await route.abort();
@@ -846,7 +846,7 @@ test("stopping a held reply explains how to check the original attempt", async (
   await page.evaluate(() =>
     document.addEventListener("submit", () => setTimeout(() => window.stop(), 100), { once: true }),
   );
-  const posted = page.waitForRequest("**/workspaces?reply=1");
+  const posted = page.waitForRequest("**/workspaces?reply=1&segment=open");
   await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
   await posted;
   try {
@@ -923,8 +923,8 @@ for (const javaScriptEnabled of [true, false]) {
       await expect(page.getByRole("button", { name: "Retry identical reply" })).toHaveCount(0);
       const check = page.getByRole("button", { name: "Check result" });
       if (javaScriptEnabled) await expect(check).toBeFocused();
-      const posted = page.waitForRequest("**/workspaces?reply=1");
-      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Checked" }));
+      const posted = page.waitForRequest("**/workspaces?reply=1&segment=open");
+      await page.route("**/workspaces?reply=1&segment=open", (route) => route.fulfill({ body: "Checked" }));
       await check.press("Enter");
       const form = new URLSearchParams((await posted).postData() ?? "");
       expect(form.get("action")).toBe("check");
@@ -954,9 +954,13 @@ test("checking an older pending reply preserves a newer draft or attempt", async
       const read = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("politburo.reply.write") ?? "null"));
       expect(await read()).toEqual(newer);
       const result = await sample(outcome);
-      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ contentType: "text/html", body: result }), {
-        times: 1,
-      });
+      await page.route(
+        "**/workspaces?reply=1&segment=open",
+        (route) => route.fulfill({ contentType: "text/html", body: result }),
+        {
+          times: 1,
+        },
+      );
       await check.press("Enter");
       await expect(page.locator(".reply-result")).toContainText("Please print the cover");
       expect(await read()).toEqual(newer);

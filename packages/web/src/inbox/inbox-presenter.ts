@@ -45,11 +45,17 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
     const mail = letter(entry, { closed: page.answers.get(entry.workspace)?.closedAt !== undefined, today });
     const to = entry.state === "returned" ? visibleLine(shortName(entry.key)) : undefined;
     const choice = view.choices.get(entry);
+    const listener =
+      mail.currentSenderListening === undefined
+        ? ""
+        : mail.currentSenderListening
+          ? " · Current session listening"
+          : " · Current session not listening";
     const action = inboxPath(scope, { in: entry.workspace, delivery: entry.delivery });
     const label = mail.status === "New" ? "Open and receive · Opening this New message records receipt" : "Open";
     return {
       mail: to ? { ...mail, sender: to } : mail,
-      name: `${label} · ${to ? `To ${to}` : mail.from} · ${mail.where} · ${i + 1}`,
+      name: `${label} · ${to ? `To ${to}` : mail.from} · ${mail.where} · ${i + 1}${listener}`,
       action,
       ...(choice ? { choice } : {}),
     };

@@ -42,7 +42,7 @@ export type InboxProps = {
 };
 function Open({ item }: { readonly item: Row }): JSX.Element {
   const { mail, action, name, choice } = item;
-  const description = `${mail.currentSenderListening === undefined ? "" : `listening-${mail.id} `}time-${mail.id} first-${mail.id} second-${mail.id}`;
+  const description = `time-${mail.id} first-${mail.id} second-${mail.id}`;
   if (!choice)
     return (
       <a class="mail-action" id={mail.id} href={action} aria-label={name} aria-describedby={description}>

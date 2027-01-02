@@ -136,7 +136,7 @@ test("reply corrections survive a delayed script and a pending attempt", async (
               const stopped = new Promise<void>((resolve) => {
                 finish = resolve;
               });
-              await page.route("**/workspaces?reply=1", async (route) => {
+              await page.route("**/workspaces?reply=1&segment=open", async (route) => {
                 entered();
                 await stopped;
                 await route.abort();
