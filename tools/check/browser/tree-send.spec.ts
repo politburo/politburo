@@ -1,7 +1,19 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { enter, fixture, origin } from "./tree-fixture.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
+
+async function draftCleared(composer: Locator) {
+  await expect
+    .poll(() =>
+      composer
+        .locator(".reply-result")
+        .evaluate(
+          (element) => sessionStorage.getItem(`politburo.reply.${element.getAttribute("data-draft")}`) === null,
+        ),
+    )
+    .toBe(true);
+}
 
 for (const enabled of [true, false]) {
   test.describe(enabled ? "with script" : "without script", () => {
@@ -29,6 +41,7 @@ for (const enabled of [true, false]) {
       await body.fill("For session two");
       await send.click();
       await expect(composer).toContainText("Message sent.");
+      if (enabled) await draftCleared(composer);
       await expect(unread).toHaveCount(2);
       await expect(page.locator(".thread .bubble .body").filter({ hasText: "For session two" })).toHaveCount(1);
       await page.goto(latest);
@@ -43,5 +56,42 @@ for (const enabled of [true, false]) {
       await expect(composer).toContainText("Only session 3");
       await expect(body).toHaveValue("");
     });
+  });
+}
+
+for (const committed of [false, true]) {
+  test(`checks a missing answer ${committed ? "after" : "before"} commit and stores one message`, async ({ page }) => {
+    const workspace = `sample-${crypto.randomUUID()}`;
+    const { position } = await fixture(workspace);
+    await enter(page);
+    const latest = `${origin}/workspaces/tree?workspace=${workspace}&with=me&topology=build&position=${position}`;
+    await page.goto(latest);
+    const composer = page.locator("[data-tree-send]");
+    await composer.locator("textarea").fill("One cover only");
+    await page.route(
+      latest,
+      async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        if (committed) {
+          const response = await route.fetch({ maxRedirects: 0 });
+          expect(response.status()).toBe(303);
+        }
+        await route.fulfill({ status: 503, contentType: "text/plain", body: "Lost answer" });
+      },
+      { times: 1 },
+    );
+    await composer.getByRole("button", { name: "Send message" }).click();
+    await expect(page.getByText("Lost answer")).toBeVisible();
+    await page.goto(latest);
+    await composer.getByRole("button", { name: "Check result" }).click();
+    const copies = page.locator(".thread .bubble .body").filter({ hasText: "One cover only" });
+    await expect(copies).toHaveCount(committed ? 1 : 0);
+    if (!committed) await composer.getByRole("button", { name: "Retry identical message" }).click();
+    await expect(composer).toContainText("Message sent.");
+    await expect(copies).toHaveCount(1);
+    await draftCleared(composer);
+    await page.goto(latest);
+    await expect(composer.locator("textarea")).toHaveValue("");
+    await expect(copies).toHaveCount(1);
   });
 }

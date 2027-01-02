@@ -22,7 +22,7 @@ for (const enabled of [true, false]) {
       await page.setViewportSize({ width: 320, height: 640 });
       await page.goto(`${origin}/workspaces/tree?workspace=${workspace}`);
       const pane = page.locator(".tree-history");
-      const messages = pane.locator(".bubble .body");
+      const messages = pane.locator(".thread .bubble .body");
       const fits = async () => {
         await expect(page.locator("body")).toHaveCSS("font-size", "32px");
         await expect
