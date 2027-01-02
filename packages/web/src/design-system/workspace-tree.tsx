@@ -5,6 +5,7 @@ import { type MailProps, Message } from "./mail.tsx";
 import { Reply, type ReplyView } from "./reply.tsx";
 
 export type TreeSend = {
+  recovery?: { prefix: string; check: ReplyView["csrf"] };
   form: ReplyView | undefined;
   direct: boolean;
   latest: string;
@@ -193,6 +194,23 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
   const { form, alternate, numbered, closed } = send;
   return (
     <section data-tree-send="" aria-label="New message">
+      {send.recovery && (
+        <template data-earlier={send.recovery.prefix}>
+          <form method="post" action={send.latest} class="earlier-send">
+            <input type="hidden" name="command" />
+            <input type="hidden" name="csrf" value={send.recovery.check.reveal()} />
+            <input type="hidden" name="attempt" value="" />
+            <input type="hidden" name="kind" />
+            <input type="hidden" name="reference" />
+            <input type="hidden" name="body" />
+            <strong>Earlier send unconfirmed</strong>
+            <p dir="auto"></p>
+            <button type="submit" name="action" value="previous">
+              Check result
+            </button>
+          </form>
+        </template>
+      )}
       <h3>
         {form?.readOnly ? "Message to" : "Write to"} {row.path}
       </h3>

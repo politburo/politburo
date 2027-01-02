@@ -5,7 +5,7 @@ import type { InboxReports } from "../browser-inbox/reports.ts";
 import { readBody } from "../request-body/request-body.ts";
 import { BUNDLED_ASSETS } from "../web-view/bundled-assets.ts";
 import { workspaceId } from "../workspace-id/workspace-id.ts";
-import { type Attempt, compose, submitSend } from "./send.ts";
+import { type Attempt, compose, recovery, submitSend } from "./send.ts";
 
 const assets = { stylesheet: BUNDLED_ASSETS.stylesheet.path, turbo: BUNDLED_ASSETS.turbo.path };
 function failure(status: number): Response {
@@ -92,6 +92,7 @@ export async function renderTree(request: Request, directory: Directory): Promis
     address && tree.conversation
       ? {
           form: form && { ...form, action: location },
+          ...(!address.numbered && !attempt ? { recovery: await recovery(session, address) } : {}),
           direct: target?.actions.includes("direct") ?? false,
           alternate: address.numbered ? latest : tree.numbered ? numbered : undefined,
           latest,

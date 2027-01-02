@@ -226,3 +226,16 @@
   align-items: center;
   min-height: 44px;
 }
+.earlier-send {
+  border-block: 1px solid var(--rule);
+  padding-block: 12px;
+  margin-bottom: 16px;
+}
+.tree-history [data-tree-send] .earlier-send p {
+  white-space: pre-wrap;
+}
+.earlier-send button {
+  min-height: 44px;
+  max-width: 100%;
+  white-space: normal;
+}

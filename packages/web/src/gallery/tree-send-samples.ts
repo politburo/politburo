@@ -14,6 +14,7 @@ export const sendStates = [
   "reference",
   "vacant",
   "inform",
+  "earlier",
 ] as const;
 export function sampleSend(query: TreeQuery, example: string | undefined): TreeSend | undefined {
   if (!example || !query.scope?.position || query.before || !sendStates.some((value) => value === example)) return;
@@ -40,6 +41,7 @@ export function sampleSend(query: TreeQuery, example: string | undefined): TreeS
   }[state];
   return {
     latest,
+    ...(example === "earlier" ? { recovery: { prefix: "sample", check: new Secret("") } } : {}),
     alternate: numbered ? latest : example === "inform" ? undefined : position,
     unconfirmed: false,
     direct: example !== "inform",
@@ -58,7 +60,7 @@ export function sampleSend(query: TreeQuery, example: string | undefined): TreeS
             body: state === "sent" || state === "write" ? "" : "Please check the new cover.",
             reference: state === "reference" ? "cover draft" : "",
             kind: "inform",
-            label: numbered ? "position" : "session 1",
+            label: numbered ? "position" : example === "earlier" ? "session 2" : "session 1",
             fresh: false,
             readOnly: state === "sent" || state === "refused",
           },

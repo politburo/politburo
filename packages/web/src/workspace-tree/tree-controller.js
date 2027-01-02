@@ -9,9 +9,34 @@ class TreeController extends Controller {
     this.branches = [...this.list.querySelectorAll("details")];
     this.phone = matchMedia("(max-width: 700px)");
     this.key = "politburo:tree";
+    this.earlierSends();
     this.restore();
     this.observer = new ResizeObserver(() => this.reveal(this.selected));
     this.observer.observe(this.list);
+  }
+  earlierSends() {
+    const template = this.element.querySelector("template[data-earlier]");
+    if (!template) return;
+    const prefix = `politburo.reply.${template.dataset.earlier}.`;
+    const current = template.parentElement.querySelector("[data-draft]")?.dataset.draft;
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (!key.startsWith(prefix) || key === `politburo.reply.${current}`) continue;
+        const generation = key.slice(prefix.length);
+        if (!/^[1-9]\d*$/.test(generation)) continue;
+        const saved = JSON.parse(sessionStorage.getItem(key));
+        if (!saved?.id) continue;
+        const form = template.content.firstElementChild.cloneNode(true);
+        form.elements.command.value = `${generation}:${saved.id}`;
+        for (const name of ["body", "kind", "reference"]) form.elements[name].value = saved[name];
+        form.querySelector("p").textContent = saved.body;
+        form.querySelector("button").textContent = `Check result for session ${generation}`;
+        template.before(form);
+      }
+      template.remove();
+    } catch {
+      // The current editor handles unavailable tab storage.
+    }
   }
   disconnect() {
     this.observer?.disconnect();
