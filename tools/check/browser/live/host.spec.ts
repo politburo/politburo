@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { webCommand } from "../web-command.ts";
 
-// Run separately against the same local-only Worker setup as inbox.spec.ts.
+// Navigate to a real Worker document first. A fulfilled navigation lacks
+// the local address space Chromium needs to open a loopback WebSocket.
 // Only this test tab receives the isolated HTML and modules. Every read,
 // subscription, form submission and delivery goes through the real Worker.
-const origin = "http://127.0.0.1:4194";
+const origin = "http://127.0.0.1:4174";
 const owner = "browser-test-only-synthetic-owner-12345";
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
@@ -78,8 +79,17 @@ test("a real local delivery triggers one checked read and no ordinary page conne
     'followInbox("/workspaces",',
     `followInbox("/workspaces?workspace=${name}",`,
   );
-  await page.route(`${origin}/isolated`, (route) => route.fulfill({ contentType: "text/html", body }));
-  await page.goto(`${origin}/isolated`);
+  await page.goto(`${origin}/workspaces?workspace=${name}`);
+  await page.route(`${origin}/fixture.js`, (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: body.split('<script type="module">')[1]?.split("</script>")[0] ?? "",
+    }),
+  );
+  await page.evaluate((html) => {
+    document.body.replaceChildren(...new DOMParser().parseFromString(html, "text/html").body.children);
+  }, body);
+  await page.addScriptTag({ type: "module", url: "/fixture.js" });
   await expect.poll(() => updates, { timeout: 15000 }).toBe(1);
   await expect(page.locator("#status")).toHaveText(/Current at|Coverage incomplete/);
   expect(sockets).toEqual(["/workspaces"]);

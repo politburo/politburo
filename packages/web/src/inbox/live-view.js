@@ -2,6 +2,7 @@
 // workspace. No script is installed on an ordinary inbox page.
 export function liveView({ list, render, status, retry, newer, selected, clearSelection, capture, restore }) {
   let saved;
+  let reading;
   const rows = new Map();
   const key = ({ workspace, delivery }) => JSON.stringify([workspace, delivery]);
   const bottom = () => list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
@@ -16,19 +17,20 @@ export function liveView({ list, render, status, retry, newer, selected, clearSe
         row.node.remove();
         rows.delete(id);
       }
+    if (reading?.workspace === name) reading = undefined;
     if (saved?.workspace === name) saved = undefined;
     if (selected() === name) clearSelection();
   }
   return {
     suspend() {
       const workspace = selected();
-      if (workspace) {
+      if (workspace) saved = { workspace, selection: capture() };
+      if (rows.size) {
         const top = list.getBoundingClientRect().top;
         const anchor = Array.from(list.children).find((node) => node.getBoundingClientRect().bottom > top);
         const id = Array.from(rows).find(([, row]) => row.node === anchor)?.[0];
-        saved = {
-          workspace,
-          selection: capture(),
+        reading = {
+          workspace: rows.get(id)?.workspace,
           id,
           offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
           following: bottom(),
@@ -42,6 +44,13 @@ export function liveView({ list, render, status, retry, newer, selected, clearSe
       status.textContent = "Not live · Checking inbox";
     },
     scope(names, same, complete) {
+      if (
+        !same ||
+        Array.from(rows.values()).some((row) => !names.has(row.workspace)) ||
+        (selected() && !names.has(selected()))
+      )
+        this.suspend();
+      if (!same || (complete && reading && !names.has(reading.workspace))) reading = undefined;
       if (!same || (complete && saved && !names.has(saved.workspace))) saved = undefined;
     },
     remove,
@@ -80,9 +89,12 @@ export function liveView({ list, render, status, retry, newer, selected, clearSe
         if (anchor?.isConnected) list.scrollTop += anchor.getBoundingClientRect().top - previous;
         if (added) newer.hidden = false;
       }
+      if (reading && change.workspace === reading.workspace) {
+        const place = rows.get(reading.id)?.node;
+        if (!reading.following && place) list.scrollTop += place.getBoundingClientRect().top - top - reading.offset;
+        reading = undefined;
+      }
       if (saved && change.workspace === saved.workspace && !change.removed) {
-        const place = rows.get(saved.id)?.node;
-        if (!saved.following && place) list.scrollTop += place.getBoundingClientRect().top - top - saved.offset;
         if (!selected()) restore(saved.selection);
         saved = undefined;
       }
@@ -104,6 +116,7 @@ export function liveView({ list, render, status, retry, newer, selected, clearSe
       retry.onclick = again;
     },
     clear() {
+      reading = undefined;
       saved = undefined;
       rows.clear();
       list.replaceChildren();

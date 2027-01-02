@@ -487,3 +487,54 @@ test("simultaneous drops spread reconnects across tabs and show the outage", asy
     await Promise.all(tabs.map(({ page }) => page.close()));
   }
 });
+
+test("visible retry keeps the last checked rows and draft on transport errors", async ({ page }) => {
+  await page.clock.install();
+  const s = await reading(page);
+  s.failure = 503;
+  s.frames.get("a")?.send("changed");
+  await expect(page.locator("#status")).toContainText("Not live");
+  await page.clock.fastForward(1100);
+  await expect.poll(() => s.opens).toBe(2);
+  await expect(page.getByText("Retry")).toBeVisible();
+  await expect(page.locator("#list button")).toHaveCount(10);
+  await expect(page.getByLabel("Draft")).toHaveValue("unsent");
+});
+
+test("a later complete answer clears a transient gap", async ({ page }) => {
+  const s = await setup(page);
+  await start(page);
+  s.refresh = true;
+  s.frames.get("a")?.send("changed");
+  await expect(page.getByText("Retry")).toBeVisible();
+  s.refresh = false;
+  s.mail.set("a", ["back"]);
+  s.frames.get("a")?.send("changed");
+  await expect(page.getByText("back")).toBeVisible();
+  await expect(page.getByText("Retry")).toBeHidden();
+});
+
+for (const selection of [true, false]) {
+  test(`anchor survives when another workspace has a draft: ${selection}`, async ({ page }) => {
+    const s = await setup(page, ["a", "b"]);
+    s.mail.set(
+      "b",
+      Array.from({ length: 10 }, (_, i) => `row ${i}`),
+    );
+    s.mail.set("a", ["other"]);
+    await start(page);
+    if (selection) {
+      await page.getByText("other").click();
+      await page.getByLabel("Draft").fill("saved");
+    }
+    const list = page.locator("#list");
+    await list.evaluate((el) => {
+      el.scrollTop = 45;
+    });
+    await visible(page, false);
+    await visible(page, true);
+    await expect(page.locator("#status")).toContainText("Current at");
+    expect(await list.evaluate((el) => el.scrollTop)).toBe(45);
+    if (selection) await expect(page.getByLabel("Draft")).toHaveValue("saved");
+  });
+}

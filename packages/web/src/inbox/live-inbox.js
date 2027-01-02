@@ -101,7 +101,7 @@ export function followInbox(scope, view) {
           run.groups.delete(name);
           view.remove(name);
         }
-        run.incomplete ||= result.warning || result.refresh;
+        run.incomplete = run.partial || result.warning || result.refresh;
         view.update(result);
         run.waiting.delete(name);
       }
@@ -165,7 +165,6 @@ export function followInbox(scope, view) {
   async function start() {
     stop();
     if (ended || document.hidden || away) return;
-    view.suspend();
     const run = {
       controller: new AbortController(),
       pending: new Set(),
@@ -191,7 +190,8 @@ export function followInbox(scope, view) {
         addresses.set(href, names);
         run.waiting.add(workspace);
       }
-      run.incomplete = initial.coverage !== "known";
+      run.partial = initial.coverage !== "known";
+      run.incomplete = run.partial;
       const same = typeof continuity === "string" && continuity.length > 0 && continuity === initial.continuity;
       if (!same) last = undefined;
       continuity = initial.continuity;
