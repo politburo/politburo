@@ -542,7 +542,7 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
               <dialog
                 class="position-panel"
                 aria-label="Position details"
-                data-action="cancel->tree#dismiss click->tree#backdrop"
+                data-action="cancel->tree#dismiss pointerdown->tree#backdrop click->tree#backdrop"
               >
                 <Detail row={m.selected} panel />
               </dialog>

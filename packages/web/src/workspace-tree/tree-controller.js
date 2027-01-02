@@ -119,11 +119,18 @@ class TreeController extends Controller {
       this.info.focus({ preventScroll: true });
     }
     this.closing = false;
+    this.startedOutside = false;
   }
   backdrop(event) {
-    if (event.target !== this.panel) return;
     const box = this.panel.getBoundingClientRect();
-    if (event.clientX < box.left || event.clientY < box.top) this.dismiss(event);
+    const outside = event.target === this.panel && (event.clientX < box.left || event.clientY < box.top);
+    if (event.type === "pointerdown") {
+      this.startedOutside = outside;
+      return;
+    }
+    // A selection can start on text and end on the backdrop.
+    if (this.startedOutside && outside) this.dismiss(event);
+    this.startedOutside = false;
   }
   dismiss(event) {
     event.preventDefault();

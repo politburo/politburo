@@ -153,11 +153,12 @@ test("Find keeps the list still while its module loads", async ({ page }) => {
       await expect(list).toBeVisible();
       await expect(page.getByRole("searchbox")).toHaveCount(0);
       const first = page.locator("#workspace-history");
+      await expect(page.locator("#sidebar")).toHaveCSS("display", "grid");
       const before = await first.boundingBox();
       expect(before).not.toBeNull();
       gate.resolve();
       await expect(page.getByRole("searchbox")).toBeVisible();
-      expect(await first.boundingBox()).toEqual(before);
+      await expect.poll(() => first.boundingBox()).toEqual(before);
     } finally {
       gate.resolve();
       await page.unroute("**/assets/*.js");

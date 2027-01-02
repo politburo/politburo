@@ -171,7 +171,15 @@ test("position details open over With me and return focus without a request", as
     "Position ID",
   ]);
   await expect(page).toHaveURL(/workspaces\/tree\?workspace=shop&position=proofreader$/);
-  expect(await panel.boundingBox()).toMatchObject({ x: 986, y: 0, width: 380, height: 768 });
+  await expect(panel).toHaveCSS("position", "fixed");
+  await expect.poll(() => panel.boundingBox()).toMatchObject({ x: 986, y: 0, width: 380, height: 768 });
+  await panel.getByRole("heading").hover();
+  await page.mouse.down();
+  await page.mouse.move(950, 145, { steps: 5 });
+  await page.mouse.up();
+  // A drag that ends outside must leave the facts available for selection.
+  await panel.getByText("Role", { exact: true }).click();
+  await expect(panel).toBeVisible();
   await page.mouse.click(100, 200);
   await expect(info).toBeFocused();
   await info.click();
@@ -181,10 +189,13 @@ test("position details open over With me and return focus without a request", as
   await page.goForward();
   await expect(close).toBeFocused();
   await page.setViewportSize({ width: 390, height: 844 });
-  const box = await panel.boundingBox();
-  expect(box?.width).toBe(390);
-  expect(box?.height).toBeLessThanOrEqual(844 * 0.86 + 1);
-  expect(Math.round((box?.y ?? 0) + (box?.height ?? 0))).toBe(844);
+  await expect(panel).toHaveCSS("width", "390px");
+  await expect
+    .poll(async () => {
+      const box = await panel.boundingBox();
+      return box && box.width === 390 && box.height <= 844 * 0.86 + 1 && Math.round(box.y + box.height) === 844;
+    })
+    .toBe(true);
   await close.click();
   await expect(info).toBeFocused();
   await info.click();
