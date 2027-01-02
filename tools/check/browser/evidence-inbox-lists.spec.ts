@@ -168,7 +168,12 @@ test("choose an inbox list by keyboard without script and reopen older combined 
         if (!video) throw new Error("Missing recording");
         await video.saveAs(info.outputPath("journey.webm"));
         encodeJourney(info.outputPath("journey.webm"), staging, "journey");
-        files.push("journey.webm", "journey.gif");
+        // The browser job expects exactly one journey.webm, from the sign-in gallery.
+        for (const ext of ["webm", "gif"]) {
+          const file = `inbox-lists.${ext}`;
+          renameSync(join(staging, `journey.${ext}`), join(staging, file));
+          files.push(file);
+        }
       }
     }
   checkEvidence(staging, files);
