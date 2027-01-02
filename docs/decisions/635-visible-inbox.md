@@ -8,4 +8,4 @@ Missing answers cannot establish loss of access. Withhold unconfirmed details an
 
 The [staging measurements](https://github.com/politburo/politburo/issues/635#issuecomment-8296315637) covered twenty quiet minutes with a CLI listener and zero, one or ten pages per workspace. Awake time was 0.7, 0.8 and 0.7 seconds respectively. All three read 2,430 rows and wrote 16. Quiet pages made no requests or socket sends. All eleven pages received all seven subsequent hints. Opening ten pages cost 11.3 seconds awake, which is why reconnects spread out.
 
-Decided by the owners, 2 Jan 2027.
+Decided by the lead, 2 Jan 2027.
