@@ -97,3 +97,50 @@ test.describe("ordinary inbox without script", () => {
     expect(sockets).toBe(0);
   });
 });
+
+for (const click of [true, false])
+  test(`a pending thread cannot overwrite a newer delivery after a disclosure, click ${click}`, async ({ page }) => {
+    const name = `live-${crypto.randomUUID()}`;
+    const send = await workspace(name);
+    await send("first");
+    await signIn(page);
+    await page.goto(`${origin}/workspaces?workspace=${name}`);
+    await page.locator(".mail-row button").click();
+    const detail = page.locator(".mail-detail");
+    const toggle = detail.getByText("Add a reference", { exact: true });
+    await expect(page.locator("#status")).toHaveText(/Current at|Coverage incomplete/);
+    await toggle.click();
+    await send("second");
+    const more = page.getByText("New messages", { exact: true });
+    await expect(more).toBeVisible();
+    if (click) {
+      await more.click();
+      await expect(more).toBeVisible();
+    }
+    await toggle.click();
+    await detail.locator("textarea").fill("keep");
+    await send("third");
+    await expect(detail.getByText("third", { exact: true })).toBeVisible();
+    if (await more.isVisible()) await more.click();
+    await expect(detail.getByText("third", { exact: true })).toBeVisible();
+    await expect(detail.locator("textarea")).toHaveValue("keep");
+  });
+
+test("an oversized open on Back offers ordinary checked navigation", async ({ page }) => {
+  const name = `live-${crypto.randomUUID()}`;
+  const send = await workspace(name);
+  await send("protected");
+  await signIn(page);
+  await page.goto(`${origin}/workspaces?workspace=${name}`);
+  await expect(page.locator("#status")).toHaveText(/Current at|Coverage incomplete/);
+  await page.route("**/workspaces?*live=open*", (route) => route.fulfill({ status: 409 }));
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  const reload = page.getByRole("link", { name: "Reload inbox" });
+  await expect(reload).toBeVisible();
+  await expect(page.getByText("protected", { exact: true })).toBeHidden();
+  await reload.click();
+  await expect(page.getByText("protected", { exact: true })).toBeVisible();
+});

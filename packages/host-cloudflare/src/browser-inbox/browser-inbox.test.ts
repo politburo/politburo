@@ -1263,3 +1263,49 @@ it("keeps a changed selection out of the refreshed detail and clears a checked r
   expect(result.removed).toBe(true);
   expect(result.fragment === undefined).toBe(true);
 });
+
+it("keeps both admitted Older starts in refreshed navigation until one is refused", async () => {
+  const { read, post, inboxFor, refused } = fixture(["known", "private-name"], true);
+  inboxFor.mockResolvedValue(withThread());
+  refused.mockResolvedValueOnce({ ...answer, entries: [], more: false });
+  const start = `${entry.cursor.scope}:100:10`;
+  const tab: Live = JSON.parse(await read(`?live=open&before=known:${start}&before=private-name:${start}`));
+  async function refresh(form: Live["form"], workspace: string) {
+    const res = await post(
+      formOf({ ...tab, form }, { workspace, ...(workspace === "known" ? { delivery: "copy" } : {}) }),
+      tab.refresh,
+    );
+    expect(res.status).toBe(200);
+    return res.json<{ form: Live["form"]; fragment: string }>();
+  }
+  const first = await refresh(tab.form, "known");
+  const hasBoth = (path: string) =>
+    new URL(path.replaceAll("&amp;", "&"), origin).searchParams.getAll("before").length === 2;
+  expect(hasBoth(first.fragment.match(/class="mail-back" href="([^"]+)"/)?.[1] ?? "")).toBe(true);
+  expect(hasBoth(first.fragment.match(/class="mail-row"[^>]*><form method="post" action="([^"]+)"/)?.[1] ?? "")).toBe(
+    true,
+  );
+  const dropped = await refresh(first.form, "private-name");
+  const last = await refresh(dropped.form, "known");
+  expect(last.fragment.includes("private-name")).toBe(false);
+});
+
+it("refreshes an individual receipt retry with its original command only for the same selection", async () => {
+  const { read, post, inboxFor, chooseMail } = fixture(["known"], true);
+  inboxFor.mockResolvedValue(withThread());
+  const bulk = threadForm(await read(selectedPath), "Mark new messages received");
+  chooseMail.mockRejectedValueOnce(new Error("Offline"));
+  const location = redirect(await post(bulk.body, bulk.path));
+  const before = threadForm(await read(location), "Try again");
+  const report = new URLSearchParams(location).get("report") ?? "";
+  const tab: Live = JSON.parse(await read("?live=open"));
+  async function refresh(delivery: string) {
+    const response = await post(formOf(tab, { delivery, report }), tab.refresh);
+    expect(response.status).toBe(200);
+    return (await response.json<{ fragment: string }>()).fragment;
+  }
+  const after = threadForm(await refresh("copy"), "Try again");
+  expect(after.body.get("command") === before.body.get("command")).toBe(true);
+  expect((await refresh("different")).includes("Try again")).toBe(false);
+  expect(chooseMail).toHaveBeenCalledTimes(2);
+});

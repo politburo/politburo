@@ -33,7 +33,7 @@ export function watchPage(root, times) {
       pendingDetail = undefined;
       updateDetail(doc);
     }
-    newer.hidden = Boolean(pendingDetail);
+    newer.hidden = !pendingDetail;
   };
   function message(text, again) {
     status.textContent = text;
@@ -93,9 +93,13 @@ export function watchPage(root, times) {
     }
   }
   function updateDetail(doc) {
+    // A deferred document belongs to precisely one checked revision.
+    // Discard it even if the latest selection has become unavailable.
+    pendingDetail = undefined;
     if (!detail) return;
     const next = doc.querySelector(".mail-detail");
     if (!next) {
+      newer.hidden = true;
       detail.replaceChildren();
       detail.textContent = "This message is unavailable.";
       document.title = "Inbox";
@@ -151,7 +155,7 @@ export function watchPage(root, times) {
     detail(name) {
       if (name !== selected || !delivery) return {};
       const fields = { delivery };
-      for (const key of ["everything", "history"]) if (params.has(key)) fields[key] = params.get(key);
+      for (const key of ["everything", "history", "report"]) if (params.has(key)) fields[key] = params.get(key);
       return fields;
     },
     suspend() {
@@ -262,6 +266,16 @@ export function watchPage(root, times) {
     incomplete(again) {
       panes.hidden = false;
       message(waiting ? "Selection unconfirmed · Refresh needed" : "Coverage incomplete · Refresh needed", again);
+    },
+    fallback() {
+      message("Not live · Refresh needed");
+      const link = document.createElement("a");
+      link.textContent = "Reload inbox";
+      const target = new URL(scope);
+      for (const key of ["in", "delivery", "everything", "history", "report"])
+        if (params.has(key)) target.searchParams.set(key, params.get(key));
+      link.href = target.href;
+      status.append(" ", link);
     },
     stale(last, again) {
       message(last ? `Not live · Last current at ${last.toLocaleTimeString()}` : "Not live · Refresh needed", again);

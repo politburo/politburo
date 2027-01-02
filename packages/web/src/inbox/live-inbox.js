@@ -21,7 +21,7 @@ export function followInbox(scope, view) {
     return run === active && !document.hidden && !away && !ended;
   }
 
-  function disconnect(run, status) {
+  function disconnect(run, status, opening = false) {
     if (!current(run)) return;
     stop();
     if (status === 403) {
@@ -34,6 +34,10 @@ export function followInbox(scope, view) {
     if (status === 401) {
       ended = true;
       view.clear();
+      return;
+    }
+    if (status === 409 && opening && view.fallback) {
+      view.fallback();
       return;
     }
     view.stale(last, start);
@@ -59,7 +63,7 @@ export function followInbox(scope, view) {
       signal: run.controller.signal,
     });
     if (!response.ok) {
-      disconnect(run, response.status);
+      disconnect(run, response.status, !body);
       return;
     }
     return response.json();

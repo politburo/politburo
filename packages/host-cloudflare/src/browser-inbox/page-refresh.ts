@@ -108,7 +108,12 @@ export async function updatePage(
     workspace = form.get("workspace"),
     revision = form.get("revision");
   if (
-    form.size !== 6 + Number(form.has("delivery")) + Number(form.has("history")) + Number(form.has("everything")) ||
+    form.size !==
+      6 +
+        Number(form.has("delivery")) +
+        Number(form.has("history")) +
+        Number(form.has("everything")) +
+        Number(form.has("report")) ||
     !page ||
     !snapshot ||
     missing === null ||
@@ -125,7 +130,7 @@ export async function updatePage(
   if (
     (form.has("history") && !history) ||
     (form.has("everything") && !everything) ||
-    ((form.has("delivery") || history || everything) && !selected.ok)
+    ((form.has("delivery") || history || everything || form.has("report")) && !selected.ok)
   )
     return fail(400);
   const detail = selected.ok
@@ -162,7 +167,7 @@ export async function updatePage(
       ? await conversationView({
           session,
           reports: directory.reports,
-          reportId: null,
+          reportId: form.get("report"),
           exchange: {
             selection,
             conversation: answer.conversation,
@@ -174,7 +179,13 @@ export async function updatePage(
   const fragment =
     change && answer
       ? inboxFragment({
-          page: change.page,
+          // The body comes from one checked workspace. Links keep all
+          // surviving signed starts so opening it cannot restart a neighbour.
+          page: {
+            ...change.page,
+            admitted: [...change.view.workspaces.keys()],
+            missing: missing ? missing.split(",") : [],
+          },
           person: session.person,
           scope,
           choices: await rowChoices(session, change.page),
