@@ -626,7 +626,28 @@ type Addressed = {
   readonly mayDirect: boolean;
 };
 
-function addressSingle(command: SendMessageAs, reading: SendReading, from: Side<Sender>): Result<Addressed, SendError> {
+type AddressRequest = Pick<SendMessage, "topology" | "sender" | "to" | "kind" | "readsSessions">;
+
+/** Preview only the address. The real send checks it again in its own transaction. */
+export function personActions(
+  reading: SendReading,
+  person: string,
+  topology: TopologyName,
+  to: Extract<Addressee, { kind: "position" | "session" }>,
+): readonly MessageKind[] {
+  const kinds: MessageKind[] = ["inform", "direct"];
+  return kinds.filter((kind) => {
+    const request: AddressRequest = { topology, sender: { kind: "person", person }, to, kind, readsSessions: true };
+    const from = senderParty(request, reading);
+    return from.ok && addressSingle(request, reading, from.value).ok;
+  });
+}
+
+function addressSingle(
+  command: AddressRequest,
+  reading: SendReading,
+  from: Side<Sender>,
+): Result<Addressed, SendError> {
   const to = recipientParty(command, reading);
   if (!to.ok) return err(to.error);
   const judged = judgedSend(reading.topology, { sender: from, recipient: to.value.side, kind: command.kind });
@@ -840,7 +861,7 @@ function directingOf(judged: { readonly source: AuthoritySource; readonly send: 
 }
 
 /** The sender as the authority check sees it, from loaded state alone, or why it may not send. */
-function senderParty(command: SendMessageAs, reading: SendReading): Result<Side<Sender>, SendError> {
+function senderParty(command: AddressRequest, reading: SendReading): Result<Side<Sender>, SendError> {
   const { sender } = command;
   switch (sender.kind) {
     case "position": {
@@ -877,7 +898,7 @@ function senderParty(command: SendMessageAs, reading: SendReading): Result<Side<
 
 /** The recipient as the authority check sees it, and each recipient a delivery goes to, or why there is none. */
 function recipientParty(
-  command: SendMessageAs,
+  command: AddressRequest,
   reading: SendReading,
 ): Result<
   {

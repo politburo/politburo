@@ -2,7 +2,10 @@ import { lastEvent } from "../event-store/event-store.ts";
 import type { Host } from "../host/host.ts";
 import { pageMail } from "../inbox/inbox.ts";
 import { type Listening, listeningOf, type Presence, pageContacts, presenceOf } from "../last-heard/last-heard.ts";
+import { personActions } from "../message/message.ts";
+import type { MessageKind } from "../message-kind/message-kind.ts";
 import { load, parseEvent } from "../model/model.ts";
+import { Position } from "../position/position.ts";
 import { type PositionListEntry, treePositionPage } from "../position-list/position-list.ts";
 import { RoleBindings } from "../role-bindings/role-bindings.ts";
 import type { StorageTransaction } from "../storage/storage.ts";
@@ -38,7 +41,15 @@ export type TreeTopology = Pick<GroupDocument, "teams" | "roles"> & {
   }[];
   readonly positions: readonly TreePosition[];
 };
+/** A session never falls back to its position. Only an explicit position can wait for a later holder. */
+export type TreeSelection = {
+  readonly topology: string;
+  readonly to:
+    | { readonly kind: "position"; readonly position: string }
+    | { readonly kind: "session"; readonly position: string; readonly generation: number };
+};
 export type WorkspaceTree = {
+  readonly target?: TreeSelection & { readonly actions: readonly MessageKind[] };
   readonly at: Instant;
   readonly closedAt?: Instant;
   readonly topologies: readonly TreeTopology[];
@@ -47,23 +58,53 @@ export type WorkspaceTree = {
 /** No workspace data, including closure, is disclosed without a current grant. */
 export function workspaceTree(
   host: Pick<Host, "storage">,
-  request: { readonly person: string; readonly now: Instant },
+  request: { readonly person: string; readonly now: Instant; readonly selection?: TreeSelection },
 ): Promise<WorkspaceTree | undefined> {
-  const { person, now } = request;
+  const { person, now, selection } = request;
   return host.storage.transaction(async (tx) => {
     const streams = await tx.query("SELECT DISTINCT stream_id FROM events WHERE stream_kind = ? ORDER BY stream_id", [
       RoleBindings.streamKind,
     ]);
     const topologies: TreeTopology[] = [];
+    let target: WorkspaceTree["target"];
     for (const row of streams) {
       const name = storedTopologyName.parse(row.stream_id);
       const { model } = await load(tx, RoleBindings, name);
       if (!model.mayManage(person)) continue;
-      topologies.push(await readTopology(tx, name, now));
+      const tree = await readTopology(tx, name, now);
+      topologies.push(tree);
+      if (selection?.topology === name) target = await selectedTarget(tx, tree, model, person, selection.to);
     }
     if (!topologies.length) return undefined;
-    return { at: now, ...(await readWorkspaceClosed(tx)), topologies };
+    return { at: now, ...(await readWorkspaceClosed(tx)), topologies, ...(target ? { target } : {}) };
   });
+}
+
+async function selectedTarget(
+  tx: StorageTransaction,
+  tree: TreeTopology,
+  bindings: RoleBindings,
+  person: string,
+  choice: TreeSelection["to"],
+): Promise<WorkspaceTree["target"]> {
+  const row = tree.positions.find((entry) => entry.id === choice.position);
+  if (!row || row.state === "retired") return;
+  if (choice.kind !== "session" && choice.kind !== "position") return;
+  if (choice.kind === "position" && row.group !== undefined) return;
+  if (choice.kind === "session" && choice.generation !== row.generation) return;
+  const to =
+    choice.kind === "session"
+      ? { kind: "session" as const, position: row.id, generation: choice.generation }
+      : { kind: "position" as const, position: row.id };
+  const { model: topology } = await load(tx, Topology, tree.name);
+  const { model: position } = await load(tx, Position, row.id);
+  const actions = personActions(
+    { topology, bindings, positions: new Map([[row.id, position]]) },
+    person,
+    tree.name,
+    to,
+  );
+  return actions.length ? { topology: tree.name, to, actions } : undefined;
 }
 
 async function readTopology(tx: StorageTransaction, name: TopologyName, now: Instant): Promise<TreeTopology> {
