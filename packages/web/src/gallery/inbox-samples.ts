@@ -9,7 +9,7 @@ import {
   Secret,
   topologyName,
 } from "@politburo/core";
-import { CombinedInbox } from "../inbox/combined.ts";
+import { Inbox } from "../inbox/combined.ts";
 import type { BrowserEntry } from "../inbox/conversation.ts";
 import type { InboxView } from "../inbox/inbox-presenter.ts";
 
@@ -72,6 +72,9 @@ const returned: PersonalMail = {
 
 export const inboxSamples: readonly string[] = [
   "partial",
+  "revoked",
+  "discovering",
+  "reader",
   "filled",
   "empty",
   "error",
@@ -100,9 +103,22 @@ export const inboxSamples: readonly string[] = [
   "thread-missing",
 ];
 export function sampleInbox(state: string): InboxView {
+  if (state === "reader") return { ...sampleInbox("empty"), owner: false };
+  if (state === "revoked") {
+    const { scope, person } = sampleInbox("older");
+    const inbox = new Inbox({ scope, settled: true, candidates: new Map([["shop", "hint"]]) });
+    return {
+      scope,
+      person,
+      page: inbox.withAnswer("shop", undefined).page(),
+      choices: new Map(),
+      selection: "unavailable",
+    };
+  }
   if (state.startsWith("thread")) return sampleConversation(state);
   const many = state === "many" || state === "many-selected";
-  const empty = state === "empty";
+  const discovering = state === "discovering";
+  const empty = state === "empty" || discovering;
   const received = state === "selected" || state === "received";
   const entry: PersonalMail = {
     ...example,
@@ -117,7 +133,12 @@ export function sampleInbox(state: string): InboxView {
     ...(state === "long" ? { body: "W".repeat(16000), workspace: "s".repeat(64) } : {}),
   };
   const single = many || ["filtered", "older", "long"].includes(state);
-  let inbox = new CombinedInbox(single ? [entry.workspace] : [entry.workspace, "studio"]);
+  const names = single ? [entry.workspace] : [entry.workspace, "studio"];
+  let inbox = new Inbox({
+    scope: { before: new Map() },
+    settled: !discovering,
+    candidates: new Map(names.map((name) => [name, discovering ? "unchecked" : "hint"])),
+  });
   if (state !== "error") {
     inbox = inbox.withAnswer(entry.workspace, {
       entries: empty
@@ -142,7 +163,7 @@ export function sampleInbox(state: string): InboxView {
       unread: many ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
       more: state === "filtered",
     });
-    if (!single && state !== "partial")
+    if (!single && !discovering && state !== "partial")
       inbox = inbox.withAnswer("studio", {
         entries: empty
           ? []
@@ -180,7 +201,7 @@ export function sampleInbox(state: string): InboxView {
         .filter((mail) => mail.state !== "returned")
         .map((mail) => [mail, { command: "", csrf: new Secret("") }]),
     ),
-    unconfirmed: state === "partial" ? ["studio"] : [],
+    owner: true,
     ...(selection ? { selection } : {}),
   };
 }
@@ -278,7 +299,7 @@ function sampleConversation(state: string): InboxView {
   return {
     ...view,
     selection,
-    page: { ...view.page, unread: (everything ? 1 : 0) + (showFirst && !marked ? 1 : 0) },
+    page: { ...view.page, count: { kind: "known", unread: (everything ? 1 : 0) + (showFirst && !marked ? 1 : 0) } },
     exchange: {
       selection,
       ...(everything ? { everything: true } : {}),

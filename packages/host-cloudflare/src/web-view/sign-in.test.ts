@@ -248,14 +248,16 @@ it("reuses one key after concurrent previews and trims surplus keys", async () =
   expect(changes.slice(1).every((value) => value.includes("Max-Age=0"))).toBe(true);
 });
 
-it("opens an incomplete inbox and rejects a forged choice", async () => {
+it("opens a settled empty inbox and rejects a forged choice", async () => {
   const signed = await submit(await preview(await issue()), { origin });
+  if (!env.DIRECTORY) throw new Error("Missing directory");
+  await runInDurableObject(env.DIRECTORY.getByName(DIRECTORY_NAME), (instance) => instance.alarm());
   const cookie = signed.headers.get("set-cookie")?.split(";")[0];
   if (!cookie) throw new Error("Expected a session");
   const html = await (await send("/workspaces", { headers: { cookie } })).text();
-  expect(html.includes("Coverage incomplete")).toBe(true);
-  expect(html.includes(" unread · ")).toBe(false);
-  expect(html.includes("Couldn’t load mail")).toBe(true);
+  expect(html.includes("0 unread · Known workspaces")).toBe(true);
+  expect(html.includes("Older workspaces")).toBe(true);
+  expect(html.includes("Couldn’t load mail")).toBe(false);
   const post = (source: string) =>
     send("/workspaces", {
       method: "POST",

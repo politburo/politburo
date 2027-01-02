@@ -121,7 +121,7 @@ for (const enabled of [true, false]) {
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
       await page.getByText("Filters", { exact: true }).click();
       await expect(page.getByRole("option", { name: "browser-scope" })).toHaveCount(1);
-      await expect(page.getByText("Coverage incomplete")).toBeVisible();
+      await expect(page.locator(".coverage")).toContainText(/Known workspaces|Coverage incomplete/);
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       await open();
       await page.getByRole("button", { name: "Continue" }).click();

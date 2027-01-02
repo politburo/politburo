@@ -1,5 +1,6 @@
 import type { PersonalInbox } from "@politburo/core";
-import { CombinedInbox } from "./combined.ts";
+import { Inbox } from "./combined.ts";
+import type { Scope } from "./query.ts";
 
 export type InboxProgress = {
   readonly admitted: readonly string[];
@@ -7,6 +8,8 @@ export type InboxProgress = {
   readonly unconfirmed: readonly string[];
 };
 type Reader = {
+  readonly scope: Scope;
+  readonly settled: boolean;
   readonly retry: boolean;
   readonly selected?: string;
   readonly read: (name: string) => Promise<PersonalInbox | undefined>;
@@ -35,7 +38,7 @@ async function within<T>(job: Promise<T>, ms: number): Promise<T | typeof timeou
 export async function readInbox(
   previous: InboxProgress,
   reader: Reader,
-): Promise<{ readonly inbox: CombinedInbox; readonly progress: InboxProgress }> {
+): Promise<{ readonly inbox: Inbox; readonly progress: InboxProgress }> {
   const names = [...previous.pending, ...previous.admitted];
   // A detail GET must not spend all four slots on unrelated pending reads.
   // Move only an existing candidate. Its admission still comes from this read.
@@ -86,7 +89,16 @@ export async function readInbox(
     .map(([name]) => name)
     .sort();
   return {
-    inbox: new CombinedInbox(names, answers),
+    inbox: new Inbox(
+      {
+        scope: reader.scope,
+        settled: reader.settled,
+        candidates: new Map(
+          names.map((name) => [name, reader.settled ? "hint" : known.has(name) ? "previous" : "unchecked"]),
+        ),
+      },
+      answers,
+    ),
     progress: { pending, admitted, unconfirmed: pending.filter((name) => known.has(name)).sort() },
   };
 }
