@@ -101,8 +101,13 @@ test("open a folded branch, find a position, read With me and return from detail
         await expect(page.getByRole("dialog", { name: "Position details" })).toBeVisible();
         await expect(page.locator("#position-detail dt").first()).toBeVisible();
         await still("information");
+        await page.reload();
+        await expect(page.locator("#position-detail > article h2")).toHaveText("proofreader");
+        await still("reload");
         await page.goBack();
         await expect(page.locator(".tree-history")).toBeVisible();
+        await expect(page.locator("#position-detail > article")).toHaveCount(0);
+        await still("restored");
         if (width === 390) await page.getByRole("link", { name: "Back to teams" }).click();
         if (record) await page.waitForTimeout(1700);
         if (width === 390) {

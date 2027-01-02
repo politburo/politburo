@@ -71,7 +71,6 @@
 .position-group > ul {
   --indent: min(calc(var(--parent-indent) + 14px), 40%);
 }
-.tree-title,
 .workspace-tree nav summary,
 .position-group > div,
 .workspace-tree nav .tree-scope,
@@ -85,13 +84,9 @@
   color: var(--text);
   box-sizing: border-box;
 }
-.tree-title,
 .position-group > div {
   justify-content: space-between;
   flex-wrap: wrap;
-}
-.tree-title h2 {
-  margin: 0;
 }
 .workspace-tree nav summary {
   flex-wrap: wrap;
@@ -331,16 +326,6 @@ details[open] > summary > .tree-chevron {
 }
 .tree-intro h2 {
   color: var(--text);
-}
-#position-detail .tree-title {
-  padding-block: 12px;
-  border-bottom: 1px solid var(--rule);
-}
-#position-detail .tree-title p {
-  margin-bottom: 2px;
-}
-#position-detail .tree-title h2 {
-  font-size: 1.25em;
 }
 .position-link .tree-warning {
   flex: none;
