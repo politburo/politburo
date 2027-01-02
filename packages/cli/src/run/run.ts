@@ -759,10 +759,11 @@ const PERSON_SECTIONS: readonly Section[] = [
             session that has just reported in may be listed so at once,
             for mail that waited past the window before it came, until
             its listener asks or it acks that mail, since report-in is
-            no ask), or "no
-            listener asked since its mail lapsed" when that mail has
-            been read since, with what to do: tell a session still
-            present to listen, open one
+            no ask). A recorded lapse says "no listener asked since
+            its mail lapsed", even after new mail arrives. An older
+            server or a reason this CLI does not know gives "mail
+            needs attention". Each warning says what to do: tell a
+            session still present to listen, open one
             that is gone again, give a position no session holds one
             with an invite, or run end-drain for uncollected mail
             left at retirement. Mail taken but unfinished that stays
