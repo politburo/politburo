@@ -282,3 +282,14 @@
     padding-block: 11px;
   }
 }
+
+#position-detail .tree-actions,
+.tree-history .thread-bar {
+  flex-shrink: 0;
+}
+#position-detail .tree-history article {
+  max-width: none;
+}
+#position-detail .tree-history details summary {
+  padding-block: 0;
+}

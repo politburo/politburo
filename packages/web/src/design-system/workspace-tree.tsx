@@ -1,8 +1,7 @@
 import { standingInvitePattern } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
-import { Menu, Sidebar } from "./frame.tsx";
-
 import { Exchange, ThreadFace } from "./conversation.tsx";
+import { Menu, Sidebar } from "./frame.tsx";
 import type { MailProps } from "./mail.tsx";
 
 import { Reply, type ReplyView } from "./reply.tsx";
@@ -318,12 +317,8 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
       <header class="thread-bar">
         <ThreadFace
           name={row?.name ?? t.title}
-          colour={row?.colour}
-          listening={
-            row && row.generation !== undefined && !row.retired && row.state !== "Nobody bound"
-              ? row.listening === "Listening"
-              : undefined
-          }
+          colour={row?.held ? row.colour : undefined}
+          listening={row?.held ? row.listening === "Listening" : undefined}
         />
         <div>
           <h2>
@@ -338,7 +333,7 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
           </h2>
           {row && (
             <div class="thread-scope">
-              {row.retired ? (
+              {!row.held ? (
                 row.state
               ) : (
                 <>

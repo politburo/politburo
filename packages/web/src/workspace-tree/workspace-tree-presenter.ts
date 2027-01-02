@@ -175,7 +175,7 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
       (!view.send.form && (view.send.recovery || view.send.unconfirmed)))
       ? { send: { ...view.send, numbered: view.address === "position", closed: tree.closedAt !== undefined } }
       : {}),
-    ...(seconds !== undefined && !selected?.retired
+    ...(seconds !== undefined && selected?.held
       ? {
           heardAgo:
             seconds < 60
@@ -207,7 +207,7 @@ function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] 
     messages: entries.map((entry) => {
       const peer = entry.direction === "incoming" ? entry.sender : entry.to;
       const colour =
-        selected &&
+        selected?.held &&
         entry.topology === topology &&
         (peer.kind === "session" || peer.kind === "position") &&
         peer.position === selected.id
