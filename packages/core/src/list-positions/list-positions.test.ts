@@ -119,6 +119,16 @@ async function listed(now: number, body: object = {}): Promise<ListedPositionsAn
 async function listedOne(position: string, now: number): Promise<ListedPositionsAnswer["positions"][number]> {
   const found = (await listed(now)).positions.find((each) => each.id === position);
   if (found === undefined) throw new Error(`Position ${position} is not listed`);
+  const tree = await world.core(
+    (core, host, context) => core.workspaceTree(host, { person: "ada", now: context.now }),
+    now,
+  );
+  const row = tree?.topologies.find((t) => t.name === "build")?.positions.find((p) => p.id === position);
+  expect(row).toBeDefined();
+  for (const field of ["present", "lastHeardAt", "generation", "drainingSince", "drainEndsBy", "retiredIn"] as const)
+    expect(row?.[field]).toEqual(found[field]);
+  for (const field of ["listening", "lastAskedAt", "unread", "unattended", "reason", "takenUnfinished"] as const)
+    expect(row?.[field]).toEqual(found.mail?.[field]);
   return found;
 }
 

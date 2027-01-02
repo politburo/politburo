@@ -358,3 +358,20 @@ export async function lastHeardFrom(
   }
   return parsed.data;
 }
+
+/** Read the page in one statement without retrieving any session addresses. */
+export async function pageContacts(
+  tx: StorageTransaction,
+  positions: readonly PositionId[],
+): Promise<ReadonlyMap<PositionId, LastHeard>> {
+  const rows = await tx.query(
+    "SELECT position_id, generation, heard_at, asked_at, NULL AS link FROM last_heard WHERE position_id IN (SELECT value FROM json_each(?))",
+    [JSON.stringify(positions)],
+  );
+  return new Map(
+    rows.map((row) => {
+      const heard = lastHeardRow.parse(row);
+      return [heard.position, heard] as const;
+    }),
+  );
+}

@@ -1390,3 +1390,48 @@ function returnedRow(row: StorageRow, person: string): PersonalRow {
     item: { kind: "return", sentAt: storedInstant.parse(row.sent_at), entry },
   };
 }
+
+/**
+ * One indexed mailbox lookup per position in one statement. The left side
+ * of CROSS JOIN is the admitted page. Keep the open-mail condition outside
+ * the alternatives so SQLite can use the partial index even on a long log.
+ * Retired positions count uncollected copies across all generations.
+ */
+export async function pageMail(
+  tx: StorageTransaction,
+  positions: readonly {
+    readonly position: PositionId;
+    readonly generation?: number;
+    readonly retiredIn?: number;
+  }[],
+  now: Instant,
+): Promise<ReadonlyMap<PositionId, { readonly unread: Unread; readonly taken: number }>> {
+  const keys = positions.map(({ position, generation, retiredIn }) => [
+    mailboxKey({ kind: "position", position }),
+    generation ?? null,
+    retiredIn !== undefined,
+  ]);
+  const unread = `(${UNRECEIPTED} OR (NOT retired AND ${RECEIPTED} AND receipt_generation IS NOT current_generation))`;
+  const rows = await tx.query(
+    `WITH wanted AS (
+       SELECT key AS slot, json_extract(value,'$[0]') AS box, json_extract(value,'$[1]') AS current_generation,
+              json_extract(value,'$[2]') AS retired FROM json_each(?)
+     )
+     SELECT slot, COUNT(*) FILTER (WHERE ${unread}) AS unread,
+       MIN(created_at) FILTER (WHERE ${unread}) AS oldest,
+       MIN(collect_by) FILTER (WHERE ${UNRECEIPTED}) AS earliest,
+       COUNT(*) FILTER (WHERE recipient_generation IS NULL AND ${RECEIPTED}) AS taken
+     FROM wanted CROSS JOIN inbox
+     WHERE mailbox = box${OPEN}${NOT_RETURNED}${AVAILABLE}
+       AND (retired OR recipient_generation IS NULL OR recipient_generation = current_generation)
+     GROUP BY slot`,
+    [JSON.stringify(keys), now],
+  );
+  return new Map(
+    rows.map(({ slot, taken, ...counts }) => {
+      const entry = positions[z.int().min(0).parse(slot)];
+      if (!entry) throw new Error("Mailbox outside the requested page");
+      return [entry.position, { unread: unreadRow.parse(counts), taken: z.int().min(0).parse(taken) }] as const;
+    }),
+  );
+}

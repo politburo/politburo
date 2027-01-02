@@ -257,6 +257,7 @@ const VALUES = [
   "workspaceOpenedAnswer",
   "workspacePositionsAnswer",
   "workspacePositionsRequest",
+  "workspaceTree",
 ];
 
 describe("the core's entry point", () => {

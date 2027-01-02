@@ -761,3 +761,9 @@ export {
   type WorkspaceMaker,
   type WorkspaceRemoval,
 } from "./workspace-removal/workspace-removal.ts";
+export {
+  type TreePosition,
+  type TreeTopology,
+  type WorkspaceTree,
+  workspaceTree,
+} from "./workspace-tree/workspace-tree.ts";

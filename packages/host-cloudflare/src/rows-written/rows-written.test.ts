@@ -1,18 +1,25 @@
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import {
   ASK_GRANULARITY,
   appliedTopologyAnswer,
+  bindRole,
   CONTACT_GRANULARITY,
+  commandId,
+  handle,
   instant,
   issuedEnrolmentCodeAnswer,
+  listPositions,
   migrate,
   openWorkspace,
   receivedAnswer,
   reportedInAnswer,
   SCHEMA_STEPS,
+  type Storage,
   sentAnswer,
   topologyApplied,
+  topologyName,
+  workspaceTree,
 } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { WAKE_AT_KEY } from "../object-wake/object-wake.ts";
@@ -774,3 +781,164 @@ it("reconciles on every warm open at a fixed cost per role stream, regardless of
     [11, 32, 0],
   ]);
 });
+
+it("reads one and forty positions with the same statements and skips completed history", async () => {
+  const name = topologyName("build");
+  const at = instant(4_000_000);
+  if (!name.ok || !at.ok) throw new Error("Invalid tree fixture");
+  const topology = name.value;
+  const context = { now: at.value, newId: () => crypto.randomUUID() };
+  const owner = setting(env.OWNER_PERSON_ID, "OWNER_PERSON_ID");
+  const person = "viewer";
+  const grant = commandId("grant-tree");
+  if (!grant.ok) throw new Error("Bad test command");
+  const command = {
+    commandId: grant.value,
+    topology,
+    person,
+    role: "admin" as const,
+    boundBy: { kind: "person" as const, id: owner },
+  };
+  const statements = [];
+  for (const size of [1, 40]) {
+    const costs: Record<string, readonly number[]> = {};
+    if (size === 40) {
+      for (let i = 0; i < 9; i++) {
+        const other = `tree-other-${i}`;
+        resultOf(
+          await poster(other)(AS_OWNER, "apply_topology", {
+            commandId: "apply",
+            topology,
+            baseVersion: 0,
+            document: TEAM,
+          }),
+        );
+        const otherStub = env.WORKSPACE.getByName(other);
+        await runDurableObjectAlarm(otherStub);
+        expect(
+          await runInDurableObject(otherStub, (instance) => workspaceTree(instance, { person, now: context.now })),
+        ).toBeUndefined();
+        await evictDurableObject(otherStub);
+      }
+    }
+    const workspace = `tree-${size}`;
+    const document = { topology, teams: { payments: { worker: { role: "worker", count: size } } } };
+    const { positions } = appliedTopologyAnswer.parse(
+      resultOf(
+        await poster(workspace)(AS_OWNER, "apply_topology", { commandId: "apply", topology, baseVersion: 0, document }),
+      ),
+    );
+    const stub = env.WORKSPACE.getByName(workspace);
+    resultOf(
+      await poster(workspace)(AS_OWNER, "apply_topology", {
+        commandId: "hidden",
+        topology: "hidden",
+        baseVersion: 0,
+        document: { ...TEAM, topology: "hidden" },
+      }),
+    );
+    await runInDurableObject(stub, async (instance) => {
+      const answer = await handle(instance.storage, { handler: bindRole, context, command });
+      expect(answer.ok).toBe(true);
+    });
+    await runDurableObjectAlarm(stub);
+    await evictDurableObject(stub);
+    const count = await countRows(workspace);
+    const totals = () => [count.statements(), count.read(), count.written()] as const;
+    const measure = async (phase: string, read: () => Promise<void>) => {
+      const [queries, rows, writes] = totals();
+      await read();
+      const cost = [count.statements() - queries, count.read() - rows, count.written() - writes] as const;
+      expect(cost[2]).toBe(0);
+      costs[phase] = cost;
+      return cost;
+    };
+    const tree = async (phase: string, unread: number) =>
+      measure(phase, async () => {
+        const page = await runInDurableObject(stub, (instance) =>
+          workspaceTree(instance, { person, now: context.now }),
+        );
+        expect(page?.topologies[0]?.positions).toHaveLength(size);
+        expect(page?.topologies[0]?.positions[0]?.unread).toBe(unread);
+      });
+    const list = async (phase: string) =>
+      measure(phase, async () => {
+        const result = await runInDurableObject(stub, (instance) =>
+          listPositions(instance, { request: { topology, after: 0, caller: { kind: "person", id: person } }, context }),
+        );
+        expect(result.ok && result.value.positions.length).toBe(size);
+      });
+    const id = workspaceId(workspace);
+    if (!id.ok) throw new Error("Invalid workspace");
+    const trusted = id.value;
+    await measure("open", () =>
+      runInDurableObject(stub, async (instance) => {
+        await openWorkspace(instance.storage, { at: context.now });
+        await reconcileMembership(instance.storage, trusted, context.now, false);
+      }),
+    );
+    const empty = await tree("empty", 0);
+    statements.push(empty[0]);
+    await list("list-empty");
+    // Only the aggregate columns are read. A single busy mailbox must not
+    // turn the rest of the page into a scan of its completed copies.
+    const seed = async (state: string, n: number, offset: number) =>
+      runInDurableObject(stub, async (instance) => {
+        await instance.storage.transaction((tx) =>
+          tx.exec(
+            `WITH RECURSIVE series(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM series WHERE i<?)
+        INSERT INTO inbox(sequence,delivery_id,mailbox,message_id,recipient,sender,kind,body_bytes,created_at,state)
+        SELECT i+?,?||i,?,'message','{}','{}','inform',0,1,? FROM series`,
+            [n, offset, state, JSON.stringify(["position", positions[0]?.id]), state],
+          ),
+        );
+      });
+    await seed("created", 100, 0);
+    const busy = await tree("busy", 100);
+    await list("list-busy");
+    await seed("done", 10000, 100);
+    const history = await tree("history", 100);
+    await list("list-history");
+    if (size === 40) {
+      await runInDurableObject(stub, async (instance) => {
+        const plans: string[] = [];
+        const storage: Storage = {
+          transaction(work) {
+            return instance.storage.transaction((tx) =>
+              work({
+                exec: tx.exec,
+                async query(sql, params) {
+                  const plan = await tx.query(`EXPLAIN QUERY PLAN ${sql}`, params);
+                  for (const row of plan) plans.push(String(row.detail));
+                  return tx.query(sql, params);
+                },
+              }),
+            );
+          },
+        };
+        const shown = await workspaceTree({ storage }, { person, now: context.now });
+        expect(shown?.topologies.map((t) => t.name)).toEqual(["build"]);
+        for (const index of ["position_list_by_topology", "sqlite_autoindex_last_heard_1", "inbox_open"])
+          expect(plans.some((line) => line.startsWith("SEARCH ") && line.includes(index))).toBe(true);
+        await instance.storage.transaction((tx) =>
+          tx.exec("UPDATE position_list SET retired_in=2 WHERE position_id=?", [positions[0]?.id ?? ""]),
+        );
+      });
+      await tree("retired", 100);
+      await list("list-retired");
+    }
+    expect(costs.open).toEqual([11, 23, 0]);
+    expect(costs.empty).toEqual([8, size === 1 ? 16 : 94, 0]);
+    expect(costs.busy).toEqual([8, size === 1 ? 215 : 293, 0]);
+    expect(costs["list-empty"]).toEqual(size === 1 ? [6, 6, 0] : [123, 45, 0]);
+    expect(costs["list-busy"]).toEqual(size === 1 ? [6, 106, 0] : [123, 145, 0]);
+    expect(costs["list-history"]).toEqual(costs["list-busy"]);
+    if (size === 40) {
+      expect(costs.retired).toEqual(costs.busy);
+      expect(costs["list-retired"]).toEqual([122, 146, 0]);
+    }
+    expect(history[0]).toBe(empty[0]);
+    expect(history[1]).toBeLessThanOrEqual(busy[1] + 10);
+  }
+  expect(statements[0]).toBe(statements[1]);
+}, 60000);
