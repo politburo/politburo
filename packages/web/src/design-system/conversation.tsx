@@ -70,6 +70,7 @@ function Copy({
 }
 
 export function Thread({ model: m, back }: { readonly model: ThreadProps; readonly back: string }): JSX.Element {
+  const role = (m.pinned ?? m.entries.find((item) => item.current))?.mail.currentSenderRole;
   return (
     <div class="thread">
       <header class="thread-bar">
@@ -126,7 +127,11 @@ export function Thread({ model: m, back }: { readonly model: ThreadProps; readon
           Back to chosen message
         </a>
       )}
-      {m.reply ? <Reply model={m.reply} /> : m.cannotReply ? <p class="cannot-reply">{m.cannotReply}</p> : null}
+      {m.reply ? (
+        <Reply model={m.reply} colour={role && (role.index % 8) + 1} />
+      ) : m.cannotReply ? (
+        <p class="cannot-reply">{m.cannotReply}</p>
+      ) : null}
     </div>
   );
 }

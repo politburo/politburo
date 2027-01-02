@@ -36,6 +36,9 @@
   .composer {
     --write-target: 44px;
   }
+  .composer .reply-kind {
+    margin-left: 0;
+  }
 }
 form.composer {
   background: var(--card);
@@ -61,6 +64,34 @@ form.composer {
 }
 .reply-to strong {
   color: var(--text);
+}
+.reply-destination {
+  color: var(--text-quiet);
+  font-size: var(--text-small);
+}
+.reply-to strong[data-role-colour="1"] {
+  color: var(--role-1);
+}
+.reply-to strong[data-role-colour="2"] {
+  color: var(--role-2);
+}
+.reply-to strong[data-role-colour="3"] {
+  color: var(--role-3);
+}
+.reply-to strong[data-role-colour="4"] {
+  color: var(--role-4);
+}
+.reply-to strong[data-role-colour="5"] {
+  color: var(--role-5);
+}
+.reply-to strong[data-role-colour="6"] {
+  color: var(--role-6);
+}
+.reply-to strong[data-role-colour="7"] {
+  color: var(--role-7);
+}
+.reply-to strong[data-role-colour="8"] {
+  color: var(--role-8);
 }
 .reply-kind {
   margin-left: auto;
@@ -105,12 +136,13 @@ form.composer {
   min-width: 0;
   max-width: 100%;
   display: flex;
-  align-items: start;
+  align-items: center;
   background: var(--well);
   border-radius: var(--pill-radius);
   color: var(--link);
 }
 .reply-reference:has(details[open]) {
+  align-items: start;
   width: 100%;
   padding: 0 6px 8px;
   border-radius: var(--control-radius);
@@ -119,19 +151,19 @@ form.composer {
   flex: auto;
   min-width: 0;
 }
-.reply-reference summary {
+.composer .reply-reference summary {
   display: flex;
   align-items: center;
   min-height: var(--write-target);
   list-style: none;
-  padding: 7px 10px;
+  padding: 0 12px;
   cursor: pointer;
   border-radius: var(--pill-radius);
 }
 .reply-reference summary::-webkit-details-marker {
   display: none;
 }
-.reply-reference summary:has(.reply-chip:not(:empty)) {
+.composer .reply-reference summary:has(.reply-chip:not(:empty)) {
   font-size: 0;
   padding-right: 0;
 }

@@ -109,6 +109,27 @@ test("write a reply and a new message in the shared card", async ({ browser, req
           await expect(chip).toHaveText("urn:print:17");
           await expect(chip).toBeVisible();
           await expect(chip).toHaveCSS("font-size", width === 320 ? "26px" : "13px");
+          const align = await chip.evaluate((el) => {
+            const outer = el.closest("summary")?.getBoundingClientRect();
+            const inner = el.getBoundingClientRect();
+            return (
+              outer &&
+              inner.left > outer.left &&
+              Math.abs(outer.top + outer.height / 2 - inner.top - inner.height / 2) <= 1
+            );
+          });
+          expect(align).toBe(true);
+          if (width === 320) {
+            const discard = card.getByRole("button", { name: "Discard draft" });
+            await discard.scrollIntoViewIfNeeded();
+            await expect(discard).toBeInViewport({ ratio: 1 });
+            await page.keyboard.press("Tab");
+            await expect(discard).toBeFocused();
+            await expect(discard).toBeInViewport({ ratio: 1 });
+            await page.keyboard.press("Shift+Tab");
+            await expect(send).toBeFocused();
+            await expect(send).toBeInViewport({ ratio: 1 });
+          }
           await still("filled");
           if (record) {
             await send.press("Enter");

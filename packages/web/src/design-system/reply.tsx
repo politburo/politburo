@@ -21,9 +21,11 @@ export function Reply({
   model: m,
   send,
   recipient,
+  colour,
 }: {
   readonly model: ReplyView;
   readonly recipient?: string;
+  readonly colour?: number | undefined;
   readonly send?: { direct: boolean };
 }): JSX.Element {
   if (m.readOnly)
@@ -75,7 +77,10 @@ export function Reply({
       ) : (
         <div class="reply-edit">
           <div class="reply-to">
-            To <strong dir="auto">{recipient ?? visibleLine(m.label)}</strong>
+            To{" "}
+            <strong dir="auto" data-role-colour={colour || undefined}>
+              {recipient ?? visibleLine(m.label)}
+            </strong>
             {recipient && ` · ${m.label}`}
           </div>
           <div class="reply-reference">

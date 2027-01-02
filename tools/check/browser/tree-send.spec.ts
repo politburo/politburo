@@ -31,6 +31,9 @@ for (const enabled of [true, false]) {
       const unread = page.locator(".tree-history article strong").filter({ hasText: "New" });
       await expect(unread).toHaveCount(2);
       await expect(composer).toContainText("Only session 2");
+      await expect(composer).toHaveAccessibleName(/^Write to build /);
+      await expect(composer.getByRole("heading")).toHaveCount(0);
+      await expect(composer.locator(".reply-to strong")).toHaveAttribute("data-role-colour", /^[1-8]$/);
       await expect(composer.locator(".reply-to")).toContainText("session 2");
       await expect(composer.locator(".reply-to")).toContainText("build /");
       await expect(composer.getByLabel("Inform", { exact: true })).toBeChecked();
