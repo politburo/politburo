@@ -19,6 +19,7 @@ import { workspaceId } from "../workspace-id/workspace-id.ts";
 import type { MembershipReport } from "../workspace-object/membership-report.ts";
 import { inboxCandidates } from "./inbox-candidates.ts";
 import { NEXT_MS, needsFill, notePending, probeBatch, RETRY_MS, takeBatch } from "./membership-fill.ts";
+import { PUSH_TABLES } from "./push-storage.ts";
 
 /** The name the deployment's one directory is got by. */
 export const DIRECTORY_NAME = "deployment";
@@ -212,6 +213,7 @@ const SCHEMA_STEPS: readonly (readonly string[])[] = [
       scanned INTEGER NOT NULL CHECK (scanned IN (0, 1))
     ) STRICT`,
   ],
+  PUSH_TABLES,
 ];
 
 /**
@@ -254,9 +256,9 @@ export type WorkspaceClaim =
  * compares a person's id as text; the name shown; a generation, which removal
  * and renewal raise so that every token issued before reads as nobody;
  * whether they were removed; how many workspaces they may make, and whether
- * a topology in one they made may raise the limits on sending. Nothing
- * secret: a person's token is computed from their id and generation, never
- * stored.
+ * a topology in one they made may raise the limits on sending. A person's token
+ * is computed from their id and generation, never stored. Push signing and
+ * subscription material stays in the directory.
  *
  * Workspace objects reach it by RPC. Membership reports are internal
  * discovery hints. Its `fetch` answers 404 `route_unknown`.
