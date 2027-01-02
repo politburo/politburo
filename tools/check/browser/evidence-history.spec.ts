@@ -93,15 +93,22 @@ test("With me from a team, an empty search, Older and a position", async ({ brow
         await still("subteams");
         await back.click();
         await expect(selected).toBeFocused();
-        if (width === 390) await still("return");
+        if (width === 390) {
+          await still("return");
+          const workspace = page.locator("#workspace-history");
+          await workspace.focus();
+          await page.keyboard.press("Enter");
+          await expect(page.locator("#position-detail")).toBeFocused();
+          await still("workspace");
+          await page.goBack();
+          await expect(workspace).toBeFocused();
+          await still("workspace-return");
+        }
         await page.locator("#position-proofreader").click();
         await page.locator("#position-detail").getByText("With me", { exact: true }).click();
         await expect(pane).toContainText("Position ID");
         await still("position");
         if (width !== 390) continue;
-        await back.click();
-        await page.locator("#workspace-history").click();
-        await still("workspace");
         await back.click();
         await page.locator("#scope-publishing").click();
         await still("topology");

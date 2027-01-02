@@ -195,7 +195,20 @@ for (const enabled of [true, false]) {
       await expect(pane.getByText("Exclude subteams")).toBeVisible();
       if (enabled) await expect(page.locator("#position-detail")).toBeFocused();
       await page.getByText("Back to teams").click();
-      if (enabled) await expect(team).toBeFocused();
+      if (enabled) {
+        await expect(team).toBeFocused();
+        // The URL still points to the team, but browser Back must restore
+        // the workspace link used for this later navigation.
+        const all = page.locator("#workspace-history");
+        await all.click();
+        await expect(page.locator("#position-detail")).toBeFocused();
+        await page.goBack();
+        await expect(all).toBeFocused();
+        await team.click();
+        await expect(page.locator("#position-detail")).toBeFocused();
+        await page.goBack();
+        await expect(team).toBeFocused();
+      }
       await team.click();
       await remove();
       await page.getByText("Refresh", { exact: true }).click();

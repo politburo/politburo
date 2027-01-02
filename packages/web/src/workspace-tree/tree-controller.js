@@ -73,7 +73,7 @@ class TreeController extends Controller {
     }
     const prior = saved?.row && document.getElementById(saved.row);
     const anchor = document.getElementById(location.hash.slice(1));
-    const target = this.selected ?? (anchor?.matches(".tree-scope,.position-link") ? anchor : prior);
+    const target = this.selected ?? prior ?? (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined);
     if (target) {
       for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
         branch.open = true;
