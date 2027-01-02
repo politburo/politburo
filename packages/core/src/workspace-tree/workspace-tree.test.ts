@@ -5,6 +5,7 @@ import {
   issuedRoleInviteAnswer,
   listedPositionsAnswer,
   reportedInAnswer,
+  topologyPlanAnswer,
 } from "../http-operations/http-operations.ts";
 import type { Storage } from "../storage/storage.ts";
 
@@ -282,4 +283,37 @@ it("matches the list during replacement before old session copies return", async
     generation: 2,
     unread: listed.positions[0]?.mail?.unread,
   });
+});
+
+it("drops an immediately ended group member but keeps one retired after a drain", async () => {
+  await apply("build", { role: "worker", up_to: 3 });
+  const group = "payments/worker";
+  const issued = issuedRoleInviteAnswer.parse(
+    resultOf(await world.post("issue_role_invite", { commandId: "issue", topology: "build", group, uses: 2 }, ada)),
+  );
+  const join = async (commandId: string) =>
+    reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId, code: issued.code }))).position;
+  const ended = await join("first");
+  const kept = await join("second");
+  const topology = "build";
+  resultOf(await world.post("end_session", { topology, commandId: "end", position: ended }, ada));
+  expect((await read()).tree?.topologies[0]).toMatchObject({
+    groups: [{ key: group, occupied: 1 }],
+    positions: [{ id: kept, state: "bound" }],
+  });
+  const reader = { ...ada, headers: { "politburo-charter": "reads" } };
+  const document = { topology, teams: { payments: {} } };
+  const plan = topologyPlanAnswer.parse(resultOf(await world.post("plan_topology", { topology, document }, reader)));
+  resultOf(
+    await world.post(
+      "apply_topology",
+      { topology, document, commandId: "remove", baseVersion: 1, planHash: plan.hash },
+      reader,
+    ),
+  );
+  expect((await read()).tree?.topologies[0]?.positions).toMatchObject([{ id: kept, state: "draining" }]);
+  resultOf(await world.post("end_drain", { topology, commandId: "finish", position: kept }, ada));
+  expect((await read()).tree?.topologies[0]?.positions).toMatchObject([
+    { id: kept, state: "retired", retiredIn: 2, unread: 0, unattended: false },
+  ]);
 });
