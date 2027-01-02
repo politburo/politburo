@@ -1,11 +1,15 @@
 import {
+  deliveryId,
   instant,
+  messageId,
   normaliseTopology,
   parsePositionKey,
   positionId,
   type TreePosition,
   type WorkspaceTree,
 } from "@politburo/core";
+import type { BrowserConversation, BrowserEntry } from "../inbox/conversation.ts";
+import type { TreeQuery } from "../workspace-tree/query.ts";
 
 function checked<T>(result: { ok: true; value: T } | { ok: false }): T {
   if (!result.ok) throw new Error("Invalid tree sample");
@@ -103,3 +107,64 @@ export const sampleTree: WorkspaceTree = {
     },
   ],
 };
+
+export function sampleHistory({ scope, before }: TreeQuery): BrowserConversation | undefined {
+  if (!scope || (scope.topology && scope.topology !== document.topology)) return undefined;
+  const base = { admissionTopology: document.topology };
+  const older = { scope: "e".repeat(64), incoming: 9, outgoing: 6 };
+  const team = scope.team;
+  if (team && !document.teams.some((t) => t.path === team.path)) return undefined;
+  const peer = positions.find((p) => p.id === (scope.position ?? "proofreader"));
+  if (!peer) return undefined;
+  if (team && team.path !== "editorial") return { ...base, entries: [] };
+  if (team && !team.descendants && !before)
+    return { ...base, entries: [], older, searchedThrough: checked(instant(at - 7200000)) };
+  const target = team?.descendants ? positions.find((p) => p.id === "press") : peer;
+  if (!target) throw new Error("Missing sample position");
+  const position = target.id;
+  const key = target.key;
+  const topology = document.topology;
+  const recipient = { kind: "session" as const, position, generation: 1 };
+  const message = checked(messageId("answer"));
+  const body = "The proof is ready. Should we use the smaller cover?";
+  const incoming: BrowserEntry = {
+    direction: "incoming",
+    key,
+    topology,
+    sequence: 9,
+    sender: { kind: "position", position, generation: 1 },
+    recipient: { kind: "person", person: "viewer", role: "owner" },
+    delivery: checked(deliveryId("proof")),
+    message: checked(messageId("proof")),
+    body,
+    bodyBytes: body.length,
+    state: "created",
+    kind: "inform",
+    otherRecipients: 0,
+    createdAt: checked(instant(at - (before ? 9000000 : 1800000))),
+  };
+  const answer: BrowserEntry = {
+    direction: "outgoing",
+    key,
+    topology,
+    sequence: 10,
+    sender: { kind: "person", person: "viewer" },
+    to: recipient,
+    kind: "inform",
+    body: "Yes, use the smaller cover.",
+    message,
+    createdAt: checked(instant(at - 900000)),
+    deliveries: [
+      {
+        recipient,
+        key,
+        delivery: checked(deliveryId("answer")),
+        message,
+        cursor: 10,
+        kind: "inform",
+        state: "receipt_acked",
+      },
+    ],
+  };
+  return { ...base, entries: before ? [incoming] : [incoming, answer] };
+}
