@@ -73,7 +73,7 @@ export async function renderTree(request: Request, directory: Directory): Promis
     }
   }
   const tree = await object.treeFor(session.person, scope, before);
-  if ((await directory.session())?.id !== session.id) return landingPage("signed-out", assets);
+  if (address && (await directory.session())?.id !== session.id) return landingPage("signed-out", assets);
   if (!tree) return new Response(null, { status: 303, headers: { ...PAGE_HEADERS, Location: "/workspaces" } });
   const report = sent ? directory.reports.sent(sent, await binding()) : undefined;
   if (report)
