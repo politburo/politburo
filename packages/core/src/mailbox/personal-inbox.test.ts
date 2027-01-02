@@ -11,7 +11,9 @@ import {
   sentAnswer,
 } from "../http-operations/http-operations.ts";
 import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
+import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
 import type { Storage } from "../storage/storage.ts";
+import { instant } from "../time/time.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import { closeWorkspace } from "../workspace-closing/workspace-closing-handlers.ts";
 import type { PersonalInboxRead } from "./personal-inbox.ts";
@@ -513,6 +515,25 @@ describe("a person's inbox without handover", () => {
       entries: [{ body: "arrival" }, { body: "latest" }, { body: "old" }],
     });
   });
+  it("accepts an Older cursor from the time-ordered inbox when time and sequence agree", async () => {
+    const { send } = await team();
+    await bind();
+    await send("first", 10000);
+    await send("second", 11000);
+    const latest = (await world.log()).filter((event) => event.type === "DeliveryCreated").at(-1);
+    if (!latest) throw new Error("Missing delivery");
+    const before = {
+      scope: await sha256Hex('["personal","one","viewer",null]'),
+      at: made(instant(11000)),
+      sequence: latest.sequence,
+    };
+    expect(await page({ ...scope, before })).toMatchObject({
+      more: false,
+      unread: 2,
+      entries: [{ body: "first" }],
+    });
+  });
+
   it("pages through a clock rollback in log order and stops on a full final page", async () => {
     const { send } = await team();
     await bind();
