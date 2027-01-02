@@ -68,6 +68,7 @@ async function listener(name: string) {
   const lead = reportedInAnswer.parse(await post(name, "report_in", { commandId: "join", code }));
   const authorization = `Bearer ${lead.mailboxToken.text}`;
   return {
+    sender: `Bearer ${lead.token}`,
     hold: async () => {
       const headers = new Headers({ authorization, "content-type": "application/json" });
       markForHold(
@@ -166,6 +167,54 @@ async function connect(name: string, request: Request) {
 function notify(name: string, person = env.OWNER_PERSON_ID ?? "") {
   return runInDurableObject(workspace(name), async (instance) => instance.pageHints.changed({ person, kind: "mail" }));
 }
+it("notifies a page that catches up while a send is still reading its body", async () => {
+  const name = "pages-mid-send";
+  const { sender } = await listener(name);
+  const { upgrade } = await session();
+  await runInDurableObject(workspace(name), async (instance) => {
+    const caller = { kind: "person", id: env.OWNER_PERSON_ID ?? "" } as const;
+    const messages: unknown[] = [];
+    let page: WebSocket | undefined;
+    // No prefetch. The workspace constructs its host before it reads the body.
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          const socket = (await instance.fetch(upgrade())).webSocket;
+          if (!socket) throw new Error("No page");
+          page = socket;
+          socket.accept();
+          socket.addEventListener("message", (event) => messages.push(event.data));
+          expect((await instance.inboxFor({ caller }))?.entries).toHaveLength(0);
+          controller.enqueue(
+            new TextEncoder().encode(
+              JSON.stringify({
+                commandId: "mid-send",
+                topology: "build",
+                to: { kind: "person_role", role: "owner" },
+                kind: "inform",
+                body: "after catch-up",
+              }),
+            ),
+          );
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = await instance.fetch(
+      new Request(`${origin}/v1/send`, {
+        method: "POST",
+        headers: { authorization: sender, "content-type": "application/json" },
+        body,
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect((await instance.inboxFor({ caller }))?.entries).toHaveLength(1);
+    await expect.poll(() => messages).toEqual(["changed"]);
+    page?.close();
+  });
+}, 20000);
+
 it("exposes no Worker route and refuses a missing session, query or unused workspace", async () => {
   const { upgrade } = await session();
   const name = "pages-private";

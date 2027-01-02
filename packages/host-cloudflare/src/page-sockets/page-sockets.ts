@@ -17,6 +17,9 @@ export class PageSockets implements PageHints {
     this.#state = state;
     this.#access = access;
   }
+  listening(): boolean {
+    return this.open().length > 0;
+  }
   open(): WebSocket[] {
     return this.#state.getWebSockets(PAGE_TAG).filter((socket) => socket.readyState === WebSocket.OPEN);
   }

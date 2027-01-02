@@ -1,5 +1,17 @@
 function counts() {
-  return { instances: 0, events: 0, alarms: 0, closes: 0, requests: 0, storage: 0, sql: 0, read: 0, written: 0, ms: 0 };
+  return {
+    instances: 0,
+    events: 0,
+    alarms: 0,
+    closes: 0,
+    requests: 0,
+    storage: 0,
+    nested: 0,
+    sql: 0,
+    read: 0,
+    written: 0,
+    ms: 0,
+  };
 }
 type Counts = ReturnType<typeof counts>;
 type Cursor = SqlStorageCursor<Record<string, SqlStorageValue>>;
@@ -22,17 +34,50 @@ export function instrument(
     }
     return c;
   }
-  function wrap(target: object, key: string, wrapper: (self: object, run: () => unknown) => unknown) {
+  function wrap(target: object, key: string, wrapper: (self: object, run: () => unknown, args: unknown[]) => unknown) {
     const original = Reflect.get(target, key);
     if (typeof original !== "function") return;
     const before = Object.getOwnPropertyDescriptor(target, key);
     Object.defineProperty(target, key, {
       configurable: true,
       value: function (this: object, ...args: unknown[]) {
-        return wrapper(this, () => Reflect.apply(original, this, args));
+        return wrapper(this, () => Reflect.apply(original, this, args), args);
       },
     });
     if (before) undo.push(() => Object.defineProperty(target, key, before));
+  }
+  const metered = new WeakSet<object>();
+  // A transaction can retry with a fresh handle. Count the outer call once
+  // and every operation on each handle, even across a sample boundary.
+  function meter(target: object, name: string, nested: boolean) {
+    if (metered.has(target)) return;
+    metered.add(target);
+    for (const op of [
+      "get",
+      "put",
+      "delete",
+      "getAlarm",
+      "setAlarm",
+      "deleteAlarm",
+      "transaction",
+      "transactionSync",
+      "list",
+      "rollback",
+    ]) {
+      wrap(target, op, (_, execute, args) => {
+        const current = count(name);
+        current.storage++;
+        if (nested) current.nested++;
+        const work = args[0];
+        if (op === "transaction" && typeof work === "function") {
+          args[0] = function (this: unknown, handle: object) {
+            meter(handle, name, true);
+            return Reflect.apply(work, this, [handle]);
+          };
+        }
+        return execute();
+      });
+    }
   }
   function install(proto: object, group: (state: DurableObjectState) => string) {
     for (const key of Object.getOwnPropertyNames(proto)) {
@@ -54,22 +99,7 @@ export function instrument(
               return cursor;
             },
           });
-          for (const op of [
-            "get",
-            "put",
-            "delete",
-            "getAlarm",
-            "setAlarm",
-            "deleteAlarm",
-            "transaction",
-            "transactionSync",
-            "list",
-          ]) {
-            wrap(state.storage, op, (_, execute) => {
-              count(name).storage++;
-              return execute();
-            });
-          }
+          meter(state.storage, name, false);
         }
         c.events++;
         if (key === "alarm") c.alarms++;

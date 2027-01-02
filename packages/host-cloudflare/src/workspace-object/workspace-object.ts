@@ -35,7 +35,6 @@ import {
   type SqlValue,
   type StorageTransaction,
   serveHttp,
-  silentPageHints,
   type TellPeople,
   topologyApplied,
   unavailableRunner,
@@ -91,7 +90,7 @@ export class WorkspaceObject extends DurableObject {
   readonly storage: DurableObjectStorageAdapter;
   readonly #pages: PageSockets;
   get pageHints(): Host["pageHints"] {
-    return this.#pages.open().length === 0 ? silentPageHints : this.#pages;
+    return this.#pages;
   }
 
   /** The receives held now, as the platform's sockets, and the object's notify. */

@@ -9,6 +9,7 @@ import {
   sentAnswer,
 } from "../http-operations/http-operations.ts";
 import { positionId } from "../position-id/position-id.ts";
+import type { Storage } from "../storage/storage.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
 import type { ConversationRead } from "./conversation.ts";
 
@@ -564,18 +565,49 @@ it("expires two personal sends despite a rejected first hint and gives neither h
     attempts.push(hint);
     if (attempts.length === 1) throw new Error("unavailable");
   };
+  let connected = false;
+  let writing = false;
+  const checks: boolean[] = [];
   const alarm = () =>
-    world.core(
-      (core, host, context) =>
-        core.runDue(host, {
+    world.core(async (core, host, context) => {
+      const storage: Storage = {
+        async transaction(work) {
+          // An alarm has already captured its host when the page catches up.
+          if (!connected) {
+            connected = true;
+            const read = await core.readPersonalInbox(host, scope);
+            expect(read.ok && read.value.entries).toEqual([]);
+          }
+          return host.storage.transaction(async (tx) => {
+            writing = true;
+            try {
+              return await work(tx);
+            } finally {
+              writing = false;
+            }
+          });
+        },
+      };
+      const pageHints = {
+        listening() {
+          checks.push(writing);
+          return connected;
+        },
+        changed: host.pageHints.changed,
+      };
+      await core.runDue(
+        { ...host, storage, pageHints },
+        {
           context,
           passedOver: (mark) => {
             throw mark.error;
           },
-        }),
-      920000,
-    );
+        },
+      );
+    }, 920000);
   await alarm();
+  expect(checks.length).toBeGreaterThan(0);
+  expect(checks.every(Boolean)).toBe(true);
   expect(attempts).toEqual([
     { person: "viewer", kind: "return" },
     { person: "viewer", kind: "return" },

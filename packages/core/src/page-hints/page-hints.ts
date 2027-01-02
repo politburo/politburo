@@ -12,6 +12,10 @@ export type PageHint = {
  * work and resolves without an answer even when no page is listening.
  */
 export interface PageHints {
+  /** Only a host that serializes page reads with writes can skip tracking.
+   * Called inside the write transaction, including on a retry. A reader
+   * arriving later will see the commit in its first catch-up read. */
+  listening?(): boolean;
   changed(hint: PageHint): Promise<void>;
 }
 

@@ -850,6 +850,9 @@ it("emits only after commit and never after rollback, refusal or replay", async 
       },
     };
     const pageHints = {
+      listening() {
+        throw new Error("cannot count listeners");
+      },
       changed: async () => {
         observed.push(committed);
       },

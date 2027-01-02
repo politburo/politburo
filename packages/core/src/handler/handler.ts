@@ -231,7 +231,16 @@ export async function handle<C extends Command, E extends DomainError & JsonObje
       return replay(tx, { handler, command, earlier });
     }
 
-    if (hints && hints !== silentPageHints) changes = new PageChanges();
+    if (hints && hints !== silentPageHints) {
+      // A failed optional optimization cannot refuse a command.
+      let track = true;
+      try {
+        track = hints.listening?.() !== false;
+      } catch {
+        // Keep tracking when the host cannot check.
+      }
+      if (track) changes = new PageChanges();
+    }
     const declared = handler.streams(command);
     const expanded = handler.expandReads
       ? await handler.expandReads(new StreamAccess(tx, handler.name, declared), command)
