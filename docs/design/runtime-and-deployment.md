@@ -15,7 +15,7 @@ Decided 10 Dec 2026. The server is TypeScript, split into a core and a host. The
 | Storage: async, one transaction per operation, SQLite dialect | The Durable Object's built-in SQLite |
 | Wake: "call me at time T" | The earliest time asked for, kept in the object's storage, with the object's alarm set for it |
 | Notify: "tell position X it has mail" | Ends the object's holds on the position's waiting receives; hibernating WebSockets where the transport allows |
-| [PageHints](../decisions/635-page-hints.md) for a person’s open pages | Uses [hibernating page sockets](../decisions/635-page-sockets.md) for checked subscriptions and `silentPageHints` when none are open |
+| [PageHints](../decisions/635-page-hints.md) for a person’s open pages | Uses [hibernating page sockets](../decisions/635-page-sockets.md) for checked subscriptions and checks for listeners inside each write attempt |
 | Identity: a verified person or account for each request | The deployment's owner token now; next, person tokens the owner issues, read through a directory of the deployment's people, and a one-use link and passkeys with the web view (26 Dec 2026, see "People of a deployment"; 30 Dec 2026, #569) |
 | Secrets: a named secret | Each workspace's credential key, derived from one Worker secret |
 | Runner: run a short-lived CLI process | A container or small runner service beside the Worker; needed only if the push method is enabled |
