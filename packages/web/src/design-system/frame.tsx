@@ -14,6 +14,7 @@ type FrameProps = {
   readonly updated: string;
   readonly help?: Child;
   readonly tools?: Child;
+  readonly find?: string;
   readonly children: Child;
 };
 
@@ -59,7 +60,19 @@ export function Sidebar(m: FrameProps): JSX.Element {
           </>
         )}
       </a>
-      {m.tools}
+      {m.tools ?? (
+        <div class="frame-tools" hidden>
+          <input
+            type="search"
+            aria-label={m.find ? `Find in ${m.find}` : "Find a workspace"}
+            placeholder={m.find ? `Find in ${m.find}` : "Find a workspace"}
+            autocomplete="off"
+          />
+          <span role="status" hidden>
+            No matches
+          </span>
+        </div>
+      )}
       <div class="frame-navigation">{m.children}</div>
       <footer>
         <div class="frame-reader">

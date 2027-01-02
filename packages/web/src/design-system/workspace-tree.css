@@ -21,6 +21,12 @@
   flex-wrap: wrap;
   min-height: 60px;
 }
+.tree-heading {
+  min-height: var(--tree-height);
+}
+.tree-heading [data-tree-refresh] {
+  font-size: var(--text-small);
+}
 .tree-actions [data-tree-refresh] {
   margin-left: auto;
 }
@@ -33,7 +39,7 @@
   flex: 1;
   margin: 0;
   min-width: 0;
-  font-size: 1.125em;
+  font-size: var(--text-size);
 }
 .workspace-tree header p {
   width: 100%;
@@ -48,6 +54,9 @@
   display: inline-flex;
   align-items: center;
   min-height: 44px;
+}
+.workspace-tree .tree-heading a {
+  min-height: var(--tree-height);
 }
 .workspace-tree nav,
 #position-detail {
@@ -80,46 +89,149 @@
 .workspace-tree .branch-contents .branch-contents .branch-contents {
   padding-inline-start: 0;
 }
+.workspace-tree nav {
+  --tree-height: 32px;
+}
+.tree-row,
+.workspace-tree nav summary,
+.position-group > div,
+.tree-title {
+  display: flex;
+  align-items: center;
+  min-height: var(--tree-height);
+  gap: 6px;
+}
+.tree-title {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.tree-title h2 {
+  margin: 0;
+}
+.workspace-tree nav summary {
+  list-style: none;
+  padding: 0;
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.workspace-tree nav summary::-webkit-details-marker {
+  display: none;
+}
+.tree-chevron,
 .workspace-tree .position-link {
-  --row-type: var(--text-size);
-  color: inherit;
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
-  column-gap: 8px;
-  padding: 10px 8px;
-  border-radius: var(--control-radius);
+  flex: none;
+  place-items: center;
+  width: var(--tree-height);
+  min-height: var(--tree-height);
+  color: var(--text-quiet);
+  border-radius: 8px;
   text-decoration: none;
 }
-.position-link > :not(.mail-avatar) {
-  grid-column: 2;
+.tree-chevron {
+  font-size: 1.2em;
 }
-.position-link .mail-avatar {
-  grid-row: 1 / span 2;
+details[open] > summary > .tree-chevron {
+  transform: rotate(90deg);
 }
-.position-link:hover {
+.workspace-tree nav .tree-scope {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tree-height);
+  color: var(--text);
+  border-radius: 8px;
+  text-decoration: none;
+}
+.tree-row,
+.workspace-tree nav summary {
+  border-radius: 8px;
+}
+.tree-row:hover,
+.workspace-tree nav summary:hover,
+#workspace-history:hover {
   background: var(--control);
 }
-.position-link[aria-current] {
+.tree-row:has([aria-current]),
+.tree-branch > .tree-scope[aria-current],
+#workspace-history[aria-current] {
   background: var(--to-viewer);
 }
-.branch-alerts,
-.branch-alerts > span {
-  display: block;
+.tree-tile,
+.position-link .mail-avatar {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  margin: 0;
+  font-size: 0.8125rem;
 }
-.position-meta,
-.position-link span:not(.mail-avatar) {
+.tree-tile {
+  border-radius: 7px;
+  color: var(--page);
+  background: var(--text);
+  text-transform: uppercase;
+  margin-inline: 5px;
+}
+.tree-dot {
+  position: absolute;
+  bottom: -1px;
+  right: -1px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--text-quiet);
+  border-radius: 50%;
+  background: var(--sidebar);
+  box-shadow: 0 0 0 1px var(--sidebar);
+}
+.tree-dot[data-present] {
+  background: var(--present);
+  border-color: var(--present);
+}
+.tree-dot[data-listening] {
+  outline: 1px solid var(--text);
+  outline-offset: 1px;
+}
+.position-meta {
   color: var(--text-quiet);
+}
+.position-group > div,
+.position-name {
+  justify-content: space-between;
+  padding-inline-end: 6px;
+}
+.position-group > div {
+  padding-inline-start: 6px;
 }
 .workspace-tree .tree-warning {
   color: var(--warning);
 }
+.tree-row :is(.tree-warning, .position-meta),
+.position-group .position-meta,
+.branch-alerts {
+  font-size: var(--text-small);
+}
+.tree-row .tree-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tree-row .tree-warning svg {
+  flex: none;
+}
+.branch-alerts {
+  flex-basis: 100%;
+  padding-inline-start: 8px;
+}
+.branch-alerts > span {
+  display: block;
+}
 .workspace-tree details[open] > summary .branch-alerts {
   display: none;
-}
-.position-group {
-  border-top: 1px solid var(--rule);
-  margin-top: 6px;
-  padding-block: 10px;
 }
 #position-detail article {
   max-width: 38rem;
@@ -137,6 +249,7 @@
   color: var(--text-quiet);
   padding-right: 1em;
 }
+.tree-only,
 .tree-skip:not(:focus) {
   position: absolute;
   clip-path: inset(50%);
@@ -157,6 +270,7 @@
     display: none;
   }
   .workspace-tree nav {
+    --tree-height: 44px;
     border: 0;
   }
   .workspace-tree .branch-contents {
@@ -168,9 +282,7 @@
   .workspace-tree .position-link {
     padding-inline: 0;
   }
-  .workspace-tree .position-link:focus-visible {
-    outline-offset: 2px;
-  }
+
   .workspace-tree:not([data-selected]) #position-detail {
     display: none;
   }
@@ -185,20 +297,16 @@
     padding-top: 2px;
   }
 }
-.workspace-tree :is(.tree-scope, .tree-thread) {
+.workspace-tree .tree-thread {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
   max-width: 100%;
 }
-.workspace-tree .tree-scope[aria-current] {
-  font-weight: bold;
-  text-decoration-thickness: 2px;
-}
 .tree-history {
   max-width: 38rem;
 }
-.workspace-tree .tree-history summary {
+.workspace-tree .tree-history details summary {
   color: var(--link);
   padding-block: 8px;
 }
@@ -235,4 +343,45 @@
   min-height: 44px;
   max-width: 100%;
   white-space: normal;
+}
+
+.tree-branch {
+  position: relative;
+}
+.workspace-tree .tree-branch > .tree-scope {
+  position: absolute;
+  inset: 0 0 auto calc(var(--tree-height) + 6px);
+  z-index: 1;
+}
+.tree-branch > .tree-scope:hover {
+  background: var(--control);
+}
+.tree-copy {
+  flex: 1;
+  min-width: 0;
+  visibility: hidden;
+}
+
+.tree-intro {
+  max-width: 32rem;
+  margin: 20vh auto;
+  text-align: center;
+  color: var(--text-quiet);
+}
+.tree-intro h2 {
+  color: var(--text);
+}
+#position-detail .tree-title {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+#position-detail .tree-title p {
+  margin-bottom: 2px;
+}
+#position-detail .tree-title h2 {
+  font-size: 1.25em;
+}
+.tree-row .tree-warning {
+  flex: none;
+  max-width: 50%;
 }

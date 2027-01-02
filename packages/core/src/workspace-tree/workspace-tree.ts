@@ -26,6 +26,7 @@ export type TreePosition = Pick<
     readonly state: "vacant" | "bound" | "draining" | "retired";
     readonly group?: GroupKey;
     readonly unread: number;
+    readonly waitingSince?: Instant;
     readonly takenUnfinished?: number;
     readonly unattended: boolean;
     readonly reason?: MailAttentionReason;
@@ -130,6 +131,7 @@ async function readTopology(tx: StorageTransaction, name: TopologyName, now: Ins
       const listening = listeningOf({ generation, heard, now });
       const counts = mail.get(id);
       const unread = counts?.unread ?? { kind: "none" };
+      const attention = mailAttention({ lapse, unread, listening, now });
       const group = groupOf(key);
       if (group !== undefined && retiredIn === undefined) occupied.set(group, (occupied.get(group) ?? 0) + 1);
       positions.push({
@@ -155,7 +157,10 @@ async function readTopology(tx: StorageTransaction, name: TopologyName, now: Ins
         ...presenceOf({ generation, heard, now }),
         ...listening,
         unread: unread.kind === "none" ? 0 : unread.count,
-        ...mailAttention({ lapse, unread, listening, now }),
+        ...attention,
+        ...(attention.unattended && attention.reason === "unread_without_listener" && unread.kind !== "none"
+          ? { waitingSince: unread.oldestAt }
+          : {}),
       });
     }
     if (!page.more) break;

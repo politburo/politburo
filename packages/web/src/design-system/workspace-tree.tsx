@@ -36,6 +36,7 @@ export type Row = {
   state: string;
   grants: string[];
   reason: string | undefined;
+  warning: string | undefined;
   listening: string;
   presence: string;
   generation: number | undefined;
@@ -46,6 +47,7 @@ export type Row = {
   drain: string | undefined;
   retired: boolean;
   selected: boolean;
+  reading: boolean;
 };
 export type Branch = {
   thread?: string;
@@ -72,61 +74,106 @@ export type TreeModel = {
   branches: Branch[];
 };
 function Position({ row: r }: { row: Row }): JSX.Element {
+  const contact = `${r.listening} · ${r.presence}`;
+  const name = r.retired ? r.path : r.name;
   return (
-    <li>
-      <a class="position-link" href={r.href} id={`position-${r.id}`} aria-current={r.selected ? "page" : undefined}>
-        <span class="mail-avatar" data-role-colour={r.colour || undefined} aria-hidden="true">
-          {r.name[0]?.toUpperCase()}
+    <li class="tree-row" data-find={r.path}>
+      <a
+        class="position-link"
+        href={r.href}
+        id={`position-${r.id}`}
+        aria-current={r.selected && !r.reading ? "page" : undefined}
+        aria-label={`Details · ${r.path} · ${contact}`}
+        title={`Details · ${contact}`}
+      >
+        <span class="mail-avatar" data-role-colour={r.colour || undefined}>
+          {Array.from(r.name)[0]?.toUpperCase()}
+          <span
+            role="img"
+            class="tree-dot"
+            aria-label={contact}
+            data-present={r.presence === "Present" ? "" : undefined}
+            data-listening={r.listening === "Listening" ? "" : undefined}
+          />
         </span>
-        <strong>{r.name}</strong>
-        <span class="position-meta">
-          {r.role} · {r.state}
-        </span>
-        {r.retired && <span>{r.path}</span>}
+      </a>
+      <a
+        class="tree-scope position-name"
+        id={`history-${r.id}`}
+        aria-current={r.reading ? "page" : undefined}
+        href={r.thread}
+      >
         <span>
-          {r.listening} · {r.presence}
+          {name}
+          {r.grants.length > 0 && (
+            <span role="img" aria-label="May direct">
+              {" "}
+              ↑
+            </span>
+          )}
         </span>
-        {r.unread > 0 && <span>{r.unread} unread</span>}
-        {r.reason && <strong class="tree-warning">{r.reason}</strong>}
+        {r.warning ? (
+          <span class="tree-warning" title={r.reason}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" />
+              <path d="M8 4v4l3 2" />
+            </svg>
+            <span class="tree-only">{r.reason} </span>
+            {r.warning}
+          </span>
+        ) : (
+          r.unread > 0 && <span class="position-meta">{r.unread} unread</span>
+        )}
       </a>
     </li>
   );
 }
 function Section({ branch: b, active }: { branch: Branch; active: string | undefined }): JSX.Element {
-  const [first, ...rest] = b.alerts;
   return (
-    <li>
+    <li class="tree-branch" data-find={b.name}>
+      {b.thread && (
+        <a
+          class="tree-scope"
+          id={`scope-${b.id}`}
+          aria-label={`With me · ${b.id}`}
+          aria-current={active === b.id ? "page" : undefined}
+          href={b.thread}
+        >
+          {b.name}
+        </a>
+      )}
       <details data-action="toggle->tree#toggle" open={!b.retired || b.rows.some((r) => r.selected)} data-branch={b.id}>
-        <summary>
-          <strong>{b.name}</strong>
-          {first && (
-            <span class="branch-alerts tree-warning">
-              {b.retired
-                ? b.alerts.map((a, i) => <span key={b.rows[i]?.id}>{a}</span>)
-                : `${first}${rest.length ? ` and ${rest.length} more` : ""}`}
+        <summary
+          aria-label={b.thread ? `Toggle ${b.id}` : b.name}
+          aria-describedby={b.alerts.length ? `alerts-${b.id}` : undefined}
+        >
+          <span class="tree-chevron" aria-hidden="true">
+            ›
+          </span>
+          <span class={b.thread ? "tree-copy" : undefined}>{b.name}</span>
+          {b.alerts.length > 0 && (
+            <span id={`alerts-${b.id}`} class="branch-alerts tree-warning">
+              {b.alerts.map((alert, i) => (
+                <span key={i}>{alert}</span>
+              ))}
             </span>
           )}
         </summary>
-        {b.thread && (
-          <a
-            class="tree-scope"
-            id={`scope-${b.id}`}
-            aria-label={`With me · ${b.id}`}
-            aria-current={active === b.id ? "page" : undefined}
-            href={b.thread}
-          >
-            With me
-          </a>
-        )}
         <ul class="branch-contents">
           {b.rows.map((row) => (
             <Position key={row.id} row={row} />
           ))}
           {b.groups.map((g) => (
-            <li class="position-group" key={g.name}>
-              <div>Group · {g.name}</div>
-              <div class="position-meta">
-                {g.occupied} of {g.ceiling} occupied · {g.role}
+            <li class="position-group" key={g.name} data-find={g.name}>
+              <div>
+                <span>
+                  <span class="tree-only">Group · </span>
+                  {g.name}
+                </span>
+                <span class="position-meta">
+                  {g.occupied} of {g.ceiling}
+                  <span class="tree-only"> occupied · {g.role}</span>
+                </span>
               </div>
               <ul aria-label={`Group · ${g.name}`}>
                 {g.rows.map((row) => (
@@ -146,18 +193,29 @@ function Section({ branch: b, active }: { branch: Branch; active: string | undef
 function Detail({ row: r }: { row: Row }): JSX.Element {
   return (
     <article>
-      <p class="position-meta">{r.parent}</p>
-      <h2>{r.name}</h2>
-      <a class="tree-thread" href={r.thread}>
-        With me
-      </a>
+      <header class="tree-title">
+        <div>
+          <p class="position-meta">{r.parent}</p>
+          <h2>{r.name}</h2>
+        </div>
+        <a class="tree-thread" href={r.thread}>
+          With me
+        </a>
+      </header>
       <p>
         {r.role} · {r.state}
       </p>
       {r.grants.map((grant) => (
         <p key={grant}>{grant}</p>
       ))}
-      {r.reason && <p class="tree-warning">{r.reason}</p>}
+      {r.reason && (
+        <p class="tree-warning">
+          {r.reason}.{" "}
+          {r.warning === "Lapsed"
+            ? "The listener has not asked again since the lapse, even if the mail was read."
+            : r.warning !== "Waiting" && `Oldest unread mail at this update · ${r.warning}`}
+        </p>
+      )}
       <dl>
         <dt>Listener</dt>
         <dd>{r.listening}</dd>
@@ -262,13 +320,17 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
 function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): JSX.Element {
   return (
     <div class="tree-history mail-detail">
-      <h2>With me · {t.title}</h2>
+      <header class="tree-title">
+        <h2>With me · {t.title}</h2>
+        {row && (
+          <a class="tree-thread" href={row.href}>
+            <span aria-hidden="true">ⓘ </span>Position details
+          </a>
+        )}
+      </header>
       {row && (
         <p>
-          {row.state} · Position ID {row.id} ·{" "}
-          <a class="tree-thread" href={row.href}>
-            Position details
-          </a>
+          {row.state} · Position ID {row.id}
         </p>
       )}
       {t.toggle && (
@@ -308,10 +370,36 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
       data-turbo="false"
       data-selected={m.selected?.id ?? (m.thread ? "scope" : undefined)}
     >
-      <Sidebar inbox={m.inbox} person={m.person} updated={m.at} home={!m.selected && !m.thread}>
+      <Sidebar
+        help={
+          <p>
+            Open a name for With me or an initial for details. A filled dot means present. An outer ring means
+            listening. A clock marks waiting mail or a lapse. ↑ means May direct.
+          </p>
+        }
+        find={m.workspace}
+        inbox={m.inbox}
+        person={m.person}
+        updated={m.at}
+        home={!m.selected && !m.thread}
+      >
         <nav aria-label="Teams" tabindex={-1}>
           <header class="tree-heading">
-            <h1>Teams · {m.workspace}</h1>
+            <h1>
+              {" "}
+              <a
+                id="workspace-history"
+                class="tree-scope"
+                aria-current={m.thread?.branch === "" ? "page" : undefined}
+                href={m.all}
+              >
+                <span class="tree-tile" aria-hidden="true">
+                  {Array.from(m.workspace)[0]}
+                </span>
+                <span class="tree-only">With me · </span>
+                {m.workspace}
+              </a>
+            </h1>
             {!m.selected && !m.thread && (
               <a href={m.refresh} data-tree-refresh="">
                 Refresh
@@ -322,14 +410,6 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
           </header>
           <a class="tree-skip" href="#position-detail">
             Skip to details
-          </a>
-          <a
-            id="workspace-history"
-            class="tree-scope"
-            aria-current={m.thread?.branch === "" ? "page" : undefined}
-            href={m.all}
-          >
-            With me · {m.workspace}
           </a>
           <ul>
             {m.branches.map((branch) => (
@@ -353,7 +433,10 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
             {m.thread ? <History thread={m.thread} row={m.selected} /> : m.selected && <Detail row={m.selected} />}
           </>
         ) : (
-          <p>Choose a position to see its details.</p>
+          <div class="tree-intro">
+            <h2>Teams · {m.workspace}</h2>
+            <p>Choose a name to read With me, or a position’s initial for details.</p>
+          </div>
         )}
       </section>
     </div>

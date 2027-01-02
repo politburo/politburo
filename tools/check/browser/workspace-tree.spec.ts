@@ -169,7 +169,7 @@ for (const enabled of [true, false])
         await expect(page.locator("#position-detail")).toBeVisible();
         await page.setViewportSize({ width: 1366, height: 768 });
         await page.waitForLoadState("load");
-        await team.locator("summary").click();
+        await team.locator("summary .tree-chevron").click();
         await expect(current).toBeHidden();
         await page.setViewportSize({ width: 320, height: 760 });
         await page.getByRole("link", { name: "Refresh" }).click();

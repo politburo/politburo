@@ -93,7 +93,9 @@ class TreeController extends Controller {
     // adjacent detail that is still linked from this freshly rendered list.
     const activation = window.navigation?.activation;
     if (activation?.navigationType !== "traverse" || activation.from?.index !== activation.entry.index + 1) return;
-    return [...this.list.querySelectorAll(".position-link")].find((link) => link.href === activation.from.url);
+    return [...this.list.querySelectorAll(".position-link,.position-name")].find(
+      (link) => link.href === activation.from.url,
+    );
   }
   restore() {
     // Capture before replaceState. An early Enter leaves the previous visit’s row saved.

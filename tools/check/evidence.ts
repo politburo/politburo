@@ -128,11 +128,13 @@ export function encodeJourney(
     | "landing"
     | "journey"
     | "frame"
+    | "sidebar"
     | "passkeys"
     | "entry"
     | "reply",
 ): void {
-  const compact = name === "tree" || name === "history" || name === "send" || name.startsWith("live");
+  const compact =
+    name === "sidebar" || name === "tree" || name === "history" || name === "send" || name.startsWith("live");
   // Repeated still frames otherwise consume most of the evidence budget.
   execFileSync("ffmpeg", [
     "-v",

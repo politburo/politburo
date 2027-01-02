@@ -24,6 +24,15 @@ const scopes = {
   parent: "the parent team",
 };
 const reasons = { lapse: "Listening lapsed", unread_without_listener: "Unread without a listener" };
+function warning(p: TreePosition, at: number) {
+  if (!p.reason) return undefined;
+  if (p.reason === "lapse") return "Lapsed";
+  if (p.waitingSince === undefined) return "Waiting";
+  const minutes = Math.max(0, Math.floor((at - p.waitingSince) / 60000));
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d`;
+  if (minutes >= 60) return `${Math.floor(minutes / 60)}h`;
+  return minutes ? `${minutes}m` : "<1m";
+}
 function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
   const index = t.roles.findIndex((role) => role.name === p.role);
   const role = t.roles[index];
@@ -54,6 +63,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
         : (role?.grants
             .filter((g) => g.may === "direct")
             .map((g) => visibleLine(`↑ May direct ${g.to?.join(", ") ?? "all roles"} in ${scopes[g.over]}`)) ?? []),
+    warning: warning(p, view.tree.at),
     reason: p.reason ? reasons[p.reason] : undefined,
     listening: p.listening ? "Listening" : "Not listening",
     presence: p.present ? "Present" : "Not present",
@@ -65,6 +75,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
     drain: p.drainEndsBy === undefined ? undefined : time(p.drainEndsBy),
     retired: p.retiredIn !== undefined,
     selected: p.id === view.selection,
+    reading: p.id === view.selection && !!view.scope && !!view.tree.conversation,
   };
 }
 function alerts(rows: readonly Row[]) {
@@ -190,7 +201,7 @@ export function presentTree(view: TreeView): TreeModel {
   const conversation = thread(view, selected);
   // Back is usable before the controller starts, including on Older pages.
   const anchor = selected
-    ? `position-${selected.id}`
+    ? `history-${selected.id}`
     : conversation?.branch
       ? `scope-${conversation.branch}`
       : "workspace-history";

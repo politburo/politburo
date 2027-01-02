@@ -1,0 +1,110 @@
+import { expect, test } from "@playwright/test";
+
+test("Find temporarily opens matches without a request and restores folded branches", async ({ page }) => {
+  await page.goto("/gallery/teams");
+  const editorial = page.locator('details[data-branch="publishing/editorial"]');
+  const toggle = editorial.locator(":scope > summary");
+  await toggle.locator(".tree-chevron").click();
+  await expect(toggle).toContainText("proofreader");
+  await expect(page.locator("#position-proofreader")).toBeHidden();
+  const find = page.getByRole("searchbox", { name: "Find in shop" });
+  let requests = 0;
+  page.on("request", () => requests++);
+  await find.fill("PrOoF");
+  await expect(page.locator("#position-proofreader")).toBeVisible();
+  await expect(page.locator("#position-desk")).toBeHidden();
+  await expect(page.locator("#position-former-proofreader")).toBeVisible();
+  await find.fill("nonexistent");
+  await expect(page.getByText("No matches")).toBeVisible();
+  await find.press("Escape");
+  await expect(find).toHaveValue("");
+  await expect(page.locator("#position-proofreader")).toBeHidden();
+  await expect(page.locator("#position-fig")).toBeVisible();
+  await expect(page.locator("#position-former-proofreader")).toBeHidden();
+  expect(requests).toBe(0);
+});
+
+test("rows separate conversation, details and disclosure at both sizes", async ({ page }) => {
+  await page.goto("/gallery/teams");
+  for (const [width, height] of [
+    [390, 44],
+    [1366, 32],
+  ] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    const row = page.locator("#position-proofreader");
+    await expect(row).toHaveCSS("height", `${height}px`);
+    await expect(row.locator(".mail-avatar")).toHaveCSS("width", "22px");
+    const name = page.locator("#history-proofreader");
+    await expect(name).toHaveAttribute("href", /with=me.*position=proofreader/);
+    await expect(name).toContainText("1h");
+    await expect(page.locator("#history-fig")).toContainText("Lapsed");
+    await expect(page.locator("#position-fig")).toHaveAccessibleName(/Details/);
+    await expect(page.locator("#sidebar .frame-inbox")).toHaveCSS("height", `${height}px`);
+  }
+  await page.goto("/gallery/inbox/filled");
+  const inbox = page.locator("#sidebar .frame-inbox");
+  await expect(inbox).toHaveCSS("height", "32px");
+  expect(
+    await inbox.evaluate(
+      (n) => getComputedStyle(n).color === getComputedStyle(n.closest("aside") ?? document.body).color,
+    ),
+  ).toBe(true);
+  const find = page.getByRole("searchbox", { name: "Find a workspace" });
+  await find.fill("nonexistent");
+  await expect(page.locator(".mail-teams a:visible")).toHaveCount(0);
+  await find.fill("");
+  await expect(page.locator(".mail-teams a").first()).toBeVisible();
+});
+
+test("a live change to the workspace links keeps the active filter", async ({ page }) => {
+  await page.goto("/gallery/inbox/filled");
+  await page.locator("#menu").click();
+  const find = page.getByRole("searchbox", { name: "Find a workspace" });
+  await find.fill("shop");
+  const list = page.locator(".mail-teams");
+  await list.evaluate((nav) => {
+    const next = document.createElement("a");
+    next.textContent = "bindery";
+    nav.append(next);
+  });
+  await expect(list.getByText("bindery")).toBeHidden();
+  await find.fill("bind");
+  await expect(list.getByText("bindery")).toBeVisible();
+  await list.getByText("bindery").evaluate((link) => link.remove());
+  await expect(page.getByText("No matches", { exact: true })).toBeVisible();
+});
+
+test("the last position and the warning fit with doubled text", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/gallery/teams");
+  await page.evaluate(() => {
+    for (const property of ["--text-size", "--text-small", "--heading-1", "--heading-2"])
+      document.documentElement.style.setProperty(property, "32px");
+  });
+  const nav = page.locator(".workspace-tree nav");
+  await expect(nav).toHaveCSS("font-size", "32px");
+  for (const name of ["fig", "desk-9", "proofreader"]) {
+    const link = page.locator(`#history-${name}`);
+    await link.focus();
+    await expect(link).toBeInViewport();
+    expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+});
+
+test.describe("ordinary tree links", () => {
+  test.use({ javaScriptEnabled: false });
+  test("keeps name, avatar and chevron usable before script", async ({ page }) => {
+    await page.goto("/gallery/teams");
+    await expect(page.getByRole("searchbox")).toHaveCount(0);
+    const summary = page.locator('[data-branch="publishing/editorial"] > summary');
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#history-proofreader")).toBeHidden();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#history-proofreader")).toHaveAttribute("href", /with=me.*position=proofreader/);
+    await expect(page.locator("#position-proofreader")).toHaveAttribute(
+      "href",
+      "/workspaces/tree?workspace=shop&position=proofreader",
+    );
+  });
+});
