@@ -1,5 +1,7 @@
 import { instant, normaliseTopology, parsePositionKey, positionId, type WorkspaceTree } from "@politburo/core";
 import { expect, it } from "vitest";
+import { readTreeQuery } from "./query.ts";
+import { presentTree } from "./workspace-tree-presenter.ts";
 import { treePage } from "./workspace-tree-route.tsx";
 
 function checked<T>(result: { ok: true; value: T } | { ok: false }): T {
@@ -131,4 +133,47 @@ it("keeps zero-unread lapse and each retired warning in the closed summaries", a
   expect(summary("build")).toContain("and 2 more");
   for (const name of ["prior", "lead"])
     expect(summary("build:retired")).toContain(`build / app/nested/${name} · Unread without a listener`);
+});
+
+it("retains both Older boundaries and the team choice, resetting history on a change", async () => {
+  const params = new URLSearchParams("workspace=studio&with=me&topology=build&team=app&subteams=1");
+  const query = readTreeQuery(params);
+  if (!query) throw new Error("Missing team query");
+  const older = { scope: "a".repeat(64), incoming: 321, outgoing: 456 };
+  const conversation = {
+    admissionTopology: doc.topology,
+    entries: [],
+    older,
+    searchedThrough: checked(instant(20000)),
+  };
+  const view = { ...query, workspace: "studio", tree: { ...tree, conversation } };
+  const model = presentTree(view);
+  expect(model.thread?.empty).toBe(
+    "None of the messages searched so far were with this team. Searched back to 1970-01-01 00:00:20 UTC.",
+  );
+  const next = readTreeQuery(new URL(model.thread?.older ?? "", "https://example.org").searchParams);
+  expect(next).toEqual({ ...query, before: older });
+  const previous = presentTree({ ...view, ...next });
+  expect(previous.thread?.latest).toBe(`/workspaces/tree?${params}`);
+  expect(previous.refresh).toBe(model.thread?.older);
+  expect(previous.back).toBe("/workspaces/tree?workspace=studio");
+  expect(previous.thread?.toggle?.href).toBe("/workspaces/tree?workspace=studio&with=me&topology=build&team=app");
+  const html = await treePage(view, { stylesheet: "/theme", turbo: "/tree.js" }).text();
+  expect(html).not.toMatch(/No messages|<form|<textarea/);
+  expect(html).toContain(">Older</a>");
+});
+
+it("rejects ambiguous or incomplete thread selections without widening the read", () => {
+  for (const query of [
+    "team=app",
+    "with=me&team=app",
+    "with=me&position=new",
+    "with=me&topology=build&team=app&position=new",
+    "with=me&subteams=1",
+    "with=me&history=bad",
+    "with=me&with=me",
+    "with=me&topology=build&team=app&subteams=0",
+    "with=me&extra=1",
+  ])
+    expect(readTreeQuery(new URLSearchParams(`workspace=studio&${query}`))).toBeUndefined();
 });

@@ -188,3 +188,20 @@
     padding-top: 2px;
   }
 }
+.workspace-tree :is(.tree-scope, .tree-thread) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: 100%;
+}
+.workspace-tree .tree-scope[aria-current] {
+  font-weight: bold;
+  text-decoration-thickness: 2px;
+}
+.tree-history {
+  max-width: 38rem;
+}
+.workspace-tree .tree-history summary {
+  color: var(--link);
+  padding-block: 8px;
+}

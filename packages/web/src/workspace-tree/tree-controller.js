@@ -36,8 +36,8 @@ class TreeController extends Controller {
       event.button
     )
       return;
-    if (!link.matches(".position-link,.tree-back,[data-tree-refresh]")) return;
-    const row = link.matches(".position-link") ? link : this.selected;
+    if (!link.matches(".position-link,.tree-scope,.tree-thread,.tree-back,[data-tree-refresh]")) return;
+    const row = link.matches(".position-link,.tree-scope") ? link : this.selected;
     const parents = [];
     for (let parent = row?.closest("details"); parent; parent = parent.parentElement.closest("details"))
       parents.push(parent.dataset.branch);
