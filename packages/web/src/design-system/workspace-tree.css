@@ -205,3 +205,24 @@
   color: var(--link);
   padding-block: 8px;
 }
+.tree-history [data-tree-send] {
+  margin-block: 1.5rem;
+  overflow-wrap: anywhere;
+}
+.tree-history [data-tree-send] h3 {
+  font-size: 1em;
+  margin: 0;
+}
+.tree-history [data-tree-send] > p {
+  margin-block: 0.4em 0.8em;
+}
+.tree-history [data-tree-send] .composer {
+  position: static;
+  max-height: none;
+  overflow: visible;
+}
+.tree-history [data-tree-send] > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}

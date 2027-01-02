@@ -193,7 +193,9 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
   const { form, alternate, numbered, closed } = send;
   return (
     <section data-tree-send="" aria-label="New message">
-      <h3>Write to {row.path}</h3>
+      <h3>
+        {form?.readOnly ? "Message to" : "Write to"} {row.path}
+      </h3>
       {form && (
         <p>
           {numbered
@@ -210,7 +212,7 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
       )}
       {form?.readOnly && (
         <a class="tree-thread" href={send.latest}>
-          Choose a recipient again
+          {form.state === "sent" ? "Write another message" : "Choose a recipient again"}
         </a>
       )}
       {alternate && !form?.readOnly && (
