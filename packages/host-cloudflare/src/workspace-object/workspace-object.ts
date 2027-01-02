@@ -328,7 +328,7 @@ export class WorkspaceObject extends DurableObject {
 
   /** Private browser RPC. The directory supplies the person after checking the session. */
   async inboxFor(
-    request: Omit<PersonalInboxRead, "workspace"> & {
+    request: Omit<PersonalInboxRead, "workspace" | "now"> & {
       readonly delivery?: DeliveryId;
       readonly history?: ConversationCursor;
       readonly everything?: true;
@@ -337,10 +337,11 @@ export class WorkspaceObject extends DurableObject {
     (PersonalInbox & { readonly selection?: PersonalDelivery; readonly conversation?: BrowserConversation }) | undefined
   > {
     if (!(await topologyApplied(this.storage))) return undefined;
-    await this.#openWorkspace(callContext().now);
+    const { now } = callContext();
+    await this.#openWorkspace(now);
     const workspace = this.#workspace();
     const { delivery, history, everything, ...read } = request;
-    const answer = await readPersonalInbox(this, { ...read, workspace });
+    const answer = await readPersonalInbox(this, { ...read, workspace, now });
     if (!answer.ok) return undefined;
     if (!delivery) return answer.value;
     // Keep a lookup outside the displayed slice under the same RPC deadline.

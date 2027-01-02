@@ -83,9 +83,13 @@ function observed(source: Storage, queries: string[], plans?: string[]): Storage
             throw new Error("Inbox read wrote storage");
           },
           query: async (sql, params) => {
-            if (plans && (sql.includes("SELECT i.*") || sql.includes("SELECT r.*"))) {
+            if (
+              plans &&
+              (sql.includes("SELECT i.*") || sql.includes("SELECT r.*") || sql.includes("FROM last_heard"))
+            ) {
               for (const row of await tx.query(`EXPLAIN QUERY PLAN ${sql}`, params)) plans.push(String(row.detail));
             }
+            if (sql.includes("FROM last_heard")) queries.push(`contacts ${params[0]}`);
             queries.push(params[0] === "position" || params[0] === "topology" ? `${params[0]} stream` : sql);
             return tx.query(sql, params);
           },
@@ -458,6 +462,8 @@ describe("a person's inbox without handover", () => {
       unread: 1,
       entries: [{ state: "returned" }, { state: "created" }],
     });
+    const notices = await page({ ...scope, now: made(instant(11000)) });
+    expect(notices.entries[0]).not.toHaveProperty("currentSenderPresent");
     const newest = await page({ ...scope, limit: 1 });
     expect(newest).toMatchObject({ more: true, entries: [{ state: "returned" }] });
     const delivery = sent.deliveries[0] ?? "";
@@ -827,6 +833,56 @@ it("a browser reply uses the same scope as its outcome and a retry after role re
   });
 });
 
+it("reads sender presence once for repeated copies, only on the visible page and under tree access", async () => {
+  const first = await team();
+  await bind();
+  await first.send("early");
+  const other = await team("other");
+  await bind("other", "other");
+  await other.send("middle");
+  await other.send("latest");
+  const now = made(instant(10000));
+  const queries: string[] = [];
+  const plans: string[] = [];
+  const result = await read({ ...scope, now, limit: 2 }, queries, plans);
+  if (!result.ok) throw new Error("Missing page");
+  expect(result.value.entries).toMatchObject([
+    { body: "latest", currentSenderPresent: true },
+    { body: "middle", currentSenderPresent: true },
+  ]);
+  expect(queries.filter((q) => q.includes("FROM last_heard"))).toHaveLength(1);
+  expect(queries).toContain(`contacts ${JSON.stringify([other.lead])}`);
+  expect(plans).toContainEqual(expect.stringMatching(/SEARCH last_heard USING INDEX .*position_id=/));
+  const late = await page({ ...scope, now: made(instant(2000000)) });
+  expect(late.entries.map((row) => row.currentSenderPresent)).toEqual([false, false, false]);
+  resultOf(await world.post("unbind_role", { ...role, topology: "other", commandId: "remove" }, owner));
+  const hiddenQueries: string[] = [];
+  const hidden = await read({ ...scope, now, topology: made(topologyName("other")) }, hiddenQueries);
+  expect(hidden).toMatchObject({ ok: true, value: { entries: [{ body: "latest" }, { body: "middle" }] } });
+  expect(hiddenQueries.join(" ")).not.toContain("FROM last_heard");
+  const denied = await page({ ...scope, now });
+  expect(denied.entries[0]).not.toHaveProperty("currentSenderPresent");
+  expect(denied.entries[1]).not.toHaveProperty("currentSenderPresent");
+  expect(denied.entries[2]).toHaveProperty("currentSenderPresent", true);
+});
+
+it("keeps the original sender but reports only the current holder's known presence", async () => {
+  const { send, lead, report } = await team();
+  await bind();
+  await send("original");
+  await report("replacement");
+  const current = async () => (await page({ ...scope, now: made(instant(10000)) })).entries[0];
+  expect(await current()).toMatchObject({ sender: { position: lead, generation: 1 }, currentSenderPresent: true });
+  await world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.exec("UPDATE last_heard SET generation = 1 WHERE position_id = ?", [lead])),
+  );
+  expect(await current()).not.toHaveProperty("currentSenderPresent");
+  await world.core((_core, host) =>
+    host.storage.transaction((tx) => tx.exec("DELETE FROM last_heard WHERE position_id = ?", [lead])),
+  );
+  expect(await current()).not.toHaveProperty("currentSenderPresent");
+});
+
 it("keeps recorded names and generations while roles follow current access and topology order", async () => {
   const { send, report, lead } = await team();
   await bind();
@@ -910,7 +966,8 @@ it.each([false, true])("does not colour a drained sender from a reused key (term
     expect(replacement).toBeDefined();
     expect(replacement?.id).not.toBe(lead);
   }
-  const [old] = (await page()).entries;
+  const [old] = (await page({ ...scope, now: made(instant(10000)) })).entries;
+  expect(old).not.toHaveProperty("currentSenderPresent");
   expect(old).toMatchObject({ key: "app/lead", sender: { position: lead, generation: 1 } });
   expect(old).not.toHaveProperty("currentSenderRole");
 });
