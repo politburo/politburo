@@ -248,6 +248,40 @@ async function inboxOf(session: Session, ...argv: string[]): Promise<readonly st
     .map((line) => line.split(" ")[0] ?? "");
 }
 
+it("uses the offline help to exchange a message over loopback (#752)", async () => {
+  const { enrol } = await workspace();
+  const home = join(root, "reader");
+  const index = await cli(home, ["help"]);
+  for (const [name, hint] of [
+    ["enrol", "POLITBURO_ENROLMENT_CODE"],
+    ["send", 'send --to demo/lead --kind inform --body "Ready"'],
+    ["listen", "--once"],
+    ["read", "read <delivery> --ack"],
+    ["ack", "ack <delivery> --done"],
+  ] as const) {
+    expect(index.stdout).toContain(`  ${name} `);
+    const page = await cli(home, ["help", name]);
+    expect(page.exit).toBe(EXIT.ok);
+    expect(page.stdout).toContain(hint);
+  }
+  const lead = await enrol("payments/lead");
+  const worker = await enrol("payments/worker");
+  const message = await sent(worker, ["--to", "payments/lead", "--kind", "inform", "--body", "Ready"]);
+  const notice = await lead.as(["listen", "--once"]);
+  expect(notice.exit).toBe(EXIT.ok);
+  const [delivery, received] = notice.stdout.trim().split(" ");
+  expect(received).toBe(message);
+  if (!delivery) throw new Error("Missing delivery");
+  printedIds.add(delivery);
+  const read = await lead.as(["read", delivery, "--ack"]);
+  expect(read.exit).toBe(EXIT.ok);
+  expect(read.stdout).toContain("from: payments/worker");
+  expect(read.stdout).toContain("Ready");
+  const done = await lead.as(["ack", delivery, "--done"]);
+  expect(done.exit).toBe(EXIT.ok);
+  expect(done.stdout).toBe(`Acked ${delivery} as done.\n`);
+});
+
 describe("collection deadlines", () => {
   it("keeps one deadline through a lost send answer, then clears it on receipt at the boundary", async () => {
     const { enrol } = await workspace();

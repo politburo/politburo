@@ -51,7 +51,7 @@ General
 Run politburo help <command> for options and examples.
 `;
 
-export const ENVIRONMENT = `Environment and saved state
+export const ENVIRONMENT: string = `Environment and saved state
 
 POLITBURO_URL              Server base URL.
 POLITBURO_WORKSPACE        Workspace id.

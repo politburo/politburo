@@ -676,7 +676,7 @@ A session's calls include a web address for the topology owner's list. Set `POLI
 | 0 | Done. Interrupting `listen` or ending the process that restarted it for a proxy also exits cleanly with the cursor saved. |
 | 1 | Refused, or no saved session for `status`. |
 | 2 | Usage error. |
-| 3 | Stop this session. This includes a stop saved by `status`'s session or received by `heartbeat`. |
+| 3 | Stop this session. Both `status` and `heartbeat` can report a stop. |
 | 4 | Fault, network failure or lost output. The server may already have acted. |
 
 After a fault or network failure it is safe to retry with these exceptions.
