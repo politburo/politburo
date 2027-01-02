@@ -436,6 +436,7 @@ details[open] > summary > .tree-chevron {
   vertical-align: -1px;
 }
 #position-detail .position-attention p {
+  color: var(--text);
   margin: 5px 0 0;
   font-size: var(--text-small);
 }

@@ -161,6 +161,7 @@ test("position details open over With me and return focus without a request", as
   await expect(panel).toContainText("Not listening · last heard 1 h ago");
   await expect(panel).toContainText("2 unread for 1 h");
   await expect(panel).toContainText("It has never asked for mail.");
+  await expect(panel.locator(".position-attention p")).toHaveCSS("color", "rgb(21, 23, 28)");
   await expect(panel.locator("dt")).toHaveText([
     "Role",
     "Last heard",

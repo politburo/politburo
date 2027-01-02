@@ -274,3 +274,14 @@
     top: 13px;
   }
 }
+
+/* Reserve exactly the enhanced row while Find's module is still loading. */
+@media (scripting: enabled) {
+  #sidebar:has(.frame-tools[hidden]) {
+    grid-template-rows: auto auto auto minmax(4rem, 1fr) auto;
+  }
+  .frame-tools[hidden] {
+    display: flex;
+    visibility: hidden;
+  }
+}

@@ -135,3 +135,41 @@ test("Menu and Close use quiet text on both pages in both themes", async ({ page
     }
   }
 });
+
+test("Find keeps the list still while its module loads", async ({ page }) => {
+  for (const width of [390, 1366]) {
+    await page.setViewportSize({ width, height: 768 });
+    const gate = Promise.withResolvers<void>();
+    const requested = Promise.withResolvers<void>();
+    await page.route("**/assets/*.js", async (route) => {
+      requested.resolve();
+      await gate.promise;
+      await route.continue();
+    });
+    try {
+      await page.goto("/gallery/teams", { waitUntil: "commit" });
+      await requested.promise;
+      const list = page.locator(".frame-navigation");
+      await expect(list).toBeVisible();
+      await expect(page.getByRole("searchbox")).toHaveCount(0);
+      const first = page.locator("#workspace-history");
+      const before = await first.boundingBox();
+      expect(before).not.toBeNull();
+      gate.resolve();
+      await expect(page.getByRole("searchbox")).toBeVisible();
+      expect(await first.boundingBox()).toEqual(before);
+    } finally {
+      gate.resolve();
+      await page.unroute("**/assets/*.js");
+    }
+  }
+});
+
+test.describe("Find without script", () => {
+  test.use({ javaScriptEnabled: false });
+  test("leaves no space for Find", async ({ page }) => {
+    await page.goto("/gallery/teams");
+    await expect(page.locator(".frame-tools")).toHaveCSS("display", "none");
+    expect(await page.locator(".frame-tools").boundingBox()).toBeNull();
+  });
+});
