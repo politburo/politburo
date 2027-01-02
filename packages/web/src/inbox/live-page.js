@@ -64,8 +64,14 @@ export function watchPage(root, times) {
       updateDetail(doc);
       times();
     }
-    newer.hidden = !pendingDetail;
+    showNewer(Boolean(pendingDetail));
   };
+  function showNewer(visible) {
+    if (newer.hidden === !visible) return;
+    const scroll = list.scrollTop;
+    newer.hidden = !visible;
+    restoreList(scroll);
+  }
   function message(text, again, quiet = false) {
     const scroll = list.scrollTop;
     bar.toggleAttribute("data-quiet", quiet);
@@ -77,6 +83,9 @@ export function watchPage(root, times) {
     const refresh = coverage.querySelector("[data-retry]");
     if (refresh) refresh.textContent = again ? "Refresh" : "Retry";
     retry.onclick = again ?? null;
+    restoreList(scroll);
+  }
+  function restoreList(scroll) {
     // When the notice shrinks, the taller list can clamp the old scroll
     // position. Keep only the space needed to hold the last rows still.
     list.style.paddingBottom = "";
@@ -92,7 +101,7 @@ export function watchPage(root, times) {
     panes.hidden = true;
     panes.replaceChildren();
     document.title = "Inbox";
-    newer.hidden = true;
+    showNewer(false);
     detail = null;
     message("Sign in to continue");
   }
@@ -134,7 +143,7 @@ export function watchPage(root, times) {
       detail = null;
       showDetail(false);
       document.title = "Inbox";
-      newer.hidden = true;
+      showNewer(false);
     }
   }
   function updateDetail(doc) {
@@ -144,7 +153,7 @@ export function watchPage(root, times) {
     if (!detail) return;
     const next = doc.querySelector(".mail-detail");
     if (!next) {
-      newer.hidden = true;
+      showNewer(false);
       detail.replaceChildren();
       detail.textContent = "This message is unavailable.";
       document.title = "Inbox";
@@ -157,7 +166,7 @@ export function watchPage(root, times) {
       (focused && !composer?.contains(focused) && focused.id !== "message")
     ) {
       pendingDetail = doc;
-      newer.hidden = false;
+      showNewer(true);
       return;
     }
     const selectedCopy = detail.querySelector("#message");
@@ -189,7 +198,7 @@ export function watchPage(root, times) {
         for (const child of Array.from(thread.children)) if (child !== composer) child.remove();
         thread.prepend(...replacement.children);
       } else if (!composer) detail.replaceChildren(...next.children);
-      if (added && !following) newer.hidden = false;
+      if (added && !following) showNewer(true);
     } else if (!composer) detail.replaceChildren(...next.children);
     if (wasSelected) {
       const current = detail.querySelector("#message");
@@ -212,7 +221,7 @@ export function watchPage(root, times) {
       pendingDetail = undefined;
       panes.hidden = true;
       document.title = "Inbox";
-      newer.hidden = true;
+      showNewer(false);
       message("Not live · Checking inbox", undefined, true);
     },
     scope(names, same, complete) {

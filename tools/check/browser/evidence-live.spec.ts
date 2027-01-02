@@ -47,6 +47,17 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
       });
       const page = await context.newPage();
       const video = page.video();
+      const both = await page.evaluate(
+        ([conversation, list]) => {
+          const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
+          const doc = parse(conversation);
+          const queue = parse(list).querySelector(".mail-list");
+          if (!queue) throw new Error("Missing list");
+          doc.querySelector(".mail-list")?.replaceWith(queue);
+          return doc.documentElement.outerHTML;
+        },
+        [additional, many] as const,
+      );
       let socket: WebSocketRoute | undefined;
       let live = false;
       let prior = false;
@@ -115,7 +126,9 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
               refresh: false,
               removed: revoked,
               fragment: scrolled
-                ? many
+                ? conversation
+                  ? both
+                  : many
                 : conversation
                   ? arrival
                     ? additional
@@ -301,13 +314,27 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         await expect(draft).toHaveValue("Please use matte paper.");
         await page.getByText("Add a reference", { exact: true }).click();
         await draft.focus();
+        scrolled = viewport.width === 1366;
         arrival = true;
         socket?.send("changed");
         const newer = page.locator("[data-newer]");
         await expect(newer).toBeVisible();
         await still("newer");
         await page.getByText("Add a reference", { exact: true }).click();
-        await newer.click();
+        if (scrolled) {
+          await expect(list.locator(".mail-row")).toHaveCount(40);
+          await list.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          const end = await place();
+          expect(end.id).toBeTruthy();
+          await still("before-dismissal");
+          await newer.press("Enter");
+          await expect(newer).toBeHidden();
+          expect(await place()).toEqual(end);
+          await expect(list.locator(".mail-row").last()).toBeInViewport({ ratio: 0.99 });
+          await still("after-dismissal");
+        } else await newer.click();
         await expect(page.locator(".mail-detail")).toContainText("The cover is ready");
         await expect(draft).toHaveValue("Please use matte paper.");
         const latest = page.locator(".mail-detail time").last();
@@ -328,6 +355,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           el.scrollTop = el.scrollHeight;
         });
         await still("following");
+        scrolled = false;
         revoked = true;
         socket?.send("changed");
         await expect(page.locator(".mail-row")).toHaveCount(0);
