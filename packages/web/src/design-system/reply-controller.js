@@ -122,9 +122,21 @@ class ReplyController extends Controller {
       : "This tab can’t save your draft. Copy it before checking the result.";
     warning.textContent = `${guidance}\n${label}\n${reference}\n${body}`;
   }
+  removeReference() {
+    if (this.submitting || this.fields.attempt.value) return;
+    this.fields.reference.value = "";
+    this.clearReferenceError();
+    this.element.querySelector("details").open = false;
+    this.save();
+    this.fields.body.focus();
+  }
   resize() {
     const text = this.element.querySelector("textarea");
     if (!text) return;
+    const value = this.fields.reference.value;
+    const chip = this.element.querySelector(".reply-chip");
+    chip.textContent = this.blocked.test(value) ? "" : value;
+    this.element.querySelector(".reply-remove").hidden = !value;
     text.style.height = "auto";
     text.style.height = `${text.scrollHeight + 2}px`;
     this.element.querySelector(".reply-discard").hidden = !text.value && !this.fields.reference.value;

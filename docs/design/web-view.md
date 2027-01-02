@@ -286,7 +286,11 @@ Use a 24px mark with 9px before the name. Place Find beside the available filter
 
 Use 24px for the list heading on a phone. Keep the conversation heading the full width of its pane with an 11px gap between items. Only the messages and the writing card have the 820px limit. An opened inbox message leads with its title, then sender and path below, with Mark done on the right. For a position use the quiet path and name, then the listening state and last heard time below, with information on the right. Omit unavailable activity. Give the details sheet up to 86% of the phone’s height. When the scope choice is available, place it beside the title on a wide screen and below it on a phone.
 
-[Part 1](../decisions/763-frame.md) puts the inbox and team page in the frame. The workspace links use the answers the inbox already has. Find is a gallery preview. Tree search, new rows and details, the list choices, conversation layout and writing card follow in later parts.
+[Part 1](../decisions/763-frame.md) puts the inbox and team page in the frame. The workspace links use the answers the inbox already has. Find is a gallery preview. Tree search, new rows and details, the list choices and conversation layout follow in later parts.
+
+### Writing card
+
+[Part 5](https://github.com/politburo/politburo/issues/763) uses [one card](../../packages/web/src/design-system/reply.tsx) for an inbox reply and a new message in With me. A new message names the path and either the selected session or the position. Removing the reference keeps the text and the selected kind. Without script, open the reference and clear its field. The radio buttons, expanding reference and Send work with the keyboard. The quiet arrow on an empty field still lets the browser explain that text is required.
 
 ### Checks that enforce the layers
 

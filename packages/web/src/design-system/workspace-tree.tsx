@@ -195,8 +195,13 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
 }
 function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }): JSX.Element {
   const { form, alternate, numbered, closed } = send;
+  const writing =
+    form && !form.readOnly && (form.state === "write" || form.state === "invalid" || form.state === "reference");
   return (
-    <section data-tree-send="" aria-label={row.retired ? "Earlier message" : "New message"}>
+    <section
+      data-tree-send=""
+      aria-label={writing ? `Write to ${row.path}` : row.retired ? "Earlier message" : "New message"}
+    >
       {send.recovery && (
         <template
           data-earlier={send.recovery.prefix}
@@ -218,13 +223,13 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
           </form>
         </template>
       )}
-      {(!row.retired || form) && (
+      {!writing && (!row.retired || form) && (
         <h3>
           {row.retired || form?.readOnly ? "Message to" : "Write to"} {row.path}
         </h3>
       )}
       {form && (
-        <p>
+        <p class="reply-destination">
           {numbered
             ? "Position · A later holder can receive this message."
             : `Only ${form.label}. A replacement won’t receive this message.`}
@@ -235,7 +240,7 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
       )}
       {send.unconfirmed && <p role="status">Send unconfirmed. Check the result before sending again.</p>}
       {form ? (
-        <Reply model={form} send={send} />
+        <Reply model={form} send={send} recipient={row.path} colour={row.colour} />
       ) : (
         !row.retired && (
           <p>{numbered ? "This position cannot receive a message." : "No current session is available to message."}</p>

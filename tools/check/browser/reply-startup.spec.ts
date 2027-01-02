@@ -270,3 +270,64 @@ test("stopping Check with a full tab keeps the copy and explains how to reopen t
   await expect(form.locator('[name="attempt"]')).toHaveValue("pending");
   expect(posts).toHaveLength(1);
 });
+
+test("the writing card keeps draft text and kind when its reference is removed", async ({ page }) => {
+  await page.goto("/gallery/reply/write");
+  const card = page.locator("form.composer");
+  await expect(card).toHaveCSS("border-radius", "22px");
+  await expect(card.locator(".reply-to")).toContainText("app/dispatch");
+  const send = card.getByRole("button", { name: "Send reply" });
+  const quiet = await send.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await card.getByRole("radio", { name: "Ask for work" }).check();
+  await card.getByText("Add a reference").press("Enter");
+  const reference = card.getByLabel("Reference (optional)");
+  await reference.fill("urn:print:17");
+  await card.getByText("Add a reference").press("Enter");
+  const field = card.locator("textarea");
+  await field.fill("Ready to print");
+  await expect(send).not.toHaveCSS("background-color", quiet);
+  await expect(card.locator(".reply-chip")).toHaveText("urn:print:17");
+  await card.getByRole("button", { name: "Remove reference" }).press("Enter");
+  await expect(field).toBeFocused();
+  await page.reload();
+  await expect(field).toHaveValue("Ready to print");
+  await expect(reference).toHaveValue("");
+  await expect(card.getByRole("radio", { name: "Ask for work" })).toBeChecked();
+  await expect(card.getByRole("button", { name: "Remove reference" })).toHaveCount(0);
+});
+
+for (const enabled of [true, false]) {
+  test.describe(enabled ? "enhanced writing" : "plain writing", () => {
+    test.use({ javaScriptEnabled: enabled, viewport: { width: 390, height: 844 } });
+    test("phone controls stay large enough in both writing cards", async ({ page }) => {
+      for (const path of [
+        "/gallery/reply/write",
+        "/gallery/teams?workspace=shop&with=me&topology=publishing&position=proofreader&compose=write",
+      ]) {
+        await page.goto(path);
+        const card = page.locator("form.composer");
+        await expect(card.locator("textarea")).toHaveAttribute("rows", enabled ? "1" : "3");
+        const summary = card.locator("summary");
+        await summary.press("Enter");
+        const reference = card.getByLabel("Reference (optional)");
+        await reference.fill("urn:print:17");
+        for (const control of [
+          card.getByRole("radio", { name: "Inform" }),
+          card.getByRole("radio", { name: "Ask for work" }),
+          summary,
+          reference,
+          card.locator(".reply-send"),
+          ...(enabled ? [card.locator(".reply-remove"), card.locator(".reply-discard")] : []),
+        ]) {
+          const box = await control.boundingBox();
+          expect(box?.height).toBeGreaterThanOrEqual(44);
+          expect(box?.width).toBeGreaterThanOrEqual(44);
+        }
+        if (!enabled) {
+          await reference.fill("");
+          await expect(reference).toHaveValue("");
+        }
+      }
+    });
+  });
+}

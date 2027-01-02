@@ -19,6 +19,8 @@
   flex-shrink: 0;
 }
 .composer {
+  --write-target: var(--control-height);
+  --small: max(var(--text-small), 0.8125rem);
   position: sticky;
   bottom: 0;
   z-index: 1;
@@ -30,34 +32,164 @@
   overflow: auto;
   font-size: var(--small);
 }
+@media (max-width: 760px) {
+  .composer {
+    --write-target: 44px;
+  }
+  .composer .reply-kind {
+    margin-left: 0;
+  }
+}
+form.composer {
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 22px;
+  margin-inline: auto;
+  margin-bottom: max(10px, env(safe-area-inset-bottom));
+  scroll-margin-block: 12px;
+  width: 100%;
+  max-width: 820px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
 .reply-edit:not([hidden]) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
 }
+.reply-to {
+  color: var(--text-quiet);
+  min-width: 0;
+}
+.reply-to strong {
+  color: var(--text);
+}
+.reply-destination {
+  color: var(--text-quiet);
+  font-size: var(--text-small);
+}
+.reply-to strong[data-role-colour="1"] {
+  color: var(--role-1);
+}
+.reply-to strong[data-role-colour="2"] {
+  color: var(--role-2);
+}
+.reply-to strong[data-role-colour="3"] {
+  color: var(--role-3);
+}
+.reply-to strong[data-role-colour="4"] {
+  color: var(--role-4);
+}
+.reply-to strong[data-role-colour="5"] {
+  color: var(--role-5);
+}
+.reply-to strong[data-role-colour="6"] {
+  color: var(--role-6);
+}
+.reply-to strong[data-role-colour="7"] {
+  color: var(--role-7);
+}
+.reply-to strong[data-role-colour="8"] {
+  color: var(--role-8);
+}
 .reply-kind {
+  margin-left: auto;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 2px;
+  background: var(--control);
+  border-radius: var(--control-radius);
+  padding: 3px;
 }
 .reply-kind label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 32px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: auto;
+  min-height: var(--write-target);
+  padding: 3px 9px;
+  border-radius: 8px;
+  color: var(--text-quiet);
   cursor: pointer;
 }
+.reply-kind label:has(:checked) {
+  background: var(--card);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px #0001;
+}
+.reply-kind label:has(:focus-visible) {
+  outline: 2px solid var(--link);
+  outline-offset: 1px;
+}
 .reply-kind input {
-  margin: 0;
-  accent-color: var(--accent);
-}
-.composer details {
-  margin-left: auto;
-  max-width: 100%;
-}
-.composer details[open] {
+  position: absolute;
+  inset: 0;
   width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.reply-reference {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  background: var(--well);
+  border-radius: var(--pill-radius);
+  color: var(--link);
+}
+.reply-reference:has(details[open]) {
+  align-items: start;
+  width: 100%;
+  padding: 0 6px 8px;
+  border-radius: var(--control-radius);
+}
+.reply-reference details {
+  flex: auto;
+  min-width: 0;
+}
+.composer .reply-reference summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--write-target);
+  list-style: none;
+  padding: 0 12px;
+  cursor: pointer;
+  border-radius: var(--pill-radius);
+}
+.reply-reference summary::-webkit-details-marker {
+  display: none;
+}
+.composer .reply-reference summary:has(.reply-chip:not(:empty)) {
+  font-size: 0;
+  padding-right: 0;
+}
+.reply-chip:not(:empty) {
+  display: block;
+  font-size: var(--small);
+  max-width: 18em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.composer .reply-remove {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  width: var(--write-target);
+  min-height: var(--write-target);
+  flex: none;
+  font-size: var(--heading-1);
+  border-radius: 50%;
+  color: var(--text-quiet);
+}
+.reply-reference label {
+  display: block;
+  padding-inline: 6px;
+  color: var(--text-quiet);
 }
 .composer details input,
 .composer textarea {
@@ -65,13 +197,15 @@
   display: block;
   width: 100%;
   color: var(--text);
-  background: var(--well);
+  background: var(--card);
   border: 1px solid var(--rule);
-  border-radius: 16px;
-  padding: 10px 12px;
+  border-radius: var(--control-radius);
+  padding: 8px;
 }
 .composer details input {
-  margin-top: 8px;
+  min-height: var(--write-target);
+  margin-top: 4px;
+  font-size: var(--text-size);
 }
 .reply-line {
   display: flex;
@@ -80,6 +214,9 @@
   align-items: end;
 }
 .composer textarea {
+  background: transparent;
+  border-color: transparent;
+  padding-inline: 2px;
   resize: vertical;
   line-height: 1.35;
   min-width: 0;
@@ -100,6 +237,15 @@
   background: var(--accent);
   color: var(--on-accent);
   border: 1px solid transparent;
+}
+.reply-line textarea:placeholder-shown + .reply-send {
+  background: var(--control);
+  color: var(--text-quiet);
+}
+@media (forced-colors: active) {
+  .reply-kind label:has(:checked) {
+    outline: 2px solid Highlight;
+  }
 }
 .composer p {
   margin: 3px 0;
@@ -134,8 +280,9 @@
   font-weight: 600;
 }
 .composer .reply-discard {
+  scroll-margin-block: 8px;
   margin-right: auto;
-  min-height: 32px;
+  min-height: var(--write-target);
   padding: 4px 0;
   border: 0;
   background: transparent;
