@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { checkEvidence } from "../evidence.ts";
+import { checkEvidence, encodeReplyStill } from "../evidence.ts";
 
 test.use({ trace: "off", video: "off", screenshot: "off" });
 
@@ -135,7 +135,7 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
             return;
           const name = `${state}-${viewport.width}${viewport.width === 320 ? "-double" : ""}-${colorScheme}.png`;
           files.push(name);
-          await page.screenshot({ path: join(staging, name), fullPage: true });
+          encodeReplyStill(await page.screenshot({ fullPage: true }), join(staging, name));
           if (record && ["partial", "filled", "selected"].includes(state)) await page.waitForTimeout(2300);
         }
         await page.goto("/partial");
