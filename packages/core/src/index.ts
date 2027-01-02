@@ -667,7 +667,11 @@ export {
   type StandingInviteListError,
   type StandingInviteListPage,
 } from "./standing-invite-list/standing-invite-list.ts";
-export { holdsStandingInvite, standingInviteField } from "./standing-invite-text/standing-invite-text.ts";
+export {
+  holdsStandingInvite,
+  standingInviteField,
+  standingInvitePattern,
+} from "./standing-invite-text/standing-invite-text.ts";
 export { type MigrationStep, migrate } from "./storage/migrations.ts";
 export {
   refuseTransactionControl,

@@ -11,6 +11,9 @@ export const STANDING_INVITE_MARK = "pbsi_";
 // case-insensitive. The id has the alphabet and bound of idConstructor.
 const SHAPE = new RegExp(`${STANDING_INVITE_MARK}[A-Za-z0-9][A-Za-z0-9_-]{0,${ID_MAX_LENGTH - 1}}[.][0-9a-fA-F]{64}`);
 
+/** The reply editor uses the same pattern before saving fields in the tab. */
+export const standingInvitePattern: string = SHAPE.source;
+
 /** A proxy may have substituted an invite anywhere in the text, even in an invalid link. */
 export function holdsStandingInvite(text: string): boolean {
   return SHAPE.test(text);

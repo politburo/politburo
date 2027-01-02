@@ -64,6 +64,12 @@ it("offers a vacant position only by explicit choice and reads no targets on tea
   form.set("action", "recover");
   form.set("attempt", write.id);
   expect(await submitSend(form, session, address, object)).toMatchObject({ state: "sent" });
+  form.set("action", "previous");
+  form.set("attempt", "");
+  form.set("csrf", (await recovery(session, { ...address, numbered: false })).check.reveal());
+  expect(await submitSend(form, session, address, object)).toBeInstanceOf(Response);
+  form.set("csrf", (await recovery(session, address)).check.reveal());
+  expect(await submitSend(form, session, address, object)).toMatchObject({ state: "sent" });
   await post("unbind_role", { commandId: "remove", topology, person: person.id, role: "admin" });
   const denied = await submitSend(form, session, address, object);
   expect(denied).toMatchObject({ state: "pending", notice: "Check the result before trying again." });
@@ -100,12 +106,23 @@ it("checks before retrying a lost answer and resends the exact command without a
       return { kind: "unknown" as const };
     },
   };
+  for (const key of ["body", "reference"]) {
+    const blocked = new URLSearchParams(form);
+    blocked.set(key, `pbsi_sample.${"0".repeat(64)}`);
+    const denied = await submitSend(blocked, session, address, object);
+    if (!(denied instanceof Response)) throw new Error("Expected refusal");
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).toBe("");
+  }
+  expect(calls).toHaveLength(0);
   const first = await submitSend(form, session, address, object);
   if (first instanceof Response) throw new Error("Expected a result");
   expect(first.state).toBe("retry");
   expect(calls).toHaveLength(1);
   const retry = await compose(session, address, target, first);
   if (!retry) throw new Error("Missing retry");
+  const retired = await compose(session, address, undefined, first);
+  expect(retired).toMatchObject({ state: "pending", body: "Hello" });
   form.set("csrf", retry.csrf.reveal());
   form.set("action", "retry");
   form.set("body", "Edited");

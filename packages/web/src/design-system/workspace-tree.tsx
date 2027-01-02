@@ -1,3 +1,4 @@
+import { standingInvitePattern } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
 
 import { type MailProps, Message } from "./mail.tsx";
@@ -193,10 +194,14 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
 function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }): JSX.Element {
   const { form, alternate, numbered, closed } = send;
   return (
-    <section data-tree-send="" aria-label="New message">
+    <section data-tree-send="" aria-label={row.retired ? "Earlier message" : "New message"}>
       {send.recovery && (
-        <template data-earlier={send.recovery.prefix}>
-          <form method="post" action={send.latest} class="earlier-send">
+        <template
+          data-earlier={send.recovery.prefix}
+          data-numbered={numbered ? "yes" : "no"}
+          data-blocked={standingInvitePattern}
+        >
+          <form method="post" action={numbered ? `${send.latest}&address=position` : send.latest} class="earlier-send">
             <input type="hidden" name="command" />
             <input type="hidden" name="csrf" value={send.recovery.check.reveal()} />
             <input type="hidden" name="attempt" value="" />
@@ -211,9 +216,11 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
           </form>
         </template>
       )}
-      <h3>
-        {form?.readOnly ? "Message to" : "Write to"} {row.path}
-      </h3>
+      {(!row.retired || form) && (
+        <h3>
+          {row.retired || form?.readOnly ? "Message to" : "Write to"} {row.path}
+        </h3>
+      )}
       {form && (
         <p>
           {numbered
@@ -221,19 +228,23 @@ function Composer({ send, row }: { send: NonNullable<Thread["send"]>; row: Row }
             : `Only ${form.label}. A replacement won’t receive this message.`}
         </p>
       )}
-      {closed && form && !form.readOnly && <p role="status">Workspace closed. Your message will wait for reopening.</p>}
+      {!row.retired && closed && form && !form.readOnly && (
+        <p role="status">Workspace closed. Your message will wait for reopening.</p>
+      )}
       {send.unconfirmed && <p role="status">Send unconfirmed. Check the result before sending again.</p>}
       {form ? (
         <Reply model={form} send={send} />
       ) : (
-        <p>{numbered ? "This position cannot receive a message." : "No current session is available to message."}</p>
+        !row.retired && (
+          <p>{numbered ? "This position cannot receive a message." : "No current session is available to message."}</p>
+        )
       )}
-      {form?.readOnly && (
+      {!row.retired && form?.readOnly && (
         <a class="tree-thread" href={send.latest}>
           {form.state === "sent" ? "Write another message" : "Choose a recipient again"}
         </a>
       )}
-      {alternate && !form?.readOnly && (
+      {!row.retired && alternate && !form?.readOnly && (
         <a class="tree-thread" href={alternate}>
           {numbered ? "Back to current session" : "Write to the position instead"}
         </a>

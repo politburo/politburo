@@ -46,6 +46,7 @@ for (const enabled of [true, false]) {
       const original = await command.inputValue();
       await send.click();
       await expect(composer).toContainText("Enter a valid reference");
+      if (enabled) await expect(reference).toBeFocused();
       await expect(body).toHaveValue("For session two");
       expect((await command.inputValue()) === original).toBe(true);
       await reference.fill("urn:cover");
@@ -102,7 +103,11 @@ for (const replaced of [false, true])
         await expect(composer).toContainText("Only session 3");
         await expect(composer).toContainText("One cover only");
         await composer.getByRole("button", { name: "Check result for session 2" }).click();
-      } else await composer.getByRole("button", { name: "Check result" }).click();
+      } else {
+        const check = composer.getByRole("button", { name: "Check result" });
+        await expect(check).toBeFocused();
+        await check.click();
+      }
       const copies = page.locator(".thread .bubble .body").filter({ hasText: "One cover only" });
       await expect(copies).toHaveCount(committed ? 1 : 0);
       if (replaced && !committed) {
@@ -148,4 +153,47 @@ test("an Inform-only editor never relabels a restored request for work as Inform
   await expect(editor.locator("textarea")).toHaveValue("Edited before choosing");
   await expect(inform).toBeChecked();
   await expect(editor).not.toContainText("Choose Inform");
+});
+
+test("restoring a submitted tree page reads the latest form without repeating the POST", async ({ page }) => {
+  const workspace = `sample-${crypto.randomUUID()}`;
+  const { position } = await fixture(workspace);
+  await enter(page);
+  const latest = `${origin}/workspaces/tree?workspace=${workspace}&with=me&topology=build&position=${position}`;
+  await page.goto(latest);
+  const editor = page.locator("[data-tree-send]");
+  await editor.locator("textarea").fill("Check after Back");
+  await editor.locator("form.composer").evaluate((form) => {
+    // Hold navigation after the controller marks the form as submitting.
+    form.addEventListener("submit", (event) => event.preventDefault(), { once: true });
+  });
+  await editor.getByRole("button", { name: "Send message" }).click();
+  await expect(editor).toContainText("Waiting for a response");
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await expect(editor.getByRole("button", { name: "Check result" })).toBeFocused();
+  await expect(page.locator(".thread")).not.toContainText("Check after Back");
+});
+
+test("blocked text never becomes a stored draft or a pending send", async ({ page }) => {
+  const workspace = `sample-${crypto.randomUUID()}`;
+  const { position } = await fixture(workspace);
+  await enter(page);
+  await page.goto(`${origin}/workspaces/tree?workspace=${workspace}&with=me&topology=build&position=${position}`);
+  const editor = page.locator("[data-tree-send]");
+  const body = editor.locator("textarea");
+  await body.fill("Local draft");
+  await editor.getByText("Add a reference").click();
+  const reference = editor.getByLabel("Reference (optional)");
+  for (const field of [body, reference]) {
+    await field.evaluate((input: HTMLInputElement | HTMLTextAreaElement) => {
+      input.value = `pbsi_sample.${"0".repeat(64)}`;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(await page.evaluate(() => JSON.stringify(sessionStorage).includes("pbsi_sample"))).toBe(false);
+    await editor.getByRole("button", { name: "Send message" }).click();
+    await expect(editor).toContainText("Remove the standing invite");
+    await field.fill(field === body ? "Local draft" : "");
+  }
+  await page.reload();
+  await expect(body).toHaveValue("Local draft");
 });
