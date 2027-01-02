@@ -63,6 +63,18 @@ test("read both conversations and open a message's details", async ({ browser, b
           await expect(page.locator(".composer textarea")).toHaveAttribute("rows", "1");
           const pane = page.locator(".mail-detail");
           await expect.poll(() => pane.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+          await expect(pane.locator("article time").first()).not.toContainText("UTC");
+          if (path === "/position") await expect(pane.locator(".incoming time").first()).toHaveText("09:00");
+          if (path === "/inbox" && width !== 320)
+            await expect
+              .poll(() =>
+                pane.evaluate((el) => {
+                  const footer = el.querySelector("#message footer")?.getBoundingClientRect();
+                  const editor = el.querySelector(".composer")?.getBoundingClientRect();
+                  return footer && editor && footer.bottom <= editor.top + 1;
+                }),
+              )
+              .toBe(true);
           if (record) await page.waitForTimeout(1650);
           else {
             const name = path.slice(1) + "-" + width + "-" + theme + ".png";
@@ -79,12 +91,12 @@ test("read both conversations and open a message's details", async ({ browser, b
       }
       if (record) {
         if (!video) throw new Error("Missing recording");
-        const file = info.outputPath("read.webm");
+        const file = info.outputPath("history.webm");
         await video.saveAs(file);
-        encodeJourney(file, staging, "read");
+        encodeJourney(file, staging, "history");
       }
     }
   }
-  checkEvidence(staging, [...files, "read.webm", "read.gif"]);
+  checkEvidence(staging, [...files, "history.webm", "history.gif"]);
   renameSync(staging, info.outputPath("shown"));
 });

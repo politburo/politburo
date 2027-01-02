@@ -17,6 +17,7 @@ export type TreeSend = {
 };
 type Thread = {
   send?: TreeSend & { numbered: boolean; closed: boolean };
+  heardAgo?: string;
   title: string;
   branch: string;
   toggle: { included: boolean; href: string } | undefined;
@@ -334,7 +335,7 @@ function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): 
               ) : (
                 <>
                   {row.listening} · {row.presence}
-                  {row.heard.endsWith(" UTC") && ` · Last heard ${row.heard}`}
+                  {t.heardAgo && ` · Last heard ${t.heardAgo}`}
                 </>
               )}
             </div>

@@ -17,7 +17,7 @@
 .tree-history .thread-bar {
   box-sizing: border-box;
   min-height: 60px;
-  gap: 11px;
+  gap: 9px 11px;
   background: var(--page);
   padding: 7px 12px;
 }
@@ -64,11 +64,13 @@
   flex: 1 1 7em;
 }
 .thread-bar form {
+  display: flex;
+  min-width: 0;
   margin: 0;
 }
 .thread-bar form[data-receipt] {
   flex-basis: 100%;
-  text-align: center;
+  justify-content: center;
 }
 .thread-bar form[data-receipt] button {
   border: none;
@@ -118,10 +120,10 @@
   order: 1;
   margin-inline: 0;
 }
-.thread article footer {
+.thread .thread-item article footer {
   order: 2;
   align-items: center;
-  gap: 0 6px;
+  gap: 7px 4px;
 }
 .thread article footer strong {
   font-weight: 400;
@@ -137,9 +139,7 @@
   color: var(--text-quiet);
   cursor: pointer;
 }
-.thread .thread-item .mail-facts {
-  padding-top: 7px;
-}
+
 .thread .thread-item article summary:hover {
   background: var(--well);
   border-radius: 16px;
@@ -191,4 +191,15 @@
 }
 .thread article header[data-role-colour="8"] {
   --sender: var(--role-8);
+}
+
+.thread .thread-item footer > form {
+  display: flex;
+  margin-inline-start: 6px;
+}
+.thread-item footer details[open]::details-content {
+  margin: 0;
+}
+.thread .thread-item footer:has(> form) {
+  row-gap: 8px;
 }

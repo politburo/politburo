@@ -1,4 +1,4 @@
-function showMailTimes(root) {
+export function showMailTimes(root) {
   const now = new Date();
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
@@ -74,5 +74,14 @@ if (historyPane) {
   historyPane.addEventListener("click", (event) => {
     if (event.target.closest(".thread-page"))
       history.replaceState({ ...history.state, exchangeTop: historyPane.scrollTop }, "");
+  });
+}
+
+// Finish the initial scroll after the browser focuses the chosen article and
+// the editor has restored its draft. Live refresh and Back keep their own place.
+const openThread = document.querySelector(".inbox .mail-detail:has(.thread #message)");
+if (openThread && !location.hash && performance.getEntriesByType("navigation")[0]?.type === "navigate") {
+  requestAnimationFrame(() => {
+    if (!hasFocusChoice() && !openThread.querySelector("[data-focus]")) openThread.scrollTop = openThread.scrollHeight;
   });
 }

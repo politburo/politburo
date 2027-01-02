@@ -279,7 +279,7 @@ function withThread() {
   };
 }
 function threadForm(html: string, label: string) {
-  for (const match of html.matchAll(/<form method="post" action="([^"]+)">([\s\S]*?)<\/form>/g)) {
+  for (const match of html.matchAll(/<form method="post" action="([^"]+)"(?: data-receipt="")?>([\s\S]*?)<\/form>/g)) {
     if (match[1] && match[2]?.includes(`>${label}</button>`))
       return { path: match[1].replaceAll("&amp;", "&"), body: choice(match[2]) };
   }
@@ -336,7 +336,7 @@ it("keeps Done separate, binds every form to its displayed request and uses a re
   const { read, post, inboxFor, chooseMail, finishMail, session } = fixture(["known"]);
   inboxFor.mockResolvedValue(withThread());
   const html = await read(selectedPath);
-  const form = threadForm(html, "Done with this message");
+  const form = threadForm(html, "Mark done");
   for (const path of [
     form.path.replace("known", "other"),
     form.path.replace("copy", "other"),
