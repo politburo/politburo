@@ -494,7 +494,7 @@ describe("the deployment's directory", () => {
         removed: false,
       });
     }
-    expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 9 }]);
+    expect(await sql(older, "SELECT max(step) AS step FROM directory_schema_steps")).toEqual([{ step: 10 }]);
   });
 });
 

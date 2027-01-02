@@ -20,8 +20,9 @@ it("answers before the first batch, arms once, repairs a dropped alarm and stops
   await stub.people();
   await runInDurableObject(stub, async (_, state) => {
     const sql = state.storage.sql;
-    for (const table of ["inbox_membership", "inbox_report", "inbox_fill"]) sql.exec(`DROP TABLE ${table}`);
-    sql.exec("DELETE FROM directory_schema_steps WHERE step=9");
+    for (const table of ["push_device", "push_signing", "inbox_membership", "inbox_report", "inbox_fill"])
+      sql.exec(`DROP TABLE ${table}`);
+    sql.exec("DELETE FROM directory_schema_steps WHERE step>=9");
     sql.exec("INSERT INTO workspaces(name) VALUES ('before-upgrade')");
     await state.storage.deleteAlarm();
   });

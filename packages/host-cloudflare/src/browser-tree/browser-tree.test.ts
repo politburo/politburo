@@ -46,21 +46,41 @@ it("reads only the selected workspace and checks the current grant on every refr
       if (!(await runDurableObjectAlarm(directory))) break;
     }
     const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+    const historyReads: typeof cursors = [];
+    const catalogReads: typeof cursors = [];
     await runInDurableObject(directory, async (_, state) => {
       const sql = state.storage.sql;
       expect(await state.storage.getAlarm()).toBeNull();
       expect(sql.exec("SELECT 1 FROM inbox_report WHERE state='pending'").toArray()).toHaveLength(0);
       expect(sql.exec("SELECT scanned FROM inbox_fill WHERE singleton=1").one().scanned).toBe(1);
+      // Recreate production step 9 before counting the upgrade separately.
+      sql.exec("DROP TABLE push_device");
+      sql.exec("DROP TABLE push_signing");
+      sql.exec("DELETE FROM directory_schema_steps WHERE step=10");
       const exec = sql.exec.bind(sql);
       Object.defineProperty(sql, "exec", {
         configurable: true,
         value: (statement: string, ...args: SqlStorageValue[]) => {
           const cursor = exec(statement, ...args);
+          if (/^SELECT .* FROM directory_schema_steps/i.test(statement)) historyReads.push(cursor);
+          if (/sqlite_(master|schema)/i.test(statement)) catalogReads.push(cursor);
           cursors.push(cursor);
           return cursor;
         },
       });
     });
+    const totals = () => [
+      cursors.length,
+      cursors.reduce((n, c) => n + c.rowsRead, 0),
+      cursors.reduce((n, c) => n + c.rowsWritten, 0),
+    ];
+    const upgrade = await visit(path, { headers });
+    expect(upgrade.status).toBe(200);
+    expect(await upgrade.text()).toContain("printing");
+    expect(totals()).toEqual([17, 86, 9]);
+    expect(called).toHaveBeenCalledTimes(1);
+    called.mockClear();
+    cursors.length = 0;
     const answer = await visit(path, { headers });
     expect(answer.status).toBe(200);
     expect(answer.headers.get("cache-control")).toContain("no-store");
@@ -68,12 +88,7 @@ it("reads only the selected workspace and checks the current grant on every refr
     expect(html).toContain("printing");
     expect(html).not.toContain(">hidden<");
     expect(called).toHaveBeenCalledTimes(1);
-    const totals = () => [
-      cursors.length,
-      cursors.reduce((n, c) => n + c.rowsRead, 0),
-      cursors.reduce((n, c) => n + c.rowsWritten, 0),
-    ];
-    expect(totals()).toEqual([13, 73, 0]);
+    expect(totals()).toEqual([13, 82, 0]);
     await runInDurableObject(directory, async (_, state) => {
       const sql = state.storage.sql;
       sql.exec("UPDATE inbox_fill SET scanned=0 WHERE singleton=1");
@@ -83,7 +98,7 @@ it("reads only the selected workspace and checks the current grant on every refr
     const scanning = await visit(path, { headers });
     expect(scanning.status).toBe(200);
     expect(await scanning.text()).toContain("printing");
-    expect(totals()).toEqual([12, 72, 0]);
+    expect(totals()).toEqual([12, 81, 0]);
     expect(called).toHaveBeenCalledTimes(2);
     const link = /position=([A-Za-z0-9_-]+)/.exec(html)?.[1];
     if (!link) throw new Error("No position link");
@@ -92,8 +107,11 @@ it("reads only the selected workspace and checks the current grant on every refr
       const selected = await visit(path + suffix, { headers });
       expect(selected.status).toBe(200);
       await selected.text();
-      expect(totals()).toEqual([12, 72, 0]);
+      expect(totals()).toEqual([12, 81, 0]);
     }
+    // Upgrade, settled refresh, unfinished scan and both selected positions.
+    expect(historyReads.map((cursor) => cursor.rowsRead)).toEqual([9, 10, 10, 10, 10]);
+    expect(catalogReads.map((cursor) => cursor.rowsRead)).toEqual([66, 66, 66, 66, 66]);
     const withMe = `${path}&with=me&topology=design&team=printing`;
     const thread = await visit(withMe, { headers });
     expect(await thread.text()).toContain("No messages with this team.");
