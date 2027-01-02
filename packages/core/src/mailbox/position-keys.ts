@@ -13,8 +13,11 @@ export type MailPosition = {
 
 // A key survives retirement. Only a sender, never a recipient, can supply
 // a current role. Cache both allowed and denied lookups within this read.
-export function positionKeys(tx: StorageTransaction, viewer: string) {
-  const positions = new Map<PositionId, { key: PositionKey; bound?: { topology: TopologyName; role: RoleName } }>();
+export function positionKeys(tx: StorageTransaction, viewer: string, visibleSenders?: Map<PositionId, number>) {
+  const positions = new Map<
+    PositionId,
+    { key: PositionKey; bound?: { topology: TopologyName; role: RoleName; generation: number } }
+  >();
   const orders = new Map<TopologyName, Map<RoleName, number>>();
   async function roles(topology: TopologyName) {
     const order = new Map<RoleName, number>();
@@ -36,7 +39,10 @@ export function positionKeys(tx: StorageTransaction, viewer: string) {
       if (state.status === "absent") throw new Error("Missing mail position");
       position =
         state.status === "bound"
-          ? { key: state.key, bound: { topology: state.topology, role: state.role } }
+          ? {
+              key: state.key,
+              bound: { topology: state.topology, role: state.role, generation: state.session.generation },
+            }
           : { key: state.key };
       positions.set(id, position);
     }
@@ -48,6 +54,8 @@ export function positionKeys(tx: StorageTransaction, viewer: string) {
       orders.set(sendingTopology, order);
     }
     const index = order.get(bound.role);
-    return index === undefined ? { key } : { key, currentSenderRole: { name: bound.role, index } };
+    if (index === undefined) return { key };
+    visibleSenders?.set(id, bound.generation);
+    return { key, currentSenderRole: { name: bound.role, index } };
   };
 }

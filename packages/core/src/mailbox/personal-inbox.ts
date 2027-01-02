@@ -9,9 +9,11 @@ import {
   personalRows,
   type ReturnEntry,
 } from "../inbox/inbox.ts";
+import { pageContacts, presenceOf } from "../last-heard/last-heard.ts";
 import { readMessageBody } from "../message-body/message-body.ts";
 import type { MessageId } from "../message-id/message-id.ts";
 import { load } from "../model/model.ts";
+import type { PositionId } from "../position-id/position-id.ts";
 import { err, ok, type Result } from "../result/result.ts";
 import { admissionTopology } from "../role-bindings/role-holder.ts";
 import { sha256Hex } from "../sha256-hex/sha256-hex.ts";
@@ -30,6 +32,8 @@ export type PersonalInboxRead = {
   readonly workspace: string;
   readonly topology?: TopologyName;
   readonly segment?: PersonalSegment;
+  /** Trusted read time from the workspace. Omit to skip sender presence. */
+  readonly now?: Instant;
   readonly before?: PersonalCursor;
   readonly limit?: number;
 };
@@ -39,6 +43,8 @@ export type PersonalMail = MailPosition & {
   readonly workspace: string;
   readonly topology: TopologyName;
   readonly body: string;
+  /** Current holder of the recorded position, independent of the sending generation. */
+  readonly currentSenderPresent?: boolean;
 } & (
     | Omit<InboxEntry, "cursor">
     | (Omit<ReturnEntry, "cursor"> & {
@@ -93,10 +99,37 @@ export async function readPersonalInbox(
       ...(before === undefined ? {} : { before }),
       limit: limit + 1,
     });
-    const entryFor = personalReader(tx, { workspace, scope, caller });
+    const visibleSenders = new Map<PositionId, number>();
+    const entryFor = personalReader(tx, { workspace, scope, caller }, visibleSenders);
     const entries: PersonalMail[] = [];
     for (const row of rows.slice(0, limit)) entries.push(await entryFor(row));
-    return ok({ admissionTopology: admitted, ...closed, entries, more: rows.length > limit, unread });
+    return ok({
+      admissionTopology: admitted,
+      ...closed,
+      entries: await withPresence(tx, entries, visibleSenders, request.now),
+      more: rows.length > limit,
+      unread,
+    });
+  });
+}
+
+// Only the displayed, authorised positions enter the batch. A missing or
+// replaced contact says nothing about the current holder.
+async function withPresence(
+  tx: StorageTransaction,
+  entries: readonly PersonalMail[],
+  visible: ReadonlyMap<PositionId, number>,
+  now: Instant | undefined,
+): Promise<readonly PersonalMail[]> {
+  if (now === undefined || visible.size === 0) return entries;
+  const contacts = await pageContacts(tx, [...visible.keys()]);
+  return entries.map((entry) => {
+    if (!entry.currentSenderRole || entry.sender.kind !== "position") return entry;
+    const id = entry.sender.position;
+    const heard = contacts.get(id);
+    const generation = visible.get(id);
+    if (!heard || heard.generation !== generation) return entry;
+    return { ...entry, currentSenderPresent: presenceOf({ generation, heard, now }).present };
   });
 }
 
@@ -130,8 +163,9 @@ function personalScope({ workspace, caller, topology, segment }: PersonalInboxRe
 function personalReader(
   tx: StorageTransaction,
   { workspace, scope, caller }: Pick<PersonalInboxRead, "workspace" | "caller"> & { readonly scope: string },
+  visibleSenders?: Map<PositionId, number>,
 ): (row: PersonalRow) => Promise<PersonalMail> {
-  const keyFor = positionKeys(tx, caller.id);
+  const keyFor = positionKeys(tx, caller.id, visibleSenders);
   const bodies = new Map<MessageId, string>();
   return async ({ item, at, sequence, topology }) => {
     const { message } = item.entry;
