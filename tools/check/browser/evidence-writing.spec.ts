@@ -58,7 +58,9 @@ test("write a reply and a new message in the shared card", async ({ browser, req
             fields.get("kind") !== "direct"
           )
             return route.abort();
-          return route.fulfill({ contentType: "text/html", body: samples.get("reply-sent") });
+          const result = samples.get("reply-sent");
+          if (!result) return route.abort();
+          return route.fulfill({ contentType: "text/html", body: result });
         }
         if (width === 320 && url.pathname === "/gallery.css") {
           const response = await route.fetch();
