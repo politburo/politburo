@@ -128,3 +128,19 @@ test("one full-width position opens With me, with listening independent of prese
     await page.locator("#workspace-history").evaluate((el) => el.clientWidth),
   );
 });
+
+test("Find stands out and group names align with team names at the same depth", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/gallery/teams");
+  const find = page.getByRole("searchbox");
+  await expect(find).toHaveCSS("background-color", "rgb(233, 234, 236)");
+  for (const width of [390, 1366]) {
+    await page.setViewportSize({ width, height: 844 });
+    const name = page.locator('[id="scope-publishing/editorial/printing"]');
+    const start = await name.evaluate(
+      (el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft),
+    );
+    const group = page.locator(".position-group > div > span:first-child").filter({ hasText: "editors" });
+    expect(await group.evaluate((el) => el.getBoundingClientRect().left)).toBe(start);
+  }
+});

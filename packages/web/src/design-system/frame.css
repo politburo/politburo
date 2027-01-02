@@ -259,7 +259,7 @@
 }
 .frame-tools:has(.frame-search) input {
   padding-inline-start: 36px;
-  background: var(--well);
+  background: light-dark(var(--control), var(--well));
   border-color: transparent;
 }
 #sidebar [data-tree-refresh] {

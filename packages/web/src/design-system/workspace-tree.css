@@ -181,7 +181,7 @@ details[open] > summary > .tree-chevron {
   color: var(--text-quiet);
 }
 .position-group > div {
-  padding-inline: calc(var(--indent) + 8px) 6px;
+  padding-inline: calc(var(--indent) + var(--toggle) + 4px) 6px;
 }
 .workspace-tree .tree-warning {
   color: var(--warning);
