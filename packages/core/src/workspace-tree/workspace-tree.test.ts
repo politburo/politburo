@@ -2,12 +2,15 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import {
   appliedTopologyAnswer,
+  issuedEnrolmentCodeAnswer,
   issuedRoleInviteAnswer,
   listedPositionsAnswer,
   reportedInAnswer,
+  sentAnswer,
   topologyPlanAnswer,
 } from "../http-operations/http-operations.ts";
 import type { Storage } from "../storage/storage.ts";
+import type { TreeSelection } from "./workspace-tree.ts";
 
 let world: HttpWorld;
 const ada = { person: "ada" };
@@ -33,9 +36,10 @@ async function apply(topology: string, worker: object, owner = ada) {
   );
 }
 
-async function read(person = "ada", now = 20_000) {
+async function read(person = "ada", now = 20_000, selection?: TreeSelection) {
   const statements: string[] = [];
   let transactions = 0;
+  let rows = 0;
   const tree = await world.core((core, host, context) => {
     const storage: Storage = {
       transaction(work) {
@@ -45,18 +49,20 @@ async function read(person = "ada", now = 20_000) {
             exec: async () => {
               throw new Error("Tree wrote to storage");
             },
-            query(sql, params) {
+            async query(sql, params) {
               statements.push(sql);
-              return tx.query(sql, params);
+              const result = await tx.query(sql, params);
+              rows += result.length;
+              return result;
             },
           }),
         );
       },
     };
-    return core.workspaceTree({ storage }, { person, now: context.now });
+    return core.workspaceTree({ storage }, { person, now: context.now, ...(selection ? { selection } : {}) });
   }, now);
   expect(transactions).toBe(1);
-  return { tree, statements };
+  return { tree, statements, rows };
 }
 
 it("reads positions only for current grants and stops on loss of the last one", async () => {
@@ -86,6 +92,19 @@ it("uses the same number of statements at one and forty positions", async () => 
   expect(one.tree?.topologies[0]?.positions).toHaveLength(1);
   expect(forty.tree?.topologies[0]?.positions).toHaveLength(40);
   expect(forty.statements).toHaveLength(one.statements.length);
+  for (const [plain, person] of [
+    [one, "ada"],
+    [forty, "bea"],
+  ] as const) {
+    const topology = plain.tree?.topologies[0];
+    const position = topology?.positions.at(-1)?.id;
+    if (!topology || !position) throw new Error("Missing worker");
+    const selection = { topology: topology.name, to: { kind: "position", position } } as const;
+    const selected = await read(person, 20000, selection);
+    expect(selected.tree?.target).toEqual({ ...selection, actions: ["inform", "direct"] });
+    expect(selected.statements.length - plain.statements.length).toBe(2);
+    expect(selected.rows - plain.rows).toBe(2);
+  }
 });
 
 it("keeps empty groups and gives each current member its own immutable id", async () => {
@@ -124,10 +143,18 @@ it("keeps retirement by id when a later position reuses a name, and separates li
         "INSERT INTO last_heard(position_id,generation,heard_at,asked_at) VALUES ('new-worker',2,10000,10000)",
         [],
       );
+    }),
+  );
+  const former = { topology: "build", to: { kind: "position", position: original.id } } as const;
+  expect((await read("ada", 20000, former)).tree?.target).toBeUndefined();
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
       await tx.exec("INSERT INTO workspace_closed(only,closed_at) VALUES (1,20000)", []);
     }),
   );
-  const { tree } = await read("ada", 1_000_000);
+  const replacement = { topology: "build", to: { kind: "session", position: "new-worker", generation: 2 } } as const;
+  const { tree } = await read("ada", 1_000_000, replacement);
+  expect(tree?.target).toBeUndefined();
   expect(tree).toMatchObject({
     closedAt: 20000,
     topologies: [
@@ -311,9 +338,98 @@ it("drops an immediately ended group member but keeps one retired after a drain"
       reader,
     ),
   );
+  const session = { topology, to: { kind: "session", position: kept, generation: 1 } } as const;
+  const seat = { topology, to: { kind: "position", position: kept } } as const;
+  expect((await read("ada", 20000, seat)).tree?.target).toBeUndefined();
+  expect((await read("ada", 20000, session)).tree?.target).toEqual({ ...session, actions: ["inform", "direct"] });
   expect((await read()).tree?.topologies[0]?.positions).toMatchObject([{ id: kept, state: "draining" }]);
   resultOf(await world.post("end_drain", { topology, commandId: "finish", position: kept }, ada));
+  expect((await read("ada", 20000, session)).tree?.target).toBeUndefined();
   expect((await read()).tree?.topologies[0]?.positions).toMatchObject([
     { id: kept, state: "retired", retiredIn: 2, unread: 0, unattended: false },
   ]);
+});
+
+async function bind(position: string, name: string) {
+  const { code } = issuedEnrolmentCodeAnswer.parse(
+    resultOf(
+      await world.post("issue_enrolment_code", { commandId: `issue-${name}`, position, topology: "build" }, ada),
+    ),
+  );
+  return reportedInAnswer.parse(resultOf(await world.post("report_in", { commandId: `join-${name}`, code })));
+}
+
+it("only an explicit position can wait for a holder and a session choice never follows a replacement", async () => {
+  await apply("build", { role: "worker" });
+  const position = (await read()).tree?.topologies[0]?.positions[0]?.id;
+  if (!position) throw new Error("Missing worker");
+  const seat = { topology: "build", to: { kind: "position", position } } as const;
+  const first = { topology: "build", to: { kind: "session", position, generation: 1 } } as const;
+  expect((await read("ada", 20000, seat)).tree?.target).toEqual({ ...seat, actions: ["inform", "direct"] });
+  expect((await read("ada", 20000, first)).tree?.target).toBeUndefined();
+  resultOf(await world.post("send", { commandId: "wait", ...seat, kind: "inform", body: "waiting" }, ada));
+  const holder = await bind(position, "first");
+  const incoming = sentAnswer.parse(
+    resultOf(
+      await world.post(
+        "send",
+        {
+          commandId: "incoming",
+          topology: "build",
+          to: { kind: "person_role", role: "owner" },
+          kind: "inform",
+          body: "review",
+        },
+        { authorization: `Bearer ${holder.token}` },
+      ),
+    ),
+  );
+  const source = incoming.deliveries[0];
+  if (!source) throw new Error("Missing reply source");
+  const plain = await read();
+  const selected = await read("ada", 20000, first);
+  expect(selected.statements.length - plain.statements.length).toBe(2);
+  expect(selected.rows - plain.rows).toBe(3);
+  expect(selected.tree?.target).toEqual({ ...first, actions: ["inform", "direct"] });
+  expect((await read("ada", 20000, { ...first, topology: "other" })).tree?.target).toBeUndefined();
+  await bind(position, "second");
+  expect((await read("ada", 20000, first)).tree?.target).toBeUndefined();
+  expect((await read("ada", 20000, seat)).tree?.target).toEqual({ ...seat, actions: ["inform", "direct"] });
+  const reply = { ...first, source, kind: "inform", body: "reply" };
+  const before = (await world.log()).length;
+  const staleReply = await world.post("reply", { ...reply, commandId: "stale-reply" }, ada);
+  expect(staleReply.body).toMatchObject({ error: { code: "message_recipient_session_not_current" } });
+  const substitute = await world.post(
+    "reply",
+    { ...reply, commandId: "changed", to: { ...first.to, generation: 2 } },
+    ada,
+  );
+  expect(substitute.body).toMatchObject({ error: { code: "reply_target_mismatch" } });
+  const stale = await world.post("send", { commandId: "stale", ...first, kind: "inform", body: "hello" }, ada);
+  expect(stale.body).toMatchObject({ error: { code: "message_recipient_session_not_current" } });
+  expect(await world.log()).toHaveLength(before);
+});
+
+it("checks each action again after a downgrade and loss of one topology", async () => {
+  await apply("build", { role: "worker" });
+  await apply("other", { role: "worker" }, bea);
+  const position = (await read()).tree?.topologies[0]?.positions[0]?.id;
+  if (!position) throw new Error("Missing worker");
+  const choice = { topology: "build", to: { kind: "position", position } } as const;
+  const grant = { topology: "build", person: "bea" };
+  const permitted = { ...choice, actions: ["inform", "direct"] };
+  for (const role of ["owner", "admin"]) {
+    resultOf(await world.post("bind_role", { ...grant, role, commandId: `add-${role}` }, ada));
+  }
+  expect((await read("bea", 20000, choice)).tree?.target).toEqual(permitted);
+  resultOf(await world.post("unbind_role", { ...grant, role: "owner", commandId: "drop-owner" }, ada));
+  expect((await read("bea", 20000, choice)).tree?.target).toEqual(permitted);
+  resultOf(await world.post("unbind_role", { ...grant, role: "admin", commandId: "drop-admin" }, ada));
+  const { tree } = await read("bea", 20000, choice);
+  expect(tree?.topologies.map((entry) => entry.name)).toEqual(["other"]);
+  expect(tree?.target).toBeUndefined();
+  for (const kind of permitted.actions) {
+    const answer = await world.post("send", { ...choice, kind, commandId: kind, body: "reviewed" }, bea);
+    expect(answer.body).toMatchObject({ error: { code: "send_not_authorised" } });
+  }
 });

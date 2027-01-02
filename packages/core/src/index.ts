@@ -768,6 +768,7 @@ export {
 } from "./workspace-removal/workspace-removal.ts";
 export {
   type TreePosition,
+  type TreeSelection,
   type TreeTopology,
   type WorkspaceTree,
   workspaceTree,
