@@ -105,7 +105,7 @@ it("opens retired detail by id without substituting its current namesake", async
   const html = await page("old");
   expect(html).toContain("Retired in version 2");
   expect(html).toContain("Unfinished receipts");
-  expect(html).not.toMatch(/Never asked|Never heard|May direct/);
+  expect(html.split("<article>")[1]).not.toMatch(/Never asked|Never heard|May direct/);
   expect(html.match(/Unavailable/g)).toHaveLength(2);
   expect(html).toContain('id="position-old"');
 });
@@ -117,25 +117,27 @@ it("clears a selection that no longer exists without echoing it", async () => {
 });
 
 it("shows current lead authority but no direct grant during drain", async () => {
-  expect(await page("new")).toContain("May direct");
+  expect((await page("new")).split("<article>")[1]).toContain("May direct");
   const draining = await page("outgoing");
   expect(draining).toContain("lead · Draining");
   expect(draining).toContain("Drain ends by");
-  expect(draining).not.toContain("May direct");
+  expect(draining.split("<article>")[1]).not.toContain("May direct");
 });
 
 it("keeps zero-unread lapse and each retired warning in the closed summaries", async () => {
   const html = await page();
   function summary(id: string) {
     const content = html.split(`data-branch="${id}"`)[1]?.split("</summary>")[0];
-    expect(content).toContain("<summary>");
+    expect(content).toContain("<summary ");
     return content;
   }
   for (const id of ["build/app/nested", "build/app", "build"])
-    expect(summary(id)).toContain("build / app/nested/lead · Listening lapsed");
-  expect(summary("build")).toContain("and 2 more");
-  for (const name of ["prior", "lead"])
-    expect(summary("build:retired")).toContain(`build / app/nested/${name} · Unread without a listener`);
+    expect(summary(id)).toContain("build / app/nested/lead · ");
+  expect(summary("build")).toContain("Listening lapsed");
+  expect(summary("build:retired")).toContain("Unread without a listener");
+  expect(summary("build")).toContain("build / app/nested/prior · ");
+  expect(summary("build")).toContain("build / app/nested/lead · ");
+  for (const name of ["prior", "lead"]) expect(summary("build:retired")).toContain(`build / app/nested/${name} · `);
 });
 
 it("retains both Older boundaries and the team choice, resetting history on a change", async () => {
@@ -220,4 +222,49 @@ it("keeps results and check-only recovery on a retired position without offering
   expect(result).toContain("Text before retirement");
   expect(result).toContain("Message refused.");
   expect(result).not.toMatch(/textarea|Write another|Retry identical|Choose a recipient again/);
+});
+
+it("gives a position one With me link and equivalent contact text", async () => {
+  const html = await page("new");
+  expect(html.split("</nav>")[0]).not.toContain('href="/workspaces/tree?workspace=studio&amp;position=new"');
+  expect(html).toContain('id="position-new"');
+  expect(html).toContain('href="/workspaces/tree?workspace=studio&amp;with=me&amp;topology=build&amp;position=new"');
+  expect(html).toContain("Not listening · Present");
+  expect(html).toContain('aria-label="Find');
+  expect(html).toContain('aria-label="Toggle build/app/nested"');
+  expect(html).toContain('aria-label="With me · build/app/nested"');
+});
+
+it("clamps a future waiting time and gives a recorded lapse priority over unread age", () => {
+  const topology = tree.topologies[0];
+  const current = topology?.positions.at(-1);
+  if (!topology || !current) throw new Error("Missing position");
+  const signal = (reason: "unread_without_listener" | "lapse", since: number) => {
+    const row = { ...current, unread: 2, reason, waitingSince: checked(instant(since)) };
+    return presentTree({
+      person: "viewer",
+      workspace: "studio",
+      selection: current.id,
+      tree: { at: checked(instant(7200000)), topologies: [{ ...topology, positions: [row] }] },
+    }).selected?.warning;
+  };
+  expect(signal("unread_without_listener", 7300000)).toBe("<1m");
+  expect(signal("unread_without_listener", 60000)).toBe("1h");
+  expect(signal("unread_without_listener", 6600000)).toBe("10m");
+  expect(signal("lapse", 0)).toBe("Lapsed");
+});
+
+it("returns from With me to the name and marks only the name current", async () => {
+  const query = readTreeQuery(new URLSearchParams("workspace=studio&with=me&topology=build&position=new"));
+  if (!query) throw new Error("Bad query");
+  const view = {
+    ...query,
+    person: "viewer",
+    workspace: "studio",
+    tree: { ...tree, conversation: { admissionTopology: doc.topology, entries: [] } },
+  };
+  expect(presentTree(view).back).toBe("/workspaces/tree?workspace=studio#position-new");
+  const html = await treePage(view, { stylesheet: "/theme", turbo: "/tree.js" }).text();
+  expect(html).toContain('id="position-new" aria-current="page"');
+  expect(html.match(/aria-current="page"/g)).toHaveLength(1);
 });

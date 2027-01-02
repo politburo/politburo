@@ -476,3 +476,19 @@ it("still offers a checked send while closed and the session receives it after r
   expect(closed.tree?.closedAt).toBe(20000);
   expect(closed.tree?.target).toEqual({ ...selection, actions: ["inform", "direct"] });
 });
+
+it("takes the oldest unread time for a warning from the existing mail page", async () => {
+  await apply("build", { role: "worker" });
+  const position = (await read()).tree?.topologies[0]?.positions[0];
+  if (!position) throw new Error("Missing worker");
+  await copyTo(position.id, 1, null);
+  const recent = await read();
+  const waiting = await read("ada", 3600000);
+  expect(recent.tree?.topologies[0]?.positions[0]).not.toHaveProperty("waitingSince");
+  expect(waiting.tree?.topologies[0]?.positions[0]).toMatchObject({
+    reason: "unread_without_listener",
+    waitingSince: 1,
+  });
+  expect(waiting.statements).toEqual(recent.statements);
+  expect(waiting.rows).toBe(recent.rows);
+});

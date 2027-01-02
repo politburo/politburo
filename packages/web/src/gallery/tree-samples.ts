@@ -42,7 +42,9 @@ const positions: TreePosition[] = document.positions.map((p) => ({
   listening: p.name === "desk",
   unread: p.name === "proofreader" ? 2 : 0,
   unattended: p.name === "proofreader",
-  ...(p.name === "proofreader" ? { reason: "unread_without_listener" as const } : {}),
+  ...(p.name === "proofreader"
+    ? { reason: "unread_without_listener" as const, waitingSince: checked(instant(at - 3600000)) }
+    : {}),
   lastHeardAt: checked(instant(at - (p.name === "proofreader" ? 3600000 : 120000))),
   ...(p.name === "desk" ? { lastAskedAt: checked(instant(at - 300000)) } : {}),
 }));
@@ -90,6 +92,7 @@ for (const name of ["proofreader", "typesetter"])
     takenUnfinished: 2,
     unattended: true,
     reason: "unread_without_listener",
+    waitingSince: checked(instant(at - 86400000)),
     present: false,
     listening: false,
   });

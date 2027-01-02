@@ -131,6 +131,7 @@ for (const enabled of [true, false])
         await row.focus();
         const id = await row.getAttribute("id");
         await page.keyboard.press("Enter");
+        await page.getByRole("link", { name: "Position details", exact: true }).click();
         const detail = page.locator("#position-detail");
         await expect(detail).toBeVisible();
         await expect(detail).toContainText(i === 40 ? "Retired in version 2" : longest);
@@ -153,6 +154,8 @@ for (const enabled of [true, false])
         await page.setViewportSize({ width: 320, height: 760 });
         await expect(detail).toBeVisible();
         await page.goBack();
+        await expect(page.locator(".tree-history")).toBeVisible();
+        await page.goBack();
         await fits();
         await expect(list).toBeVisible();
         if (enabled) await expect(row).toBeFocused();
@@ -169,9 +172,10 @@ for (const enabled of [true, false])
         await expect(page.locator("#position-detail")).toBeVisible();
         await page.setViewportSize({ width: 1366, height: 768 });
         await page.waitForLoadState("load");
-        await team.locator("summary").click();
+        await team.locator("summary .tree-chevron").click();
         await expect(current).toBeHidden();
         await page.setViewportSize({ width: 320, height: 760 });
+        await page.getByRole("link", { name: "Menu", exact: true }).click();
         await page.getByRole("link", { name: "Refresh" }).click();
         await fits();
         await expect(page.locator("#position-detail")).toBeFocused();
@@ -188,6 +192,7 @@ for (const enabled of [true, false])
         };
         const next = await call<{ hash: string }>("plan_topology", changed);
         await call("apply_topology", { ...changed, commandId: "replace", baseVersion: 2, planHash: next.hash });
+        await page.getByRole("link", { name: "Menu", exact: true }).click();
         await page.getByRole("link", { name: "Refresh" }).click();
         await fits();
         await expect(page.getByText("Position no longer available")).toBeVisible();

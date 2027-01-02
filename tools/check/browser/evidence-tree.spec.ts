@@ -13,9 +13,13 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
     "inbox/filled",
     "teams",
     "teams?position=proofreader",
+    "teams?with=me&topology=publishing&position=proofreader",
     "teams?position=fig",
+    "teams?with=me&topology=publishing&position=fig",
     "teams?position=desk-9",
+    "teams?with=me&topology=publishing&position=desk-9",
     "teams?position=former-typesetter",
+    "teams?with=me&topology=publishing&position=former-typesetter",
     "teams?position=removed",
     "teams?position=outgoing",
     "teams?closed=1",
@@ -59,7 +63,9 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         const state =
           url.pathname === "/workspaces/tree"
             ? id
-              ? `teams?position=${id}`
+              ? url.searchParams.has("with")
+                ? `teams?with=me&topology=publishing&position=${id}`
+                : `teams?position=${id}`
               : url.searchParams.has("closed")
                 ? "teams?closed=1"
                 : "teams"
@@ -99,10 +105,13 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
             const row = nav.locator(`#position-${id}`);
             await row.focus();
             await page.keyboard.press("Enter");
+            await page.getByRole("link", { name: "Position details", exact: true }).click();
             await expect(page.locator("#position-detail")).toBeVisible();
             await expect(nav.locator("[aria-current]")).toHaveAttribute("id", `position-${id}`);
             if (width === 1366) await expect(row).toBeInViewport();
             await still(`${name}-detail`);
+            await page.goBack();
+            await expect(page.locator(".tree-history")).toBeVisible();
             await page.goBack();
             await expect(row).toBeFocused();
             await still(`${name}-return`);
@@ -121,28 +130,35 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await expect(tree).toBeVisible();
         await still("tree");
         const editorial = tree.locator("summary").filter({ hasText: "editorial" }).last();
-        await editorial.click();
+        await editorial.locator(".tree-chevron").click();
         await still("collapsed");
-        await editorial.click();
+        await editorial.locator(".tree-chevron").click();
         await tree.locator("#position-proofreader").click();
+        await page.getByRole("link", { name: "Position details", exact: true }).click();
         await expect(page.locator("#position-detail")).toContainText("Unread without a listener");
         await still("unread");
+        await page.goBack();
+        await expect(page.locator(".tree-history")).toBeVisible();
         await page.goBack();
         await expect(tree.locator("#position-proofreader")).toBeFocused();
         await tree.locator("#position-fig").focus();
         await still("group");
         await page.keyboard.press("Enter");
+        await page.getByRole("link", { name: "Position details", exact: true }).click();
         await expect(page.locator("#position-detail")).toContainText("Listening lapsed");
         await still("lapse");
-        await page.getByText("Back to teams").click();
+        await page.getByRole("link", { name: "Back to teams" }).click();
         await expect(tree.locator("#position-fig")).toBeFocused();
         // Names sort lexically, so desk-9 comes after desk-40.
         const last = tree.locator("#position-desk-9");
         await last.focus();
         await still("current");
         await page.keyboard.press("Enter");
+        await page.getByRole("link", { name: "Position details", exact: true }).click();
         await expect(page.locator("#position-detail")).toContainText("desk-9");
         await still("current-detail");
+        await page.goBack();
+        await expect(page.locator(".tree-history")).toBeVisible();
         await page.goBack();
         await expect(last).toBeFocused();
         await expect(last).toHaveCSS("outline-style", "solid");
@@ -168,8 +184,11 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await tree.locator("#position-former-typesetter").focus();
         await still("expanded");
         await page.keyboard.press("Enter");
+        await page.getByRole("link", { name: "Position details", exact: true }).click();
         await expect(page.locator("#position-detail")).toContainText("Unfinished receipts");
         await still("history");
+        await page.goBack();
+        await expect(page.locator(".tree-history")).toBeVisible();
         await page.goBack();
         await expect(tree.locator("#position-former-typesetter")).toBeFocused();
         await still("former-return");
