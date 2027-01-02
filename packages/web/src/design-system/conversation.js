@@ -69,9 +69,12 @@ function keepHeader(pane) {
     const fits = height > 0 && height <= pane.clientHeight * 0.3 && height + bottom <= pane.clientHeight * 0.75;
     pane.toggleAttribute("data-held-header", fits);
     if (pane.id !== "position-detail") {
-      pane.style.setProperty("--editor-height", `${bottom}px`);
+      const tall = bottom > pane.clientHeight * 0.45;
+      pane.toggleAttribute("data-tall-editor", tall);
+      const held = tall ? 0 : bottom;
+      pane.style.setProperty("--editor-height", `${held}px`);
       pane.style.scrollPaddingTop = fits ? `${height + 4}px` : "4px";
-      pane.style.scrollPaddingBottom = `${bottom + 4}px`;
+      pane.style.scrollPaddingBottom = `${held + 4}px`;
     }
   }
   measure();

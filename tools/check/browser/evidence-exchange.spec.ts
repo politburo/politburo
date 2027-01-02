@@ -79,7 +79,7 @@ test("read both conversations and open a message's details", async ({ browser, b
           } else {
             await expect(pane.locator(".thread-bar form:not([data-receipt]) button")).toContainText("✓");
           }
-          if (path === "/inbox" && width !== 320)
+          if (path === "/inbox")
             await expect
               .poll(() =>
                 pane.evaluate((el) => {
@@ -89,6 +89,7 @@ test("read both conversations and open a message's details", async ({ browser, b
                 }),
               )
               .toBe(true);
+          if (path === "/inbox") await expect(pane.locator("#message .bubble")).toBeInViewport();
           if (record) await page.waitForTimeout(1650);
           else {
             const name = path.slice(1) + "-" + width + "-" + theme + ".png";

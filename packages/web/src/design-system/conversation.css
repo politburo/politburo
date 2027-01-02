@@ -354,7 +354,8 @@
   margin-inline: auto;
   padding: 6px 14px;
   border-radius: var(--pill-radius);
-  background: var(--well);
+  background: var(--page);
+  box-shadow: var(--raised);
   color: var(--link);
   border: 1px solid var(--rule);
   font: inherit;
@@ -363,4 +364,8 @@
 }
 .thread [data-newer]:not([hidden]) + .composer {
   margin-top: 0;
+}
+
+.mail-detail[data-tall-editor] .thread > .composer {
+  position: static;
 }

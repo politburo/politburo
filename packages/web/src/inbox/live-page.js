@@ -238,7 +238,8 @@ export function watchPage(root, times) {
       pendingDetail = undefined;
       panes.hidden = true;
       document.title = "Inbox";
-      showNewer(false);
+      // The hidden pane already conceals the pill. Preserve its visibility
+      // and focus target across the scope check, never the old response.
       message("Not live · Checking inbox", undefined, true);
     },
     scope(names, same, complete) {
