@@ -193,7 +193,7 @@ test("fixed team tree and a trip from inbox to a retired position", async ({ bro
         await expect(tree.locator("#position-former-typesetter")).toBeFocused();
         await still("former-return");
         await page.getByRole("link", { name: "Inbox", exact: true }).click();
-        await expect(page.getByText("No mail yet")).toBeVisible();
+        await expect(page.getByText("Nothing to deal with")).toBeVisible();
         await page.goto(`${baseURL}/workspaces/tree?workspace=shop&position=removed`);
         await still("missing");
         await page.goto(`${baseURL}/workspaces/tree?workspace=shop&position=outgoing`);

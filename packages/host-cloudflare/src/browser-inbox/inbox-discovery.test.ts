@@ -101,7 +101,7 @@ it("wakes ten workspaces during discovery and only the viewer's one after fill",
     state.storage.sql.exec("DELETE FROM inbox_fill");
   });
   for (const name of names) await evictDurableObject(object(name));
-  expect(await read()).toContain("0 unread subtotal");
+  expect(await read()).toContain("0 unread, and some workspaces haven’t answered");
   expect(calls.slice().sort()).toEqual(names);
   for (let i = 0; i < 3; i++) await runInDurableObject(stub, (instance) => instance.alarm());
   for (const name of names) await evictDurableObject(object(name));

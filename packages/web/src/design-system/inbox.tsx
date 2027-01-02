@@ -89,6 +89,7 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
           person={m.person}
           unread={m.unread}
           partial={m.warning}
+          missing={m.unconfirmed.map((name) => visibleLine(name))}
           updated={m.updated}
           help={
             <>

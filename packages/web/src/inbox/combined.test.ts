@@ -454,7 +454,7 @@ it("offers teams only in admitted workspaces and distinguishes filtered, incompl
   expect(present(inbox).empty).toBe("Couldn’t load mail");
   expect(present(partial).empty).toBe("No matching mail in workspaces that answered");
   expect(present(partial).teams).toEqual([{ name: "design", href: "/workspaces/tree?workspace=design" }]);
-  expect(present(complete).empty).toBe("No mail yet");
+  expect(present(complete).empty).toBe("Nothing to deal with");
   const before = answer("design", 7).entries[0]?.cursor;
   if (!before) throw new Error("Missing cursor");
   for (const scope of [

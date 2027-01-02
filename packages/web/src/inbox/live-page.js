@@ -332,11 +332,15 @@ export function watchPage(root, times) {
       for (const row of kept.values()) row.remove();
       let empty = list.querySelector(".mail-empty");
       if (!change.empty) empty?.remove();
-      else if (!empty) {
-        empty = document.createElement("p");
-        empty.className = "mail-empty";
-        empty.textContent = "No matching mail";
-        coverage.after(empty);
+      else {
+        if (!empty) {
+          empty = document.createElement("p");
+          empty.className = "mail-empty";
+          empty.setAttribute("role", "status");
+          coverage.after(empty);
+        }
+        const filtered = ["workspace", "topology", "before"].some((key) => scope.searchParams.has(key));
+        empty.textContent = emptyInbox(filtered, scope.searchParams.get("segment") === "done");
       }
       if (change.older) {
         if (!older) {

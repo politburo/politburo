@@ -91,7 +91,7 @@ for (const enabled of [true, false]) {
       await page.getByLabel("Filters", { exact: true }).click();
       await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
       await page.getByRole("button", { name: "Filter" }).click();
-      await expect(page.locator(".frame-count")).toHaveText(/^2( subtotal)?$/);
+      await expect(page.locator(".frame-count")).toHaveText(/^2\+?$/);
       const list = page.url();
       const open = page.getByRole("button", { name: /Open and receive/ }).first();
       const action = await open.locator("..").getAttribute("action");
@@ -102,7 +102,7 @@ for (const enabled of [true, false]) {
       await page.setViewportSize({ width: 1366, height: 768 });
       await expect(page.getByRole("heading", { name: "With me", exact: true })).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.locator(".frame-count")).toHaveText(/^2( subtotal)?$/);
+      await expect(page.locator(".frame-count")).toHaveText(/^2\+?$/);
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
@@ -112,7 +112,7 @@ for (const enabled of [true, false]) {
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.goBack();
       await expect(page).toHaveURL(list);
-      await expect(page.locator(".frame-count")).toHaveText(/^1( subtotal)?$/);
+      await expect(page.locator(".frame-count")).toHaveText(/^1\+?$/);
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
     });

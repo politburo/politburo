@@ -113,11 +113,11 @@ test("fixed inbox states and a keyboard journey", async ({ browser, baseURL, req
           if (state === "many") await expect(page.locator(".mail-row")).toHaveCount(40);
           if (state === "empty") await expect(page.locator(".coverage")).toBeHidden();
           if (state === "partial") {
-            await expect(page.locator(".frame-count")).toHaveText("1 subtotal");
+            await expect(page.locator(".frame-count")).toHaveText("1+");
             await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");
           }
           if (state === "discovering") {
-            await expect(page.locator(".frame-count")).toHaveText("0 subtotal");
+            await expect(page.locator(".frame-count")).toHaveText("0+");
             await expect(page.locator(".coverage")).toContainText("Some workspaces haven’t answered");
             await expect(page.locator("body")).not.toContainText("studio");
           }

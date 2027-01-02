@@ -129,7 +129,7 @@ for (const enabled of [true, false]) {
         await expect(coverage).toContainText(/Couldn’t reach|Some workspaces haven’t answered|Checking workspaces/);
       else {
         await expect(coverage).toHaveAttribute("hidden", "");
-        await expect(page.locator(".frame-count")).not.toContainText("subtotal");
+        await expect(page.locator(".frame-count")).not.toHaveAttribute("title", "Unread subtotal");
         await expect(page.locator(".mail-row, .mail-empty").first()).toBeVisible();
       }
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();

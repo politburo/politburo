@@ -1,6 +1,6 @@
 import { type PersonalDelivery, type PersonalMail, type Secret, visibleLine } from "@politburo/core";
 import type { InboxProps } from "../design-system/inbox.tsx";
-import { formatUnread } from "../design-system/unread.js";
+import { emptyInbox, formatUnread } from "../design-system/unread.js";
 import { treePath } from "../workspace-tree/query.ts";
 import type { InboxPage } from "./combined.ts";
 import type { ConversationView } from "./conversation.ts";
@@ -84,6 +84,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
   const count = formatUnread(
     page.count.kind === "unavailable" ? undefined : page.count.unread,
     page.count.kind !== "known",
+    page.missing.map((name) => visibleLine(name)),
   );
   return {
     person: visibleLine(view.person),
@@ -114,11 +115,10 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
             page.count.kind === "unavailable"
               ? "Couldn’t load mail"
               : page.count.kind === "known"
-                ? view.scope.workspace || view.scope.topology || view.scope.before.size
-                  ? "No matching mail"
-                  : scope.segment === "done"
-                    ? "No done messages yet"
-                    : "No mail yet"
+                ? emptyInbox(
+                    Boolean(view.scope.workspace || view.scope.topology || view.scope.before.size),
+                    scope.segment === "done",
+                  )
                 : "No matching mail in workspaces that answered",
         }),
     ...(selected ? { selected } : {}),

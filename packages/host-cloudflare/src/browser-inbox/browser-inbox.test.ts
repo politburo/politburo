@@ -1033,7 +1033,7 @@ it.each(["workspace", "topology"])(
 it("names hinted failures, discards refused answers and only warns the owner in Help", async () => {
   const { read, inboxFor, offline } = fixture(["known", "private-name", "unchecked-name"], true, true);
   const html = await read();
-  expect(html).toContain("1 unread subtotal");
+  expect(html).toContain("1 unread, and unchecked-name was not reached");
   expect(html).toContain("Couldn’t reach unchecked-name");
   expect(html).not.toContain("private-name");
   expect(html).not.toContain("Known workspaces");
@@ -1062,7 +1062,7 @@ it("distinguishes a complete empty scope from a gap and a zero subtotal", async 
   const { read, inboxFor } = fixture(["known"]);
   inboxFor.mockResolvedValueOnce({ ...answer, entries: [], unread: 0 });
   const filling = await read();
-  expect(filling).toContain("0 unread subtotal");
+  expect(filling).toContain("0 unread, and some workspaces haven’t answered");
   expect(filling).toContain("Some workspaces haven’t answered");
   expect(filling).not.toContain("Older workspaces");
 });

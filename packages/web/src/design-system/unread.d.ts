@@ -1,9 +1,9 @@
 export function formatUnread(
   unread: number | null | undefined,
   partial: boolean,
+  missing?: readonly string[],
 ): {
   badge: string;
   badgeLabel: string;
-  coverage: string;
-  spoken: string;
 };
+export function emptyInbox(filtered: boolean, done: boolean): string;

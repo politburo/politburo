@@ -138,10 +138,14 @@ test("choose an inbox list by keyboard without script and reopen older combined 
                 await expect(page.locator(".mail-phone-count")).toBeHidden();
               } else {
                 await expect(page.locator(".coverage")).toContainText("Some workspaces haven’t answered");
-                await expect(page.locator("[data-phone-badge]")).toHaveText("0 subtotal");
+                await expect(page.locator("[data-phone-badge]")).toHaveText("0+");
               }
             }
             if (state === "partial") {
+              await expect(page.locator("[data-phone-badge]")).toHaveText("1+");
+              expect(await page.locator(".mail-phone-count").ariaSnapshot()).toContain(
+                "1 unread, and studio was not reached",
+              );
               await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");
               await expect(page.getByRole("link", { name: "Retry" })).toBeVisible();
             }
@@ -150,7 +154,10 @@ test("choose an inbox list by keyboard without script and reopen older combined 
               await expect(page.locator(".coverage")).toContainText("shop / orders");
               await expect(page.getByRole("link", { name: "Clear", exact: true })).toBeVisible();
             }
-            if (state === "done-empty" || state === "empty") await expect(page.locator(".mail-empty")).toBeVisible();
+            if (state === "done-empty" || state === "empty")
+              await expect(page.locator(".mail-empty")).toHaveText(
+                state === "empty" ? "Nothing to deal with" : "Nothing done yet",
+              );
             await still(state);
           }
         }
