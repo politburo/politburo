@@ -1,6 +1,6 @@
 import { visibleBody, visibleLine } from "@politburo/core";
 import type { JSX } from "hono/jsx/jsx-runtime";
-import { ExternalLink } from "./external-link.tsx";
+import { ExternalLink, mayHoldCredential } from "./external-link.tsx";
 import { Body } from "./text.tsx";
 
 export type MailProps = {
@@ -23,6 +23,7 @@ export type MailProps = {
   readonly outcomes?: readonly string[];
   readonly reason?: string;
   readonly role?: string;
+  readonly currentSenderListening?: boolean;
   readonly currentSenderRole?: { readonly name: string; readonly index: number };
 };
 type Props = { readonly mail: MailProps };
@@ -48,33 +49,44 @@ function Time({
   if (!mail.time) return <span id={id}>Time unavailable</span>;
   return (
     <time id={id} datetime={mail.time} data-full={full ? "yes" : "no"}>
-      {full ? mail.time.slice(0, 19).replace("T", " ") : clock ? mail.time.slice(11, 16) : mail.shortTime} UTC
+      {full ? mail.time.slice(0, 19).replace("T", " ") : clock ? mail.time.slice(11, 16) : mail.shortTime}
+      {(!id || mail.shortTime.includes(":")) && " UTC"}
     </time>
   );
 }
 
 export function Preview({ mail }: Props): JSX.Element {
-  const [first, second] = visibleBody(mail.text).split("\n", 2);
+  const [first, ...rest] = visibleBody(mail.text).split("\n");
+  const reference = mail.reference && !mayHoldCredential(mail.reference) ? visibleLine(mail.reference) : "";
+  const second = mail.reason
+    ? mail.closed
+      ? "Returned · workspace closed"
+      : "Returned"
+    : [reference, rest.join(" ").trim()].filter(Boolean).join(" · ");
   return (
     <>
-      <Avatar mail={mail} />
+      <span class="mail-initial">
+        <Avatar mail={mail} />
+        {mail.currentSenderListening !== undefined && (
+          <span class="mail-listener" data-listening={String(mail.currentSenderListening)} aria-hidden="true" />
+        )}
+      </span>
       <span class="mail-copy">
         <span class="mail-line">
-          <span class="mail-sender">
-            {mail.status === "Returned" && "To "}
+          <span class="mail-sender" data-role-colour={mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1}>
+            {mail.status === "Returned" && "→ "}
             {mail.sender}
+          </span>
+          <span class="mail-site">
+            {mail.where}
+            {!mail.reason && mail.closed && " · Closed"}
+            {!mail.reason && mail.directive && " · Directive"}
           </span>
           <Time mail={mail} id={`time-${mail.id}`} />
           {mail.status === "New" && <span class="new-dot" aria-hidden="true" />}
         </span>
-        <span class="mail-site">
-          {mail.where}
-          {mail.closed && " · Closed"}
-          {mail.reason && " · Returned"}
-          {mail.directive && " · Directive"}
-        </span>
         <b id={`first-${mail.id}`}>{first}</b>
-        <span class="mail-second" id={`second-${mail.id}`}>
+        <span class={mail.reason ? "mail-second mail-return" : "mail-second"} id={`second-${mail.id}`}>
           {second}
         </span>
       </span>

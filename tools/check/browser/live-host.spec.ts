@@ -28,15 +28,16 @@ async function workspace(name: string) {
   if (!position) throw new Error("Local position missing");
   const { code } = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
   const session = await call<{ token: string }>("report_in", { commandId: "join", code });
-  return (body: string) =>
+  return (body: string, reference?: string) =>
     call(
       "send",
       {
-        commandId: body,
+        commandId: body.split("\n")[0],
         topology,
         to: { kind: "person_role", role: "owner" },
         kind: "inform",
         body,
+        reference,
       },
       `Bearer ${session.token}`,
     );
@@ -52,6 +53,30 @@ async function signIn(page: Page) {
   });
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page).toHaveURL(`${origin}/workspaces`);
+}
+
+for (const enabled of [true, false]) {
+  test.describe(enabled ? "live preview" : "plain preview", () => {
+    test.use({ javaScriptEnabled: enabled });
+    test("withholds a reference with a username from the whole row", async ({ page }) => {
+      const name = `live-${crypto.randomUUID()}`;
+      const send = await workspace(name);
+      await signIn(page);
+      await page.goto(`${origin}/workspaces?workspace=${name}`);
+      if (enabled) await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
+      await send("Example\nStill visible", "https://sample-person@example.invalid/");
+      if (!enabled) await page.reload();
+      const row = page.locator(".mail-row");
+      const action = row.getByRole("button");
+      await expect(row.locator(".mail-second")).toHaveText("Still visible");
+      await expect(action).toHaveAccessibleDescription(/Still visible/);
+      await expect(action).not.toHaveAccessibleName(/sample-person/);
+      await expect(action).not.toHaveAccessibleDescription(/sample-person/);
+      expect(await row.evaluate((node) => node.outerHTML.includes("sample-person"))).toBe(false);
+      await action.click();
+      await expect(page.locator(".mail-detail")).toContainText("an address that may hold a credential, not shown");
+    });
+  });
 }
 
 test("an ordinary inbox follows a local delivery without opening the message", async ({ page }) => {
@@ -93,7 +118,7 @@ test.describe("ordinary inbox without script", () => {
     page.on("websocket", () => sockets++);
     await signIn(page);
     await page.reload();
-    await expect(page.getByText("Filters", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Filters", { exact: true })).toBeVisible();
     expect(sockets).toBe(0);
   });
 });
@@ -261,7 +286,8 @@ for (const scenario of ["confirmed panes", "partial access", "complete removal",
       const coverage = page.locator(".coverage");
       await expect(coverage).not.toContainText(/1 unread|Known workspaces|shop|refused/, { timeout: 1000 });
       await expect(page.locator('option[value="shop"]')).toHaveCount(0);
-      await expect(coverage).toContainText(scenario === "partial access" ? "Coverage incomplete" : "Checking");
+      if (scenario === "partial access") await expect(coverage).toContainText("Some workspaces haven’t answered");
+      else await expect(coverage).toBeHidden();
       await expect(page.locator(".mail-row")).toHaveCount(0);
       await expect(page.locator(".mail-detail")).toBeHidden();
       await expect(page.locator(".mail-list")).toBeVisible();
@@ -517,13 +543,14 @@ test("a return to the same revision keeps the arrival pill and keyboard focus", 
   await signIn(page);
   await page.goto(`${origin}/workspaces?workspace=${name}`);
   await page.locator(".mail-row button").first().click();
+  const pane = page.locator(".mail-detail");
+  const draft = pane.locator("textarea");
+  await expect(draft).toBeVisible();
   await page.evaluate(() => {
     document.documentElement.style.setProperty("--text-size", "32px");
     document.documentElement.style.setProperty("--text-small", "26px");
   });
   await expect(page.locator("body")).toHaveCSS("font-size", "32px");
-  const pane = page.locator(".mail-detail");
-  const draft = pane.locator("textarea");
   await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
   await draft.fill("not sent");
   await pane.evaluate((el) => {

@@ -88,12 +88,10 @@ for (const enabled of [true, false]) {
         throw new Error("Example sign-in failed");
       });
       await page.getByRole("button", { name: "Continue" }).click();
-      await page.getByText("Filters", { exact: true }).click();
+      await page.getByLabel("Filters", { exact: true }).click();
       await page.getByRole("combobox", { name: "Workspace" }).selectOption(workspace);
       await page.getByRole("button", { name: "Filter" }).click();
-      await expect(page.getByRole("status")).toHaveText(
-        /^2 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
-      );
+      await expect(page.locator(".frame-count")).toHaveText(/^2\+?$/);
       const list = page.url();
       const open = page.getByRole("button", { name: /Open and receive/ }).first();
       const action = await open.locator("..").getAttribute("action");
@@ -104,9 +102,7 @@ for (const enabled of [true, false]) {
       await page.setViewportSize({ width: 1366, height: 768 });
       await expect(page.getByRole("heading", { name: "With me", exact: true })).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByRole("status")).toHaveText(
-        /^2 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
-      );
+      await expect(page.locator(".frame-count")).toHaveText(/^2\+?$/);
       await page.waitForLoadState("load");
       await open.focus();
       await page.keyboard.press("Enter");
@@ -116,11 +112,22 @@ for (const enabled of [true, false]) {
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.goBack();
       await expect(page).toHaveURL(list);
-      await expect(page.getByRole("status")).toHaveText(
-        /^1 unread (?:subtotal · Coverage incomplete|· Known workspaces)$/,
-      );
+      await expect(page.locator(".frame-count")).toHaveText(/^1\+?$/);
       await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(1);
       if (enabled) await expect(page.getByRole("button", { name: /Open ·/ })).toBeFocused();
+      // The only legacy boundary belongs to a workspace outside the checked list.
+      await page.goto(`${origin}/workspaces?workspace=${workspace}&before=absent:${"a".repeat(64)}:100:10`);
+      await expect(page.getByText("Older mail from both views")).toBeVisible();
+      await expect(page.locator("[data-retry]")).toHaveAttribute("href", /combined=1/);
+      await expect(page.locator(".mail-list")).not.toContainText("absent");
+      await open.press("Enter");
+      await expect(page.locator(".mail-detail")).toContainText("Received");
+      expect(new URL(page.url()).searchParams.get("combined")).toBe("1");
+      await page.locator(".mail-back").click();
+      await expect(page.getByText("Older mail from both views")).toBeVisible();
+      await expect(page.getByRole("button", { name: /Open and receive/ })).toHaveCount(0);
+      await page.getByRole("link", { name: "To deal with", exact: true }).click();
+      await expect(page).toHaveURL(`${origin}/workspaces?segment=open&workspace=${workspace}`);
     });
     test("inline reply keeps a single attempt through correction, recovery and a double tap", async ({
       page,
@@ -209,7 +216,7 @@ for (const enabled of [true, false]) {
         };
         if (commit) note("submit");
         await page.route(
-          `${origin}/workspaces?reply=1&workspace=${workspace}`,
+          `${origin}/workspaces?reply=1&segment=open&workspace=${workspace}`,
           async (route) => {
             try {
               if (commit) {
@@ -474,11 +481,12 @@ for (const enabled of [true, false]) {
 
 test("repeated Retry fetches fresh answers and keeps the visible row on recovery", async ({ page, request }) => {
   await page.setViewportSize({ width: 390, height: 165 });
+  const filling = await (await request.get("/gallery/inbox/recovering")).text();
   const filled = await (await request.get("/gallery/inbox/recovered")).text();
   let reads = 0;
   await page.route("**/workspaces?*", (route) => {
     reads++;
-    return route.fulfill({ contentType: "text/html", body: filled });
+    return route.fulfill({ contentType: "text/html", body: reads < 3 ? filling : filled });
   });
   await page.goto("/gallery/inbox/partial");
   for (let i = 1; i <= 2; i++) {
@@ -493,6 +501,10 @@ test("repeated Retry fetches fresh answers and keeps the visible row on recovery
     await expect(action).toBeFocused();
     await expect.poll(top).toBe(start);
   }
+  await page.getByRole("link", { name: "Retry" }).click();
+  await expect(page.locator(".coverage")).toBeHidden();
+  await expect(page.locator(".mail-row")).toHaveCount(2);
+  expect(reads).toBe(3);
 });
 
 for (const width of [390, 1366])
@@ -551,9 +563,9 @@ test("40 rows show local times and switch panes without selecting", async ({ bro
     await expect(rows).toHaveCount(40);
     await expect(rows.first().locator("time")).toHaveText("01:30");
     await expect(rows.first().getByRole("button")).toHaveAccessibleDescription(
-      "01:30 Check the cover before printing. The proof is ready.",
+      "01:30 Check the cover before printing. urn:proof-17 · The proof is ready.",
     );
-    await expect(rows.nth(2).locator("time")).toHaveText("Yesterday");
+    await expect(rows.nth(2).locator("time")).toHaveText("Yesterday 23:30");
     await expect(rows.last().locator("time")).toContainText("2026");
     await expect(page.locator(".no-selection")).toBeVisible();
     await page.setViewportSize({ width: 1000, height: 768 });
@@ -661,7 +673,7 @@ test.describe("delayed inbox frame", () => {
   });
   test("Enter sends once after focus moves to Send", async ({ page }) => {
     const actions: string[] = [];
-    await page.route("**/workspaces?reply=1", async (route) => {
+    await page.route("**/workspaces?reply=1&segment=open", async (route) => {
       actions.push(new URLSearchParams(route.request().postData() ?? "").get("action") ?? "");
       await route.fulfill({ contentType: "text/html", body: "Submitted" });
     });
@@ -711,7 +723,7 @@ test.describe("delayed inbox frame", () => {
       const filter = page.locator("input[name=topology]");
       const target = targetIndex === null ? filter : rows.nth(targetIndex);
       if (choice === "filter") {
-        await page.getByText("Filters", { exact: true }).press("Enter");
+        await page.getByLabel("Filters", { exact: true }).press("Enter");
         await filter.fill("orders");
       } else if (choice !== "none") await target.focus();
       await page.clock.runFor(32);
@@ -744,12 +756,12 @@ test("reply focus restoration respects a keyboard move to Retry before the next 
   await page.clock.runFor(32);
   await expect(retry).toBeFocused();
   const actions: (string | null)[] = [];
-  await page.route("**/workspaces?reply=1", async (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", async (route) => {
     actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
     await route.fulfill({ body: "Submitted" });
   });
   await page.keyboard.press("Enter");
-  await page.waitForURL("**/workspaces?reply=1");
+  await page.waitForURL("**/workspaces?reply=1&segment=open");
   expect(actions).toEqual(["retry"]);
 });
 
@@ -763,7 +775,7 @@ test("a failed attempt save stops submission and leaves the draft editable", asy
       throw new DOMException("Full", "QuotaExceededError");
     };
   });
-  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.route("**/workspaces?reply=1&segment=open", (route) => route.fulfill({ body: "Unexpected POST" }));
   await page.getByRole("button", { name: "Send reply" }).press("Enter");
   await expect(page.locator(".reply-warning")).toContainText("Nothing was sent");
   await expect(field).toBeEditable();
@@ -775,7 +787,7 @@ test("an oversized paste stays editable without an uncheckable attempt", async (
   await page.goto("/gallery/reply/write");
   const field = page.locator(".composer textarea");
   await field.fill("字".repeat(60000));
-  await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Unexpected POST" }));
+  await page.route("**/workspaces?reply=1&segment=open", (route) => route.fulfill({ body: "Unexpected POST" }));
   await page.getByRole("button", { name: "Send reply" }).press("Enter");
   await expect(page.locator(".reply-warning")).toContainText("64 KiB");
   await expect(field).toBeEditable();
@@ -794,7 +806,7 @@ test("an oversized paste stays editable without an uncheckable attempt", async (
   await expect(page.locator(".reply-warning")).toContainText("2,048");
   await reference.fill(`urn:${"x".repeat(2044)}`);
   await page.getByRole("button", { name: "Send reply" }).press("Enter");
-  await page.waitForURL("**/workspaces?reply=1");
+  await page.waitForURL("**/workspaces?reply=1&segment=open");
 });
 
 test("a delayed send cannot lose its pending snapshot to editing or discard", async ({ page }) => {
@@ -806,11 +818,11 @@ test("a delayed send cannot lose its pending snapshot to editing or discard", as
   const delay = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route("**/workspaces?reply=1", async (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", async (route) => {
     await delay;
     await route.fulfill({ contentType: "text/html", body: "Connection lost" });
   });
-  const posted = page.waitForRequest("**/workspaces?reply=1");
+  const posted = page.waitForRequest("**/workspaces?reply=1&segment=open");
   await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
   await posted;
   try {
@@ -838,7 +850,7 @@ test("stopping a held reply explains how to check the original attempt", async (
   const delay = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route("**/workspaces?reply=1", async (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", async (route) => {
     actions.push(new URLSearchParams(route.request().postData() ?? "").get("action"));
     await delay;
     await route.abort();
@@ -846,7 +858,7 @@ test("stopping a held reply explains how to check the original attempt", async (
   await page.evaluate(() =>
     document.addEventListener("submit", () => setTimeout(() => window.stop(), 100), { once: true }),
   );
-  const posted = page.waitForRequest("**/workspaces?reply=1");
+  const posted = page.waitForRequest("**/workspaces?reply=1&segment=open");
   await page.getByRole("button", { name: "Send reply" }).press("Enter", { noWaitAfter: true });
   await posted;
   try {
@@ -886,7 +898,8 @@ for (const javaScriptEnabled of [true, false]) {
     test(`Back and Retry stay on the refused Older filter with script ${javaScriptEnabled}`, async ({ page }) => {
       await page.goto("/gallery/inbox/revoked");
       await expect(page.locator(".mail-row,option[value]:not([value=''])")).toHaveCount(0);
-      await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+      await expect(page.locator(".frame-count")).toBeHidden();
+      await expect(page.locator(".coverage")).toContainText("orders");
       await expect(page.locator(".coverage")).not.toContainText("shop");
       await expect(page.locator(".mail-help")).not.toContainText("Older workspaces");
       for (const selector of [".mail-back", "[data-retry]"]) {
@@ -923,8 +936,8 @@ for (const javaScriptEnabled of [true, false]) {
       await expect(page.getByRole("button", { name: "Retry identical reply" })).toHaveCount(0);
       const check = page.getByRole("button", { name: "Check result" });
       if (javaScriptEnabled) await expect(check).toBeFocused();
-      const posted = page.waitForRequest("**/workspaces?reply=1");
-      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ body: "Checked" }));
+      const posted = page.waitForRequest("**/workspaces?reply=1&segment=open");
+      await page.route("**/workspaces?reply=1&segment=open", (route) => route.fulfill({ body: "Checked" }));
       await check.press("Enter");
       const form = new URLSearchParams((await posted).postData() ?? "");
       expect(form.get("action")).toBe("check");
@@ -954,9 +967,13 @@ test("checking an older pending reply preserves a newer draft or attempt", async
       const read = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("politburo.reply.write") ?? "null"));
       expect(await read()).toEqual(newer);
       const result = await sample(outcome);
-      await page.route("**/workspaces?reply=1", (route) => route.fulfill({ contentType: "text/html", body: result }), {
-        times: 1,
-      });
+      await page.route(
+        "**/workspaces?reply=1&segment=open",
+        (route) => route.fulfill({ contentType: "text/html", body: result }),
+        {
+          times: 1,
+        },
+      );
       await check.press("Enter");
       await expect(page.locator(".reply-result")).toContainText("Please print the cover");
       expect(await read()).toEqual(newer);
@@ -994,13 +1011,15 @@ for (const javaScriptEnabled of [true, false]) {
         return route.fulfill({ status: 303, headers: { location: `/gallery/inbox/${state}` } });
       });
       await page.goto("/gallery/inbox/partial");
-      await expect(page.locator(".coverage")).toContainText("Unconfirmed · studio");
+      await expect(page.locator(".coverage")).toContainText("Couldn’t reach studio");
       await page.getByRole("link", { name: "Retry" }).press("Enter");
-      await expect(page.locator(".coverage")).toContainText("1 unread · Known workspaces");
+      await expect(page.locator(".frame-count")).toHaveText("1");
+      await expect(page.locator(".coverage")).toBeHidden();
       await page.getByRole("button", { name: /Open and receive/ }).press("Enter");
       await expect(page.locator(".mail-detail")).toContainText("Received");
       await page.getByRole("link", { name: "Back to inbox" }).press("Enter");
-      await expect(page.locator(".coverage")).toContainText("0 unread · Known workspaces");
+      await expect(page.locator(".frame-count")).toBeHidden();
+      await expect(page.locator(".coverage")).toBeHidden();
       expect(posts).toBe(1);
     });
   });

@@ -24,6 +24,7 @@ const sender = checked(positionId("2e224a19-b915-45db-9cbf-e5f55c493c4d"));
 const key = checked(parsePositionKey("app/dispatch"));
 const example = {
   key,
+  currentSenderListening: true,
   currentSenderRole: { name: "dispatch", index: 0 },
   workspace: "shop",
   topology,
@@ -42,6 +43,7 @@ const example = {
 const press = {
   ...example,
   key: checked(parsePositionKey("print/press")),
+  currentSenderListening: false,
   currentSenderRole: { name: "printer", index: 1 },
   sender: { kind: "position", position: checked(positionId("b914c701-03ad-401a-945d-8cdb1b3d6307")), generation: 1 },
   delivery: checked(deliveryId("run")),
@@ -78,6 +80,9 @@ export const inboxSamples: readonly string[] = [
   "discovering",
   "reader",
   "filled",
+  "done",
+  "done-listening",
+  "done-empty",
   "live-row",
   "live-empty",
   "empty",
@@ -85,6 +90,7 @@ export const inboxSamples: readonly string[] = [
   "selected",
   "received",
   "recovered",
+  "recovering",
   "returned",
   "unavailable",
   "uncertain",
@@ -113,6 +119,19 @@ export function sampleInbox(state: string): InboxView {
     return {
       ...view,
       page: { ...view.page, more: true, count: { kind: partial ? "subtotal" : "known", unread: 123 } },
+    };
+  }
+  if (state === "done" || state === "done-listening" || state === "done-empty") {
+    const scope = { segment: "done" as const, before: new Map() };
+    const inbox = new Inbox({ scope, settled: true, candidates: new Map([["shop", "hint"]]) });
+    const entries: PersonalMail[] =
+      state === "done-empty" ? [] : [{ ...press, state: "done", currentSenderListening: state === "done-listening" }];
+    return {
+      person: "viewer",
+      owner: true,
+      scope,
+      page: inbox.withAnswer("shop", { entries, admissionTopology: topology, unread: 1, more: false }).page(),
+      choices: new Map(),
     };
   }
   if (state === "reader") return { ...sampleInbox("empty"), owner: false };
@@ -146,6 +165,7 @@ export function sampleInbox(state: string): InboxView {
   };
   const single = many || state.startsWith("live-") || ["filtered", "older", "long"].includes(state);
   const names = single ? [entry.workspace] : [entry.workspace, "studio"];
+  if (state === "recovering") names.push("press");
   let inbox = new Inbox({
     scope: { before: new Map() },
     settled: !discovering,
@@ -169,7 +189,7 @@ export function sampleInbox(state: string): InboxView {
               state: i < 3 ? ("created" as const) : ("receipt_acked" as const),
             }))
           : state === "wide-inbox"
-            ? [press, { ...entry, state: "done" }]
+            ? [press]
             : [entry],
       admissionTopology: topology,
       unread: many ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,
@@ -180,7 +200,7 @@ export function sampleInbox(state: string): InboxView {
         entries: empty
           ? []
           : [
-              state === "recovered"
+              state === "recovered" || state === "recovering"
                 ? { ...returned, cursor: { ...returned.cursor, at: checked(instant(1798795860000)) } }
                 : returned,
             ],
@@ -204,6 +224,7 @@ export function sampleInbox(state: string): InboxView {
   return {
     person: "viewer",
     scope: {
+      ...(state === "older" ? {} : { segment: "open" as const }),
       before: state === "older" ? new Map([["shop", example.cursor]]) : new Map(),
       ...(["filtered", "older"].includes(state) ? { workspace: "shop", topology } : {}),
     },

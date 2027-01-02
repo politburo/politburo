@@ -103,7 +103,7 @@ test("only the pending attempt can be checked and the startup edits return after
     .replace('data-draft="sent"', 'data-draft="reference"')
     .replace('data-previous=""', 'data-previous="pending"');
   const posts: URLSearchParams[] = [];
-  await page.route("**/workspaces?reply=1", (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", (route) => {
     posts.push(new URLSearchParams(route.request().postData() ?? ""));
     return route.fulfill({ contentType: "text/html", body: sent });
   });
@@ -142,7 +142,9 @@ for (const outcome of ["confirmed", "rejected"]) {
     const result = (await (await page.request.get(`/gallery/reply/${outcome}`)).text())
       .replace(/data-draft="[^"]*"/, 'data-draft="reference"')
       .replace('data-id=""', 'data-id="pending"');
-    await page.route("**/workspaces?reply=1", (route) => route.fulfill({ contentType: "text/html", body: result }));
+    await page.route("**/workspaces?reply=1&segment=open", (route) =>
+      route.fulfill({ contentType: "text/html", body: result }),
+    );
     await page.getByRole("button", { name: "Check result" }).click();
     await expect(page.locator(".reply-result")).toBeVisible();
     await expect
@@ -195,8 +197,10 @@ for (const freeSpace of [false, true]) {
     const result = (await (await page.request.get("/gallery/reply/sent")).text())
       .replace('data-draft="sent"', 'data-draft="reference"')
       .replace('data-previous=""', 'data-previous="pending"');
-    await page.route("**/workspaces?reply=1", (route) => route.fulfill({ contentType: "text/html", body: result }));
-    const posted = page.waitForRequest("**/workspaces?reply=1");
+    await page.route("**/workspaces?reply=1&segment=open", (route) =>
+      route.fulfill({ contentType: "text/html", body: result }),
+    );
+    const posted = page.waitForRequest("**/workspaces?reply=1&segment=open");
     await page.getByRole("button", { name: "Check result" }).press("Enter");
     expect(Object.fromEntries(new URLSearchParams((await posted).postData() ?? ""))).toMatchObject({
       action: "recover",
@@ -234,7 +238,7 @@ test("stopping Check with a full tab keeps the copy and explains how to reopen t
   const wait = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route("**/workspaces?reply=1", async (route) => {
+  await page.route("**/workspaces?reply=1&segment=open", async (route) => {
     posts.push(new URLSearchParams(route.request().postData() ?? ""));
     entered();
     await wait;

@@ -14,27 +14,37 @@ export function watchPage(root, times) {
   }
   const scope = new URL("/workspaces", location.origin);
   for (const [key, value] of params)
-    if (value && ["workspace", "topology", "before"].includes(key)) scope.searchParams.append(key, value);
+    if (value && ["workspace", "topology", "before", "segment", "combined"].includes(key))
+      scope.searchParams.append(key, value);
   const selected = params.get("in");
   const delivery = params.get("delivery");
   const list = root.querySelector(".mail-list");
   const panes = root.querySelector(".mail-panes");
   const navigation = root.querySelector(".frame-navigation");
   const badge = root.querySelector(".frame-count");
-  function showCount(unread, partial, checking = false) {
-    // The shorter checking label must not clamp the scroll position
-    // before the new count arrives, especially at larger text sizes.
-    coverage.style.minHeight = checking && list.scrollTop > 0 ? `${coverage.getBoundingClientRect().height}px` : "";
+  function showCount(unread, partial) {
     const count = formatUnread(unread, partial);
     badge.hidden = !count.badge;
     badge.textContent = count.badge;
     badge.title = partial ? "Unread subtotal" : "Unread";
     root.querySelector("[data-badge-label]").textContent = count.badgeLabel;
+    const phone = root.querySelector(".mail-phone-count");
+    if (phone) {
+      phone.hidden = !count.badge;
+      phone.querySelector("[data-phone-badge]").textContent = count.badge;
+      phone.querySelector(".spoken-count").textContent = count.badgeLabel;
+    }
+    const filter = coverage.querySelector("[data-filter]");
+    const notice = coverage.querySelector("[data-count]");
+    coverage.hidden = !partial && !filter;
     coverage.classList.toggle("warning", partial);
-    const visible = coverage.querySelector("[data-count]");
-    visible.textContent = checking ? "Checking unread count" : count.coverage;
-    visible.setAttribute("aria-hidden", String(Boolean(count.spoken)));
-    coverage.querySelector(".spoken-count").textContent = count.spoken;
+    notice.hidden = !partial;
+    notice.textContent = partial ? "Some workspaces haven’t answered" : "";
+    coverage.querySelector("[data-retry]").hidden = !partial;
+    const clear = coverage.querySelector("[data-clear]");
+    if (clear) clear.hidden = partial;
+    const filterClear = root.querySelector("[data-filter-clear]");
+    if (filterClear) filterClear.hidden = !partial;
   }
   const bar = root.querySelector(".live-state");
   const status = bar.querySelector("#status");
@@ -43,6 +53,7 @@ export function watchPage(root, times) {
   const coverage = list.querySelector(".coverage");
   const picker = root.querySelector('[name="workspace"]');
   let detail = root.querySelector(".mail-detail");
+  const filterLabel = coverage.querySelector("[data-filter]")?.textContent;
   let older = list.querySelector(":scope > a.mail-action");
   let waiting = false;
   let deferredFilter;
@@ -53,6 +64,18 @@ export function watchPage(root, times) {
   let pendingDetail;
   const id = ({ workspace, delivery }) => `mail-${workspace.length}-${workspace}-${delivery}`;
   const rows = () => Array.from(list.querySelectorAll(".mail-row"));
+  let suspendedAnchor;
+  function listAnchor() {
+    if (list.scrollTop <= 0) return;
+    const top = list.getBoundingClientRect().top;
+    const row = rows().find((item) => item.getBoundingClientRect().bottom > top);
+    if (row) return { key: row.querySelector(".mail-action").id, offset: row.getBoundingClientRect().top };
+  }
+  function restoreAnchor(anchor) {
+    if (!anchor) return;
+    const row = document.getElementById(anchor.key)?.closest(".mail-row");
+    if (row) list.scrollTop += row.getBoundingClientRect().top - anchor.offset;
+  }
   const workspaceOf = (row) =>
     new URL(row.querySelector("form")?.action ?? row.querySelector("a").href).searchParams.get("in");
   const atFoot = () => detail && detail.scrollHeight - detail.scrollTop - detail.clientHeight <= 3;
@@ -147,7 +170,23 @@ export function watchPage(root, times) {
     root.dataset.selected = shown ? "yes" : "no";
     root.querySelector(".frame-brand a").hash = shown ? "detail-menu" : "menu";
   }
+  function showEmpty(shown) {
+    let empty = list.querySelector(".mail-empty");
+    if (!shown) empty?.remove();
+    else {
+      if (!empty) {
+        empty = document.createElement("p");
+        empty.className = "mail-empty";
+        empty.setAttribute("role", "status");
+        coverage.after(empty);
+      }
+      const filtered = ["workspace", "topology", "before", "combined"].some((key) => scope.searchParams.has(key));
+      empty.textContent = emptyInbox(filtered, scope.searchParams.get("segment") === "done");
+    }
+  }
   function remove(name) {
+    const filter = coverage.querySelector("[data-filter]");
+    if (filter && name === scope.searchParams.get("workspace")) filter.textContent = "Filtered inbox";
     for (const link of navigation.querySelectorAll(".mail-teams a")) if (link.textContent === name) link.remove();
     if (!navigation.querySelector(".mail-teams a")) navigation.querySelector(".mail-teams")?.remove();
     for (const row of rows()) if (workspaceOf(row) === name) row.remove();
@@ -234,6 +273,7 @@ export function watchPage(root, times) {
       return fields;
     },
     suspend() {
+      if (!panes.hidden) suspendedAnchor = listAnchor();
       if (root.contains(document.activeElement)) focus = document.activeElement;
       pendingDetail = undefined;
       panes.hidden = true;
@@ -248,6 +288,8 @@ export function watchPage(root, times) {
         location.replace(scope.href);
         return false;
       }
+      const anchor = panes.hidden ? suspendedAnchor : listAnchor();
+      suspendedAnchor = undefined;
       teams(names);
       for (const option of Array.from(picker.options)) {
         if (!option.value || names.has(option.value)) continue;
@@ -270,13 +312,19 @@ export function watchPage(root, times) {
       if (detail) detail.hidden = waiting;
       showDetail(detail && !waiting);
       // Counts, unconfirmed labels and paging links belong to the old scope.
-      coverage.querySelector(":scope > span:not([role])")?.remove();
-      showCount(complete && !names.size ? 0 : null, !complete, complete && names.size > 0);
+      const filter = coverage.querySelector("[data-filter]");
+      if (filter && scope.searchParams.has("workspace")) {
+        filter.textContent = names.has(scope.searchParams.get("workspace")) ? filterLabel : "Filtered inbox";
+      }
+      // The live strip owns checking and capacity notices. Inserting a
+      // second line above a scrolled row would move it on reconnect.
+      showCount(complete && !names.size ? 0 : null, !complete);
       older?.remove();
       older = null;
-      if (!complete) list.querySelector(".mail-empty")?.remove();
+      if (!complete || !names.size) showEmpty(complete && !names.size);
       message("Checking inbox", undefined, true);
       panes.hidden = false;
+      restoreAnchor(anchor);
       if (!waiting && focus?.isConnected) focus.focus({ preventScroll: true });
       focus = undefined;
     },
@@ -285,15 +333,21 @@ export function watchPage(root, times) {
       const doc = change.fragment ? new DOMParser().parseFromString(change.fragment, "text/html") : null;
       const active = document.activeElement;
       const action = active?.closest(".mail-action")?.id;
-      const top = list.getBoundingClientRect().top;
-      const anchor = list.scrollTop > 0 ? rows().find((row) => row.getBoundingClientRect().bottom > top) : undefined;
-      const key = anchor?.querySelector(".mail-action").id;
-      const offset = anchor?.getBoundingClientRect().top;
+      const anchor = listAnchor();
       const kept = new Map(rows().map((row) => [row.querySelector(".mail-action").id, row]));
       for (const row of doc?.querySelectorAll(".mail-row") ?? []) {
         const key = row.querySelector(".mail-action").id;
         const previous = kept.get(key);
-        if (previous && previous.textContent === row.textContent && previous.dataset.new === row.dataset.new) continue;
+        if (
+          previous &&
+          previous.textContent === row.textContent &&
+          previous.dataset.new === row.dataset.new &&
+          previous.querySelector(".mail-listener")?.dataset.listening ===
+            row.querySelector(".mail-listener")?.dataset.listening &&
+          previous.querySelector(".mail-avatar")?.dataset.roleColour ===
+            row.querySelector(".mail-avatar")?.dataset.roleColour
+        )
+          continue;
         previous?.remove();
         kept.set(key, row);
       }
@@ -308,14 +362,7 @@ export function watchPage(root, times) {
         cursor = row.nextElementSibling;
       }
       for (const row of kept.values()) row.remove();
-      let empty = list.querySelector(".mail-empty");
-      if (!change.empty) empty?.remove();
-      else if (!empty) {
-        empty = document.createElement("p");
-        empty.className = "mail-empty";
-        empty.textContent = "No matching mail";
-        coverage.after(empty);
-      }
+      showEmpty(change.empty);
       if (change.older) {
         if (!older) {
           older = document.createElement("a");
@@ -332,14 +379,9 @@ export function watchPage(root, times) {
       if (change.workspace === selected && doc && delivery) updateDetail(doc);
       times();
       if (action && !active.isConnected) document.getElementById(action)?.focus({ preventScroll: true });
-      if (key) {
-        const node = document.getElementById(key)?.closest(".mail-row");
-        if (node) list.scrollTop += node.getBoundingClientRect().top - offset;
-      }
+      restoreAnchor(anchor);
     },
     full(again) {
-      const count = coverage.querySelector("[data-count]");
-      if (count.textContent === "Checking unread count") count.textContent = "Refresh for unread count";
       message("Not live · Workspace full. Automatic updates paused there.", again);
     },
     current() {

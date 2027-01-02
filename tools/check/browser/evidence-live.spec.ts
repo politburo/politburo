@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync } from "node:fs";
+import { lstatSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { checkEvidence, encodeJourney, encodeReplyStill } from "../evidence.ts";
@@ -157,7 +157,7 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         if (record) await page.waitForTimeout(1300);
         const file = `live-${viewport === phone ? "" : "desktop-"}${name}-${colorScheme}.png`;
         // Keep every full-size frame, including both sides of keyboard dismissal.
-        encodeReplyStill(await page.screenshot(), join(staging, file), 32);
+        encodeReplyStill(await page.screenshot(), join(staging, file), colorScheme);
         files.push(file);
       }
       try {
@@ -388,6 +388,13 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         files.push(`${name}.webm`, `${name}.gif`);
       }
     }
+  // A failed gallery stays private. Report only the aggregate sizes for each format.
+  const bytes = { png: 0, gif: 0, webm: 0 };
+  for (const file of files) {
+    const format = file.endsWith(".png") ? "png" : file.endsWith(".gif") ? "gif" : "webm";
+    bytes[format] += lstatSync(join(staging, file)).size;
+  }
+  process.stdout.write(`Live evidence bytes PNG ${bytes.png} GIF ${bytes.gif} WebM ${bytes.webm}\n`);
   checkEvidence(staging, files);
   renameSync(staging, info.outputPath("shown"));
 });

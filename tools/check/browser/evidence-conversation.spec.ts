@@ -177,7 +177,7 @@ test("With me shows the bulk action, individual retry and separate Done without 
           await expect(page.locator("#selected-copy strong")).toHaveText("Done with message");
           if (record) await page.waitForTimeout(1600);
           await page.getByRole("link", { name: "Back to inbox" }).press("Enter");
-          await expect(page.locator(".coverage")).toContainText("1 unread");
+          await expect(page.locator(".frame-count")).toHaveText("1");
           await expect(page.getByText("The print run starts at noon.").first()).toBeVisible();
           if (record) await page.waitForTimeout(1600);
           await page.goto("/thread");

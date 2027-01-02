@@ -12,9 +12,19 @@ export function showMailTimes(root) {
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   const date = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const shortDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
   for (const node of root.querySelectorAll("time[datetime]:not(.thread time)")) {
     const stamp = new Date(node.dateTime);
     const day = stamp.toDateString();
+    if (node.closest(".mail-line")) {
+      node.textContent =
+        day === now.toDateString()
+          ? localClock.format(stamp)
+          : day === yesterday.toDateString()
+            ? `Yesterday ${localClock.format(stamp)}`
+            : shortDate.format(stamp) + (now.getFullYear() === stamp.getFullYear() ? "" : ` ${stamp.getFullYear()}`);
+      continue;
+    }
     node.textContent =
       node.dataset.full === "yes"
         ? fullMailTime.format(stamp)

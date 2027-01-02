@@ -122,9 +122,27 @@ for (const enabled of [true, false]) {
       await page.getByLabel("Help", { exact: true }).click();
       await expect(page.getByText("Signed in as browser-test")).toBeVisible();
       if ((page.viewportSize()?.width ?? 0) <= 760) await page.locator(".frame-brand a").click();
-      await page.getByText("Filters", { exact: true }).click();
+      await page.getByLabel("Filters", { exact: true }).click();
       await expect(page.getByRole("option", { name: "browser-scope" })).toHaveCount(1);
-      await expect(page.locator(".coverage")).toContainText(/Known workspaces|Coverage incomplete/);
+      // Access may settle between assertions. Check one DOM snapshot on each poll.
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const coverage = document.querySelector(".coverage");
+            if (!(coverage instanceof HTMLElement)) return false;
+            if (!coverage.hidden)
+              return (
+                coverage.getClientRects().length > 0 &&
+                /Couldn’t reach|Some workspaces haven’t answered/.test(coverage.textContent ?? "")
+              );
+            const row = document.querySelector(".mail-row, .mail-empty");
+            return (
+              document.querySelector(".frame-count")?.getAttribute("title") === "Unread" &&
+              !!row?.getClientRects().length
+            );
+          }),
+        )
+        .toBe(true);
       expect(await page.evaluate(() => sessionStorage.getItem("draft"))).toBeNull();
       await open();
       await page.getByRole("button", { name: "Continue" }).click();

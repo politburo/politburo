@@ -2,6 +2,7 @@ import { visibleLine } from "@politburo/core";
 import { describe, expect, it } from "vitest";
 import { Document } from "./document.tsx";
 import { ExternalLink } from "./external-link.tsx";
+import { Preview } from "./mail.tsx";
 import { Body, Code, Heading, Paragraph } from "./text.tsx";
 
 // A sender writes what it likes: markup, an attribute's end, a bidi override
@@ -15,7 +16,30 @@ function rendered(element: unknown): string {
   return String(element);
 }
 
+function preview(reference: string): string {
+  const mail = {
+    id: "sample",
+    from: "studio/editor",
+    sender: "editor",
+    where: "studio",
+    time: "",
+    shortTime: "",
+    status: "New",
+    directive: false,
+    closed: false,
+    text: "First line\nMore text",
+    reference,
+  };
+  return rendered(<Preview mail={mail} />);
+}
+
 describe("text from mail", () => {
+  it("keeps ordinary references in the preview and its spoken description", () => {
+    for (const reference of ["urn:proof-17", "https://example.org/@person"]) {
+      expect(preview(reference)).toContain(`id="second-sample">${reference} · More text</span>`);
+    }
+  });
+
   it("renders as text in each text component, never as markup", () => {
     expect(rendered(<Paragraph text={HOSTILE} />)).toBe(`<p>${SHOWN}</p>`);
     expect(rendered(<Heading level={2} text={HOSTILE} />)).toBe(`<h2>${SHOWN}</h2>`);
@@ -83,6 +107,7 @@ describe("text from mail", () => {
       expect(link, href).toBe(
         "<span>Read more <small>(an address that may hold a credential, not shown)</small></span>",
       );
+      expect(preview(href)).toContain('id="second-sample">More text</span>');
     }
   });
 

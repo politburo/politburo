@@ -59,10 +59,12 @@ test("unread badge and subtotal with and without live updates", async ({ browser
       try {
         for (const state of ["known", "subtotal"]) {
           await page.goto(`/${state}`);
-          const suffix = state === "subtotal" ? " subtotal" : "";
-          const status = page.locator(".coverage [role=status]");
-          await expect(status.locator("[data-count]")).toContainText(`99+ unread${suffix}`);
-          expect(await status.ariaSnapshot()).toContain(`100 or more unread${suffix}`);
+          const suffix = state === "subtotal" ? ", and studio was not reached" : "";
+          const status = page.locator(width <= 760 ? ".mail-phone-count" : ".frame-inbox");
+          await expect(status.locator(width <= 760 ? "[data-phone-badge]" : ".frame-count")).toHaveText("99+");
+          if (width <= 760)
+            await expect.poll(() => status.ariaSnapshot()).toBe(`- status: 100 or more unread${suffix}`);
+          else await expect(status).toHaveAccessibleName(`Inbox 100 or more unread${suffix}`);
           expect(await status.ariaSnapshot()).not.toContain("99+");
           if (width === 320)
             expect(await status.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(25);
@@ -72,7 +74,7 @@ test("unread badge and subtotal with and without live updates", async ({ browser
             await expect(page.locator(".frame-count")).toBeVisible();
             await still(`${state}-menu`);
           }
-          await expect(page.locator(".frame-count")).toHaveText(`99+${suffix}`);
+          await expect(page.locator(".frame-count")).toHaveText("99+");
           await expect(page.locator(".frame-inbox")).toHaveAccessibleName(`Inbox 100 or more unread${suffix}`);
           await page.locator(".frame-inbox").focus();
           await expect(page.locator(".frame-inbox")).toBeFocused();
@@ -142,25 +144,24 @@ test("unread badge and subtotal with and without live updates", async ({ browser
   try {
     await tab.goto("/workspaces");
     await expect(tab.locator("#status")).toHaveText("Live");
-    const status = tab.locator(".coverage [role=status]");
+    const status = tab.locator(".mail-phone-count");
     for (const [value, partial] of [
       [99, false],
       [100, false],
       [100, true],
+      [1, true],
       [98, false],
     ] as const) {
       unread = value;
       warning = partial;
       socket?.send("changed");
-      const suffix = partial ? " subtotal" : "";
+      const suffix = partial ? ", and some workspaces haven’t answered" : "";
       const label = `${value === 100 ? "100 or more" : String(value)} unread${suffix}`;
-      await expect(status.locator("[data-count]")).toHaveText(
-        (value === 100 ? "99+" : String(value)) +
-          " unread" +
-          suffix +
-          (partial ? " · Coverage incomplete" : " · Known workspaces"),
+      await expect(status.locator("[data-phone-badge]")).toHaveText(
+        value === 100 ? "99+" : String(value) + (partial ? "+" : ""),
       );
-      expect(await status.ariaSnapshot()).toContain(label);
+      // A capped count stays at 99+ while the spoken gap changes.
+      await expect.poll(() => status.ariaSnapshot()).toBe(`- status: ${label}`);
       await tab.waitForTimeout(1400);
       await tab.getByRole("link", { name: "Menu", exact: true }).click();
       await expect(tab.locator(".frame-inbox")).toHaveAccessibleName(`Inbox ${label}`);

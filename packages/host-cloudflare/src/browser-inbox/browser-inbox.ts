@@ -118,18 +118,19 @@ async function choose(
     !/^[a-f0-9]{64}$/.test(csrf)
   )
     return refuse(403);
+  const scope = readScope(url.searchParams);
+  if (!scope) return refuse(400);
   const expected = await proof(session, [
     nonce,
     workspace.value,
     delivery.value,
     topology.value,
     expectedTopology.value,
+    scope.segment ?? "combined",
   ]);
   if (!crypto.subtle.timingSafeEqual(encoder.encode(csrf), encoder.encode(expected.reveal()))) return refuse(403);
   const id = commandId(`web-${nonce}`);
   if (!id.ok) return refuse(403);
-  const scope = readScope(url.searchParams);
-  if (!scope) return refuse(400);
   if ((await directory.session())?.id !== session.id) return signedOut();
   let location: string;
   try {
@@ -245,7 +246,7 @@ async function render(
     const current = await directory.session();
     return current?.id === session.id && current.person === session.person ? response : refuse(401);
   }
-  const choices = await rowChoices(session, page);
+  const choices = await rowChoices(session, page, scope);
   let selection: InboxView["selection"];
   if (params.has("delivery") || params.has("in")) {
     selection = page.answers.get(selectedName)?.selection ?? "unavailable";

@@ -107,7 +107,7 @@ it("drops an unbound name and never discloses unchecked names or their submitted
   expect(html.includes("private-name") || html.includes("unchecked-name")).toBe(false);
   inboxFor.mockRejectedValue(new Error("Offline"));
   const retry = await read("?retry=1");
-  expect(retry).toContain("Unconfirmed · known");
+  expect(retry).toContain("Couldn’t reach known");
   expect(retry).not.toContain("A private copy");
   expect(retry).toContain("Couldn’t load mail");
   expect(retry).not.toContain(" unread · ");
@@ -126,7 +126,12 @@ it("narrows before reading and checks the session again before showing a selecti
   const html = await read("?workspace=known&topology=original&in=known&delivery=missing");
   expect(refused).not.toHaveBeenCalled();
   expect(offline).not.toHaveBeenCalled();
-  expect(inboxFor).toHaveBeenCalledWith({ caller: { kind: "person", id: "viewer" }, topology, delivery: "missing" });
+  expect(inboxFor).toHaveBeenCalledWith({
+    caller: { kind: "person", id: "viewer" },
+    segment: "open",
+    topology,
+    delivery: "missing",
+  });
   expect(html.includes("This message is unavailable.")).toBe(true);
   const absent = await read("?in=absent&delivery=copy");
   const forbidden = await read("?in=private-name&delivery=copy");
@@ -163,9 +168,9 @@ it("binds a choice to the session, delivery and both topologies and reports an u
   chooseMail.mockRejectedValueOnce(new Error("Lost reply"));
   const lost = await post(body);
   expect(lost.status).toBe(303);
-  expect(lost.headers.get("location")).toBe("/workspaces?notice=uncertain");
+  expect(lost.headers.get("location")).toBe("/workspaces?notice=uncertain&segment=open");
   expect((await read("?notice=uncertain")).includes("Receipt unconfirmed")).toBe(true);
-  expect((await post(body)).headers.get("location")).toBe("/workspaces?in=known&delivery=copy");
+  expect((await post(body)).headers.get("location")).toBe("/workspaces?in=known&delivery=copy&segment=open");
   expect(chooseMail.mock.calls[0]).toEqual(chooseMail.mock.calls[1]);
   expect(chooseMail).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -294,7 +299,8 @@ function threadForm(html: string, label: string) {
 function redirect(response: Response) {
   expect(response.status).toBe(303);
   const url = new URL(response.headers.get("location") ?? "", origin);
-  expect([...url.searchParams.keys()].sort()).toEqual(["delivery", "in", "report"]);
+  expect([...url.searchParams.keys()].sort()).toEqual(["delivery", "in", "report", "segment"]);
+  expect(url.searchParams.get("segment")).toBe("open");
   return url.search;
 }
 
@@ -732,7 +738,9 @@ it.each([
   const url = new URL(response.headers.get("location") ?? "", origin);
   expect(url.href).not.toContain("Keep");
   expect(url.href).not.toContain("private");
-  const filters = new URLSearchParams(query);
+  const filters = new URLSearchParams(
+    query.includes("before=") || query.includes("segment=") ? query : `segment=open&${query}`,
+  );
   for (const [key, value] of filters) {
     expect(new URL(form.path, origin).searchParams.get(key)).toBe(value);
     expect(url.searchParams.get(key)).toBe(value);
@@ -768,6 +776,8 @@ it("rejects malformed or conflicting reply filters before calling a workspace", 
     "topology=bad!",
     "workspace=bad!",
     "workspace=known&workspace=other",
+    "segment=done&segment=open",
+    "segment=sent",
     "reply=1",
     "conversation=1",
   ]) {
@@ -952,7 +962,7 @@ it.each(["correction", "eviction"])("keeps Back scoped after %s when the mailbox
     for (let i = 0; i < 64; i++) reports.save({ action: "done", binding: "other", count: 1, failures: [] });
     html = await read(new URL(response.headers.get("location") ?? "", origin).search);
   }
-  expect(html.includes("A private copy") || html.includes("Unconfirmed · known")).toBe(false);
+  expect(html.includes("A private copy") || html.includes("Couldn’t reach known")).toBe(false);
   await read(backFromUnavailable(html));
   expect(refused).not.toHaveBeenCalled();
   expect(sendReply).toHaveBeenCalledTimes(mode === "correction" ? 0 : 1);
@@ -1023,8 +1033,8 @@ it.each(["workspace", "topology"])(
 it("names hinted failures, discards refused answers and only warns the owner in Help", async () => {
   const { read, inboxFor, offline } = fixture(["known", "private-name", "unchecked-name"], true, true);
   const html = await read();
-  expect(html).toContain("1 unread subtotal");
-  expect(html).toContain("Unconfirmed · unchecked-name");
+  expect(html).toContain("1 unread, and unchecked-name was not reached");
+  expect(html).toContain("Couldn’t reach unchecked-name");
   expect(html).not.toContain("private-name");
   expect(html).not.toContain("Known workspaces");
   const help = html.split('<details class="mail-help">')[1]?.split("</details>")[0];
@@ -1032,7 +1042,7 @@ it("names hinted failures, discards refused answers and only warns the owner in 
   expect(help).toContain("Older workspaces");
   const filtered = await read("?workspace=known&topology=original");
   expect(offline).toHaveBeenCalledTimes(1);
-  expect(filtered).toContain("1 unread · Known workspaces");
+  expect(filtered).toContain("1 unread");
   inboxFor.mockResolvedValueOnce(undefined);
   const denied = await read("?in=known&delivery=copy");
   expect(denied).toContain("This message is unavailable.");
@@ -1043,7 +1053,7 @@ it("names hinted failures, discards refused answers and only warns the owner in 
 
 it("distinguishes a complete empty scope from a gap and a zero subtotal", async () => {
   const empty = await fixture([], true).read();
-  expect(empty).toContain("0 unread · Known workspaces");
+  expect(empty).not.toContain("0 unread");
   expect(empty).not.toContain("Older workspaces");
   expect(empty).not.toContain("Couldn’t load mail");
   const gap = await fixture(["unchecked-name"], true).read();
@@ -1052,8 +1062,8 @@ it("distinguishes a complete empty scope from a gap and a zero subtotal", async 
   const { read, inboxFor } = fixture(["known"]);
   inboxFor.mockResolvedValueOnce({ ...answer, entries: [], unread: 0 });
   const filling = await read();
-  expect(filling).toContain("0 unread subtotal");
-  expect(filling).toContain("Coverage incomplete");
+  expect(filling).toContain("0 unread, and some workspaces haven’t answered");
+  expect(filling).toContain("Some workspaces haven’t answered");
   expect(filling).not.toContain("Older workspaces");
 });
 
@@ -1099,7 +1109,7 @@ it("keeps two tabs independent after silence and refreshes just the authorised c
     vi.useRealTimers();
   }
   expect(inboxFor).toHaveBeenCalledTimes(2);
-  expect(inboxFor).toHaveBeenCalledWith({ caller: { kind: "person", id: "viewer" }, topology });
+  expect(inboxFor).toHaveBeenCalledWith({ caller: { kind: "person", id: "viewer" }, segment: "open", topology });
   expect(refused).not.toHaveBeenCalled();
   expect(offline).not.toHaveBeenCalled();
 });
@@ -1318,4 +1328,69 @@ it("refreshes an individual receipt retry with its original command only for the
   expect(after.body.get("command") === before.body.get("command")).toBe(true);
   expect((await refresh("different")).includes("Try again")).toBe(false);
   expect(chooseMail).toHaveBeenCalledTimes(2);
+});
+
+it("keeps Done on navigation and live reads and rejects crossing into To deal with", async () => {
+  const { read, post, inboxFor } = fixture(["known"], true);
+  inboxFor.mockResolvedValue({ ...answer, entries: [{ ...entry, state: "done" }] });
+  const html = await read("?segment=done&workspace=known");
+  expect(html).toContain("A private copy");
+  expect(html).toContain("segment=done&amp;workspace=known&amp;before=");
+  expect(html).toContain('href="/workspaces?segment=open&amp;workspace=known"');
+  expect(html).toContain('name="segment" value="done"');
+  const tab: Live = JSON.parse(await read("?live=open&segment=done&workspace=known"));
+  expect(tab.refresh).toContain("segment=done");
+  inboxFor.mockClear();
+  expect((await post(formOf(tab), tab.refresh.replace("segment=done", "segment=open"))).status).toBe(403);
+  expect(inboxFor).not.toHaveBeenCalled();
+  expect((await post(formOf(tab), tab.refresh)).status).toBe(200);
+  expect(inboxFor).toHaveBeenCalledWith(expect.objectContaining({ segment: "done" }));
+});
+
+it("keeps old combined boundaries separate from both fresh segment links", async () => {
+  const { read, inboxFor } = fixture(["known"], true);
+  const html = await read(`?before=${boundary}`);
+  expect(html).toContain("Older mail from both views");
+  expect(html).toContain('href="/workspaces?segment=open"');
+  expect(html).toContain('href="/workspaces?segment=done"');
+  expect(html).toContain('action="/workspaces?in=known&amp;delivery=copy&amp;before=');
+  expect(html).toContain('href="/workspaces?retry=1&amp;before=');
+  expect(inboxFor).toHaveBeenCalledWith({
+    caller: { kind: "person", id: "viewer" },
+    before: { scope: "a".repeat(64), at: 100, sequence: 10 },
+  });
+});
+
+it("keeps checked combined forms after the last boundary disappears, without echoing the refused name", async () => {
+  const { read, post, chooseMail, inboxFor } = fixture(["known", "private-name"], true);
+  inboxFor.mockResolvedValue({ ...answer, entries: [{ ...entry, state: "done" }], unread: 0 });
+  const old = `before=private-name:${"a".repeat(64)}:100:10`;
+  const html = await read(`?${old}`);
+  expect(html).not.toContain("private-name");
+  expect(html).toContain("Older mail from both views");
+  expect(html).toContain("A private copy");
+  expect(html).toContain("retry=1&amp;combined=1");
+  expect(html).toContain("delivery=copy&amp;combined=1");
+  const body = choice(html);
+  expect((await post(body)).status).toBe(403);
+  expect(chooseMail).not.toHaveBeenCalled();
+  const result = await post(body, "/workspaces?in=known&delivery=copy&combined=1");
+  expect(result.headers.get("location")).toBe("/workspaces?in=known&delivery=copy&combined=1");
+  expect(await read("?retry=1&combined=1")).toContain("A private copy");
+  for (const query of [old, "combined=1"]) {
+    const tab: Live = JSON.parse(await read(`?live=open&${query}`));
+    expect(tab.refresh).toBe("/workspaces?live=refresh&combined=1");
+    expect(JSON.stringify(tab)).not.toContain("private-name");
+    inboxFor.mockClear();
+    expect((await post(formOf(tab), "/workspaces?live=refresh")).status).toBe(403);
+    expect(inboxFor).not.toHaveBeenCalled();
+    const refresh = await post(formOf(tab), tab.refresh);
+    expect(refresh.status).toBe(200);
+    const { fragment } = await refresh.json<{ fragment: string }>();
+    expect(fragment).toContain("delivery=copy&amp;combined=1");
+    expect(fragment).not.toContain("private-name");
+    expect(inboxFor).toHaveBeenCalledExactlyOnceWith({ caller: { kind: "person", id: "viewer" } });
+  }
+  inboxFor.mockResolvedValue(undefined);
+  expect(await read("?combined=1")).not.toContain("A private copy");
 });

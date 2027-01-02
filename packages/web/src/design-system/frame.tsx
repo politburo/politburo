@@ -11,6 +11,7 @@ type FrameProps = {
   readonly detail?: boolean;
   readonly unread?: number | undefined;
   readonly partial?: boolean;
+  readonly missing?: readonly string[];
   readonly updated: string;
   readonly help?: Child;
   readonly tools?: Child;
@@ -20,7 +21,7 @@ type FrameProps = {
 };
 
 export function Sidebar(m: FrameProps): JSX.Element {
-  const count = formatUnread(m.unread, !!m.partial);
+  const count = formatUnread(m.unread, !!m.partial, m.missing);
   return (
     <aside id="sidebar" tabindex={-1} aria-label="Navigation">
       <div class="frame-brand">
