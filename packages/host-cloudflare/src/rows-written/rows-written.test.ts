@@ -5,6 +5,7 @@ import {
   appliedTopologyAnswer,
   bindRole,
   CONTACT_GRANULARITY,
+  type ConversationRead,
   commandId,
   handle,
   instant,
@@ -12,6 +13,9 @@ import {
   listPositions,
   migrate,
   openWorkspace,
+  parseTeamPath,
+  positionId,
+  readConversation,
   receivedAnswer,
   reportedInAnswer,
   SCHEMA_STEPS,
@@ -960,4 +964,153 @@ it("reads one and forty positions with the same statements and skips completed h
     expect(history[1]).toBeLessThanOrEqual(busy[1] + 10);
   }
   expect(statements[0]).toBe(statements[1]);
+}, 60000);
+
+it("bounds personal conversation reads across a sparse team history", async () => {
+  const workspace = "conversation-cost";
+  const stub = env.WORKSPACE.getByName(workspace);
+  const post = poster(workspace);
+  const document = { topology: "build", teams: { app: { desk: { role: "lead" } }, other: { desk: { role: "lead" } } } };
+  const { positions } = appliedTopologyAnswer.parse(
+    resultOf(
+      await post(AS_OWNER, "apply_topology", {
+        topology: "build",
+        document,
+        commandId: "apply",
+        baseVersion: 0,
+      }),
+    ),
+  );
+  await runDurableObjectAlarm(stub);
+  const exchange = async (team: string) => {
+    const position = positions.find((p) => p.key === `${team}/desk`)?.id;
+    if (!position) throw new Error("Missing desk");
+    const { code } = issuedEnrolmentCodeAnswer.parse(
+      resultOf(
+        await post(AS_OWNER, "issue_enrolment_code", {
+          commandId: `issue-${team}`,
+          topology: "build",
+          position,
+        }),
+      ),
+    );
+    const lead = reportedInAnswer.parse(
+      resultOf(await post(undefined, "report_in", { commandId: `join-${team}`, code })),
+    );
+    const incoming = sentAnswer.parse(
+      resultOf(
+        await post(`Bearer ${lead.token}`, "send", {
+          commandId: `in-${team}`,
+          topology: "build",
+          to: { kind: "person_role", role: "owner" },
+          kind: "inform",
+          body: `in-${team}`,
+        }),
+      ),
+    );
+    const outgoing = sentAnswer.parse(
+      resultOf(
+        await post(AS_OWNER, "send", {
+          commandId: `out-${team}`,
+          topology: "build",
+          to: { kind: "position", position },
+          kind: "inform",
+          body: `out-${team}`,
+        }),
+      ),
+    );
+    return { position, incoming: incoming.message, outgoing: outgoing.message };
+  };
+  const match = await exchange("app");
+  const other = await exchange("other");
+  const topology = topologyName("build");
+  const path = parseTeamPath("app");
+  const position = positionId(match.position);
+  if (!topology.ok || !path.ok || !position.ok) throw new Error("Invalid fixture");
+  const base = { caller: { kind: "person", id: setting(env.OWNER_PERSON_ID, "OWNER_PERSON_ID") }, workspace } as const;
+  const selected = { ...base, topology: topology.value };
+  const team = { ...selected, team: { path: path.value, descendants: false } };
+  const count = await countRows(workspace);
+  const costs: Record<string, number[]> = {};
+  const measure = async (name: string, request: ConversationRead) => {
+    const statements = count.statements(),
+      reads = count.read(),
+      writes = count.written();
+    const result = await runInDurableObject(stub, (instance) => readConversation(instance, request));
+    if (!result.ok) throw new Error(result.error.code);
+    costs[name] = [count.statements() - statements, count.read() - reads, count.written() - writes];
+    expect(count.written()).toBe(writes);
+    return result.value;
+  };
+  for (const size of [0, 500, 5000]) {
+    if (size) await extendHistory(size);
+    const expected = size ? 50 : 4;
+    expect((await measure(`all-${size}`, base)).entries).toHaveLength(expected);
+    expect((await measure(`topology-${size}`, selected)).entries).toHaveLength(expected);
+    const filtered = await measure(`team-${size}`, team);
+    const one = await measure(`position-${size}`, { ...selected, position: position.value });
+    expect(filtered.entries).toEqual(one.entries);
+    if (size) {
+      expect(filtered.entries).toEqual([]);
+      expect(filtered.older).toBeDefined();
+      expect(one.older).toBeDefined();
+    } else expect(filtered.entries.map((e) => e.body)).toEqual(["in-app", "out-app"]);
+  }
+  expect(costs).toEqual({
+    "all-0": [15, 32, 0],
+    "topology-0": [15, 32, 0],
+    "team-0": [12, 30, 0],
+    "position-0": [11, 24, 0],
+    "all-500": [106, 608, 0],
+    "topology-500": [106, 608, 0],
+    "team-500": [14, 2008, 0],
+    "position-500": [13, 2005, 0],
+    "all-5000": [106, 608, 0],
+    "topology-5000": [106, 608, 0],
+    "team-5000": [14, 2008, 0],
+    "position-5000": [13, 2005, 0],
+  });
+
+  // Clone only the records read by this query. Actual sends above provide
+  // valid envelopes and delivery states for both directions.
+  async function extendHistory(end: number) {
+    await runInDurableObject(stub, async (_, state) => {
+      const sql = state.storage.sql;
+      for (let start = end === 500 ? 1 : 501; start <= end; start += 500) {
+        for (const [side, source] of [
+          ["in", other.incoming],
+          ["out", other.outgoing],
+        ] as const) {
+          const numbers = `WITH RECURSIVE n(i) AS (SELECT CAST(? AS INTEGER) UNION ALL SELECT i+1 FROM n WHERE i<?)`;
+          const args = [start, start + 499, source] as const;
+          sql.exec(
+            `${numbers} INSERT INTO events (stream_kind,stream_id,stream_version,type,v,asserted_by,occurred_at,recorded_at,command_id,payload)
+            SELECT stream_kind,'${side}-'||i,1,type,v,asserted_by,occurred_at,recorded_at,'${side}-'||i,
+              json_set(payload,'$.deliveries[0].delivery','copy-${side}-'||i)
+            FROM events CROSS JOIN n WHERE stream_kind='message' AND stream_id=? AND stream_version=1`,
+            ...args,
+          );
+          sql.exec(
+            `${numbers} INSERT INTO events (stream_kind,stream_id,stream_version,type,v,asserted_by,occurred_at,recorded_at,command_id,payload)
+            SELECT stream_kind,'copy-${side}-'||i,1,type,v,asserted_by,occurred_at,recorded_at,'${side}-'||i,
+              json_set(payload,'$.message','${side}-'||i)
+            FROM events CROSS JOIN n WHERE sequence=(SELECT sequence FROM inbox WHERE message_id=? LIMIT 1)`,
+            ...args,
+          );
+          sql.exec(
+            `${numbers} INSERT INTO inbox (sequence,delivery_id,mailbox,message_id,recipient,sender,kind,body_bytes,reference,created_at,state,relied,receipt_generation,sender_mailbox,sender_generation,recipient_generation,collect_by)
+            SELECT e.sequence,e.stream_id,b.mailbox,'${side}-'||i,b.recipient,b.sender,b.kind,b.body_bytes,b.reference,b.created_at,b.state,b.relied,b.receipt_generation,b.sender_mailbox,b.sender_generation,b.recipient_generation,b.collect_by
+            FROM n JOIN events e ON e.stream_kind='delivery' AND e.stream_id='copy-${side}-'||i AND e.stream_version=1
+            CROSS JOIN inbox b WHERE b.sequence=(SELECT sequence FROM inbox WHERE message_id=? LIMIT 1)`,
+            ...args,
+          );
+          sql.exec(
+            `${numbers} INSERT INTO message_bodies SELECT '${side}-'||i,body,recorded_at FROM message_bodies CROSS JOIN n WHERE message_id=?`,
+            ...args,
+          );
+          sql.exec(`${numbers} INSERT INTO message_others SELECT '${side}-'||i,0 FROM n`, start, start + 499);
+        }
+      }
+    });
+  }
 }, 60000);
