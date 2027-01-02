@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readEventFixture } from "../../test-support/fixtures/event-fixtures.ts";
 import { type HttpWorld, httpWorld, resultOf } from "../../test-support/http/http-world.ts";
 import { command, made } from "../../test-support/topology/topology-world.ts";
 import {
@@ -8,6 +9,7 @@ import {
   reportedInAnswer,
   sentAnswer,
 } from "../http-operations/http-operations.ts";
+import { messageOthersProjector } from "../message-others/message-others.ts";
 import { positionId } from "../position-id/position-id.ts";
 import type { Storage } from "../storage/storage.ts";
 import { parseTeamPath, topologyName } from "../topology-document/topology-names.ts";
@@ -772,4 +774,45 @@ it("rolls the personal send index and copies back together, then shows one commi
   expect((await send(false)).ok).toBe(true);
   expect((await send(false)).ok).toBe(true);
   expect((await page(selectedTeam("app"))).entries.map((e) => e.body)).toEqual(["once"]);
+});
+
+it("reads a released position and personal copy after rebuilding both projections", async () => {
+  await team();
+  resultOf(await world.post("bind_role", { ...role, person: "recipient", commandId: "recipient" }, owner));
+  await world.core((core, host, context) =>
+    host.storage.transaction(async (tx) => {
+      for (const event of [
+        readEventFixture("PositionCreated", 1),
+        readEventFixture("MessageStored", 3),
+        readEventFixture("DeliveryCreated", 3),
+      ]) {
+        const appended = await core.appendEvents(tx, {
+          stream: event.stream,
+          expectedVersion: 0,
+          recordedAt: event.recordedAt,
+          events: [event],
+        });
+        if (!appended.ok) throw new Error(appended.error.code);
+      }
+      await tx.exec("INSERT INTO message_bodies (message_id, body, recorded_at) VALUES (?, ?, ?)", [
+        "message-3",
+        new TextEncoder().encode("fixture body"),
+        context.now,
+      ]);
+      await core.rebuildProjector(tx, { projector: core.inboxProjector, at: context.now });
+      await core.rebuildProjector(tx, { projector: messageOthersProjector, at: context.now });
+    }),
+  );
+  const caller = { kind: "person", id: "recipient" } as const;
+  expect((await page({ ...selectedTeam("payments"), caller })).entries).toEqual([]);
+  expect((await page({ ...selectedTeam("payments", true), caller })).entries).toMatchObject([
+    {
+      message: "message-3",
+      body: "fixture body",
+      key: "payments/api/reviewer",
+      sender: { position: "position-1", generation: 1 },
+      direction: "incoming",
+    },
+  ]);
+  expect((await page(selectedTeam("payments", true))).entries).toEqual([]);
 });
