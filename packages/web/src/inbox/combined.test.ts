@@ -435,3 +435,29 @@ it("returns no hidden entries and preserves only validated timeout boundaries", 
   expect(result?.view.older?.get("c")).toEqual(before);
   expect(result?.view.older?.has("other")).toBe(false);
 });
+
+it("offers teams only in admitted workspaces and distinguishes filtered, incomplete and first mail", () => {
+  const base = { before: new Map() };
+  const present = (inbox: Inbox, scope: Parameters<typeof presentInbox>[0]["scope"] = base) =>
+    presentInbox({ person: "Jo", page: inbox.page(), scope, choices: new Map() }, new Date(0));
+  const inbox = new Inbox({
+    scope: base,
+    candidates: new Map([
+      ["design", "hint"],
+      ["draft", "hint"],
+    ]),
+    settled: true,
+  });
+  const partial = inbox.withAnswer("design", answer("design"));
+  const complete = partial.withAnswer("draft", undefined);
+  expect(present(inbox).empty).toBe("Couldn’t load mail");
+  expect(present(partial).empty).toBe("No matching mail in workspaces that answered");
+  expect(present(partial).teams).toEqual([{ name: "design", href: "/workspaces/tree?workspace=design" }]);
+  expect(present(complete).empty).toBe("No mail yet");
+  for (const scope of [
+    { ...base, workspace: "design" },
+    { ...base, workspace: "draft" },
+    { ...base, topology },
+  ])
+    expect(present(complete, scope).empty).toBe("No matching mail");
+});

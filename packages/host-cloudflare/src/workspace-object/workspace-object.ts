@@ -41,6 +41,8 @@ import {
   unreachable,
   type WorkspaceMaker,
   type WorkspaceRemoval,
+  type WorkspaceTree,
+  workspaceTree,
 } from "@politburo/core";
 import type { BrowserConversation } from "@politburo/web";
 import {
@@ -261,6 +263,14 @@ export class WorkspaceObject extends DurableObject {
   /** A held socket broken, as a close the Worker never sent: it holds no place from now on, as at a close. */
   override webSocketError(socket: WebSocket): void {
     if (socket.readyState === WebSocket.OPEN) socket.close(1011, "the hold's socket broke");
+  }
+
+  /** Browser RPC for a directory-verified person. The core authorizes each topology. */
+  async treeFor(person: string): Promise<WorkspaceTree | undefined> {
+    if (!(await topologyApplied(this.storage))) return undefined;
+    const { now } = callContext();
+    await this.#openWorkspace(now);
+    return workspaceTree(this, { person, now });
   }
 
   /** Private browser RPC. The directory supplies the person after checking the session. */

@@ -18,3 +18,4 @@ export { refreshWorkspace } from "./inbox/refresh-workspace.ts";
 export { passkeysPage } from "./passkeys/passkeys-route.tsx";
 export { signInPage } from "./sign-in/sign-in-route.tsx";
 export { landingPage } from "./welcome/welcome-route.tsx";
+export { treePage } from "./workspace-tree/workspace-tree-route.tsx";

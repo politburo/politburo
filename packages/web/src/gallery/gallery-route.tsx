@@ -8,8 +8,10 @@ import { passkeysPage } from "../passkeys/passkeys-route.tsx";
 import type { SignIn } from "../sign-in/sign-in-presenter.ts";
 import { signInPage } from "../sign-in/sign-in-route.tsx";
 import { landingPage } from "../welcome/welcome-route.tsx";
+import { treePage } from "../workspace-tree/workspace-tree-route.tsx";
 import { inboxSamples, sampleInbox } from "./inbox-samples.ts";
 import { replySamples, sampleReply } from "./reply-samples.ts";
+import { sampleTree } from "./tree-samples.ts";
 
 // The recorder only needs fixed page states. No session, cookie or redeemable link.
 const samples: Record<string, SignIn> = {
@@ -21,6 +23,16 @@ const samples: Record<string, SignIn> = {
 /** The development entry point adds fixtures to a fresh app. No deployed route imports it. */
 export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
+  app.get("/gallery/teams", (context) =>
+    treePage(
+      {
+        tree: sampleTree,
+        workspace: "shop",
+        selection: context.req.query("position"),
+      },
+      { ...host.assetPaths, turbo: host.assetPaths.tree ?? host.assetPaths.turbo },
+    ),
+  );
   const older = sampleInbox("older");
   app.get("/gallery/reply/reload", () => reloadInboxPage(inboxPath(older.scope), host.assetPaths));
   for (const kind of ["scoped", "combined"])

@@ -1,5 +1,6 @@
 import { type PersonalDelivery, type PersonalMail, type Secret, visibleLine } from "@politburo/core";
 import type { InboxProps } from "../design-system/inbox.tsx";
+import { treePath } from "../workspace-tree/query.ts";
 import type { InboxPage } from "./combined.ts";
 import type { ConversationView } from "./conversation.ts";
 import { presentConversation } from "./conversation-presenter.ts";
@@ -69,6 +70,7 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
           : `${page.count.unread} unread · Known workspaces`,
     warning: page.count.kind !== "known",
     workspaces: page.admitted,
+    teams: page.admitted.map((name) => ({ name: visibleLine(name), href: treePath(name) })),
     topology: scope.topology ?? "",
     workspace: scope.workspace ?? "",
     retry: inboxPath(navigation, { retry: "1" }),
@@ -83,7 +85,9 @@ export function presentInbox(view: InboxView, now: Date): InboxProps {
             page.count.kind === "unavailable"
               ? "Couldn’t load mail"
               : page.count.kind === "known"
-                ? "No matching mail"
+                ? view.scope.workspace || view.scope.topology || view.scope.before.size
+                  ? "No matching mail"
+                  : "No mail yet"
                 : "No matching mail in workspaces that answered",
         }),
     ...(selected ? { selected } : {}),
