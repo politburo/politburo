@@ -158,7 +158,8 @@ test("unread badge and subtotal with and without live updates", async ({ browser
       await expect(status.locator("[data-phone-badge]")).toHaveText(
         value === 100 ? "99+" : String(value) + (partial ? "+" : ""),
       );
-      expect(await status.ariaSnapshot()).toContain(label);
+      // A capped count stays at 99+ while the spoken gap changes.
+      await expect.poll(() => status.ariaSnapshot()).toContain(label);
       await tab.waitForTimeout(1400);
       await tab.getByRole("link", { name: "Menu", exact: true }).click();
       await expect(tab.locator(".frame-inbox")).toHaveAccessibleName(`Inbox ${label}`);
