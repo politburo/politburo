@@ -21,6 +21,7 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
     "sent",
     "vacant",
     "inform",
+    "earlier",
   ];
   for (const example of states) {
     const query = new URLSearchParams({
@@ -88,11 +89,22 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
       const composer = page.locator("[data-tree-send]");
       const root = `${baseURL}/workspaces/tree?example=`;
       async function show(name: string) {
+        if (name === "earlier")
+          await page.evaluate(() =>
+            sessionStorage.setItem(
+              "politburo.reply.sample.1",
+              JSON.stringify({ id: "example", kind: "inform", body: "Please check the new cover.", reference: "" }),
+            ),
+          );
         await page.goto(root + name);
+        if (name === "earlier")
+          await expect(composer.getByRole("button", { name: "Check result for session 1" })).toBeVisible();
         if (name === "before") await expect(composer).toHaveCount(0);
         else await expect(composer).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
         if (name !== "before" && name !== "write") await composer.evaluate((n) => n.scrollIntoView({ block: "end" }));
+        if (name === "earlier")
+          await composer.locator(".earlier-send").evaluate((n) => n.scrollIntoView({ block: "start" }));
         await still(name);
       }
       try {
@@ -115,6 +127,7 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
           "refused",
           "vacant",
           "inform",
+          "earlier",
         ]) {
           if (width === 1366 && !["sent", "numbered"].includes(state)) continue;
           await show(state);

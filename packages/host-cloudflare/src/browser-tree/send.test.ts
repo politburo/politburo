@@ -3,7 +3,7 @@ import { readTreeQuery } from "@politburo/web";
 import { expect, it } from "vitest";
 import { origin, signIn } from "../browser-sign-in/passkey-test-support.ts";
 import { DIRECTORY_NAME } from "../directory-object/directory-object.ts";
-import { compose, submitSend } from "./send.ts";
+import { compose, recovery, submitSend } from "./send.ts";
 
 function visit(path: string, init?: RequestInit) {
   return exports.default.fetch(new Request(origin + path, { ...init, redirect: "manual" }));
@@ -47,6 +47,27 @@ it("offers a vacant position only by explicit choice and reads no targets on tea
   expect(team?.numbered).toBeUndefined();
   const path = `/workspaces/tree?workspace=letters&with=me&topology=design&position=${position}`;
   expect((await visit(path, { headers })).status).toBe(200);
+  const session = { id: crypto.randomUUID(), person: person.id };
+  const address = { workspace: "letters", topology, position, numbered: true };
+  const write = await compose(session, address, current?.numbered);
+  if (!write) throw new Error("Missing position choice");
+  const form = new URLSearchParams({
+    command: write.command,
+    csrf: write.csrf.reveal(),
+    body: "For the next holder",
+    reference: "",
+    kind: "inform",
+    action: "send",
+    attempt: "",
+  });
+  expect(await submitSend(form, session, address, object)).toMatchObject({ state: "sent" });
+  form.set("action", "recover");
+  form.set("attempt", write.id);
+  expect(await submitSend(form, session, address, object)).toMatchObject({ state: "sent" });
+  await post("unbind_role", { commandId: "remove", topology, person: person.id, role: "admin" });
+  const denied = await submitSend(form, session, address, object);
+  expect(denied).toMatchObject({ state: "pending", notice: "Check the result before trying again." });
+  expect((await visit(path, { headers })).status).toBe(303);
 });
 
 it("checks before retrying a lost answer and resends the exact command without a reply source", async () => {
@@ -96,4 +117,49 @@ it("checks before retrying a lost answer and resends the exact command without a
   expect(calls[0]).toEqual(calls[1]);
   expect(calls[0]).toMatchObject({ input: { commandId: write.id, to: target.to, body: "Hello" } });
   expect(calls[0]).not.toHaveProperty("input.source");
+});
+
+it("only checks an earlier session, including a recorded refusal", async () => {
+  const session = { id: crypto.randomUUID(), person: "writer" };
+  const address = { workspace: "letters", topology: "design", position: "editor", numbered: false };
+  const { check } = await recovery(session, address);
+  const id = `web-${crypto.randomUUID()}`;
+  const form = new URLSearchParams({
+    command: `2:${id}`,
+    csrf: check.reveal(),
+    body: "For the original editor",
+    reference: "",
+    kind: "inform",
+    action: "previous",
+    attempt: "",
+  });
+  let reads = 0;
+  let sends = 0;
+  const object = {
+    async sendTreeMessage() {
+      sends++;
+      return "sent" as const;
+    },
+    async sendOutcomeFor(request: unknown) {
+      reads++;
+      expect(request).toMatchObject({
+        input: { commandId: id, to: { kind: "session", position: "editor", generation: 2 } },
+      });
+      return { kind: "refused", error: { code: "message_sender_unknown" } } as const;
+    },
+  };
+  expect(await submitSend(form, session, address, object)).toMatchObject({
+    state: "refused",
+    body: "For the original editor",
+  });
+  for (const key of ["position", "topology", "workspace"]) {
+    expect(await submitSend(form, session, { ...address, [key]: "other" }, object)).toBeInstanceOf(Response);
+  }
+  expect(await submitSend(form, { ...session, person: "other" }, address, object)).toBeInstanceOf(Response);
+  for (const action of ["send", "retry"]) {
+    form.set("action", action);
+    expect(await submitSend(form, session, address, object)).toBeInstanceOf(Response);
+  }
+  expect(reads).toBe(1);
+  expect(sends).toBe(0);
 });

@@ -39,6 +39,16 @@ function matches(given: string, expected: Secret<string>) {
   );
 }
 
+// The tab can find a pending send after takeover, without sharing fields
+// with the successor. This proof authorizes only an outcome read.
+export async function recovery(session: Session, address: Address) {
+  const scope = [address.workspace, address.topology, address.position];
+  return {
+    prefix: (await proof(session, ["tree-send-tab", ...scope])).reveal(),
+    check: await proof(session, ["tree-send-previous", ...scope]),
+  };
+}
+
 export async function compose(
   session: Session,
   address: Address,
@@ -48,12 +58,12 @@ export async function compose(
   const current = target?.to.kind === "session" ? String(target.to.generation) : target ? "position" : undefined;
   const destination = attempt?.destination ?? current;
   if (!destination) return undefined;
-  const state = attempt?.state ?? "write";
-  const checking = state === "pending" || state === "retry";
-  const id =
-    attempt && (checking || state === "sent" || state === "refused") ? attempt.id : `web-${crypto.randomUUID()}`;
-  const fields: Fields = attempt && state !== "sent" ? attempt : { kind: "inform", body: "", reference: "" };
   const changed = current !== destination;
+  const stale = changed && attempt?.state === "retry";
+  const state = stale ? "pending" : (attempt?.state ?? "write");
+  const checking = state === "pending" || state === "retry";
+  const id = attempt?.id ?? `web-${crypto.randomUUID()}`;
+  const fields: Fields = attempt && state !== "sent" ? attempt : { kind: "inform", body: "", reference: "" };
   return {
     ...fields,
     label: destination === "position" ? "position" : `session ${destination}`,
@@ -62,11 +72,12 @@ export async function compose(
     previous: attempt?.id ?? "",
     command: `${destination}:${id}`,
     csrf: await signed(session, address, destination, id, state, fields),
-    draft: (await proof(session, ["tree-send-tab", ...binding(address, destination)])).reveal(),
+    draft: `${(await recovery(session, address)).prefix}.${destination}`,
     fresh: false,
     readOnly: state === "sent" || state === "refused" || (changed && !checking),
-    notice:
-      changed && !checking && state !== "sent"
+    notice: stale
+      ? "No answer recorded for this earlier session. Check again or copy your text."
+      : changed && !checking && state !== "sent"
         ? "The recipient changed. Choose again before sending."
         : (attempt?.notice ?? ""),
   };
@@ -104,7 +115,10 @@ export async function submitSend(
   const fields = { kind, body, reference } as const;
   const valid = async (state: string) =>
     matches(form.get("csrf") ?? "", await signed(session, address, destination, nonce, state, fields));
-  if (action === "send" || action === "recover") {
+  if (action === "previous") {
+    if (address.numbered || stored || !matches(form.get("csrf") ?? "", (await recovery(session, address)).check))
+      return deny();
+  } else if (action === "send" || action === "recover") {
     if ((action === "send" && stored) || !(await valid("write"))) return deny();
   } else if (
     stored ||
