@@ -23,6 +23,7 @@ export type MailProps = {
   readonly outcomes?: readonly string[];
   readonly reason?: string;
   readonly role?: string;
+  readonly currentSenderListening?: boolean;
   readonly currentSenderRole?: { readonly name: string; readonly index: number };
 };
 type Props = { readonly mail: MailProps };
@@ -57,21 +58,30 @@ export function Preview({ mail }: Props): JSX.Element {
   const [first, second] = visibleBody(mail.text).split("\n", 2);
   return (
     <>
-      <Avatar mail={mail} />
+      <span class="mail-initial">
+        <Avatar mail={mail} />
+        {mail.currentSenderListening !== undefined && (
+          <span class="mail-listener" data-listening={String(mail.currentSenderListening)}>
+            <span id={`listening-${mail.id}`} class="spoken-count">
+              {mail.currentSenderListening ? "Current session listening" : "Current session not listening"}
+            </span>
+          </span>
+        )}
+      </span>
       <span class="mail-copy">
         <span class="mail-line">
-          <span class="mail-sender">
+          <span class="mail-sender" data-role-colour={mail.currentSenderRole && (mail.currentSenderRole.index % 8) + 1}>
             {mail.status === "Returned" && "To "}
             {mail.sender}
           </span>
+          {mail.reason && <span class="mail-return">Returned</span>}
+          <span class="mail-site">
+            {mail.where}
+            {mail.closed && " · Closed"}
+            {mail.directive && " · Directive"}
+          </span>
           <Time mail={mail} id={`time-${mail.id}`} />
           {mail.status === "New" && <span class="new-dot" aria-hidden="true" />}
-        </span>
-        <span class="mail-site">
-          {mail.where}
-          {mail.closed && " · Closed"}
-          {mail.reason && " · Returned"}
-          {mail.directive && " · Directive"}
         </span>
         <b id={`first-${mail.id}`}>{first}</b>
         <span class="mail-second" id={`second-${mail.id}`}>

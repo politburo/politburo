@@ -34,7 +34,12 @@ export function letter(entry: PersonalMail, context: { readonly closed: boolean;
     sender: visibleLine(short),
     ...(generation === undefined ? {} : { generation }),
     ...(!returned && entry.sender.kind === "position" && entry.currentSenderRole
-      ? { currentSenderRole: entry.currentSenderRole }
+      ? {
+          currentSenderRole: entry.currentSenderRole,
+          ...(entry.currentSenderListening === undefined
+            ? {}
+            : { currentSenderListening: entry.currentSenderListening }),
+        }
       : {}),
     where: visibleLine(`${entry.workspace} / ${entry.topology}`),
     ...mailTime(entry.cursor.at, today),

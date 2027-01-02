@@ -26,6 +26,10 @@ export type InboxProps = {
   readonly workspaces: readonly string[];
   readonly topology: string;
   readonly workspace: string;
+  readonly segment: "open" | "done" | "combined";
+  readonly openList: string;
+  readonly doneList: string;
+  readonly clear: string;
   readonly retry: string;
   readonly back: string;
   readonly older?: string;
@@ -38,7 +42,7 @@ export type InboxProps = {
 };
 function Open({ item }: { readonly item: Row }): JSX.Element {
   const { mail, action, name, choice } = item;
-  const description = `time-${mail.id} first-${mail.id} second-${mail.id}`;
+  const description = `${mail.currentSenderListening === undefined ? "" : `listening-${mail.id} `}time-${mail.id} first-${mail.id} second-${mail.id}`;
   if (!choice)
     return (
       <a class="mail-action" id={mail.id} href={action} aria-label={name} aria-describedby={description}>
@@ -114,6 +118,7 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
               <details class="mail-options" open={Boolean(m.workspace || m.topology)}>
                 <summary>Filters</summary>
                 <form action="/workspaces" method="get" class="mail-filters">
+                  <input type="hidden" name="segment" value={m.segment === "done" ? "done" : "open"} />
                   <label>
                     Workspace
                     <select name="workspace">
@@ -141,9 +146,18 @@ export function InboxList({ model: m, tools }: { readonly model: InboxProps; rea
                     />
                   </label>
                   <button type="submit">Filter</button>
-                  <a href="/workspaces">Clear filters</a>
+                  <a href={m.clear}>Clear filters</a>
                 </form>
               </details>
+              <nav class="mail-segments" aria-label="Inbox views">
+                <a href={m.openList} aria-current={m.segment === "open" ? "page" : undefined}>
+                  To deal with
+                </a>
+                <a href={m.doneList} aria-current={m.segment === "done" ? "page" : undefined}>
+                  Done
+                </a>
+              </nav>
+              {m.segment === "combined" && <p>Older mail from both views</p>}
             </header>
             <div class="mail-list">
               <div class={m.warning ? "coverage warning" : "coverage"}>

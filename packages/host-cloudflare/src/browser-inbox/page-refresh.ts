@@ -32,7 +32,8 @@ export function pageScope(params: URLSearchParams): Scope | undefined {
     params.getAll("topology").length > 1
   )
     return undefined;
-  for (const key of params.keys()) if (!["live", "workspace", "topology", "before"].includes(key)) return undefined;
+  for (const key of params.keys())
+    if (!["live", "workspace", "topology", "before", "segment"].includes(key)) return undefined;
   const scope = readScope(params);
   if (
     !scope ||

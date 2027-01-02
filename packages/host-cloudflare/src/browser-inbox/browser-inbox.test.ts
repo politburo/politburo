@@ -126,7 +126,12 @@ it("narrows before reading and checks the session again before showing a selecti
   const html = await read("?workspace=known&topology=original&in=known&delivery=missing");
   expect(refused).not.toHaveBeenCalled();
   expect(offline).not.toHaveBeenCalled();
-  expect(inboxFor).toHaveBeenCalledWith({ caller: { kind: "person", id: "viewer" }, topology, delivery: "missing" });
+  expect(inboxFor).toHaveBeenCalledWith({
+    caller: { kind: "person", id: "viewer" },
+    segment: "open",
+    topology,
+    delivery: "missing",
+  });
   expect(html.includes("This message is unavailable.")).toBe(true);
   const absent = await read("?in=absent&delivery=copy");
   const forbidden = await read("?in=private-name&delivery=copy");
@@ -163,9 +168,9 @@ it("binds a choice to the session, delivery and both topologies and reports an u
   chooseMail.mockRejectedValueOnce(new Error("Lost reply"));
   const lost = await post(body);
   expect(lost.status).toBe(303);
-  expect(lost.headers.get("location")).toBe("/workspaces?notice=uncertain");
+  expect(lost.headers.get("location")).toBe("/workspaces?notice=uncertain&segment=open");
   expect((await read("?notice=uncertain")).includes("Receipt unconfirmed")).toBe(true);
-  expect((await post(body)).headers.get("location")).toBe("/workspaces?in=known&delivery=copy");
+  expect((await post(body)).headers.get("location")).toBe("/workspaces?in=known&delivery=copy&segment=open");
   expect(chooseMail.mock.calls[0]).toEqual(chooseMail.mock.calls[1]);
   expect(chooseMail).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -294,7 +299,8 @@ function threadForm(html: string, label: string) {
 function redirect(response: Response) {
   expect(response.status).toBe(303);
   const url = new URL(response.headers.get("location") ?? "", origin);
-  expect([...url.searchParams.keys()].sort()).toEqual(["delivery", "in", "report"]);
+  expect([...url.searchParams.keys()].sort()).toEqual(["delivery", "in", "report", "segment"]);
+  expect(url.searchParams.get("segment")).toBe("open");
   return url.search;
 }
 
@@ -732,7 +738,9 @@ it.each([
   const url = new URL(response.headers.get("location") ?? "", origin);
   expect(url.href).not.toContain("Keep");
   expect(url.href).not.toContain("private");
-  const filters = new URLSearchParams(query);
+  const filters = new URLSearchParams(
+    query.includes("before=") || query.includes("segment=") ? query : `segment=open&${query}`,
+  );
   for (const [key, value] of filters) {
     expect(new URL(form.path, origin).searchParams.get(key)).toBe(value);
     expect(url.searchParams.get(key)).toBe(value);
@@ -1099,7 +1107,7 @@ it("keeps two tabs independent after silence and refreshes just the authorised c
     vi.useRealTimers();
   }
   expect(inboxFor).toHaveBeenCalledTimes(2);
-  expect(inboxFor).toHaveBeenCalledWith({ caller: { kind: "person", id: "viewer" }, topology });
+  expect(inboxFor).toHaveBeenCalledWith({ caller: { kind: "person", id: "viewer" }, segment: "open", topology });
   expect(refused).not.toHaveBeenCalled();
   expect(offline).not.toHaveBeenCalled();
 });
@@ -1318,4 +1326,35 @@ it("refreshes an individual receipt retry with its original command only for the
   expect(after.body.get("command") === before.body.get("command")).toBe(true);
   expect((await refresh("different")).includes("Try again")).toBe(false);
   expect(chooseMail).toHaveBeenCalledTimes(2);
+});
+
+it("keeps Done on navigation and live reads and rejects crossing into To deal with", async () => {
+  const { read, post, inboxFor } = fixture(["known"], true);
+  inboxFor.mockResolvedValue({ ...answer, entries: [{ ...entry, state: "done" }] });
+  const html = await read("?segment=done&workspace=known");
+  expect(html).toContain("A private copy");
+  expect(html).toContain("segment=done&amp;workspace=known&amp;before=");
+  expect(html).toContain('href="/workspaces?segment=open&amp;workspace=known"');
+  expect(html).toContain('name="segment" value="done"');
+  const tab: Live = JSON.parse(await read("?live=open&segment=done&workspace=known"));
+  expect(tab.refresh).toContain("segment=done");
+  inboxFor.mockClear();
+  expect((await post(formOf(tab), tab.refresh.replace("segment=done", "segment=open"))).status).toBe(403);
+  expect(inboxFor).not.toHaveBeenCalled();
+  expect((await post(formOf(tab), tab.refresh)).status).toBe(200);
+  expect(inboxFor).toHaveBeenCalledWith(expect.objectContaining({ segment: "done" }));
+});
+
+it("keeps old combined boundaries separate from both fresh segment links", async () => {
+  const { read, inboxFor } = fixture(["known"], true);
+  const html = await read(`?before=${boundary}`);
+  expect(html).toContain("Older mail from both views");
+  expect(html).toContain('href="/workspaces?segment=open"');
+  expect(html).toContain('href="/workspaces?segment=done"');
+  expect(html).toContain('action="/workspaces?in=known&amp;delivery=copy&amp;before=');
+  expect(html).toContain('href="/workspaces?retry=1&amp;before=');
+  expect(inboxFor).toHaveBeenCalledWith({
+    caller: { kind: "person", id: "viewer" },
+    before: { scope: "a".repeat(64), at: 100, sequence: 10 },
+  });
 });

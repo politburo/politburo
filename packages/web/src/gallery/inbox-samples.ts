@@ -24,6 +24,7 @@ const sender = checked(positionId("2e224a19-b915-45db-9cbf-e5f55c493c4d"));
 const key = checked(parsePositionKey("app/dispatch"));
 const example = {
   key,
+  currentSenderListening: true,
   currentSenderRole: { name: "dispatch", index: 0 },
   workspace: "shop",
   topology,
@@ -42,6 +43,7 @@ const example = {
 const press = {
   ...example,
   key: checked(parsePositionKey("print/press")),
+  currentSenderListening: false,
   currentSenderRole: { name: "printer", index: 1 },
   sender: { kind: "position", position: checked(positionId("b914c701-03ad-401a-945d-8cdb1b3d6307")), generation: 1 },
   delivery: checked(deliveryId("run")),
@@ -78,6 +80,8 @@ export const inboxSamples: readonly string[] = [
   "discovering",
   "reader",
   "filled",
+  "done",
+  "done-empty",
   "live-row",
   "live-empty",
   "empty",
@@ -113,6 +117,18 @@ export function sampleInbox(state: string): InboxView {
     return {
       ...view,
       page: { ...view.page, more: true, count: { kind: partial ? "subtotal" : "known", unread: 123 } },
+    };
+  }
+  if (state === "done" || state === "done-empty") {
+    const scope = { segment: "done" as const, before: new Map() };
+    const inbox = new Inbox({ scope, settled: true, candidates: new Map([["shop", "hint"]]) });
+    const entries: PersonalMail[] = state === "done" ? [{ ...press, state: "done" }] : [];
+    return {
+      person: "viewer",
+      owner: true,
+      scope,
+      page: inbox.withAnswer("shop", { entries, admissionTopology: topology, unread: 1, more: false }).page(),
+      choices: new Map(),
     };
   }
   if (state === "reader") return { ...sampleInbox("empty"), owner: false };
@@ -204,6 +220,7 @@ export function sampleInbox(state: string): InboxView {
   return {
     person: "viewer",
     scope: {
+      ...(state === "older" ? {} : { segment: "open" as const }),
       before: state === "older" ? new Map([["shop", example.cursor]]) : new Map(),
       ...(["filtered", "older"].includes(state) ? { workspace: "shop", topology } : {}),
     },
