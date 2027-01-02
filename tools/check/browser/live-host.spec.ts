@@ -110,14 +110,22 @@ for (const click of [true, false])
     const toggle = detail.getByText("Add a reference", { exact: true });
     await expect(page.locator("#status")).toHaveText(/Live|Coverage incomplete/);
     await toggle.click();
+    const reference = detail.locator('input[name="reference"]');
+    await reference.fill("urn:example");
+    await detail.locator("textarea").fill("keep");
     await send("second");
     const more = page.getByText("New messages", { exact: true });
     await expect(more).toBeVisible();
     if (click) {
-      await more.click();
-      await expect(more).toBeVisible();
+      await more.press("Enter");
+      await expect(more).toBeHidden();
+      await expect(detail.getByText("second", { exact: true })).toBeVisible();
+      await expect(reference).toBeVisible();
+      await expect(reference).toHaveValue("urn:example");
+      await expect(detail.locator("textarea")).toHaveValue("keep");
+      await expect(detail.locator(".thread-item article").last()).toBeFocused();
     }
-    await toggle.click();
+    await detail.locator(".reply-reference summary").click();
     await detail.locator("textarea").fill("keep");
     await send("third");
     await expect(detail.getByText("third", { exact: true })).toBeVisible();

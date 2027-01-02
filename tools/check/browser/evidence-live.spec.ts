@@ -321,7 +321,8 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
         const newer = page.locator(".mail-detail [data-newer]");
         await expect(newer).toBeVisible();
         await still("newer");
-        await page.getByText("Add a reference", { exact: true }).click();
+        const reference = page.locator('.composer input[name="reference"]');
+        await reference.fill("urn:proof-17");
         if (scrolled) {
           await expect(list.locator(".mail-row")).toHaveCount(40);
           await list.evaluate((el) => {
@@ -335,7 +336,12 @@ test("a visible inbox receives a new row, loses its connection and retries", asy
           expect(await place()).toEqual(end);
           await expect(list.locator(".mail-row").last()).toBeInViewport({ ratio: 0.99 });
           await still("after-dismissal");
-        } else await newer.click();
+        } else if (colorScheme === "dark") await newer.click();
+        else await newer.press("Enter");
+        await expect(newer).toBeHidden();
+        await expect(reference).toBeVisible();
+        await expect(reference).toHaveValue("urn:proof-17");
+        await page.locator(".composer .reply-reference summary").click();
         await expect(page.locator(".mail-detail")).toContainText("The cover is ready");
         await expect(draft).toHaveValue("Please use matte paper.");
         const latest = page.locator(".mail-detail time").last();

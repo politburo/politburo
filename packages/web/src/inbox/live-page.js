@@ -61,10 +61,18 @@ export function watchPage(root, times) {
     if (pendingDetail) {
       const doc = pendingDetail;
       pendingDetail = undefined;
-      updateDetail(doc);
+      updateDetail(doc, true);
       times();
     }
     showNewer(Boolean(pendingDetail));
+    if (!pendingDetail && detail) {
+      const latest = Array.from(detail.querySelectorAll(".thread-item article")).at(-1);
+      if (latest) {
+        latest.tabIndex = -1;
+        latest.focus({ preventScroll: true });
+      }
+      detail.scrollTop = detail.scrollHeight;
+    }
   };
   function showNewer(visible) {
     const follow = visible && atFoot();
@@ -153,7 +161,7 @@ export function watchPage(root, times) {
       showNewer(false);
     }
   }
-  function updateDetail(doc) {
+  function updateDetail(doc, requested = false) {
     // A deferred document belongs to precisely one checked revision.
     // Discard it even if the latest selection has become unavailable.
     pendingDetail = undefined;
@@ -169,7 +177,9 @@ export function watchPage(root, times) {
     const composer = detail.querySelector(".composer");
     const focused = detail.contains(document.activeElement) ? document.activeElement : null;
     if (
-      detail.querySelector("details[open]") ||
+      // An explicit catch-up keeps the editor mounted, including its
+      // reference field. Never replace an open message disclosure.
+      detail.querySelector(requested ? "details[open]:not(.composer details)" : "details[open]") ||
       (focused && focused !== newer && !composer?.contains(focused) && focused.id !== "message")
     ) {
       pendingDetail = doc;

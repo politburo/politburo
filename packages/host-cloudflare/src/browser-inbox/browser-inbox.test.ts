@@ -304,7 +304,7 @@ it("marks just the displayed new copies, then retries each unconfirmed copy unde
   inboxFor.mockResolvedValue(data);
   const html = await read(selectedPath);
   expect(html.includes("Everything with me in original")).toBe(true);
-  expect(html.includes('id="thread-title">lead</h1>')).toBe(true);
+  expect(html).toMatch(/<h1 id="thread-title"[^>]*>lead<\/h1>/);
   expect(html.includes("known / original · Closed")).toBe(true);
   expect(html.includes("Session generation 3")).toBe(true);
   expect(html.includes(" · Directive")).toBe(true);
@@ -502,7 +502,7 @@ it("resets only history on widening and carries the scope through paging and rec
   expect(wider.searchParams.has("before")).toBe(true);
   expect(wider.searchParams.get("everything")).toBe("1");
   const html = await read(wider.search + history);
-  expect(html.includes('id="thread-title">With me</h1>')).toBe(true);
+  expect(html).toMatch(/<h1 id="thread-title"[^>]*>With me<\/h1>/);
   expect(inboxFor).toHaveBeenLastCalledWith(expect.objectContaining({ everything: true, history: older }));
   const form = threadForm(html, "Mark new messages received");
   expect((await post(form.body, form.path.replace("everything=1", "everything=0"))).status).toBe(403);
@@ -527,7 +527,7 @@ it("uses With me directly when the selected sender has no position", async () =>
   };
   inboxFor.mockResolvedValue(personal);
   const html = await read(selectedPath);
-  expect(html.includes('id="thread-title">With me</h1>')).toBe(true);
+  expect(html).toMatch(/<h1 id="thread-title"[^>]*>With me<\/h1>/);
   expect(html.includes("Everything with me")).toBe(false);
 });
 
