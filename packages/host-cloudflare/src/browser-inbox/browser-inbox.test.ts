@@ -776,6 +776,8 @@ it("rejects malformed or conflicting reply filters before calling a workspace", 
     "topology=bad!",
     "workspace=bad!",
     "workspace=known&workspace=other",
+    "segment=done&segment=open",
+    "segment=sent",
     "reply=1",
     "conversation=1",
   ]) {

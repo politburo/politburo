@@ -187,7 +187,7 @@ export function sampleInbox(state: string): InboxView {
               state: i < 3 ? ("created" as const) : ("receipt_acked" as const),
             }))
           : state === "wide-inbox"
-            ? [press, { ...entry, state: "done" }]
+            ? [press]
             : [entry],
       admissionTopology: topology,
       unread: many ? 3 : received || empty ? 0 : ["filtered", "older"].includes(state) ? 2 : 1,

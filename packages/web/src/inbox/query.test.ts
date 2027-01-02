@@ -30,6 +30,8 @@ it.each([
   "segment=all",
   "segment=sent",
   "segment=done&segment=open",
+  "segment=done&workspace=&workspace=shop",
+  "segment=open&topology=&topology=orders",
   "before=",
   "before=bad",
   "segment=done&before=bad",

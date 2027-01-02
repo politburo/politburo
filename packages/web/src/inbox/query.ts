@@ -16,6 +16,7 @@ export type Scope = Pick<PersonalInboxRead, "segment"> & {
 };
 export function readScope(params: URLSearchParams): Scope | undefined {
   const segments = params.getAll("segment");
+  if (params.getAll("workspace").length > 1 || params.getAll("topology").length > 1) return undefined;
   const segment = segments[0] ?? (params.has("before") ? undefined : "open");
   if (segments.length > 1 || (segment !== undefined && segment !== "open" && segment !== "done")) return undefined;
   const workspace = params.get("workspace");
