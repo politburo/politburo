@@ -44,7 +44,7 @@ import {
   type WorkspaceTree,
   workspaceTree,
 } from "@politburo/core";
-import type { BrowserConversation } from "@politburo/web";
+import type { BrowserConversation, TreeScope } from "@politburo/web";
 import {
   askDirectory,
   DeploymentIdentity,
@@ -266,11 +266,30 @@ export class WorkspaceObject extends DurableObject {
   }
 
   /** Browser RPC for a directory-verified person. The core authorizes each topology. */
-  async treeFor(person: string): Promise<WorkspaceTree | undefined> {
+  async treeFor(
+    person: string,
+    scope?: TreeScope,
+    before?: ConversationCursor,
+  ): Promise<(WorkspaceTree & { conversation?: BrowserConversation }) | undefined> {
     if (!(await topologyApplied(this.storage))) return undefined;
     const { now } = callContext();
     await this.#openWorkspace(now);
-    return workspaceTree(this, { person, now });
+    const tree = await workspaceTree(this, { person, now });
+    if (!tree || !scope) return tree;
+    const topology = tree.topologies.find((t) => t.name === scope.topology);
+    if (
+      (scope.topology && !topology) ||
+      (scope.team && !topology?.teams.some((t) => t.path === scope.team?.path)) ||
+      (scope.position && !topology?.positions.some((p) => p.id === scope.position))
+    )
+      return tree;
+    const thread = await readConversation(this, {
+      ...scope,
+      ...(before ? { before } : {}),
+      workspace: this.#workspace(),
+      caller: { kind: "person", id: person },
+    });
+    return thread.ok ? { ...tree, conversation: thread.value } : undefined;
   }
 
   /** Private browser RPC. The directory supplies the person after checking the session. */

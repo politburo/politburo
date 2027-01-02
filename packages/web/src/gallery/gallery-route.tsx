@@ -8,10 +8,11 @@ import { passkeysPage } from "../passkeys/passkeys-route.tsx";
 import type { SignIn } from "../sign-in/sign-in-presenter.ts";
 import { signInPage } from "../sign-in/sign-in-route.tsx";
 import { landingPage } from "../welcome/welcome-route.tsx";
+import { readTreeQuery } from "../workspace-tree/query.ts";
 import { treePage } from "../workspace-tree/workspace-tree-route.tsx";
 import { inboxSamples, sampleInbox } from "./inbox-samples.ts";
 import { replySamples, sampleReply } from "./reply-samples.ts";
-import { sampleTree } from "./tree-samples.ts";
+import { sampleHistory, sampleTree } from "./tree-samples.ts";
 
 // The recorder only needs fixed page states. No session, cookie or redeemable link.
 const samples: Record<string, SignIn> = {
@@ -23,16 +24,26 @@ const samples: Record<string, SignIn> = {
 /** The development entry point adds fixtures to a fresh app. No deployed route imports it. */
 export function galleryApp(host: WebHost): Hono {
   const app = webApp(host);
-  app.get("/gallery/teams", (context) =>
-    treePage(
+  app.get("/gallery/teams", (context) => {
+    const params = new URL(context.req.url).searchParams;
+    params.set("workspace", "shop");
+    params.delete("closed");
+    const query = readTreeQuery(params);
+    if (!query) return context.notFound();
+    const conversation = sampleHistory(query);
+    return treePage(
       {
-        tree: context.req.query("closed") ? { ...sampleTree, closedAt: sampleTree.at } : sampleTree,
+        tree: {
+          ...sampleTree,
+          ...(context.req.query("closed") ? { closedAt: sampleTree.at } : {}),
+          ...(conversation ? { conversation } : {}),
+        },
         workspace: "shop",
-        selection: context.req.query("position"),
+        ...query,
       },
       { ...host.assetPaths, turbo: host.assetPaths.tree ?? host.assetPaths.turbo },
-    ),
-  );
+    );
+  });
   const older = sampleInbox("older");
   app.get("/gallery/reply/reload", () => reloadInboxPage(inboxPath(older.scope), host.assetPaths));
   for (const kind of ["scoped", "combined"])

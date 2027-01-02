@@ -1,6 +1,18 @@
 import type { JSX } from "hono/jsx/jsx-runtime";
 
+import { type MailProps, Message } from "./mail.tsx";
+
+type Thread = {
+  title: string;
+  branch: string;
+  toggle: { included: boolean; href: string } | undefined;
+  older: string | undefined;
+  latest: string | undefined;
+  empty: string | undefined;
+  messages: MailProps[];
+};
 export type Row = {
+  thread: string;
   id: string;
   href: string;
   name: string;
@@ -23,6 +35,7 @@ export type Row = {
   selected: boolean;
 };
 export type Branch = {
+  thread?: string;
   id: string;
   name: string;
   alerts: string[];
@@ -32,13 +45,15 @@ export type Branch = {
   groups: { name: string; role: string; occupied: number; ceiling: number; rows: Row[] }[];
 };
 export type TreeModel = {
+  thread: Thread | undefined;
+  all: string;
   workspace: string;
   at: string;
   closed: string | undefined;
   inbox: string;
   back: string;
   refresh: string;
-  missing: boolean;
+  missing: string | undefined;
   selected: Row | undefined;
   branches: Branch[];
 };
@@ -63,7 +78,7 @@ function Position({ row: r }: { row: Row }): JSX.Element {
     </li>
   );
 }
-function Section({ branch: b }: { branch: Branch }): JSX.Element {
+function Section({ branch: b, active }: { branch: Branch; active: string | undefined }): JSX.Element {
   const [first, ...rest] = b.alerts;
   return (
     <li>
@@ -78,6 +93,17 @@ function Section({ branch: b }: { branch: Branch }): JSX.Element {
             </span>
           )}
         </summary>
+        {b.thread && (
+          <a
+            class="tree-scope"
+            id={`scope-${b.id}`}
+            aria-label={`With me · ${b.id}`}
+            aria-current={active === b.id ? "page" : undefined}
+            href={b.thread}
+          >
+            With me
+          </a>
+        )}
         <ul class="branch-contents">
           {b.rows.map((row) => (
             <Position key={row.id} row={row} />
@@ -96,7 +122,7 @@ function Section({ branch: b }: { branch: Branch }): JSX.Element {
             </li>
           ))}
           {b.children.map((branch) => (
-            <Section key={branch.id} branch={branch} />
+            <Section key={branch.id} branch={branch} active={active} />
           ))}
         </ul>
       </details>
@@ -108,6 +134,9 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
     <article>
       <p class="position-meta">{r.parent}</p>
       <h2>{r.name}</h2>
+      <a class="tree-thread" href={r.thread}>
+        With me
+      </a>
       <p>
         {r.role} · {r.state}
       </p>
@@ -150,6 +179,45 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
     </article>
   );
 }
+function History({ thread: t, row }: { thread: Thread; row: Row | undefined }): JSX.Element {
+  return (
+    <div class="tree-history mail-detail">
+      <h2>With me · {t.title}</h2>
+      {row && (
+        <p>
+          {row.state} · Position ID {row.id} ·{" "}
+          <a class="tree-thread" href={row.href}>
+            Position details
+          </a>
+        </p>
+      )}
+      {t.toggle && (
+        <p>
+          {t.toggle.included ? "Including subteams" : "This team only"} ·{" "}
+          <a class="tree-thread" href={t.toggle.href}>
+            {t.toggle.included ? "Exclude subteams" : "Include subteams"}
+          </a>
+        </p>
+      )}
+      <div class="thread">
+        {t.latest && (
+          <a class="tree-thread" href={t.latest}>
+            Latest
+          </a>
+        )}
+        {t.empty && <p role="status">{t.empty}</p>}
+        {t.older && (
+          <a class="tree-thread thread-page" href={t.older}>
+            Older
+          </a>
+        )}
+        {t.messages.map((mail) => (
+          <Message key={mail.id} mail={mail} thread={{ current: false, done: undefined, retry: undefined }} />
+        ))}
+      </div>
+    </div>
+  );
+}
 export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
   return (
     <div
@@ -157,7 +225,7 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
       data-controller="tree"
       data-action="click->tree#remember focusin->tree#focus pageshow@window->tree#returned"
       data-turbo="false"
-      data-selected={m.selected?.id}
+      data-selected={m.selected?.id ?? (m.thread ? "scope" : undefined)}
     >
       <header>
         <a href={m.inbox}>Inbox</a>
@@ -167,25 +235,33 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
         </a>
         <p>As of {m.at}</p>
         {m.closed && <p class="tree-warning">Workspace closed {m.closed}</p>}
-        {m.missing && <p role="status">Position no longer available</p>}
+        {m.missing && <p role="status">{m.missing}</p>}
       </header>
       <nav aria-label="Teams" tabindex={-1}>
         <a class="tree-skip" href="#position-detail">
           Skip to details
         </a>
+        <a
+          id="workspace-history"
+          class="tree-scope"
+          aria-current={m.thread?.branch === "" ? "page" : undefined}
+          href={m.all}
+        >
+          With me · {m.workspace}
+        </a>
         <ul>
           {m.branches.map((branch) => (
-            <Section key={branch.id} branch={branch} />
+            <Section key={branch.id} branch={branch} active={m.selected ? undefined : m.thread?.branch} />
           ))}
         </ul>
       </nav>
-      <section id="position-detail" aria-label="Position details" tabindex={-1}>
-        {m.selected ? (
+      <section id="position-detail" aria-label={m.thread ? "With me" : "Position details"} tabindex={-1}>
+        {m.selected || m.thread ? (
           <>
             <a class="tree-back" href={m.back}>
               Back to teams
             </a>
-            <Detail row={m.selected} />
+            {m.thread ? <History thread={m.thread} row={m.selected} /> : m.selected && <Detail row={m.selected} />}
           </>
         ) : (
           <p>Choose a position to see its details.</p>

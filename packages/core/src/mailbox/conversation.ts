@@ -58,6 +58,8 @@ export type Conversation = {
   readonly admissionTopology: TopologyName;
   readonly closedAt?: Instant;
   readonly entries: readonly ConversationEntry[];
+  /** Time of the last candidate examined, excluding rows buffered for Older. */
+  readonly searchedThrough?: Instant;
   readonly older?: ConversationCursor;
 };
 
@@ -245,6 +247,7 @@ export async function readConversation(
       (topology === undefined || row.topology === topology) &&
       (position === undefined || peers(row).includes(position));
     const entries: ConversationEntry[] = [];
+    let searchedThrough: Instant | undefined;
     let incoming = before?.incoming ?? Number.MAX_SAFE_INTEGER;
     let outgoing = before?.outgoing ?? Number.MAX_SAFE_INTEGER;
     for (let batch = 0; batch < MAX_BATCHES; batch++) {
@@ -261,6 +264,7 @@ export async function readConversation(
         if ((!a && !b) || i === BATCH || j === BATCH) break;
         const item = a && (!b || a.sequence > b.sequence) ? a : b;
         if (!item) throw new Error("Missing conversation candidate");
+        searchedThrough = item.createdAt;
         if (item.direction === "incoming") i++;
         else j++;
         if (matches(item)) entries.push(await display(tx, item, keyFor));
@@ -273,6 +277,7 @@ export async function readConversation(
       admissionTopology: admitted,
       ...closed,
       entries: entries.reverse(),
+      ...(searchedThrough === undefined ? {} : { searchedThrough }),
       ...(incoming || outgoing ? { older: { scope, incoming, outgoing } } : {}),
     });
   });

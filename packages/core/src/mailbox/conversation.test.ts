@@ -47,23 +47,23 @@ async function team(topology = "build") {
   const first = await bind(topology);
   const session = { authorization: `Bearer ${first.token}` };
   resultOf(await world.post("bind_role", { ...role, topology, commandId: `bind-${topology}` }, owner));
-  const incoming = async (id: string) =>
+  const incoming = async (id: string, now = 10_000) =>
     sentAnswer.parse(
       resultOf(
         await world.post(
           "send",
           { commandId: id, topology, to: { kind: "person_role", role: "admin" }, kind: "inform", body: id },
-          session,
+          { ...session, now },
         ),
       ),
     );
-  const outgoing = async (id: string, to: object = { kind: "position", position: lead }) =>
+  const outgoing = async (id: string, to: object = { kind: "position", position: lead }, now = 10_000) =>
     sentAnswer.parse(
       resultOf(
         await world.post(
           "send",
           { commandId: id, topology, to, kind: "inform", body: id, reference: "urn:test" },
-          { ...viewer, headers: { "politburo-sessions": "reads" } },
+          { ...viewer, now, headers: { "politburo-sessions": "reads" } },
         ),
       ),
     );
@@ -373,7 +373,7 @@ async function unrelated(count: number) {
       tx.exec(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
    INSERT INTO events (stream_kind, stream_id, stream_version, type, v, asserted_by, occurred_at, recorded_at, command_id, payload)
-   SELECT 'message','unrelated-'||i,1,type,v,asserted_by,occurred_at,recorded_at,'other-'||i,payload
+   SELECT 'message','unrelated-'||i,1,type,v,asserted_by,occurred_at+i,recorded_at+i,'other-'||i,payload
    FROM events CROSS JOIN n WHERE sequence=(SELECT MAX(sequence) FROM events WHERE type='MessageStored')`,
         [count],
       ),
@@ -386,7 +386,7 @@ it.each([498, 499])(
   async (extra) => {
     const { incoming, outgoing, lead, spare } = await team();
     await incoming("match");
-    await outgoing("miss", { kind: "position", position: spare });
+    await outgoing("miss", { kind: "position", position: spare }, 11_000);
     await unrelated(extra);
     const request = { ...scope, position: made(positionId(lead)) };
     const queries: string[] = [];
@@ -394,6 +394,7 @@ it.each([498, 499])(
     expect(queries.filter((sql) => sql.includes("type='MessageStored'"))).toHaveLength(5);
     if (extra === 499) {
       expect(first.entries).toEqual([]);
+      expect(first.searchedThrough).toBe(11_000);
       expect(queries.some((q) => q.includes("message_bodies"))).toBe(false);
       if (!first.older) throw new Error("Missing sparse cursor");
       expect((await page({ ...request, before: first.older })).entries).toMatchObject([{ body: "match" }]);
@@ -403,6 +404,38 @@ it.each([498, 499])(
     }
   },
 );
+
+it("stops at the last incoming miss before a buffered outgoing match", async () => {
+  const { incoming, outgoing, spare } = await team();
+  await outgoing("match", { kind: "position", position: spare });
+  await incoming("miss", 11_000);
+  // Repeat the nonmatching delivery and its creation record. The original
+  // copy, not the older matching send, ends the fifth batch.
+  await world.core((_, host) =>
+    host.storage.transaction(async (tx) => {
+      await tx.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<499)
+      INSERT INTO events (stream_kind,stream_id,stream_version,type,v,asserted_by,occurred_at,recorded_at,command_id,payload)
+      SELECT stream_kind,'copy-'||i,1,type,v,asserted_by,occurred_at+i,recorded_at+i,'copy-'||i,payload
+      FROM events CROSS JOIN n WHERE sequence=(SELECT MAX(sequence) FROM inbox)`,
+        [],
+      );
+      await tx.exec(
+        `INSERT INTO inbox(sequence,delivery_id,mailbox,message_id,recipient,sender,kind,body_bytes,created_at,state,relied,sender_mailbox,sender_generation)
+      SELECT e.sequence,e.stream_id,b.mailbox,b.message_id,b.recipient,b.sender,b.kind,b.body_bytes,e.occurred_at,b.state,b.relied,b.sender_mailbox,b.sender_generation
+      FROM events e CROSS JOIN inbox b WHERE e.stream_kind='delivery' AND e.stream_id LIKE 'copy-%'
+      AND b.sequence=(SELECT MAX(sequence) FROM inbox)`,
+        [],
+      );
+    }),
+  );
+  const request = { ...scope, position: made(positionId(spare)) };
+  const first = await page(request);
+  expect(first.entries).toEqual([]);
+  expect(first.searchedThrough).toBe(11_000);
+  if (!first.older) throw new Error("Missing incoming frontier");
+  expect((await page({ ...request, before: first.older })).entries.map((e) => e.body)).toEqual(["match"]);
+});
 
 it("limits materialized messages and bodies to 50, even for a larger request", async () => {
   const { incoming } = await team();
@@ -717,12 +750,13 @@ it("preserves both older boundaries through an empty page of nonmatching team se
   );
   const position = added.positions.find((p) => p.key === "other/peer")?.id;
   if (!position) throw new Error("Missing peer");
-  await outgoing("other", { kind: "position", position });
+  await outgoing("other", { kind: "position", position }, 12_000);
   await unrelated(499);
   const request = selectedTeam("app");
   const queries: string[] = [];
   const first = await page(request, queries);
   expect(first.entries).toEqual([]);
+  expect(first.searchedThrough).toBe(12_000);
   expect(queries.filter((q) => q.includes("type='MessageStored'"))).toHaveLength(5);
   expect(queries.some((q) => q.includes("message_bodies"))).toBe(false);
   if (!first.older) throw new Error("Missing sparse cursor");

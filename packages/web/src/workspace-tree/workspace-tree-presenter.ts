@@ -1,9 +1,11 @@
 import { type TreePosition, type TreeTopology, visibleLine, type WorkspaceTree } from "@politburo/core";
 import type { Branch, Row, TreeModel } from "../design-system/workspace-tree.tsx";
+import type { BrowserConversation } from "../inbox/conversation.ts";
+import { presentExchange } from "../inbox/exchange-presenter.ts";
 import { inboxPath } from "../inbox/query.ts";
-import { treePath } from "./query.ts";
+import { type TreeQuery, treePath, withMePath } from "./query.ts";
 
-export type TreeView = { tree: WorkspaceTree; workspace: string; selection: string | undefined };
+export type TreeView = TreeQuery & { tree: WorkspaceTree & { conversation?: BrowserConversation }; workspace: string };
 function time(value: number) {
   return new Date(value)
     .toISOString()
@@ -34,6 +36,7 @@ function position(view: TreeView, t: TreeTopology, p: TreePosition): Row {
   return {
     id: p.id,
     href: treePath(view.workspace, p.id),
+    thread: withMePath(view.workspace, { topology: t.name, position: p.id }),
     name: visibleLine(name),
     parent: visibleLine(`${t.name} / ${p.group ?? p.team}`),
     path: visibleLine(`${t.name} / ${p.key}`),
@@ -65,6 +68,7 @@ function alerts(rows: readonly Row[]) {
 function topology(view: TreeView, t: TreeTopology): Branch {
   const root: Branch = {
     id: t.name,
+    thread: withMePath(view.workspace, { topology: t.name }),
     name: visibleLine(t.name),
     groups: [],
     rows: [],
@@ -76,6 +80,7 @@ function topology(view: TreeView, t: TreeTopology): Branch {
   for (const team of t.teams) {
     const branch: Branch = {
       id: `${t.name}/${team.path}`,
+      thread: withMePath(view.workspace, { topology: t.name, team: { path: team.path, descendants: false } }),
       name: visibleLine(team.path.slice(team.path.lastIndexOf("/") + 1)),
       groups: [],
       rows: [],
@@ -130,6 +135,37 @@ function topology(view: TreeView, t: TreeTopology): Branch {
   collect(root);
   return root;
 }
+function thread(view: TreeView, selected: Row | undefined): TreeModel["thread"] {
+  const { workspace, tree, scope, before } = view;
+  const conversation = tree.conversation;
+  if (!scope || !conversation || (scope.position && !selected)) return undefined;
+  const { entries, older, searchedThrough } = conversation;
+  if (!entries.length && older && searchedThrough === undefined) throw new Error("Missing search time");
+  const { team, topology } = scope;
+  const label = selected?.path ?? (team ? `${topology} / ${team.path}` : (topology ?? workspace));
+  const subject = selected ? "this position" : team ? "this team" : topology ? "this topology" : "this workspace";
+  const today = new Date(tree.at).toISOString().slice(0, 10);
+  return {
+    title: visibleLine(label),
+    branch: team ? `${topology}/${team.path}` : (topology ?? ""),
+    toggle: team
+      ? {
+          included: team.descendants,
+          href: withMePath(workspace, { ...scope, team: { ...team, descendants: !team.descendants } }),
+        }
+      : undefined,
+    older: older && withMePath(workspace, scope, older),
+    latest: before && withMePath(workspace, scope),
+    empty: entries.length
+      ? undefined
+      : older
+        ? `None of the messages searched so far were with ${subject}. Searched back to ${searchedThrough === undefined ? "" : time(searchedThrough)}.`
+        : before
+          ? `No older messages with ${subject}.`
+          : `No messages with ${subject}.`,
+    messages: entries.map((entry) => presentExchange(entry, visibleLine(`${workspace} / ${entry.topology}`), today)),
+  };
+}
 export function presentTree(view: TreeView): TreeModel {
   const { tree, workspace, selection } = view;
   let selected: Row | undefined;
@@ -137,14 +173,29 @@ export function presentTree(view: TreeView): TreeModel {
     const found = t.positions.find((p) => p.id === selection);
     if (found) selected = position(view, t, found);
   }
+  const conversation = thread(view, selected);
+  // Back is usable before the controller starts, including on Older pages.
+  const anchor = selected
+    ? `position-${selected.id}`
+    : conversation?.branch
+      ? `scope-${conversation.branch}`
+      : "workspace-history";
   return {
+    thread: conversation,
+    all: withMePath(workspace, {}),
     workspace: visibleLine(workspace),
     at: time(tree.at),
     closed: tree.closedAt === undefined ? undefined : time(tree.closedAt),
     inbox: inboxPath({ workspace, before: new Map() }),
-    back: treePath(workspace),
-    refresh: treePath(workspace, selected?.id),
-    missing: Boolean(selection && !selected),
+    back: conversation ? `${treePath(workspace)}#${anchor}` : treePath(workspace),
+    refresh:
+      conversation && view.scope ? withMePath(workspace, view.scope, view.before) : treePath(workspace, selected?.id),
+    missing:
+      selection && !selected
+        ? "Position no longer available"
+        : view.scope && !conversation
+          ? "Conversation no longer available"
+          : undefined,
     selected,
     branches: tree.topologies.map((t) => topology(view, t)),
   };

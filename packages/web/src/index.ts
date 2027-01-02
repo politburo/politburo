@@ -18,4 +18,5 @@ export { refreshWorkspace } from "./inbox/refresh-workspace.ts";
 export { passkeysPage } from "./passkeys/passkeys-route.tsx";
 export { signInPage } from "./sign-in/sign-in-route.tsx";
 export { landingPage } from "./welcome/welcome-route.tsx";
+export { readTreeQuery, type TreeQuery, type TreeScope } from "./workspace-tree/query.ts";
 export { treePage } from "./workspace-tree/workspace-tree-route.tsx";

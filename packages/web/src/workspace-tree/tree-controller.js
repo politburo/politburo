@@ -36,8 +36,8 @@ class TreeController extends Controller {
       event.button
     )
       return;
-    if (!link.matches(".position-link,.tree-back,[data-tree-refresh]")) return;
-    const row = link.matches(".position-link") ? link : this.selected;
+    if (!link.matches(".position-link,.tree-scope,.tree-thread,.tree-back,[data-tree-refresh]")) return;
+    const row = link.matches(".position-link,.tree-scope") ? link : this.selected;
     const parents = [];
     for (let parent = row?.closest("details"); parent; parent = parent.parentElement.closest("details"))
       parents.push(parent.dataset.branch);
@@ -72,7 +72,8 @@ class TreeController extends Controller {
       history.replaceState({ ...history.state, tree: saved }, "");
     }
     const prior = saved?.row && document.getElementById(saved.row);
-    const target = this.selected ?? prior;
+    const anchor = document.getElementById(location.hash.slice(1));
+    const target = this.selected ?? prior ?? (anchor?.matches(".tree-scope,.position-link") ? anchor : undefined);
     if (target) {
       for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
         branch.open = true;

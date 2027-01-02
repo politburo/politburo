@@ -87,12 +87,22 @@ it("reads only the selected workspace and checks the current grant on every refr
     expect(called).toHaveBeenCalledTimes(2);
     const link = /position=([A-Za-z0-9_-]+)/.exec(html)?.[1];
     if (!link) throw new Error("No position link");
+    const withMe = `${path}&with=me&topology=design&team=printing`;
+    const thread = await visit(withMe, { headers });
+    expect(await thread.text()).toContain("No messages with this team.");
+    for (const query of ["topology=hidden", "topology=design&team=other", "topology=design&position=missing"]) {
+      const missing = await visit(`${path}&with=me&${query}`, { headers });
+      expect(await missing.text()).not.toContain("No messages");
+    }
+    const wrong = await visit(`${withMe}&history=${"b".repeat(64)}:43:21`, { headers });
+    expect(wrong.status).toBe(303);
     await post("unbind_role", { commandId: "remove", ...role });
     const refreshed = await visit(`${path}&position=${link}`, { headers });
     expect(refreshed.status).toBe(303);
     expect(refreshed.headers.get("location")).toBe("/workspaces");
     expect(await refreshed.text()).toBe("");
-    expect(called).toHaveBeenCalledTimes(3);
+    expect((await visit(withMe, { headers })).status).toBe(303);
+    expect(called).toHaveBeenCalledTimes(9);
   } finally {
     called.mockRestore();
   }
