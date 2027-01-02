@@ -13,6 +13,7 @@ import {
 import { SESSIONS_HEADER, SESSIONS_READS } from "../http-route/http-route.ts";
 import type { Storage } from "../storage/storage.ts";
 import { topologyName } from "../topology-document/topology-names.ts";
+import { closeWorkspace } from "../workspace-closing/workspace-closing-handlers.ts";
 import type { PersonalInboxRead } from "./personal-inbox.ts";
 
 let world: HttpWorld;
@@ -930,4 +931,50 @@ it("coalesces one choice and spends no extra SQL on either a new or unchanged vi
     }
   });
   expect(world.host.pageHints.sent.slice(prior)).toEqual([{ person: viewer.id, kind: "read" }]);
+});
+
+it.each([false, true])("skips the role read and hint when closing without listeners (retry %s)", async (retry) => {
+  await team();
+  await world.core(async (core, host, context) => {
+    let transactions = 0;
+    let connected = retry;
+    const observed: boolean[] = [];
+    let calls = 0;
+    const storage: Storage = {
+      async transaction(work) {
+        transactions++;
+        if (connected) {
+          const rollback = new Error("retry");
+          await expect(
+            host.storage.transaction(async (tx) => {
+              await work(tx);
+              throw rollback;
+            }),
+          ).rejects.toBe(rollback);
+          connected = false;
+        }
+        return host.storage.transaction(work);
+      },
+    };
+    const pageHints = {
+      listening() {
+        observed.push(connected);
+        return connected;
+      },
+      async changed() {
+        calls++;
+      },
+    };
+    const result = await core.handle(
+      { storage, pageHints },
+      {
+        handler: closeWorkspace,
+        context,
+        command: { commandId: command("close"), closedBy: { kind: "person", id: "owner" } },
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(observed).toEqual(retry ? [true, false] : [false]);
+    expect({ transactions, calls }).toEqual({ transactions: 1, calls: 0 });
+  });
 });
