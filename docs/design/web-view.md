@@ -138,6 +138,20 @@ The [Workers pool test](../../packages/host-cloudflare/src/rows-written/rows-wri
 
 Adding 10,000 completed copies to the busy mailbox left both counts unchanged. These are synthetic projection rows. The query plans use the events stream index, `position_list_by_topology`, the last-heard primary key and `inbox_open` by mailbox. SQLite scans the bounded JSON inputs and uses a temporary tree for grouping. Only the singleton closure table has a table scan. Each page of up to 100 positions takes one list query, one contact query and one mail aggregate. A busy mailbox still costs rows. The tree reads more rows than the list on these fixtures, even where it saves statements. The list also computes daily send counts, which this view omits.
 
+### Opening the team page
+
+In the inbox, open **Teams** and choose a workspace that answered. An empty, complete inbox says “No mail yet” on its first unfiltered page. Filters and older pages say “No matching mail”. Incomplete coverage keeps its warning. A workspace that failed to answer offers no team link.
+
+The [team page](../decisions/637-tree-page.md) at `/workspaces/tree?workspace=…` reads one workspace. The Worker asks the directory for the current person and passes that person to the named workspace. No workspace list or conversation read runs here. The workspace checks that a topology was applied, opens storage and runs the [tree read](#reading-one-workspace-tree). If the viewer loses the last grant, return to the inbox without rendering workspace data. The page shows its read time. Choose **Refresh** to read again.
+
+Open teams to see the current positions, groups and their occupancy. A warning comes from the mail judgement even when unread is zero. Retired entries keep their recorded path and retirement version. Position links add `position`, the immutable id. An absent id leaves the tree available without showing a replacement. **Inbox** returns to the workspace filter. Reading a position makes no change to its mail.
+
+The browser uses ordinary links and native disclosures. With script, tab history keeps disclosure states and the row’s position in the scrolling list. The next navigation can take that state from tab storage once. It never supplies the displayed data. The [browser test](../../tools/check/browser/workspace-tree.spec.ts) exercises both modes. The [recording](../../tools/check/browser/evidence-tree.spec.ts) uses only fixed examples.
+
+#### Cost including the host
+
+The [Worker test](../../packages/host-cloudflare/src/rows-written/rows-written.test.ts) repeats the same fixtures through the private workspace call. The first call after eviction and the next one used the same 21 statements. That includes two statements and one row to check for an applied topology, then the 11 statements and 23 rows for opening and reconciliation, then the eight tree statements. One workspace resumed. With one and 40 positions respectively the totals were 40 and 118 rows read, or 239 and 317 with 100 unread. Adding 10,000 completed copies did not change the totals. The 40-position sample still read 317 rows after retirement. The separate [directory session check](../../packages/host-cloudflare/src/browser-tree/browser-tree.test.ts) used 13 statements and read 73 rows after membership discovery settled. With the scan incomplete it used 12 statements and read 72 rows because it skipped the pending-report check. Both objects wrote zero rows in these settled measurements.
+
 ## Writing where you are
 
 Write below the conversation. **Inform** is the default even for one recipient. **Ask for work** sends a directive and needs the corresponding grant. Keep the composer outside inspected history. A separate “Write as yourself” action opens the recipient in With me. A reply to a session shows the generation it will reach. Never substitute its successor. A deliberate send to a numbered position can instead wait for whoever holds it.

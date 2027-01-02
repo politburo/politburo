@@ -1,0 +1,145 @@
+import { expect, test } from "@playwright/test";
+import { webCommand } from "./web-command.ts";
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+const origin = "http://127.0.0.1:4174";
+const owner = "Owner browser-test-only-synthetic-owner-12345";
+
+for (const enabled of [true, false])
+  test.describe(enabled ? "enhanced tree" : "plain tree", () => {
+    test.use({ javaScriptEnabled: enabled, viewport: { width: 320, height: 760 } });
+    test("opens the last current and retired positions and returns to the same team", async ({ page }) => {
+      test.setTimeout(120000);
+      const workspace = `tree-${crypto.randomUUID()}`;
+      const topology = "build";
+      async function call<T>(op: string, body: object, authorization = owner) {
+        const response = await fetch(`${origin}/w/${workspace}/v1/${op}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "politburo-charter": "reads",
+            ...(authorization ? { authorization } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(`Fixture ${op} failed (${response.status})`);
+        const answer: { result: T } = await response.json();
+        return answer.result;
+      }
+      const longest = "a".repeat(64);
+      const teams = {
+        design: { teams: { printing: { [longest]: { role: "worker", count: 40 } } } },
+        review: { editors: { role: "worker", up_to: 4 } },
+      };
+      const applied = await call<{ positions: { key: string; id: string }[] }>("apply_topology", {
+        commandId: "first",
+        baseVersion: 0,
+        topology,
+        document: { topology, teams: { ...teams, archive: { retiring: { role: "worker" } } } },
+      });
+      const position = applied.positions.find((p) => p.key === "archive/retiring")?.id;
+      if (!position) throw new Error("Missing example");
+      const issued = await call<{ code: string }>("issue_enrolment_code", { commandId: "issue", topology, position });
+      await call("report_in", { commandId: "join", code: issued.code }, "");
+      const request = { topology, document: { topology, teams }, terminate: "removed" };
+      const plan = await call<{ hash: string }>("plan_topology", request);
+      await call("apply_topology", { ...request, commandId: "remove", baseVersion: 1, planHash: plan.hash });
+      const path = await webCommand(origin, owner.slice(6));
+      await page.route(`${origin}/open-inbox`, (route) => route.fulfill({ status: 302, headers: { location: path } }));
+      await page.goto(`${origin}/open-inbox`).catch(() => {
+        throw new Error("Could not sign in");
+      });
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.route("**/assets/*.css", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({
+          response,
+          body: `${await response.text()}\n:root{--text-size:32px;--text-small:26px;--heading-1:34px;--heading-2:32px}`,
+        });
+      });
+      await page.goto(`${origin}/workspaces?workspace=${workspace}`);
+      await page.getByText("Teams", { exact: true }).click();
+      await page.getByRole("link", { name: workspace, exact: true }).click();
+      const list = page.locator(".workspace-tree nav");
+      await expect(list).toBeVisible();
+      await expect(page.locator("body")).toHaveCSS("font-size", "32px");
+      await expect(list.getByText("Group · editors")).toBeVisible();
+      await expect(list.getByText(/0 of 4 occupied/)).toBeVisible();
+      const links = list.locator(".position-link");
+      await expect(links).toHaveCount(41);
+      const retired = list.locator("summary").filter({ hasText: "Retired positions (1)" });
+      const fits = async () =>
+        expect(
+          await page
+            .locator(".workspace-tree, .workspace-tree nav, #position-detail")
+            .evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth + 1)),
+        ).toBe(true);
+      await fits();
+      for (const i of [39, 40]) {
+        if (i === 40) await retired.click();
+        const row = links.nth(i);
+        await row.focus();
+        const id = await row.getAttribute("id");
+        await page.keyboard.press("Enter");
+        const detail = page.locator("#position-detail");
+        await expect(detail).toBeVisible();
+        await expect(detail).toContainText(i === 40 ? "Retired in version 2" : longest);
+        if (i === 39) {
+          await expect(detail.locator(".position-meta")).toHaveText("build / design/printing");
+          expect((await detail.textContent())?.split(longest)).toHaveLength(2);
+        }
+        await expect(detail.locator("dt").nth(0)).toHaveText("Listener");
+        await expect(detail.locator("dt").nth(1)).toHaveText("Presence");
+        await fits();
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await expect(list).toBeVisible();
+        await expect(list.locator("[aria-current]")).toHaveAttribute("id", id ?? "");
+        if (enabled) await expect(row).toBeInViewport();
+        await list.getByText("Skip to details").focus();
+        await page.keyboard.press("Enter");
+        await expect(detail).toBeFocused();
+        await page.goBack();
+        await fits();
+        await page.setViewportSize({ width: 320, height: 760 });
+        await expect(detail).toBeVisible();
+        await page.goBack();
+        await expect(list).toBeVisible();
+        if (enabled) await expect(row).toBeFocused();
+      }
+      if (enabled) {
+        const current = links.nth(39);
+        const team = list.locator('details[data-branch="build/design/printing"]');
+        await current.focus();
+        await team.evaluate((node) => node.removeAttribute("open"));
+        await expect(team.locator("summary")).toBeFocused();
+        await page.keyboard.press("Enter");
+        await current.click();
+        await expect(page.locator("#position-detail")).toBeVisible();
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await team.locator("summary").click();
+        await expect(current).toBeHidden();
+        await page.setViewportSize({ width: 320, height: 760 });
+        await page.getByRole("link", { name: "Refresh" }).click();
+        await expect(page.locator("#position-detail")).toBeFocused();
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await expect(current).toHaveAttribute("aria-current", "page");
+        await expect(current).toBeInViewport();
+        await page.setViewportSize({ width: 320, height: 760 });
+        const changed = {
+          ...request,
+          document: {
+            topology,
+            teams: { ...teams, design: { teams: { printing: { replacement: { role: "worker" } } } } },
+          },
+        };
+        const next = await call<{ hash: string }>("plan_topology", changed);
+        await call("apply_topology", { ...changed, commandId: "replace", baseVersion: 2, planHash: next.hash });
+        await page.getByRole("link", { name: "Refresh" }).click();
+        await expect(page.getByText("Position no longer available")).toBeVisible();
+        await expect(list.locator("[aria-current]")).toHaveCount(0);
+        await expect(team.locator("summary")).toBeFocused();
+      }
+      await page.getByRole("link", { name: "Inbox", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+    });
+  });

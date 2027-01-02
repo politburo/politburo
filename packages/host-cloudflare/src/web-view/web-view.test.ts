@@ -54,6 +54,7 @@ describe("the web view the Worker serves", () => {
       expect.stringMatching(/^\/assets\/passkeys-[0-9a-f]{16}\.js$/),
       expect.stringMatching(/^\/assets\/stylesheet-[0-9a-f]{16}\.css$/),
       expect.stringMatching(/^\/assets\/turbo-[0-9a-f]{16}\.js$/),
+      expect.stringMatching(/^\/assets\/tree-[0-9a-f]{16}\.js$/),
       expect.stringMatching(/^\/assets\/inbox-[0-9a-f]{16}\.js$/),
       expect.stringMatching(/^\/assets\/stimulus-[0-9a-f]{16}\.js$/),
     ]);

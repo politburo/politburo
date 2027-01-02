@@ -7,6 +7,7 @@ export type AssetPaths = {
   readonly stylesheet: string;
   readonly turbo: string;
   readonly inbox?: string;
+  readonly tree?: string;
   readonly passkeys?: string;
 };
 

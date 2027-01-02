@@ -11,6 +11,7 @@ const app = galleryApp({
   assetPaths: {
     passkeys: BUNDLED_ASSETS.passkeys.path,
     inbox: BUNDLED_ASSETS.inbox.path,
+    tree: BUNDLED_ASSETS.tree.path,
     stylesheet: "/gallery.css",
     turbo: turbo.path,
   },
@@ -19,7 +20,7 @@ const app = galleryApp({
 app.get("/gallery.css", () => new Response(css, { headers: { "Content-Type": stylesheet.type } }));
 app.get(turbo.path, () => new Response(turbo.body, { headers: { "Content-Type": turbo.type } }));
 
-for (const asset of [BUNDLED_ASSETS.passkeys, BUNDLED_ASSETS.inbox, BUNDLED_ASSETS.stimulus]) {
+for (const asset of [BUNDLED_ASSETS.tree, BUNDLED_ASSETS.passkeys, BUNDLED_ASSETS.inbox, BUNDLED_ASSETS.stimulus]) {
   app.get(asset.path, () => new Response(asset.body, { headers: { "Content-Type": asset.type } }));
 }
 

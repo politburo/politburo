@@ -1,3 +1,4 @@
+import { serveTree } from "../browser-tree/browser-tree.ts";
 import { DirectoryUnavailable } from "../deployment-identity/deployment-identity.ts";
 import { serveDeployment } from "../deployment-routes/deployment-routes.ts";
 import { directoryMissingFor, withDirectoryMissing } from "../directory-told/directory-told.ts";
@@ -88,6 +89,7 @@ export const worker: { fetch(request: Request, env: Cloudflare.Env): Promise<Res
 
 async function route(request: Request, env: Cloudflare.Env): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === "/workspaces/tree") return serveTree(request, env);
   if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) return serveSignIn(request, env);
   if (
     [

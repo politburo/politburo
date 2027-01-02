@@ -16,6 +16,7 @@ export type InboxProps = {
   readonly coverage: string;
   readonly owner: boolean;
   readonly warning: boolean;
+  readonly teams: readonly { name: string; href: string }[];
   readonly workspaces: readonly string[];
   readonly topology: string;
   readonly workspace: string;
@@ -64,6 +65,18 @@ export function InboxList({ model: m }: { readonly model: InboxProps }): JSX.Ele
             <h1 id="inbox" tabindex={-1}>
               Inbox
             </h1>
+            {m.teams.length > 0 && (
+              <details class="mail-teams">
+                <summary>Teams</summary>
+                <nav aria-label="Workspace teams">
+                  {m.teams.map((team) => (
+                    <a key={team.name} href={team.href}>
+                      {team.name}
+                    </a>
+                  ))}
+                </nav>
+              </details>
+            )}
             <details class="mail-help">
               <summary>Help</summary>
               <p>Signed in as {m.person}</p>

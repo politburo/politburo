@@ -39,11 +39,16 @@ export function bundledAssetsModule(): string {
     "./stimulus.js",
     `/assets/stimulus-${hash(stimulus.body)}.js`,
   );
+  const tree = readFileSync(join(PACKAGE, "../web/src/workspace-tree/tree-controller.js"), "utf8").replace(
+    "./stimulus.js",
+    `/assets/stimulus-${hash(stimulus.body)}.js`,
+  );
   const passkeys = passkeyAssets(`/assets/stimulus-${hash(stimulus.body)}.js`);
   const assets: readonly Asset[] = [
     { name: "passkeys", extension: "js", type: "text/javascript; charset=utf-8", body: passkeys.body },
     { name: "stylesheet", extension: "css", type: "text/css; charset=utf-8", body: stylesheet() },
     { name: "turbo", extension: "js", type: "text/javascript; charset=utf-8", body: turbo.body },
+    { name: "tree", extension: "js", type: "text/javascript; charset=utf-8", body: tree },
     { name: "inbox", extension: "js", type: "text/javascript; charset=utf-8", body: inbox },
     { name: "stimulus", extension: "js", type: "text/javascript; charset=utf-8", body: stimulus.body },
   ];
@@ -67,6 +72,7 @@ export type BundledAsset = { readonly path: string; readonly type: string; reado
 export const BUNDLED_ASSETS: {
   readonly stylesheet: BundledAsset;
   readonly turbo: BundledAsset;
+  readonly tree: BundledAsset;
   readonly inbox: BundledAsset;
   readonly passkeys: BundledAsset;
   readonly stimulus: BundledAsset;
@@ -93,7 +99,8 @@ function stylesheet(): string {
   const inbox = readFileSync(join(PACKAGE, "../web/src/design-system/inbox.css"), "utf8");
   const reply = readFileSync(join(PACKAGE, "../web/src/design-system/reply.css"), "utf8");
   const passkeys = readFileSync(join(PACKAGE, "../web/src/design-system/passkeys.css"), "utf8");
-  return `${shared}\n${inbox}\n${reply}\n${passkeys}`;
+  const tree = readFileSync(join(PACKAGE, "../web/src/design-system/workspace-tree.css"), "utf8");
+  return `${shared}\n${inbox}\n${reply}\n${passkeys}\n${tree}`;
 }
 
 function turboLicence(turbo: PackageFile): string {

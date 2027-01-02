@@ -861,6 +861,15 @@ it("reads one and forty positions with the same statements and skips completed h
         expect(page?.topologies[0]?.positions).toHaveLength(size);
         expect(page?.topologies[0]?.positions[0]?.unread).toBe(unread);
       });
+    const rpc = async (phase: string, unread: number) =>
+      measure(phase, async () => {
+        const page = await stub.treeFor(person);
+        expect(page?.topologies.map((t) => t.name)).toEqual(["build"]);
+        expect(page?.topologies[0]?.positions).toHaveLength(size);
+        expect(page?.topologies[0]?.positions[0]?.unread).toBe(unread);
+      });
+    await rpc("rpc-cold", 0);
+    await rpc("rpc-empty", 0);
     const list = async (phase: string) =>
       measure(phase, async () => {
         const result = await runInDurableObject(stub, (instance) =>
@@ -896,9 +905,11 @@ it("reads one and forty positions with the same statements and skips completed h
     await seed("created", 100, 0);
     const busy = await tree("busy", 100);
     await list("list-busy");
+    await rpc("rpc-busy", 100);
     await seed("done", 10000, 100);
     const history = await tree("history", 100);
     await list("list-history");
+    await rpc("rpc-history", 100);
     if (size === 40) {
       await runInDurableObject(stub, async (instance) => {
         const plans: string[] = [];
@@ -926,7 +937,15 @@ it("reads one and forty positions with the same statements and skips completed h
       });
       await tree("retired", 100);
       await list("list-retired");
+      await rpc("rpc-retired", 100);
     }
+    // The private RPC checks for an applied topology and opens storage
+    // before the read. Neither operation writes to this settled workspace.
+    expect(costs["rpc-cold"]).toEqual([21, size === 1 ? 40 : 118, 0]);
+    expect(costs["rpc-empty"]).toEqual(costs["rpc-cold"]);
+    expect(costs["rpc-busy"]).toEqual([21, size === 1 ? 239 : 317, 0]);
+    expect(costs["rpc-history"]).toEqual(costs["rpc-busy"]);
+    if (size === 40) expect(costs["rpc-retired"]).toEqual(costs["rpc-busy"]);
     expect(costs.open).toEqual([11, 23, 0]);
     expect(costs.empty).toEqual([8, size === 1 ? 16 : 94, 0]);
     expect(costs.busy).toEqual([8, size === 1 ? 215 : 293, 0]);

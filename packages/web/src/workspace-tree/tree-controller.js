@@ -1,0 +1,105 @@
+// Use ordinary document navigation. Transfer only disclosure ids, the focused
+// row and scroll offset. A new page takes all displayed data from the server.
+import { Application, Controller } from "./stimulus.js";
+
+class TreeController extends Controller {
+  connect() {
+    this.list = this.element.querySelector("nav");
+    this.selected = this.list.querySelector("[aria-current]");
+    this.branches = [...this.list.querySelectorAll("details")];
+    this.phone = matchMedia("(max-width: 700px)");
+    this.key = "politburo:tree";
+    this.restore();
+    this.observer = new ResizeObserver(() => this.reveal(this.selected));
+    this.observer.observe(this.list);
+  }
+  disconnect() {
+    this.observer?.disconnect();
+  }
+  reveal(row) {
+    if (!row?.getClientRects().length) return;
+    const box = row.getBoundingClientRect();
+    const pane = this.list.getBoundingClientRect();
+    if (box.top < pane.top || box.bottom > pane.bottom) {
+      row.scrollIntoView({ block: box.height > pane.height ? "start" : "nearest" });
+    }
+  }
+  remember(event) {
+    const link = event.target.closest("a");
+    if (
+      !link ||
+      event.defaultPrevented ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button
+    )
+      return;
+    if (!link.matches(".position-link,.tree-back,[data-tree-refresh]")) return;
+    const row = link.matches(".position-link") ? link : this.selected;
+    const parents = [];
+    for (let parent = row?.closest("details"); parent; parent = parent.parentElement.closest("details"))
+      parents.push(parent.dataset.branch);
+    const state = {
+      row: row?.id,
+      parents,
+      top: this.list.clientWidth ? this.list.scrollTop : this.savedTop,
+      branches: this.branches.map((b) => [b.dataset.branch, b.open]),
+    };
+    history.replaceState({ ...history.state, tree: state }, "");
+    try {
+      sessionStorage.setItem(this.key, JSON.stringify({ href: link.href, state }));
+    } catch {
+      // Browser restoration still works with storage disabled.
+    }
+  }
+  restore() {
+    let saved = history.state?.tree;
+    try {
+      const incoming = JSON.parse(sessionStorage.getItem(this.key) ?? "null");
+      sessionStorage.removeItem(this.key);
+      if (incoming?.href === location.href) saved = incoming.state;
+    } catch {
+      // No stored navigation.
+    }
+    if (saved) {
+      const branches = new Map(saved.branches);
+      for (const branch of this.branches)
+        if (branches.has(branch.dataset.branch)) branch.open = branches.get(branch.dataset.branch);
+      this.savedTop = saved.top;
+      this.list.scrollTop = saved.top;
+      history.replaceState({ ...history.state, tree: saved }, "");
+    }
+    const prior = saved?.row && document.getElementById(saved.row);
+    const target = this.selected ?? prior;
+    if (target) {
+      for (let branch = target.closest("details"); branch; branch = branch.parentElement.closest("details"))
+        branch.open = true;
+    }
+    if (this.selected && this.phone.matches) {
+      document.getElementById("position-detail").focus({ preventScroll: true });
+      return;
+    }
+    if (target) {
+      target.focus({ preventScroll: true });
+      this.reveal(target);
+    } else if (saved?.row) {
+      const parent = saved.parents
+        .map((id) => this.branches.find((b) => b.dataset.branch === id))
+        .find((b) => b?.getClientRects().length);
+      (parent?.querySelector("summary") ?? this.list).focus();
+    }
+  }
+  returned(event) {
+    if (event.persisted) this.restore();
+  }
+  focus(event) {
+    this.lastFocus = event.target;
+  }
+  toggle(event) {
+    const branch = event.target;
+    if (!branch.open && branch.contains(this.lastFocus)) branch.querySelector("summary").focus();
+  }
+}
+Application.start().register("tree", TreeController);
