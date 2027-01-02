@@ -538,6 +538,8 @@ For example, a team’s Off silences inherited push even if the workspace explic
 
 ## Checks at the limits
 
+The [team send test](../../packages/host-cloudflare/src/browser-tree/send.test.ts) loads the directory’s sign-in module [before the five-second case](../decisions/780-send-test.md). The case still creates the person, signs in through the directory, reads the tree, sends, retries and checks loss of access through the real Worker.
+
 At 320 CSS pixels and 200% text size, wrap long paths and unbroken bodies. Keep full names available without hover. Stack panes before controls overlap. Use a scrollable names list with a fixed review question and controls. Check the longest valid names, a maximum-size message and a tree of at least 40 positions with the last selected. Keep the server's byte limit and show an error without losing text.
 
 Use ordinary headings, links, labelled controls and disclosure buttons with expanded state. Expose the selected conversation, recipient count and duplicate-work warning to a screen reader. Announce changes politely without rereading the entire thread. Keep visible focus, return it to the invoking control on Cancel and offer a route past a long tree. Test sign-in through reply and a changed audience by keyboard alone and with a screen reader. Repeat without colour, with reduced motion and on a touch screen.
