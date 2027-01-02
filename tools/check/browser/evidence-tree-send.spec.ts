@@ -47,9 +47,11 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
   mkdirSync(staging, { recursive: true });
   const files: string[] = [];
   for (const width of [390, 320, 1366])
-    for (const colorScheme of ["light", "dark"] as const) {
+    for (const pass of ["light", "dark", "journey"] as const) {
+      const record = pass === "journey";
+      if (record && width !== 390) continue;
+      const colorScheme = record ? "light" : pass;
       const viewport = { width, height: width === 1366 ? 768 : width === 320 ? 640 : 844 };
-      const record = colorScheme === "light" && width === 390;
       const context = await browser.newContext({
         viewport,
         colorScheme,
@@ -91,10 +93,10 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
         await expect
           .poll(() => page.locator("#position-detail").evaluate((n) => n.scrollWidth <= n.clientWidth + 1))
           .toBe(true);
+        if (record) return page.waitForTimeout(1900);
         const file = `${name}-${width}-${colorScheme}.png`;
         encodeReplyStill(await page.screenshot(), join(staging, file));
         files.push(file);
-        if (record) await page.waitForTimeout(1700);
       }
       const composer = page.locator("[data-tree-send]");
       const root = `${baseURL}/workspaces/tree?example=`;
@@ -141,7 +143,8 @@ test("Write to one checked recipient and confirm a lost answer", async ({ browse
           if (width !== 1366 || state === "sent") await still(state);
         }
         for (const state of ["numbered", "closed", "waiting", "reference", "refused", "vacant", "inform", "earlier"]) {
-          if (width === 1366 && !["sent", "numbered"].includes(state)) continue;
+          if (record) break;
+          if (width === 1366 && state !== "numbered") continue;
           await show(state);
           if (state === "inform") {
             await page.evaluate(() =>
