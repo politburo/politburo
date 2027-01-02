@@ -144,3 +144,63 @@ test("Find stands out and group names align with team names at the same depth", 
     expect(await group.evaluate((el) => el.getBoundingClientRect().left)).toBe(start);
   }
 });
+
+test("position details open over With me and return focus without a request", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("/gallery/teams?with=me&topology=publishing&position=proofreader");
+  const original = page.url();
+  const info = page.getByRole("link", { name: "Position details" });
+  const panel = page.getByRole("dialog", { name: "Position details" });
+  const close = panel.getByRole("button", { name: "Close" });
+  const requests: string[] = [];
+  page.on("request", (r) => requests.push(r.method()));
+  await info.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeVisible();
+  await expect(close).toBeFocused();
+  await expect(panel).toContainText("Not listening · last heard 1 h ago");
+  await expect(panel).toContainText("2 unread for 1 h");
+  await expect(panel).toContainText("It has never asked for mail.");
+  await expect(panel.locator(".position-attention p")).toHaveCSS("color", "rgb(21, 23, 28)");
+  await expect(panel.locator("dt")).toHaveText([
+    "Role",
+    "Last heard",
+    "Last asked",
+    "Unread",
+    "Generation",
+    "Position ID",
+  ]);
+  await expect(page).toHaveURL(/workspaces\/tree\?workspace=shop&position=proofreader$/);
+  await expect(panel).toHaveCSS("position", "fixed");
+  await expect.poll(() => panel.boundingBox()).toMatchObject({ x: 986, y: 0, width: 380, height: 768 });
+  await panel.getByRole("heading").hover();
+  await page.mouse.down();
+  await page.mouse.move(950, 145, { steps: 5 });
+  await page.mouse.up();
+  // A drag that ends outside must leave the facts available for selection.
+  await panel.getByText("Role", { exact: true }).click();
+  await expect(panel).toBeVisible();
+  await page.mouse.click(100, 200);
+  await expect(info).toBeFocused();
+  await info.click();
+  await page.keyboard.press("Escape");
+  await expect(info).toBeFocused();
+  await expect(page).toHaveURL(original);
+  await page.goForward();
+  await expect(close).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toHaveCSS("width", "390px");
+  await expect
+    .poll(async () => {
+      const box = await panel.boundingBox();
+      return box && box.width === 390 && box.height <= 844 * 0.86 + 1 && Math.round(box.y + box.height) === 844;
+    })
+    .toBe(true);
+  await close.click();
+  await expect(info).toBeFocused();
+  await info.click();
+  await page.goBack();
+  await expect(info).toBeFocused();
+  await expect(page).toHaveURL(original);
+  expect(requests).toEqual([]);
+});

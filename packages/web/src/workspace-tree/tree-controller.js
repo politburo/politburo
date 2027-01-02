@@ -9,6 +9,9 @@ class TreeController extends Controller {
     this.branches = [...this.list.querySelectorAll("details")];
     this.phone = matchMedia("(max-width: 760px)");
     this.key = "politburo:tree";
+    if (this.restoreConversation()) return;
+    this.panel = this.element.querySelector(".position-panel");
+    this.info = this.element.querySelector("[data-position-info]");
     this.earlierSends();
     // The reply controller marks corrections and pending checks during connect.
     queueMicrotask(() => this.restore());
@@ -70,6 +73,17 @@ class TreeController extends Controller {
       event.button
     )
       return;
+    if (link === this.info && this.panel?.showModal) {
+      // Keep the ordinary details address for reload, copy and modified clicks.
+      try {
+        history.pushState({ positionPanel: true }, "", link.href);
+      } catch {
+        return;
+      }
+      event.preventDefault();
+      this.panelState();
+      return;
+    }
     if (!link.matches(".position-link,.tree-scope,.tree-thread,.tree-back,[data-tree-refresh]")) return;
     const row = link.matches(".position-link,.tree-scope") ? link : this.selected;
     const parents = [];
@@ -87,6 +101,42 @@ class TreeController extends Controller {
     } catch {
       // Browser restoration still works with storage disabled.
     }
+  }
+  restoreConversation() {
+    // Back after reload can restore the With me address in the standalone
+    // details document, even before the controller receives its first event.
+    if (!this.element.hasAttribute("data-details-page") || new URLSearchParams(location.search).get("with") !== "me")
+      return false;
+    location.replace(location.pathname + location.search);
+    return true;
+  }
+  panelState() {
+    if (this.restoreConversation() || !this.panel) return;
+    if (history.state?.positionPanel) {
+      if (!this.panel.open) this.panel.showModal();
+    } else if (this.panel.open) {
+      this.panel.close();
+      this.info.focus({ preventScroll: true });
+    }
+    this.closing = false;
+    this.startedOutside = false;
+  }
+  backdrop(event) {
+    const box = this.panel.getBoundingClientRect();
+    const outside = event.target === this.panel && (event.clientX < box.left || event.clientY < box.top);
+    if (event.type === "pointerdown") {
+      this.startedOutside = outside;
+      return;
+    }
+    // A selection can start on text and end on the backdrop.
+    if (this.startedOutside && outside) this.dismiss(event);
+    this.startedOutside = false;
+  }
+  dismiss(event) {
+    event.preventDefault();
+    if (this.closing || !this.panel?.open) return;
+    this.closing = true;
+    history.back();
   }
   earlyReturn() {
     // A plain link can open before remember attaches. On Back, match only an

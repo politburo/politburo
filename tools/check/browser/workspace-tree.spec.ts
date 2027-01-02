@@ -131,7 +131,34 @@ for (const enabled of [true, false])
         await row.focus();
         const id = await row.getAttribute("id");
         await page.keyboard.press("Enter");
+        if (enabled) await page.waitForURL((url) => url.searchParams.get("with") === "me");
         await page.getByRole("link", { name: "Position details", exact: true }).click();
+        const panel = page.getByRole("dialog", { name: "Position details" });
+        if (enabled) {
+          await expect(panel).toBeVisible();
+          await expect(panel).toContainText(i === 40 ? "Retired in version 2" : longest);
+          expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+          if (i === 40) {
+            const held = await holdModule();
+            try {
+              await page.reload({ waitUntil: "commit" });
+              await held.requested;
+              await expect(page.locator("#position-detail > article h2")).toBeVisible();
+              await page.goBack({ waitUntil: "commit" });
+              await expect(page).toHaveURL(/with=me/);
+            } finally {
+              held.release();
+            }
+            await expect(page.locator(".tree-history")).toBeVisible();
+            await expect(page.locator("#position-detail > article")).toHaveCount(0);
+            // The returning history can paint before the module handles the details link.
+            await page.waitForLoadState("load");
+            await page.getByRole("link", { name: "Position details", exact: true }).click();
+            await expect(panel).toBeVisible();
+          }
+          await page.reload();
+        }
+        await expect(panel).toHaveCount(0);
         const detail = page.locator("#position-detail");
         await expect(detail).toBeVisible();
         await expect(detail).toContainText(i === 40 ? "Retired in version 2" : longest);
@@ -139,8 +166,8 @@ for (const enabled of [true, false])
           await expect(detail.locator(".position-meta")).toHaveText("build / design/printing");
           expect((await detail.textContent())?.split(longest)).toHaveLength(2);
         }
-        await expect(detail.locator("dt").nth(0)).toHaveText("Listener");
-        await expect(detail.locator("dt").nth(1)).toHaveText("Presence");
+        await expect(detail.locator("dt").nth(0)).toHaveText("Role");
+        await expect(detail.locator("dt").nth(1)).toHaveText("Last heard");
         await fits();
         await page.setViewportSize({ width: 1366, height: 768 });
         await expect(list).toBeVisible();

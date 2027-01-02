@@ -24,6 +24,7 @@ type Thread = {
   empty: string | undefined;
   messages: MailProps[];
 };
+type FactTime = { iso: string; exact: string; span: string; label: string };
 export type Row = {
   thread: string;
   id: string;
@@ -42,10 +43,11 @@ export type Row = {
   generation: number | undefined;
   unread: number;
   unfinished: number | undefined;
-  asked: string;
-  heard: string;
+  asked: FactTime | undefined;
   heardAgo?: string;
-  drain: string | undefined;
+  heard: FactTime | undefined;
+  drain: FactTime | undefined;
+  waiting: FactTime | undefined;
   retired: boolean;
   selected: boolean;
   held: boolean;
@@ -61,6 +63,7 @@ export type Branch = {
   groups: { name: string; role: string; occupied: number; ceiling: number; rows: Row[] }[];
 };
 export type TreeModel = {
+  detailsPage: boolean;
   thread: Thread | undefined;
   all: string;
   person: string;
@@ -74,13 +77,18 @@ export type TreeModel = {
   selected: Row | undefined;
   branches: Branch[];
 };
+function ClockIcon(): JSX.Element {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.5" />
+      <path d="M8 4v4l3 2" />
+    </svg>
+  );
+}
 function Clock({ row: r }: { row: Row }): JSX.Element {
   return (
     <span class="tree-warning" title={r.reason}>
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.5" />
-        <path d="M8 4v4l3 2" />
-      </svg>
+      <ClockIcon />
       <span class="tree-only">{r.reason} </span>
       {r.warning}
     </span>
@@ -184,51 +192,109 @@ function Section({ branch: b, active }: { branch: Branch; active: string | undef
     </li>
   );
 }
-function Detail({ row: r }: { row: Row }): JSX.Element {
+function Moment({
+  value,
+  fallback,
+  duration,
+}: {
+  value: FactTime | undefined;
+  fallback?: string;
+  duration?: boolean;
+}): JSX.Element {
+  return value ? (
+    <time datetime={value.iso} title={value.exact}>
+      {duration ? value.span : value.label}
+    </time>
+  ) : (
+    <span>{fallback}</span>
+  );
+}
+function Attention({ row: r }: { row: Row }): JSX.Element {
+  const lapse = r.warning === "Lapsed";
   return (
-    <article>
-      <header class="tree-title">
-        <div>
-          <p class="position-meta">{r.parent}</p>
-          <h2>{r.name}</h2>
-        </div>
-        <a class="tree-thread" href={r.thread}>
-          With me
-        </a>
-      </header>
-      <p>
-        {r.role} · {r.state}
-      </p>
-      {r.grants.map((grant) => (
-        <p key={grant}>{grant}</p>
-      ))}
-      {r.reason && (
-        <p class="tree-warning">
-          {r.reason}.{" "}
-          {r.warning === "Lapsed"
-            ? "The listener has not asked again since the lapse, even if the mail was read."
-            : r.warning !== "Waiting" && `Oldest unread mail at this update · ${r.warning}`}
-        </p>
-      )}
-      <dl>
-        <dt>Listener</dt>
-        <dd>{r.listening}</dd>
-        <dt>Presence</dt>
-        <dd>{r.presence}</dd>
-        <dt>Position ID</dt>
-        <dd>{r.id}</dd>
-        {r.generation !== undefined && (
+    <div class="position-attention">
+      <strong>
+        <ClockIcon />{" "}
+        {lapse ? (
+          "Listening lapsed"
+        ) : (
           <>
-            <dt>Generation</dt>
-            <dd>{r.generation}</dd>
+            {r.unread} unread
+            {r.waiting && (
+              <>
+                {" "}
+                for <Moment value={r.waiting} duration />
+              </>
+            )}
           </>
         )}
-        <dt>Last asked</dt>
-        <dd>{r.asked}</dd>
+      </strong>
+      {r.held && (
+        <p>
+          {lapse ? (
+            "It has not asked again since."
+          ) : r.asked ? (
+            <>
+              Last asked for mail <Moment value={r.asked} />.
+            </>
+          ) : (
+            "It has never asked for mail."
+          )}{" "}
+          Open its session and ask it to check.
+        </p>
+      )}
+    </div>
+  );
+}
+function Detail({ row: r, panel }: { row: Row; panel?: boolean }): JSX.Element {
+  return (
+    <article>
+      <div class="position-actions">
+        {panel ? (
+          <button type="button" data-action="tree#dismiss" aria-label="Close position details" title="Close">
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="2">
+              <path d="M4 4l12 12M16 4 4 16" />
+            </svg>
+          </button>
+        ) : (
+          <a class="tree-thread" href={r.thread}>
+            With me
+          </a>
+        )}
+      </div>
+      <header class="position-head">
+        <span class="mail-avatar" data-role-colour={(r.held && r.colour) || undefined} aria-hidden="true">
+          {Array.from(r.name)[0]?.toUpperCase()}
+          {r.held && <span class="tree-dot" data-listening={r.listening === "Listening" ? "" : undefined} />}
+        </span>
+        <h2 data-role-colour={r.colour || undefined}>{r.name}</h2>
+        <p class="position-meta">{r.parent}</p>
+        <div>
+          {positionStatus(r)}
+          <span class="tree-only"> · {r.presence}</span>
+        </div>
+      </header>
+      {r.reason && <Attention row={r} />}
+      <dl>
+        <dt>Role</dt>
+        <dd>{r.role}</dd>
         <dt>Last heard</dt>
-        <dd>{r.heard}</dd>
+        <dd>
+          <Moment value={r.heard} fallback={r.retired ? "Unavailable" : "Never heard"} />
+        </dd>
+        <dt>Last asked</dt>
+        <dd>
+          <Moment value={r.asked} fallback={r.retired ? "Unavailable" : "Never asked"} />
+        </dd>
         <dt>Unread</dt>
-        <dd>{r.unread}</dd>
+        <dd>
+          {r.unread}
+          {r.waiting && r.unread > 0 && (
+            <>
+              , oldest <Moment value={r.waiting} duration />
+            </>
+          )}
+        </dd>
         {r.unfinished !== undefined && (
           <>
             <dt>Unfinished receipts</dt>
@@ -238,10 +304,29 @@ function Detail({ row: r }: { row: Row }): JSX.Element {
         {r.drain && (
           <>
             <dt>Drain ends by</dt>
-            <dd>{r.drain}</dd>
+            <dd>
+              <Moment value={r.drain} />
+            </dd>
+          </>
+        )}
+        {r.generation !== undefined && (
+          <>
+            <dt>Generation</dt>
+            <dd>{r.generation}</dd>
+          </>
+        )}
+        <dt>Position ID</dt>
+        <dd>{r.id}</dd>
+        {r.held && r.state === "Draining" && (
+          <>
+            <dt>State</dt>
+            <dd>{r.state}</dd>
           </>
         )}
       </dl>
+      {r.grants.map((grant) => (
+        <p key={grant}>{grant}</p>
+      ))}
     </article>
   );
 }
@@ -402,7 +487,8 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
     <div
       class="workspace-tree frame"
       data-controller="tree"
-      data-action="click->tree#remember focusin->tree#focus pageshow@window->tree#returned"
+      data-details-page={m.detailsPage ? "" : undefined}
+      data-action="click->tree#remember focusin->tree#focus pageshow@window->tree#returned popstate@window->tree#panelState"
       data-turbo="false"
       data-selected={m.selected?.id ?? (m.thread ? "scope" : undefined)}
     >
@@ -452,6 +538,15 @@ export function TeamTree({ model: m }: { model: TreeModel }): JSX.Element {
       <section id="position-detail" aria-label={m.thread ? "With me" : "Position details"} tabindex={-1}>
         {m.selected || m.thread ? (
           <>
+            {m.thread && m.selected && (
+              <dialog
+                class="position-panel"
+                aria-label="Position details"
+                data-action="cancel->tree#dismiss pointerdown->tree#backdrop click->tree#backdrop"
+              >
+                <Detail row={m.selected} panel />
+              </dialog>
+            )}
             {m.thread ? (
               <History thread={m.thread} row={m.selected} back={m.back} />
             ) : (

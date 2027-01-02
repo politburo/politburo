@@ -119,7 +119,8 @@ it("clears a selection that no longer exists without echoing it", async () => {
 it("shows current lead authority but no direct grant during drain", async () => {
   expect((await page("new")).split("<article>")[1]).toContain("May direct");
   const draining = await page("outgoing");
-  expect(draining).toContain("lead · Draining");
+  expect(draining).toContain("Draining");
+  expect(draining).toContain("in 30 s");
   expect(draining).toContain("Drain ends by");
   expect(draining.split("<article>")[1]).not.toContain("May direct");
 });
@@ -267,4 +268,14 @@ it("returns from With me to the name and marks only the name current", async () 
   const html = await treePage(view, { stylesheet: "/theme", turbo: "/tree.js" }).text();
   expect(html).toContain('id="position-new" aria-current="page"');
   expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+});
+
+it("gives snapshot times and separates a lapsed listener from unread mail", async () => {
+  const detail = (await page("new")).split("<article>")[1];
+  expect(detail).toContain("1 s ago");
+  expect(detail).toContain('datetime="1970-01-01T00:00:29.000Z"');
+  expect(detail).toContain("It has not asked again since.");
+  expect(detail).not.toContain("<dt>Listener");
+  expect(detail).not.toContain("<dt>Presence");
+  expect((await page("old")).split("<article>")[1]).not.toContain("Open its session");
 });

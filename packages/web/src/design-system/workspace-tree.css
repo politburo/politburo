@@ -71,7 +71,6 @@
 .position-group > ul {
   --indent: min(calc(var(--parent-indent) + 14px), 40%);
 }
-.tree-title,
 .workspace-tree nav summary,
 .position-group > div,
 .workspace-tree nav .tree-scope,
@@ -85,13 +84,9 @@
   color: var(--text);
   box-sizing: border-box;
 }
-.tree-title,
 .position-group > div {
   justify-content: space-between;
   flex-wrap: wrap;
-}
-.tree-title h2 {
-  margin: 0;
 }
 .workspace-tree nav summary {
   flex-wrap: wrap;
@@ -216,16 +211,21 @@ details[open] > summary > .tree-chevron {
 }
 #position-detail dl {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
+  gap: 14px 12px;
+  border-top: 1px solid var(--rule);
+  padding-top: 18px;
 }
 #position-detail :is(dt, dd) {
   margin: 0;
-  border-top: 1px solid var(--rule);
-  padding-block: 10px;
+  overflow-wrap: anywhere;
 }
 #position-detail dt {
   color: var(--text-quiet);
-  padding-right: 1em;
+}
+#position-detail dd {
+  font-weight: 550;
+  text-align: end;
 }
 .tree-only,
 .tree-skip:not(:focus) {
@@ -268,16 +268,6 @@ details[open] > summary > .tree-chevron {
   }
   .workspace-tree:not([data-selected]) #position-detail {
     display: none;
-  }
-  #position-detail dl {
-    display: block;
-  }
-  #position-detail dt {
-    padding-bottom: 0;
-  }
-  #position-detail dd {
-    border: 0;
-    padding-top: 2px;
   }
 }
 .workspace-tree .tree-thread {
@@ -337,17 +327,101 @@ details[open] > summary > .tree-chevron {
 .tree-intro h2 {
   color: var(--text);
 }
-#position-detail .tree-title {
-  padding-block: 12px;
-  border-bottom: 1px solid var(--rule);
-}
-#position-detail .tree-title p {
-  margin-bottom: 2px;
-}
-#position-detail .tree-title h2 {
-  font-size: 1.25em;
-}
 .position-link .tree-warning {
   flex: none;
   max-width: 50%;
+}
+
+.workspace-tree [data-position-info],
+.position-panel button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-quiet);
+  cursor: pointer;
+}
+.workspace-tree [data-position-info]:hover,
+.position-panel button:hover {
+  background: var(--control);
+}
+.position-panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  margin: 0;
+  width: 380px;
+  max-width: 100%;
+  height: 100dvh;
+  max-height: none;
+  padding: 8px 20px 20px;
+  border: 0;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: var(--raised);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.position-panel::backdrop {
+  background: #0005;
+}
+@media (max-width: 760px) {
+  .position-panel {
+    inset: auto 0 0;
+    width: 100%;
+    height: auto;
+    max-height: 86dvh;
+    border-radius: var(--dialog-radius) var(--dialog-radius) 0 0;
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+}
+
+.position-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.position-head {
+  text-align: center;
+  overflow-wrap: anywhere;
+  margin-bottom: 20px;
+}
+#position-detail .position-head .mail-avatar {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  margin: 0 auto;
+  font-size: 24px;
+}
+.position-head .tree-dot {
+  width: 14px;
+  height: 14px;
+  bottom: 0;
+  right: 0;
+  box-shadow: 0 0 0 2px var(--page);
+}
+#position-detail .position-head h2 {
+  margin: 12px 0 0;
+  color: var(--role, var(--text));
+}
+.position-head .position-meta {
+  font-size: var(--text-small);
+  margin: 4px 0 10px;
+}
+.position-attention {
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--warning-ground);
+  color: var(--warning);
+}
+.position-attention svg {
+  vertical-align: -1px;
+}
+#position-detail .position-attention p {
+  color: var(--text);
+  margin: 5px 0 0;
+  font-size: var(--text-small);
 }
